@@ -31,6 +31,7 @@
 // the user can fix the name and retry instead of losing their input.
 
 import { invoke, pickDirectory } from "./transport.ts";
+import { soloKnobFlags, soloKnobsOffered } from "./solomodel.ts";
 import { gitWorktreeAdd, gitRepoRoot } from "./git";
 import type { OrchestratorConfig, WorkflowPreview } from "./orchestration";
 import { workflowList, workflowPreview } from "./orchestration";
@@ -410,6 +411,10 @@ export class WelcomeForm {
   // flags. Default ON, persisted (#101).
   private autopilotField: HTMLElement;
   private autopilotInput: HTMLInputElement;
+  /** #3919: a Solo pane's model and thinking level (`src/solomodel.ts`). */
+  private soloKnobsField: HTMLElement;
+  private soloModel: ModelPicker;
+  private soloEffort: HTMLSelectElement;
   // Channel tools toggle (agent kind, claude/copilot only): eagerly mint a
   // channel-scoped MCP identity at launch. Default ON, persisted (#271 W3
   // addendum / PR #289 review round 2, N1).
@@ -836,6 +841,18 @@ export class WelcomeForm {
     this.autopilotField = document.createElement("div");
     this.autopilotField.className = "dlg-field";
     this.autopilotField.appendChild(autopilotLabel);
+    // #3919: a Solo pane's model and thinking level. The field shows only where
+    // soloKnobsOffered says so, and "CLI default" adds no flag.
+    this.soloModel = new ModelPicker({ detailFor: (id) => this.catalog.detail(this.currentProgram() ?? "", id) });
+    this.soloEffort = select([["", "CLI default"]]);
+    this.soloKnobsField = document.createElement("div");
+    this.soloKnobsField.className = "dlg-field";
+    this.soloKnobsField.hidden = true;
+    const soloModelLabel = document.createElement("span");
+    soloModelLabel.textContent = "Model";
+    const soloEffortLabel = document.createElement("span");
+    soloEffortLabel.textContent = "Thinking level";
+    this.soloKnobsField.append(soloModelLabel, this.soloModel.root, soloEffortLabel, this.soloEffort);
 
     // Channel tools toggle (#271 W3 addendum, part A2 / PR #289 review round
     // 2, N1): whether a claude/copilot agent pane eagerly mints a
@@ -1144,6 +1161,7 @@ export class WelcomeForm {
       this.repoField,
       this.worktreeField,
       this.autopilotField,
+      this.soloKnobsField,
       this.channelToolsField,
       this.subagentsField,
       this.guardFields,
@@ -1377,6 +1395,7 @@ export class WelcomeForm {
    *  permission control; custom commands the user fully owns (appending flags
    *  could collide with ones they typed). */
   private applyAutopilot(): void {
+    this.applySoloKnobs();
     const applies = this.kind === "agent" && this.agentSel.value !== "custom";
     if (!applies) {
       this.autopilotField.hidden = true;
@@ -1393,6 +1412,27 @@ export class WelcomeForm {
       if (this.currentProgram() !== program) return;
       this.autopilotField.hidden = !flags;
     });
+  }
+
+  /** #3919: show the Solo model and thinking knobs where `soloKnobsOffered` says
+   *  so. The levels come from the CLI's own row (`agent_cli_knobs`), and the model
+   *  list from the catalog. A reply that lands after the human has moved on is
+   *  dropped. */
+  private applySoloKnobs(): void {
+    const program = this.kind === "agent" && this.agentSel.value !== "custom" ? this.currentProgram() : null;
+    this.soloKnobsField.hidden = true;
+    if (!program) return;
+    void invoke<{ effort?: { values?: string[] } }>("agent_cli_knobs", { cli: program })
+      .then((k) => k.effort?.values ?? [])
+      .catch((): string[] => [])
+      .then((levels) => {
+        if (this.kind !== "agent" || this.currentProgram() !== program) return;
+        const offered = soloKnobsOffered(program, ORCH_CLIS.map((c) => c.id), levels);
+        this.soloKnobsField.hidden = !offered;
+        if (!offered) return;
+        this.soloEffort.replaceChildren(...["", ...levels].map((v) => new Option(v === "" ? "CLI default" : v, v)));
+        this.soloModel.setOptions(this.catalog.models(program), "", program);
+      });
   }
 
   /** The unattended launch flags for a program, memoized. Empty when the CLI has
@@ -2661,7 +2701,19 @@ export class WelcomeForm {
     // commands (the user owns those) and CLIs with no unattended surface (backend
     // returns ""). OFF → command is untouched.
     setAutopilot(plan.autopilot);
-    let command = plan.command;
+    // #3919: the Solo model and thinking level go before the autopilot flags. A
+    // value the picker should not have produced is refused, never typed.
+    const knobFlags =
+      this.soloKnobsField.hidden || plan.isCustom
+        ? ""
+        : soloKnobFlags(this.soloModel.value, this.soloEffort.value, [...this.soloEffort.options].map((o) => o.value));
+    if (knobFlags === null) {
+      this.showError("This model or thinking level is not one the CLI accepts.");
+      this.setBusy(false);
+      this.latch.release();
+      return;
+    }
+    let command = `${plan.command}${knobFlags}`;
     if (!plan.isCustom && plan.autopilot && program) {
       const flags = await this.autopilotFlagsFor(program);
       if (flags) command = `${command} ${flags}`;

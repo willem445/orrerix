@@ -192,7 +192,7 @@ export const PALETTE = {
   fuchsia: "#b67c94", //  hermes   — dusty mauve, muted at #1320 ask 3
   // A ninth CLI pigment, minted for Antigravity (#3919). It clears the other eight by 36 ΔE or
   // more, and the eight-plus-one set is tested in test/theme.test.ts.
-  magenta: "#f25cd8", // agy
+  antigravity: "#f25cd8", // agy
   cerulean: "#00d2f0", // pi       — a bright sky-cyan, and the brightest of the eight. That is
   //     forced rather than chosen: the one hue region the other seven leave empty is
   //     cyan-through-blue, and codex's teal and copilot's steel crowd its muted middle, so
@@ -348,12 +348,13 @@ export const IDENTITY_LIT = {
  * stay separable, identity does not have to, because identity is also carried by position,
  * label and SHAPE. Here the shape is usually one letter, so the trade holds only while no two
  * CLIs draw the same one; where they do, colour is the last channel and has to survive what
- * the others are excused from. Today that is exactly one pair — claude and codex both badge
+ * the others are excused from. Two pairs share a letter. claude and codex both badge
  * `C` — and its worst view is 25.1 ΔE (protan; deutan 42.2, tritan 135.4). Every pair that
  * DOES collapse is shape-distinct: codex/copilot is a `C` against the vendored octicon,
  * copilot/pi (8.6 deutan) the octicon against a `P`. test/theme.test.ts computes the collision
  * set from the renderer rather than hard-coding it, so a further CLI starting with `C`
- * inherits the obligation automatically.
+ * inherits the obligation automatically. The second shared letter is `A`, borne by ante and
+ * agy (#3919). Its worst view is 24.1 ΔE (tritan), which the floor of 15 clears.
  *
  * Keys are program names as `normalizeAgentProgram` spells them, which is what lets
  * src/agenticons.ts stamp `cli-<program>` without a second table to keep in step;
@@ -368,7 +369,7 @@ export const CLI_HUES = {
   hermes: PALETTE.fuchsia,
   ante: PALETTE.citron,
   pi: PALETTE.cerulean,
-  agy: PALETTE.magenta,
+  agy: PALETTE.antigravity,
 } as const;
 
 /**

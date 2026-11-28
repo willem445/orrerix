@@ -2712,7 +2712,7 @@ export class Pane implements VoiceTargetPane {
       // pane whose local argv is an ssh client. A CLI neither knows shows up
       // as null rather than inheriting some other CLI's identity.
       //
-      // This is the SESSION-STORE question and answers only the four CLIs
+      // This is the SESSION-STORE question and answers only the six CLIs
       // loomux can scan sessions for. It is not what decides the icon — `mark`
       // below is, and reading this one instead is #2371 review round 2's W1.
       harness: this.agentCli ?? this.sshDefaultCli ?? null,

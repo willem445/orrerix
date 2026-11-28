@@ -104,6 +104,37 @@ export function hookReadFromWire(w: WireHookRecord): HookRead {
   return { state: "waiting" };
 }
 
+/** The poll's state between two reads (#3919). Stub on the red commit. */
+export interface AgyPollState {
+  ticks: number;
+  absentTicks: number;
+  reported: boolean;
+}
+
+export const AGY_POLL_START: AgyPollState = { ticks: 0, absentTicks: 0, reported: false };
+
+/** Visible ticks of absence before the notice, and before the poll gives up. The
+ *  glue ticks once a second, so these are 30 s and 30 min of visible time (#3919). */
+export const AGY_MISSING_TICKS = 30;
+export const AGY_GIVE_UP_TICKS = 1800;
+
+export interface AgyPollStep {
+  state: AgyPollState;
+  adopt: string | null;
+  notify: boolean;
+  giveUp: boolean;
+}
+
+/** One read's outcome. Stub on the red commit: it never notices or gives up. */
+export function agyPollStep(state: AgyPollState, _read: HookRead, _forkOf: string | null, _counted: boolean): AgyPollStep {
+  return { state, adopt: null, notify: false, giveUp: false };
+}
+
+/** Whether a pane's poll may still run. Stub on the red commit: always live. */
+export function agyPollLive(_pane: { disposed: boolean; exited: boolean; ptyId: number | null }, _ptyId: number): boolean {
+  return true;
+}
+
 /** The identity one spawn of an agy pane carries (#3919). */
 export interface AgyHookIdentity {
   key: string;

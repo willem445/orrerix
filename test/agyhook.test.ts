@@ -12,7 +12,11 @@ import {
   copyFailedText,
   missingPluginText,
   newHookKey,
-  pollAgyHook,
+  agyPollLive,
+  agyPollStep,
+  AGY_GIVE_UP_TICKS,
+  AGY_MISSING_TICKS,
+  AGY_POLL_START,
   type HookRead,
 } from "../src/agyhook.ts";
 
@@ -61,94 +65,47 @@ test("one learning step adopts the first plain id that is not the fork's parent,
   assert.equal(learnStep({ adopted: true, forkOf: null }, "conv-other"), null);
 });
 
-test("the poll waits through absent and waiting reads, skips a fork's own parent id, and adopts the child (#3919)", async () => {
-  const reads: HookRead[] = [
-    { state: "absent" },
-    { state: "waiting" },
-    { state: "found", conversationId: "conv-parent" }, // a fork's own resume
-    { state: "found", conversationId: "conv-child" },
-  ];
-  const adopted: string[] = [];
-  let missing = 0;
-  await pollAgyHook({
-    key: "k-1",
-    forkOf: "conv-parent",
-    read: async () => reads.shift() ?? { state: "waiting" },
-    onAdopt: (id) => adopted.push(id),
-    onMissing: () => {
-      missing += 1;
-    },
-    isLive: () => true,
-    intervalMs: 1,
-    missingAfterMs: 1_000_000,
-    maxMs: 5_000,
-  });
-  assert.deepEqual(adopted, ["conv-child"]);
-  assert.equal(missing, 0);
+test("a pane is live only while it has neither closed nor exited, and its pty is this spawn's (#3919)", () => {
+  assert.equal(agyPollLive({ disposed: false, exited: false, ptyId: 7 }, 7), true, "an open pane with this spawn's pty");
+  // A kept-open pane whose process exited still has its ptyId, so the pty id alone would not end the poll.
+  assert.equal(agyPollLive({ disposed: false, exited: true, ptyId: 7 }, 7), false, "an exited pane is not live");
+  assert.equal(agyPollLive({ disposed: true, exited: false, ptyId: 7 }, 7), false, "a closed pane is not live");
+  assert.equal(agyPollLive({ disposed: false, exited: false, ptyId: 8 }, 7), false, "a respawn left another pty");
+  assert.equal(agyPollLive({ disposed: false, exited: false, ptyId: null }, 7), false, "no pty");
 });
 
-test("a read that throws counts as waiting, and a closed pane stops the poll before any read (#3919)", async () => {
-  let calls = 0;
-  const adopted: string[] = [];
-  await pollAgyHook({
-    key: "k-1",
-    forkOf: null,
-    read: async () => {
-      calls += 1;
-      if (calls === 1) throw new Error("ipc");
-      return { state: "found", conversationId: "conv-ok" };
-    },
-    onAdopt: (id) => adopted.push(id),
-    onMissing: () => {},
-    isLive: () => true,
-    intervalMs: 1,
-    missingAfterMs: 1_000_000,
-    maxMs: 5_000,
-  });
-  assert.deepEqual(adopted, ["conv-ok"]);
-  assert.equal(calls, 2);
-  // Control: a pane that is already closed reads nothing.
-  let reads = 0;
-  await pollAgyHook({
-    key: "k-2",
-    forkOf: null,
-    read: async () => {
-      reads += 1;
-      return { state: "absent" };
-    },
-    onAdopt: () => {},
-    onMissing: () => {},
-    isLive: () => false,
-    intervalMs: 1,
-    missingAfterMs: 1,
-    maxMs: 1000,
-  });
-  assert.equal(reads, 0);
+test("the notice comes on the 30th visible tick, once, and a catch-up read counts no tick (#3919)", () => {
+  const absent = { state: "absent" } as const;
+  let s = AGY_POLL_START;
+  let notices = 0;
+  for (let i = 0; i < AGY_MISSING_TICKS - 1; i++) {
+    const step = agyPollStep(s, absent, null, true);
+    s = step.state;
+    notices += step.notify ? 1 : 0;
+  }
+  assert.equal(notices, 0, "no notice before the 30th visible tick");
+  // The catch-up read after the window comes back counts no tick.
+  const catchUp = agyPollStep(s, absent, null, false);
+  assert.equal(catchUp.notify, false, "a catch-up read does not bring the notice forward");
+  s = catchUp.state;
+  const thirtieth = agyPollStep(s, absent, null, true);
+  assert.equal(thirtieth.notify, true, "the 30th visible tick gives the notice");
+  s = thirtieth.state;
+  assert.equal(agyPollStep(s, absent, null, true).notify, false, "the notice comes once");
 });
 
-test("a hook file that never appears is reported missing once, and the poll then gives up (#3919)", async () => {
-  let missing = 0;
-  let reads = 0;
-  await pollAgyHook({
-    key: "k-3",
-    forkOf: null,
-    read: async () => {
-      reads += 1;
-      return { state: "absent" };
-    },
-    onAdopt: () => {
-      throw new Error("no id should be adopted");
-    },
-    onMissing: () => {
-      missing += 1;
-    },
-    isLive: () => true,
-    intervalMs: 1,
-    missingAfterMs: 5,
-    maxMs: 60,
-  });
-  assert.equal(missing, 1);
-  assert.ok(reads > 1, `the poll read ${reads} times`);
+test("the poll gives up after 1800 visible ticks, and a fork's parent id is skipped while the child is adopted (#3919)", () => {
+  const absent = { state: "absent" } as const;
+  let s = AGY_POLL_START;
+  for (let i = 1; i <= AGY_GIVE_UP_TICKS; i++) {
+    const step = agyPollStep(s, absent, null, true);
+    s = step.state;
+    assert.equal(step.giveUp, i === AGY_GIVE_UP_TICKS, `tick ${i}`);
+  }
+  const parent = agyPollStep(AGY_POLL_START, { state: "found", conversationId: "conv-parent" }, "conv-parent", true);
+  assert.equal(parent.adopt, null, "the fork's own parent id is not adopted");
+  const child = agyPollStep(AGY_POLL_START, { state: "found", conversationId: "conv-child" }, "conv-parent", true);
+  assert.equal(child.adopt, "conv-child", "the child id is adopted");
 });
 
 test("a record from the reader maps to one HookRead, and a shape or id this module refuses reads as waiting (#3919)", () => {

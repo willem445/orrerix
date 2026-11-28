@@ -2312,14 +2312,14 @@ mod agy_tests {
         fs::create_dir_all(root.join("brain").join("conv-b")).unwrap();
         fs::write(
             root.join("cache").join("last_conversations.json"),
-            r#"{"C:\work\repo": "conv-a"}"#,
+            r#"{"C:/work/repo": "conv-a"}"#,
         )
         .unwrap();
         let rows = agy_conversations(&root, 10);
         let by_id: std::collections::HashMap<&str, &str> =
             rows.iter().map(|c| (c.id.as_str(), c.cwd.as_str())).collect();
         assert_eq!(by_id.len(), 2, "both brain folders are conversations");
-        assert_eq!(by_id["conv-a"], r"C:\work\repo");
+        assert_eq!(by_id["conv-a"], "C:/work/repo");
         assert_eq!(by_id["conv-b"], "", "no folder is named, so none is invented");
         let _ = fs::remove_dir_all(&root);
     }
@@ -2340,12 +2340,12 @@ mod agy_tests {
         let root = fresh_store("find");
         fs::write(
             root.join("cache").join("last_conversations.json"),
-            r#"{"D:\p": "conv-a"}"#,
+            r#"{"D:/p": "conv-a"}"#,
         )
         .unwrap();
         let a = PathSegment::parse("conv-a").ok().expect("a plain id");
         let b = PathSegment::parse("conv-b").ok().expect("a plain id");
-        assert_eq!(agy_session_cwd(&root, &a), Ok(Some(r"D:\p".to_string())));
+        assert_eq!(agy_session_cwd(&root, &a), Ok(Some("D:/p".to_string())));
         assert_eq!(agy_session_cwd(&root, &b), Ok(None), "an id the json does not name has no folder");
         let _ = fs::remove_dir_all(&root);
     }

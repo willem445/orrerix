@@ -943,6 +943,7 @@ pub enum ForkSeam {
     /// ([`fork_delegate_refusal`]), and the line builders never see this
     /// variant as a fork line. Never pre-mints — the vendor names the child.
     Slash(&'static str),
+    SlashBare(&'static str),
     /// loomux cannot fork this CLI from argv. The note says *why*, and is
     /// quoted into the refusal so a rejected gesture names what is missing
     /// rather than saying "unsupported".
@@ -960,6 +961,7 @@ impl ForkSeam {
             ForkSeam::Subcommand(word) => Some(word),
             ForkSeam::ParentFlag(flag) => Some(flag),
             ForkSeam::Slash(command) => Some(command),
+            ForkSeam::SlashBare(command) => Some(command),
             ForkSeam::None(_) => None,
         }
     }
@@ -971,7 +973,7 @@ impl ForkSeam {
         match self {
             ForkSeam::Flag { premints_child, .. } => *premints_child,
             ForkSeam::ParentFlag(_) => true,
-            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::None(_) => false,
+            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::SlashBare(_) | ForkSeam::None(_) => false,
         }
     }
 }
@@ -1033,7 +1035,8 @@ pub fn fork_refusal(cli: &str) -> Option<String> {
             ForkSeam::Flag { .. }
             | ForkSeam::Subcommand(_)
             | ForkSeam::ParentFlag(_)
-            | ForkSeam::Slash(_) => None,
+            | ForkSeam::Slash(_)
+            | ForkSeam::SlashBare(_) => None,
         },
         None => Some(format!(
             "loomux cannot fork a {cli} session: loomux has no capability record for {cli} at all, \
@@ -1992,6 +1995,7 @@ mod tests {
                 ContextReader::OpencodeDb,
             ),
             ("pi", Some("/compact"), true, ContextReader::PiSession),
+            ("agy", Some("/compact"), true, ContextReader::None),
             (
                 "codex",
                 Some("/compact"),
@@ -2021,10 +2025,30 @@ mod tests {
             .map(|caps| caps.cli)
             .collect();
         let expected: std::collections::BTreeSet<_> =
-            ["claude", "codex", "copilot", "opencode", "pi"]
+            ["agy", "claude", "codex", "copilot", "opencode", "pi"]
             .into_iter()
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    /// agy's row is pinned field by field (#3919). In this slice it is Solo
+    /// only: no argv seam, no pre-minted id, no containment above None. Its
+    /// fork is the typed `/fork`. A change to any of these changes what the CLI
+    /// can host, so it must show up here.
+    #[test]
+    fn agy_row_is_solo_only_with_a_typed_fork() {
+        let caps = cli_caps("agy").expect("agy has a capability row");
+        assert!(!caps.orchestration, "agy joins workflows in its worker-block slice");
+        assert!(!caps.mcp_argv_seam);
+        assert!(!caps.premints_session_id);
+        assert_eq!(caps.max_containment, Containment::None);
+        assert_eq!(caps.effort_levels, EFFORT_LEVELS);
+        assert_eq!(caps.fork, ForkSeam::SlashBare("/fork"));
+        assert!(cli_can_host("agy", Role::Solo).is_ok());
+        assert!(
+            cli_can_host("agy", Role::Reviewer).is_err(),
+            "agy has no enforceable deny, so it cannot host a reviewer"
+        );
     }
 
     /// The wire/label name of every capability class, written out once as

@@ -2184,3 +2184,85 @@ mod copilot_session_tests {
         assert_eq!(newest_new_copilot_session(&root, &HashSet::new(), "C:/x"), None);
     }
 }
+
+// Set-aside stubs (scratch): the implementation is absent on this branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyConversation {
+    pub id: String,
+    pub cwd: String,
+    pub modified_ms: u64,
+}
+pub fn set_agy_store_root_for_test(_root: Option<PathBuf>) {}
+pub fn agy_store_root() -> Option<PathBuf> {
+    None
+}
+pub fn agy_conversations(_root: &Path, _limit: usize) -> Vec<AgyConversation> {
+    Vec::new()
+}
+fn agy_session_cwd(_root: &Path, _session: &PathSegment) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+
+    /// A fresh store root under the OS temp dir. The name carries the process
+    /// id and the clock, so no two runs share a folder.
+    fn fresh_store(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("loomux-agy-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(root.join("brain")).expect("brain folder");
+        fs::create_dir_all(root.join("cache")).expect("cache folder");
+        root
+    }
+
+    #[test]
+    fn a_brain_folder_is_a_conversation_and_the_json_names_a_folder_only_where_it_does() {
+        let root = fresh_store("list");
+        fs::create_dir_all(root.join("brain").join("conv-a")).unwrap();
+        fs::create_dir_all(root.join("brain").join("conv-b")).unwrap();
+        fs::write(
+            root.join("cache").join("last_conversations.json"),
+            r#"{"C:/work/repo": "conv-a"}"#,
+        )
+        .unwrap();
+        let rows = agy_conversations(&root, 10);
+        let by_id: std::collections::HashMap<&str, &str> =
+            rows.iter().map(|c| (c.id.as_str(), c.cwd.as_str())).collect();
+        assert_eq!(by_id.len(), 2, "both brain folders are conversations");
+        assert_eq!(by_id["conv-a"], "C:/work/repo");
+        assert_eq!(by_id["conv-b"], "", "no folder is named, so none is invented");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_plain_segment_is_no_conversation() {
+        let root = fresh_store("names");
+        fs::create_dir_all(root.join("brain").join("bad name")).unwrap();
+        fs::create_dir_all(root.join("brain").join("ok-1")).unwrap();
+        fs::write(root.join("brain").join("loose.txt"), "x").unwrap();
+        let ids: Vec<String> = agy_conversations(&root, 10).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["ok-1".to_string()], "the plain folder stays, the others go");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_session_cwd_names_only_the_folder_the_json_maps_to_that_id() {
+        let root = fresh_store("find");
+        fs::write(
+            root.join("cache").join("last_conversations.json"),
+            r#"{"D:/p": "conv-a"}"#,
+        )
+        .unwrap();
+        let a = PathSegment::parse("conv-a").ok().expect("a plain id");
+        let b = PathSegment::parse("conv-b").ok().expect("a plain id");
+        assert_eq!(agy_session_cwd(&root, &a), Ok(Some("D:/p".to_string())));
+        assert_eq!(agy_session_cwd(&root, &b), Ok(None), "an id the json does not name has no folder");
+        let _ = fs::remove_dir_all(&root);
+    }
+}

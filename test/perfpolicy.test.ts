@@ -623,6 +623,20 @@ const TIMERS: TimerRow[] = [
     overlapGate: { field: "loadGate", className: "RefreshGate" },
   },
   {
+    key: "src/agyhooklearn.ts@AGY_POLL_MS",
+    cadenceMs: 1000,
+    policy: "gated",
+    reason:
+      "Learns one Solo agy pane's conversation id from its hook record (#3919). Armed by a " +
+      "PollGate, so it reads only while the window is visible; a hidden window makes no reads, " +
+      "and the catch-up read when it comes back is an immediate refresh. Single-flight through " +
+      "SingleFlight, so a slow read is not overlapped. It stops when the id is adopted, when the " +
+      "pane closes or exits, or after 1800 visible ticks. Only visible ticks count toward its " +
+      "30 s notice.",
+    debt: null,
+    overlapGate: { field: "flight", className: "SingleFlight" },
+  },
+  {
     key: "src/auditview.ts@FOLLOW_MS",
     cadenceMs: 1500,
     policy: "gated",

@@ -46,51 +46,6 @@ export function learnStep(state: { adopted: boolean; forkOf: string | null }, ob
   return observed;
 }
 
-/** Poll a pane's hook file until it names a conversation, the pane closes, or the
- *  time runs out. `onMissing` fires once, when the file has been absent for
- *  `missingAfterMs`: the plugin is then probably not installed. A read that throws
- *  counts as waiting. */
-export async function pollAgyHook(opts: {
-  key: string;
-  forkOf: string | null;
-  read: (key: string) => Promise<HookRead>;
-  onAdopt: (id: string) => void;
-  onMissing: () => void;
-  isLive: () => boolean;
-  intervalMs: number;
-  missingAfterMs: number;
-  maxMs: number;
-}): Promise<void> {
-  const started = Date.now();
-  let absentSince: number | null = null;
-  let reported = false;
-  while (opts.isLive() && Date.now() - started < opts.maxMs) {
-    let read: HookRead;
-    try {
-      read = await opts.read(opts.key);
-    } catch {
-      read = { state: "waiting" };
-    }
-    if (read.state === "found") {
-      const id = learnStep({ adopted: false, forkOf: opts.forkOf }, read.conversationId);
-      if (id !== null) {
-        opts.onAdopt(id);
-        return;
-      }
-    }
-    if (read.state === "absent") {
-      absentSince ??= Date.now();
-      if (!reported && Date.now() - absentSince >= opts.missingAfterMs) {
-        reported = true;
-        opts.onMissing();
-      }
-    } else {
-      absentSince = null;
-    }
-    await new Promise((resolve) => setTimeout(resolve, opts.intervalMs));
-  }
-}
-
 /** The wire record the reader returns over IPC. Mirrors `AgyHookRecord` in src-tauri. */
 export type WireHookRecord = { state: string; conversationId?: string | null };
 
@@ -104,7 +59,7 @@ export function hookReadFromWire(w: WireHookRecord): HookRead {
   return { state: "waiting" };
 }
 
-/** The poll's state between two reads (#3919). Stub on the red commit. */
+/** The poll's state between two reads (#3919). */
 export interface AgyPollState {
   ticks: number;
   absentTicks: number;
@@ -125,14 +80,26 @@ export interface AgyPollStep {
   giveUp: boolean;
 }
 
-/** One read's outcome. Stub on the red commit: it never notices or gives up. */
-export function agyPollStep(state: AgyPollState, _read: HookRead, _forkOf: string | null, _counted: boolean): AgyPollStep {
-  return { state, adopt: null, notify: false, giveUp: false };
+/** One read's outcome. Only a visible tick counts toward the notice and the give-up (#3919). */
+export function agyPollStep(state: AgyPollState, read: HookRead, forkOf: string | null, counted: boolean): AgyPollStep {
+  // A catch-up read after the window comes back counts no tick, so hidden time adds nothing.
+  let s: AgyPollState = counted ? { ...state, ticks: state.ticks + 1 } : state;
+  if (read.state === "found") {
+    const id = learnStep({ adopted: false, forkOf }, read.conversationId);
+    if (id !== null) return { state: s, adopt: id, notify: false, giveUp: false };
+  }
+  if (counted) {
+    s = read.state === "absent" ? { ...s, absentTicks: s.absentTicks + 1 } : { ...s, absentTicks: 0 };
+  }
+  const notify = counted && !s.reported && s.absentTicks >= AGY_MISSING_TICKS;
+  if (notify) s = { ...s, reported: true };
+  return { state: s, adopt: null, notify, giveUp: counted && s.ticks >= AGY_GIVE_UP_TICKS };
 }
 
-/** Whether a pane's poll may still run. Stub on the red commit: always live. */
-export function agyPollLive(_pane: { disposed: boolean; exited: boolean; ptyId: number | null }, _ptyId: number): boolean {
-  return true;
+/** Whether a pane's poll may still run. A kept-open pane whose process exited still has
+ *  its ptyId, so `exited` is checked too (#3919). */
+export function agyPollLive(pane: { disposed: boolean; exited: boolean; ptyId: number | null }, ptyId: number): boolean {
+  return !pane.disposed && !pane.exited && pane.ptyId === ptyId;
 }
 
 /** The identity one spawn of an agy pane carries (#3919). */

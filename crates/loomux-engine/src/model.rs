@@ -1526,6 +1526,34 @@ pub const CLI_CAPS: &[CliCaps] = &[
         cache_ttl_minutes: Some(5),
         fork: ForkSeam::Subcommand("fork"),
     },
+    // agy (#3919). Solo only in this slice: `orchestration` stays false until
+    // the worker-block slice lands, and no role can host on it. Its vendor facts
+    // are cited in `docs/design/antigravity.md`.
+    CliCaps {
+        cli: "agy-absent",
+        // agy compacts older turns itself, and `/compact` continues the same
+        // conversation (the compact page of the agy docs).
+        compact_command: Some("/compact"),
+        self_compacts: true,
+        compact_note: "",
+        context_reader: ContextReader::None,
+        orchestration: false,
+        mcp_argv_seam: false,
+        premints_session_id: false,
+        max_containment: Containment::None,
+        containment_note: "agy has no per-process permission or MCP seam. Its rules live in the user settings file, and plan mode is a prompt prefix, not enforcement",
+        effort_levels: EFFORT_LEVELS,
+        effort_note: "--effort <level> applies to one run. A level the chosen model does not offer is an error in the pane",
+        context_variants: &[],
+        context_note: "agy has no launch flag for a context window. Its flag table lists --model and --effort only",
+        ready_marker: None,
+        structured_driver: None,
+        // agy publishes no fixed cache lifetime loomux could assume (#3407).
+        cache_ttl_minutes: None,
+        // The fork is the interactive `/fork`, typed into a new Solo pane that
+        // resumes the parent (#3919 S3). A delegate fork is not offered.
+        fork: ForkSeam::Slash("/fork"),
+    },
 ];
 
 /// The per-CLI artifact that a future context reader will consume.
@@ -1992,6 +2020,7 @@ mod tests {
                 ContextReader::OpencodeDb,
             ),
             ("pi", Some("/compact"), true, ContextReader::PiSession),
+            ("agy", Some("/compact"), true, ContextReader::None),
             (
                 "codex",
                 Some("/compact"),
@@ -2021,10 +2050,30 @@ mod tests {
             .map(|caps| caps.cli)
             .collect();
         let expected: std::collections::BTreeSet<_> =
-            ["claude", "codex", "copilot", "opencode", "pi"]
+            ["agy", "claude", "codex", "copilot", "opencode", "pi"]
             .into_iter()
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    /// agy's row is pinned field by field (#3919). In this slice it is Solo
+    /// only: no argv seam, no pre-minted id, no containment above None. Its
+    /// fork is the typed `/fork`. A change to any of these changes what the CLI
+    /// can host, so it must show up here.
+    #[test]
+    fn agy_row_is_solo_only_with_a_typed_fork() {
+        let caps = cli_caps("agy").expect("agy has a capability row");
+        assert!(!caps.orchestration, "agy joins workflows in its worker-block slice");
+        assert!(!caps.mcp_argv_seam);
+        assert!(!caps.premints_session_id);
+        assert_eq!(caps.max_containment, Containment::None);
+        assert_eq!(caps.effort_levels, EFFORT_LEVELS);
+        assert_eq!(caps.fork, ForkSeam::Slash("/fork"));
+        assert!(cli_can_host("agy", Role::Solo).is_ok());
+        assert!(
+            cli_can_host("agy", Role::Reviewer).is_err(),
+            "agy has no enforceable deny, so it cannot host a reviewer"
+        );
     }
 
     /// The wire/label name of every capability class, written out once as

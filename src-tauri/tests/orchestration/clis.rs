@@ -978,6 +978,17 @@ fn pi_launcher_and_group_paths_share_one_unattended_atom() {
     );
 }
 
+/// Antigravity's Solo autopilot toggle (#3919, decision D3). On adds the
+/// unattended flag, which agy's permission page names `always-proceed`. Off
+/// adds nothing, and the pane runs in agy's default mode. The literal is pinned
+/// on purpose, because it is a claim about the vendor.
+#[test]
+fn agy_autopilot_toggle_adds_only_the_unattended_flag() {
+    assert_eq!(single_pane_autopilot_flags("agy"), "--dangerously-skip-permissions");
+    // The control: an unknown program adds nothing, so the arm above is not the default arm.
+    assert_eq!(single_pane_autopilot_flags("agy-not-a-cli"), "");
+}
+
 /// A pi block defaults to NO model at all, and that is a decision rather than
 /// a gap — the same one opencode's row makes, for the same reason.
 #[test]

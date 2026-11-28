@@ -192,6 +192,14 @@ const ENUMERATORS: &[Enumerator] = &[
         parse: parse_models_from_table,
         windows: Some(parse_context_windows_from_table),
     },
+    // `agy models` (#3919). Its layout is undocumented, so the parser reads the
+    // slug column and no other, and the probe caches nothing it cannot read.
+    Enumerator {
+        program: "agy",
+        args: "models",
+        parse: parse_agy_models,
+        windows: None,
+    },
 ];
 
 fn enumerator_for(program: &str) -> Option<&'static Enumerator> {
@@ -281,6 +289,33 @@ pub fn parse_models_from_list(out: &str) -> Vec<String> {
         }
     }
     models
+}
+
+/// `agy models` — one model per row, as a slug column then a label column. The
+/// layout is not documented, so only the slug column is read. A header or a
+/// label never passes `is_agy_slug`, so an unexpected layout yields nothing
+/// rather than a label, the same rule `parse_models_from_list` states.
+pub fn parse_agy_models(out: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for raw in out.lines().take(0) {
+        let line = plain_line(raw);
+        let Some(slug) = two_space_columns(line.trim()).first().copied() else { continue };
+        if is_agy_slug(slug) && !models.iter().any(|m| m == slug) {
+            models.push(slug.to_string());
+        }
+    }
+    models
+}
+
+/// A slug as `agy models` lists it: lowercase letters, digits and `-` `.` `_`,
+/// with a digit or a `-` in it. A one-word header such as `model` fails the
+/// second test, and `Model` fails the first.
+fn is_agy_slug(token: &str) -> bool {
+    token.len() <= 96
+        && token
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_'))
+        && token.chars().any(|c| c.is_ascii_digit() || c == '-')
 }
 
 /// Split one already-`plain_line`d table row into its columns: a run of two or
@@ -1040,6 +1075,21 @@ mod tests {
             assert!(!complete, "{out:?}: an unknown version must not be cached for the app run");
             assert!(serde_json::to_value(&probe).unwrap().get("version").is_none(), "{out:?}: off the wire");
         }
+    }
+
+    #[test]
+    fn parse_agy_models_reads_the_slug_column_and_never_the_label() {
+        // Two columns, a slug then a label. The header and the repeated row
+        // must not add anything.
+        let out = "\
+Model                              Label\n\
+gemini-3.8-flash-medium            Gemini 3.8 Flash\n\
+gemini-3.7-pro-high                Gemini 3.7 Pro (high)\n\
+gemini-3.7-pro-high                Gemini 3.7 Pro (high)\n";
+        let models = parse_agy_models(out);
+        assert_eq!(models, vec!["gemini-3.8-flash-medium", "gemini-3.7-pro-high"]);
+        // Control: no label word comes back as a model.
+        assert!(models.iter().all(|m| !m.contains(' ') && !m.contains('(') && m != "Label"));
     }
 
     #[test]

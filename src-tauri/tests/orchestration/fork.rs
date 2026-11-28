@@ -298,7 +298,7 @@ fn every_cli_row_states_its_fork_position() {
     // #3898, as a typed fork.
     let mut wired: Vec<&str> = CLI_CAPS.iter().filter(|c| c.fork.token().is_some()).map(|c| c.cli).collect();
     wired.sort();
-    assert_eq!(wired, vec!["claude", "codex", "copilot", "opencode", "pi"]);
+    assert_eq!(wired, vec!["agy", "claude", "codex", "copilot", "opencode", "pi"]);
     assert_eq!(cli_caps("copilot").unwrap().fork, ForkSeam::Slash("/fork"), "copilot's fork is its typed /fork");
     // …and exactly the CLIs that can name the child up front pre-mint one: pi
     // always, claude per L1. codex, opencode and copilot never can.

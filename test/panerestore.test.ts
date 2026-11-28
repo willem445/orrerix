@@ -2452,7 +2452,7 @@ test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows,
     if (r[6]) typed.set(r[1], r[6]);
   }
   // Population control: every CLI the engine has a row for was parsed.
-  assert.deepEqual([...seen.keys()].sort(), ["claude", "codex", "copilot", "gemini", "opencode", "pi"]);
+  assert.deepEqual([...seen.keys()].sort(), ["agy", "claude", "codex", "copilot", "gemini", "opencode", "pi"]);
   for (const [cli, token] of seen) {
     assert.equal(canForkCli(cli), token !== null, `${cli}: forkable on both sides or neither`);
     // #3898: a typed fork's token is TYPED, never on the line — so the

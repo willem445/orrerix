@@ -173,9 +173,10 @@ learned id takes (`session-id-learning.md`). A fork's parent id is skipped, so t
 is recorded against its parent (`session-fork.md`). A pane restored with its id does not
 poll.
 
-If the record is still absent after 30 seconds, one notice asks the human to install the
-plugin. Its Copy action copies the install line, with the resolved path, and the notice
-stays up for one minute. The poll stops after 30 minutes, when the pane closes, or when the
+If the record is still absent after 30 seconds, one notice says the pane has no conversation
+yet, and asks the human to install the plugin if it is missing. Its Copy action copies the
+install line, with the resolved path. The notice stays up for one minute and wraps at the
+window's minimum width, 640 px. If the copy fails, a second notice names the plugin folder. The poll stops after 30 minutes, when the pane closes, or when the
 pane's pty changes. A pane is never keyed by its folder, because a fork shares its
 parent's folder (#3888).
 
@@ -185,6 +186,9 @@ parent's folder (#3888).
   `agy`. The roster lists the two commands as `disabled`, local-only.
 - Orrerix rewrites its source folder on each status read, but agy runs the copy it staged
   at install. After an upgrade that changes the plugin, run `agy plugin install` again.
+- A new toast replaces the one on screen, and its Copy action goes with it. A pane whose
+  notice was replaced does not show it again. The next pane with no record does. The toast
+  has one slot by design (`src/toast.ts`).
 - The reconciler can bind a plugin pane to another conversation in the same folder. That
   happens when the folder's last conversation is adopted before the pane's first record,
   and then `adoptSessionId` refuses the hook's id. This change does not fix it. L-reconcile

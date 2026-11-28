@@ -1,9 +1,14 @@
 //! The Antigravity hook plugin's reader (#3919).
 //!
-//! STUB on the red commit: every function answers wrongly on purpose, so the
-//! tests below fail on their assertions. The implementation follows on this
-//! branch.
+//! The plugin's record script writes one file per Solo pane, `<dir>/<key>.json`,
+//! through a temporary file renamed into place. A reader therefore sees the old
+//! record or the new one, never a half-written file. A file this module does not
+//! recognise reads as waiting. The record layout is the plugin's own; agy's hook
+//! stdin fields are documented at https://antigravity.google/docs/hooks/.
 
+use crate::pathseg::PathSegment;
+use serde_json::Value;
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// What one read of a pane's hook file found.
@@ -17,24 +22,39 @@ pub enum HookRead {
     Found(String),
 }
 
-/// Parse one record. STUB: always reads as waiting.
-pub fn parse_hook_record(_text: &str) -> HookRead {
-    HookRead::Waiting
+/// Parse one record. `Found` only for a JSON object whose `conversationId` is one
+/// plain path segment, so the id can name a file and a flag without escaping.
+pub fn parse_hook_record(text: &str) -> HookRead {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) else {
+        return HookRead::Waiting;
+    };
+    match map.get("conversationId").and_then(Value::as_str) {
+        Some(id) if PathSegment::parse(id).is_ok() => HookRead::Found(id.to_string()),
+        _ => HookRead::Waiting,
+    }
 }
 
-/// The directory the record script writes into. STUB: returns the root unchanged.
+/// The directory the record script writes into, under Orrerix's data root.
 pub fn hook_dir_under(data_root: &Path) -> PathBuf {
-    data_root.to_path_buf()
+    data_root.join("agy-hooks")
 }
 
-/// The folder the plugin is written to. STUB: returns the root unchanged.
+/// The folder the plugin is written to, under Orrerix's data root. The install
+/// line shows this path.
 pub fn plugin_dir_under(data_root: &Path) -> PathBuf {
-    data_root.to_path_buf()
+    data_root.join("agy-plugin").join("orrerix")
 }
 
-/// Read one pane's record from `dir`. STUB: accepts every key and finds nothing.
-pub fn read_hook_record(_dir: &Path, _key: &str) -> Result<HookRead, String> {
-    Ok(HookRead::Absent)
+/// Read one pane's record from `dir`. The key must be one plain path segment, so
+/// the only file this can name is `<dir>/<key>.json`.
+pub fn read_hook_record(dir: &Path, key: &str) -> Result<HookRead, String> {
+    PathSegment::parse(key).map_err(|e| format!("hook key {key:?}: {e}"))?;
+    let path = dir.join(key).with_extension("json");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(parse_hook_record(&text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HookRead::Absent),
+        Err(e) => Err(format!("reading the hook record: {e}")),
+    }
 }
 
 #[cfg(test)]

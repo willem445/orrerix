@@ -1,7 +1,10 @@
 {
   "orrerix": {
     "SessionStart": [
-      { "type": "command", "command": "node record-conversation.cjs SessionStart" }
+      { "type": "command", "command": "node record-conversation.cjs SessionStart", "timeout": 10 }
+    ],
+    "Stop": [
+      { "type": "command", "command": "node record-conversation.cjs Stop", "timeout": 10 }
     ]
   }
 }

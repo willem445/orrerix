@@ -1,18 +1,56 @@
-// Stub for the red commit. The implementation follows.
+// The Antigravity hook plugin's rules (#3919). The plugin's record script
+// (src-tauri/agy-plugin/record-conversation.cjs) writes one file per pane. This
+// module decides what Orrerix does with what it reads back.
+
+/** What one read of a pane's hook file found. */
 export type HookRead = { state: "absent" } | { state: "waiting" } | { state: "found"; conversationId: string };
-export function isPlainConversationId(_id: string): boolean {
-  return false;
+
+/** The two variables a pane of a hook CLI gets for the record script. */
+export const HOOK_ENV_DIR = "ORRERIX_AGY_HOOK_DIR";
+export const HOOK_ENV_KEY = "ORRERIX_AGY_HOOK_KEY";
+
+/** The CLIs whose panes get the hook identity. An explicit per-CLI fact. */
+const HOOK_CLIS: readonly string[] = ["agy"];
+
+/** One plain name: a letter or digit, then letters, digits, `-` and `_`, at most 96 characters. */
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
+
+/** An absolute path on Windows (`C:\` or `C:/`) or on POSIX (`/`). */
+const ABSOLUTE = /^([A-Za-z]:[\\/]|\/)/;
+
+/** Whether an id a hook reports is a plain name, so it can name a file and a flag. */
+export function isPlainConversationId(id: string): boolean {
+  return PLAIN.test(id);
 }
-export function hookEnvPairs(_program: string, _dir: string, _key: string): [string, string][] | null {
-  return null;
+
+/** The environment pairs a pane of `program` gets, or null when the CLI has no hook or a value is unsafe. */
+export function hookEnvPairs(program: string, dir: string, key: string): [string, string][] | null {
+  if (!HOOK_CLIS.includes(program)) return null;
+  if (!ABSOLUTE.test(dir) || !PLAIN.test(key)) return null;
+  return [
+    [HOOK_ENV_DIR, dir],
+    [HOOK_ENV_KEY, key],
+  ];
 }
+
+/** A fresh key for one pane's hook file: a random UUID, which is a plain name. */
 export function newHookKey(): string {
-  return "";
+  return crypto.randomUUID();
 }
-export function learnStep(_state: { adopted: boolean; forkOf: string | null }, _observed: string | null): string | null {
-  return null;
+
+/** One learning step. Returns the id to adopt, or null. A pane adopts once. A fork
+ *  ignores its parent's id, which its own resume reports first. */
+export function learnStep(state: { adopted: boolean; forkOf: string | null }, observed: string | null): string | null {
+  if (state.adopted || observed === null || !isPlainConversationId(observed)) return null;
+  if (state.forkOf !== null && observed === state.forkOf) return null;
+  return observed;
 }
-export async function pollAgyHook(_opts: {
+
+/** Poll a pane's hook file until it names a conversation, the pane closes, or the
+ *  time runs out. `onMissing` fires once, when the file has been absent for
+ *  `missingAfterMs`: the plugin is then probably not installed. A read that throws
+ *  counts as waiting. */
+export async function pollAgyHook(opts: {
   key: string;
   forkOf: string | null;
   read: (key: string) => Promise<HookRead>;
@@ -22,4 +60,33 @@ export async function pollAgyHook(_opts: {
   intervalMs: number;
   missingAfterMs: number;
   maxMs: number;
-}): Promise<void> {}
+}): Promise<void> {
+  const started = Date.now();
+  let absentSince: number | null = null;
+  let reported = false;
+  while (opts.isLive() && Date.now() - started < opts.maxMs) {
+    let read: HookRead;
+    try {
+      read = await opts.read(opts.key);
+    } catch {
+      read = { state: "waiting" };
+    }
+    if (read.state === "found") {
+      const id = learnStep({ adopted: false, forkOf: opts.forkOf }, read.conversationId);
+      if (id !== null) {
+        opts.onAdopt(id);
+        return;
+      }
+    }
+    if (read.state === "absent") {
+      absentSince ??= Date.now();
+      if (!reported && Date.now() - absentSince >= opts.missingAfterMs) {
+        reported = true;
+        opts.onMissing();
+      }
+    } else {
+      absentSince = null;
+    }
+    await new Promise((resolve) => setTimeout(resolve, opts.intervalMs));
+  }
+}

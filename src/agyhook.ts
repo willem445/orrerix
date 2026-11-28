@@ -123,7 +123,9 @@ export function agyHookIdentityFrom(
   return env === null ? null : { key, env, installCommand: status.installCommand };
 }
 
-/** The one-line notice for a pane whose plugin has not recorded it (#3919). */
-export function missingPluginText(installCommand: string): string {
-  return `Orrerix has not learned this Antigravity pane's conversation. If the Orrerix plugin is not installed, run this once: ${installCommand}`;
+/** The one-line notice for a pane whose plugin has not recorded it (#3919). The
+ *  install line is not printed here. The toast's Copy action carries it, so the
+ *  notice fits the toast on a narrow window. */
+export function missingPluginText(): string {
+  return "Antigravity has not reported this pane's conversation. Install the Orrerix plugin once.";
 }

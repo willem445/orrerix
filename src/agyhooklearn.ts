@@ -11,6 +11,7 @@ import {
   pollAgyHook,
   type AgyHookIdentity,
 } from "./agyhook.ts";
+import { writeClipboard } from "./clipboard.ts";
 import type { Pane } from "./pane.ts";
 import { showToast } from "./toast.ts";
 
@@ -21,6 +22,8 @@ const MISSING_AFTER_MS = 30_000;
 /** How long the poll runs at most. A first turn can start late, for example a
  *  kickoff queued behind a busy pane, so the poll outlasts the notice. */
 const GIVE_UP_MS = 30 * 60_000;
+/** How long the notice stays up, long enough to read it and press Copy. */
+const MISSING_NOTICE_MS = 60_000;
 
 type PluginStatus = { hookDir: string; installCommand: string };
 let pluginStatus: Promise<PluginStatus | null> | null = null;
@@ -55,7 +58,13 @@ export function learnAgyConversation(pane: Pane, identity: AgyHookIdentity, fork
     forkOf,
     read: agyHookRead,
     onAdopt: (id) => pane.adoptSessionId(id),
-    onMissing: () => showToast(missingPluginText(identity.installCommand), "info"),
+    onMissing: () =>
+      showToast(
+        missingPluginText(),
+        "info",
+        { label: "Copy install line", run: () => void writeClipboard(identity.installCommand) },
+        MISSING_NOTICE_MS,
+      ),
     isLive: () => !pane.disposed && pane.ptyId === ptyId,
     intervalMs: POLL_MS,
     missingAfterMs: MISSING_AFTER_MS,

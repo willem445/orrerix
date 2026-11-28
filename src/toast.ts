@@ -27,6 +27,9 @@ function hide(): void {
 /**
  * Show a transient toast. `kind` tints it: "error" (red) or "info" (neutral).
  *
+ * `durationMs`, when given, replaces the five-second dismissal. A notice that asks the
+ * human to act needs longer.
+ *
  * `action`, when given, adds one trailing button. The button is REBUILT on
  * every call rather than reconfigured, and the handler is held in a closure
  * over this call's `action` — so a second toast can never fire the first one's
@@ -36,7 +39,8 @@ function hide(): void {
 export function showToast(
   message: string,
   kind: "error" | "info" = "error",
-  action?: ToastAction
+  action?: ToastAction,
+  durationMs = 5000
 ): void {
   if (!toastEl) {
     toastEl = document.createElement("div");
@@ -68,5 +72,5 @@ export function showToast(
   toastEl.classList.toggle("info", kind === "info");
   toastEl.classList.add("visible");
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(hide, 5000);
+  toastTimer = window.setTimeout(hide, durationMs);
 }

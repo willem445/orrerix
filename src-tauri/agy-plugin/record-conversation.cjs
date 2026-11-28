@@ -39,7 +39,9 @@ function record(event, body, target) {
   if (!input || typeof input.conversationId !== 'string' || !PLAIN.test(input.conversationId)) return;
   try {
     const tmp = target + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ event, ...input }));
+    // Only the id and the event name go to disk. The payload also carries the
+    // user's last prompt and file paths, and none of that belongs in this file.
+    fs.writeFileSync(tmp, JSON.stringify({ conversationId: input.conversationId, event }));
     fs.renameSync(tmp, target);
   } catch {
     // Fail open: a record that cannot be written is simply not recorded.

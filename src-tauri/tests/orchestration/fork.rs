@@ -266,7 +266,8 @@ fn a_cli_with_no_fork_seam_is_refused_with_its_own_note() {
 }
 
 /// agy's typed fork takes no name (#3919). The command is typed bare, and no
-/// marker follows it. The child is learned from the pane's hook file instead.
+/// marker follows it. The follow-up PR will learn the child from the pane's hook
+/// file instead.
 #[test]
 fn agy_typed_fork_is_the_bare_command() {
     assert_eq!(slash_fork_text("agy", "my-pane-fork-3f9a2c"), Ok("/fork".to_string()));

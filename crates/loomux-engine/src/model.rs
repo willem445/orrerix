@@ -945,7 +945,8 @@ pub enum ForkSeam {
     Slash(&'static str),
     /// A typed command that takes no name (#3919): agy's `/fork`. The command
     /// is typed bare into the new Solo pane, so no marker is typed, and the
-    /// child is learned by other means (the pane's hook file, decision D5).
+    /// child will be learned by other means: the follow-up PR reads it from the
+    /// pane's hook file (decision D5).
     SlashBare(&'static str),
     /// loomux cannot fork this CLI from argv. The note says *why*, and is
     /// quoted into the refusal so a rejected gesture names what is missing

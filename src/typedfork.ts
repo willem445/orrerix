@@ -48,7 +48,10 @@ export function forkMarkerNonce(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 6);
 }
 
-// #3919 B1: a typed fork's identity. Stub for the red commit.
-export function typedForkNeedsIdentity(_typed: boolean, _hasIdentity: boolean, _program: string | null): boolean {
-  return false;
+// #3919 B1: a typed fork types `/fork` through an identity. The re-mint gives one
+// only for a line that carries an MCP flag, so a line without one needs a
+// delivery-only identity minted for the fork. A program is required, because
+// there is nothing to mint for without one.
+export function typedForkNeedsIdentity(typed: boolean, hasIdentity: boolean, program: string | null): boolean {
+  return typed && !hasIdentity && program !== null;
 }

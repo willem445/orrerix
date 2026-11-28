@@ -161,7 +161,8 @@ and the `author-loomux-workflow` skill.
 
 **Permissions** are either *Auto* (Claude Code's native auto permission mode plus
 pre-approved `git`/`gh` and orrerix agent tools — recommended) or *Accept edits
-only*. Orrerix never uses `--dangerously-skip-permissions`.
+only*. For group agents, Orrerix never uses `--dangerously-skip-permissions`. A Solo
+Antigravity (`agy`) pane's Autopilot box adds it, as its getting-started page says.
 
 Under *Auto*, **group Copilot** agents run in Copilot's true **autopilot mode**
 (`--autopilot`) — an unattended worker should persist autonomously rather than

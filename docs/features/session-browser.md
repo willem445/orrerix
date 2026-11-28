@@ -210,12 +210,12 @@ invisible to the pane you forked.
 
 The fork is the CLI's own: orrerix asks the CLI to fork the session rather
 than copying any files around — Claude Code's `--fork-session`, codex's
-`codex fork`, pi's `--fork`, opencode's `--fork` and copilot's `/fork`. That
+`codex fork`, pi's `--fork`, opencode's `--fork`, copilot's `/fork` and Antigravity's bare `/fork`. That
 means the fork carries the conversation up to this moment. Expect to re-approve
 tools you had allowed "for this session" — the fork is a new process, so those
 approvals are not expected to carry.
 
-**Claude Code, codex, pi, opencode and copilot.** On a standalone agent pane the
+**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the child is not linked to that pane until a follow-up ships. On a standalone agent pane the
 item is always there: greyed out with the reason on gemini (it has no fork), and
 greyed out until the agent has been prompted at least once (there is no
 conversation to fork before that). A codex or opencode fork learns its own

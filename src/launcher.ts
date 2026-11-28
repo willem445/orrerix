@@ -91,7 +91,7 @@ import {
 import { QuickFormSection } from "./quickform";
 import { planQuickStart, type QuickStartRequest } from "./quickmodel";
 import { QuickPresetsStore } from "./quickpresets";
-import { type CliProbe } from "./modelcatalog";
+import { type CliProbe, blockModelOptions } from "./modelcatalog";
 import { modelCatalog } from "./modelprobe";
 import { ModelPicker, seedPicker } from "./modelpicker";
 import { ORCH_CLIS, orchCliFor } from "./orchclis";
@@ -841,8 +841,7 @@ export class WelcomeForm {
     this.autopilotField = document.createElement("div");
     this.autopilotField.className = "dlg-field";
     this.autopilotField.appendChild(autopilotLabel);
-    // #3919: a Solo pane's model and thinking level. The field shows only where
-    // soloKnobsOffered says so, and "CLI default" adds no flag.
+    // #3919: a Solo pane's model and thinking level; "CLI default" adds no flag.
     this.soloModel = new ModelPicker({ detailFor: (id) => this.catalog.detail(this.currentProgram() ?? "", id) });
     this.soloEffort = select([["", "CLI default"]]);
     this.soloKnobsField = document.createElement("div");
@@ -1414,25 +1413,31 @@ export class WelcomeForm {
     });
   }
 
-  /** #3919: show the Solo model and thinking knobs where `soloKnobsOffered` says
-   *  so. The levels come from the CLI's own row (`agent_cli_knobs`), and the model
-   *  list from the catalog. A reply that lands after the human has moved on is
-   *  dropped. */
+  /** #3919: show the Solo model and thinking knobs where `soloKnobsOffered` says so. */
   private applySoloKnobs(): void {
     const program = this.kind === "agent" && this.agentSel.value !== "custom" ? this.currentProgram() : null;
     this.soloKnobsField.hidden = true;
     if (!program) return;
-    void invoke<{ effort?: { values?: string[] } }>("agent_cli_knobs", { cli: program })
-      .then((k) => k.effort?.values ?? [])
-      .catch((): string[] => [])
+    const current = (): boolean => this.kind === "agent" && this.currentProgram() === program;
+    void agentCliKnobs(program)
+      .then((k) => k?.effort.values ?? [])
       .then((levels) => {
-        if (this.kind !== "agent" || this.currentProgram() !== program) return;
+        if (!current()) return;
         const offered = soloKnobsOffered(program, ORCH_CLIS.map((c) => c.id), levels);
         this.soloKnobsField.hidden = !offered;
         if (!offered) return;
         this.soloEffort.replaceChildren(...["", ...levels].map((v) => new Option(v === "" ? "CLI default" : v, v)));
-        this.soloModel.setOptions(this.catalog.models(program), "", program);
+        this.setSoloModelOptions(program);
+        // The probe may land later: repaint the model menu, not the thinking levels.
+        void this.probe(program).then(() => {
+          if (current()) this.setSoloModelOptions(program);
+        });
       });
+  }
+
+  /** #3919: the Solo model menu, with a blank "CLI default" row in front. */
+  private setSoloModelOptions(program: string): void {
+    this.soloModel.setOptions(blockModelOptions(this.catalog.models(program)), "", program);
   }
 
   /** The unattended launch flags for a program, memoized. Empty when the CLI has
@@ -2701,12 +2706,8 @@ export class WelcomeForm {
     // commands (the user owns those) and CLIs with no unattended surface (backend
     // returns ""). OFF → command is untouched.
     setAutopilot(plan.autopilot);
-    // #3919: the Solo model and thinking level go before the autopilot flags. A
-    // value the picker should not have produced is refused, never typed.
-    const knobFlags =
-      this.soloKnobsField.hidden || plan.isCustom
-        ? ""
-        : soloKnobFlags(this.soloModel.value, this.soloEffort.value, [...this.soloEffort.options].map((o) => o.value));
+    // #3919: Solo model and thinking flags go before the autopilot flags.
+    const knobFlags = this.soloKnobsField.hidden || plan.isCustom ? "" : soloKnobFlags(this.soloModel.value, this.soloEffort.value, [...this.soloEffort.options].map((o) => o.value));
     if (knobFlags === null) {
       this.showError("This model or thinking level is not one the CLI accepts.");
       this.setBusy(false);

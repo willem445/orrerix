@@ -29,13 +29,16 @@ The human made these decisions for issue #3919.
   before the agent begins file indexing"
   (https://antigravity.google/docs/settings?tab=cli). The dialog text is not
   documented.
-- **D5, session ids.** Orrerix's hook plugin records each Solo pane's
+- **D5, session ids.** Orrerix's hook plugin, once shipped, records each Solo pane's
   conversation id. The human installs it once with `agy plugin install <path>`.
   **This slice does not ship the plugin.** Without it, a fork opens but its child
-  is not recorded.
+  is not recorded. The reconciler can still adopt an id for a Solo agy pane: it takes
+  the conversation that `last_conversations.json` names for the pane's folder, when
+  no other pane claims it. That is the folder's last conversation, which is not
+  always this pane's (live check L13).
 - **D6, read-back.** Orrerix shows the model and effort it launched with. The
-  status line is not read. **The model and effort controls are not in this
-  slice.** Solo panes have no model or effort fields for any CLI today.
+  status line is not read. A Solo agy pane has a Model field and a Thinking level
+  field. Each adds its flag only when the human picks a value.
 
 ## The capability row
 
@@ -53,10 +56,16 @@ flag for an MCP config or for a conversation id, and agy mints its own id.
 
 ## Launch
 
-A Solo agy pane runs the command `agy`. Two suffixes can follow it:
+A Solo agy pane runs the command `agy`. Up to four suffixes can follow it, in this
+order:
 
+- `--model <id>`, when the human picks a model.
+- `--effort <level>`, when the human picks a thinking level.
 - `--dangerously-skip-permissions`, when the autopilot toggle is on (D3).
 - `--conversation <id>`, when a pane resumes a recorded conversation.
+
+A value the picker should not have produced is refused, never typed. A model must be
+a plain id, and a level must be one the row lists.
 
 A fresh launch carries no conversation flag, because agy cannot choose an id. A
 resume replaces any recorded `--conversation` and never doubles it. The resume
@@ -117,11 +126,12 @@ the line. Without the hook plugin (D5), the child is not recorded.
 
 ## Not in this slice
 
-- **Hook plugin.** The plugin source, its install hint and the two identity
+- **Hook plugin (follow-up PR).** The follow-up PR carries the plugin source, its
+  install hint, the two identity variables on each Solo pane, and child-id recording
+  from the hook file. It is not open yet. The text below describes the state until it
+  lands. The plugin source, its install hint and the two identity
   variables on each Solo pane are not in this slice. Until they ship, a fork's
   child stays unrecorded.
-- **Model and effort controls.** Solo panes have no model or effort fields for
-  any CLI. The launcher does not yet add `--model` or `--effort` for `agy`.
 - **Workflow blocks.** Worker blocks, the worktree plugin and the trust hold come
   in a later slice.
 
@@ -145,6 +155,11 @@ Each check needs a real `agy` install. Agents do not run `agy`.
 - **L12, old conversations.** For each old row with an empty folder, find the
   folder the conversation belongs to. The store does not record one, so this
   check finds out whether the row can be reopened from a folder.
+- **L13, outside use.** Start `agy` outside Orrerix in a folder where a Solo agy pane
+  is open. After a restart, check whether that pane adopts the outside conversation.
+- **L14, folder times.** Make an old conversation active again. Check whether its
+  `brain/<id>/` folder time moves. If it does not, the Sessions browser sorts that
+  conversation as old.
 - **Probe kit, plugin (after the plugin ships).** Run
   `agy plugin install <path>`. Run `agy plugin validate`. Then check that the hook
   file names the pane's conversation id.

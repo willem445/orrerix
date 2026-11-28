@@ -8,8 +8,9 @@
 
 import { invoke } from "./transport.ts";
 import type { Pane } from "./pane";
-import { confirmSoloCopilotAutopilot, soloBind } from "./orchestration";
-import { shouldWatchCopilotOnRestore } from "./panerestore";
+import { SOLO_GROUP, confirmSoloCopilotAutopilot, soloBind, soloPrepare } from "./orchestration";
+import { programFromRestore, shouldWatchCopilotOnRestore } from "./panerestore";
+import { typedForkNeedsIdentity } from "./typedfork";
 import { showToast } from "./toast";
 
 /** Type a typed fork's command into a just-opened Solo fork pane, through the
@@ -21,6 +22,21 @@ import { showToast } from "./toast";
  *  Module-private: `typeForkInto` is its only caller. */
 const orchSoloForkDeliver = (agentId: string, parentSession: string, marker: string): Promise<void> =>
   invoke("orch_solo_fork_deliver", { agentId, parentSession, marker });
+
+/** #3919 B1: a delivery-only Solo identity for a typed fork's pane, minted when
+ *  the re-mint gave none. Null when the mint fails, which leaves `typeForkInto`
+ *  to close the pane and say why. */
+async function mintTypingIdentity(
+  pane: Pane,
+  program: string
+): Promise<{ group: string; agentId: string; role: string; canSend: boolean } | null> {
+  try {
+    const prepared = await soloPrepare(program, pane.cwdForRooting ?? "", pane.name);
+    return { group: SOLO_GROUP, agentId: prepared.agent_id, role: "solo", canSend: false };
+  } catch {
+    return null;
+  }
+}
 
 /** Type `/fork <marker>` into THIS pane — never the source — once it is open.
  *
@@ -47,7 +63,16 @@ export async function typeForkInto(
   marker: string,
   close: () => void
 ): Promise<boolean> {
-  const agentId = remint.channelAgent?.agentId;
+  // #3919 B1: the re-mint gives an identity only for a line with an MCP flag, so an
+  // agy line, or a copilot line launched with Channel tools off, has none. Mint a
+  // delivery-only one and give it to the pane. No MCP arguments are appended, so the
+  // pane keeps no channel tools.
+  const program = programFromRestore(remint.command ?? null, remint.argv ?? null);
+  const minted = typedForkNeedsIdentity(true, remint.channelAgent !== undefined, program)
+    ? await mintTypingIdentity(pane, program ?? "")
+    : null;
+  if (minted) pane.setChannelAgent(minted);
+  const agentId = (minted ?? remint.channelAgent)?.agentId;
   let why = "the new pane has no terminal identity to type /fork through.";
   if (agentId && pane.ptyId !== null) {
     try {

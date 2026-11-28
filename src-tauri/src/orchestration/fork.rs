@@ -86,7 +86,7 @@ pub fn slash_fork_text(cli: &str, marker: &str) -> Result<String, String> {
     };
     if !takes_name {
         // agy's `/fork` takes no name, so no marker is typed (#3919). The child
-        // is learned from the pane's hook file, not from a title.
+        // will be learned from the pane's hook file in the follow-up PR, not from a title.
         return Ok(command.to_string());
     }
     let well_formed = !marker.is_empty()

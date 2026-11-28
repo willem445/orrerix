@@ -444,7 +444,7 @@ pub fn single_pane_autopilot_flags(program: &str) -> String {
         // nothing to put on the LINE" is a claim, and two independent
         // `String::new()`s could not make it.
         "codex" => String::new(),
-        // Antigravity (#3919): decision D3's recommended arm. The toggle adds
+        // Antigravity (#3919): decision D3. The toggle adds
         // the unattended flag. With it off, nothing is added. See `agy.rs`.
         "agy" => AGY_UNATTENDED_FLAGS.to_string(),
         _ => String::new(),

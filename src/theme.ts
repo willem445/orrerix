@@ -190,6 +190,9 @@ export const PALETTE = {
   steel: "#7fa8d8", //    copilot  — a cool desaturated blue
   indigo: "#9677c5", //   gemini   — blue-violet, muted at #1320 ask 3
   fuchsia: "#b67c94", //  hermes   — dusty mauve, muted at #1320 ask 3
+  // A ninth CLI pigment, minted for Antigravity (#3919). It clears the other eight by 36 ΔE or
+  // more, and the eight-plus-one set is tested in test/theme.test.ts.
+  magenta: "#f25cd8", // agy
   cerulean: "#00d2f0", // pi       — a bright sky-cyan, and the brightest of the eight. That is
   //     forced rather than chosen: the one hue region the other seven leave empty is
   //     cyan-through-blue, and codex's teal and copilot's steel crowd its muted middle, so
@@ -328,17 +331,18 @@ export const IDENTITY_LIT = {
  * number names.)
  *
  * COLOUR-VISION DEFICIENCY, HONESTLY — AND THE WORST CASE IS TRITAN, NOT THE RED-GREEN ONES.
- * Eight hues on one ground do not survive CVD and these do not. Closest pair per simulation:
- * protan copilot/pi 14.2, deutan copilot/pi 8.6, and tritan codex/copilot **1.4** —
+ * Nine hues on one ground do not survive CVD and these do not. Closest pair per simulation:
+ * protan gemini/agy 11.4, deutan copilot/agy 1.7, and tritan claude/agy **0.5** —
  * which is the honest headline, because a tritanope sees those two as one colour. (Every
  * figure here and below is CIE76 over the Viénot LMS simulation in test/theme.test.ts; that
  * is the only method quoted anywhere in this feature, so two surfaces cannot disagree by
  * having measured differently.)
  *
- * The protan and deutan rows are pi's arrival, not a regression it caused: before it they
- * read opencode/ante 15.6 and codex/hermes 9.5, and pi merely takes over both by a little.
- * Neither is a collapse, and copilot/pi is the safest shape pairing on the roster — the
- * vendored octicon against a letter P.
+ * The three closest pairs before agy (#3919) were copilot/pi (protan 14.2, deutan 8.6) and
+ * codex/copilot (tritan 1.4). agy's magenta took each of them over, and every new closest
+ * pair is shape-distinct: a letter against the octicon, or two different letters. The one
+ * shared letter is ante/agy, both badging A, whose worst view is 24.1 ΔE (tritan). That is
+ * 1.0 below the claude/codex bar the design note sets, and it is recorded there as a residual.
  *
  * That collapse is the same trade the identity channel already makes and states — state dyes
  * stay separable, identity does not have to, because identity is also carried by position,
@@ -364,6 +368,7 @@ export const CLI_HUES = {
   hermes: PALETTE.fuchsia,
   ante: PALETTE.citron,
   pi: PALETTE.cerulean,
+  agy: PALETTE.magenta,
 } as const;
 
 /**
@@ -534,8 +539,9 @@ export const SEMANTIC = {
   //
   // The residual, accepted rather than designed away: one header can carry two
   // violet things at once. Every other existing hue fails the ΔE floor above,
-  // and minting a ninth PALETTE hue is what §PALETTE already records as
-  // unaffordable — eight on this ground cannot all survive CVD.
+  // and minting a ninth identity hue is what §PALETTE already records as
+  // unaffordable — eight on this ground cannot all survive CVD. (The CLI set
+  // took its own ninth pigment for agy, #3919; see §CLI_HUES.)
   watched: PALETTE.violet,
 } as const;
 
@@ -688,6 +694,7 @@ export const CSS_TOKENS = {
   "--cli-hermes": CLI_HUES.hermes,
   "--cli-ante": CLI_HUES.ante,
   "--cli-pi": CLI_HUES.pi,
+  "--cli-agy": CLI_HUES.agy,
   "--font-mono": FONT.mono,
   "--font-ui": FONT.ui,
 } as const;

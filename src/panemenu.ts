@@ -297,7 +297,7 @@ function promoteItem(p: PaneConnectState): PaneMenuItem | null {
 
 const FORK_LABEL = "Fork session…";
 const FORK_CLI_REASON =
-  "This CLI has no fork orrerix can run — a fork here runs the CLI's own, and gemini has none (#3318).";
+  "This CLI has no fork orrerix can run (#3318). Its row in the capability table says why.";
 const FORK_DELEGATE_TYPED_REASON =
   "copilot's fork is the interactive /fork, which orrerix types into a new Solo pane — a delegate fork opens in a new worktree, where copilot's reference does not say whether a resumed session stays there or returns to the original's checkout (#3898).";
 const FORK_NO_SESSION_REASON =

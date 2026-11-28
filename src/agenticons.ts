@@ -159,6 +159,7 @@ export const CLI_DYE_PROGRAMS = [
   "hermes",
   "ante",
   "pi",
+  "agy",
 ] as const;
 
 /** Membership test for the roster above. A `Set`, so a program named after a prototype

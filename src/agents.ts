@@ -37,6 +37,7 @@ export const AGENTS: readonly AgentDef[] = [
   { id: "opencode", label: "OpenCode", command: "opencode" },
   { id: "pi", label: "pi", command: "pi" },
   { id: "gemini", label: "Gemini CLI", command: "gemini" },
+  { id: "agy", label: "Antigravity", command: "agy" },
   { id: "hermes", label: "Hermes", command: "hermes" },
   { id: "ante", label: "Ante", command: "ante" },
   { id: "custom", label: "Custom…", command: "" },

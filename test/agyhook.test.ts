@@ -3,7 +3,17 @@
 // learning step, and the poll that waits for the hook file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hookEnvPairs, hookReadFromWire, isPlainConversationId, learnStep, newHookKey, pollAgyHook, type HookRead } from "../src/agyhook.ts";
+import {
+  agyHookIdentityFrom,
+  hookEnvPairs,
+  hookReadFromWire,
+  isPlainConversationId,
+  learnStep,
+  missingPluginText,
+  newHookKey,
+  pollAgyHook,
+  type HookRead,
+} from "../src/agyhook.ts";
 
 test("a conversation id is plain: letters, digits, '-' and '_', and not leading '-' (#3919)", () => {
   assert.equal(isPlainConversationId("conv-1_A"), true);
@@ -145,4 +155,34 @@ test("a record from the reader maps to one HookRead, and a shape or id this modu
   assert.deepEqual(hookReadFromWire({ state: "found", conversationId: "../x" }), { state: "waiting" });
   assert.deepEqual(hookReadFromWire({ state: "found", conversationId: null }), { state: "waiting" });
   assert.deepEqual(hookReadFromWire({ state: "bogus", conversationId: null }), { state: "waiting" });
+});
+
+test("a Solo agy pane gets the hook identity: both variables, the key, and the install line (#3919)", () => {
+  const installCommand = 'agy plugin install "C:/o/agy-plugin/orrerix"';
+  const id = agyHookIdentityFrom({ hookDir: "C:/o/agy-hooks", installCommand }, "k-1", "agy");
+  assert.deepEqual(id, {
+    key: "k-1",
+    env: [
+      ["ORRERIX_AGY_HOOK_DIR", "C:/o/agy-hooks"],
+      ["ORRERIX_AGY_HOOK_KEY", "k-1"],
+    ],
+    installCommand,
+  });
+});
+
+test("no identity for another CLI, for no status, for a folder that is not absolute, or for a key that is not one plain name (#3919)", () => {
+  const status = { hookDir: "C:/o/agy-hooks", installCommand: "agy plugin install x" };
+  // Positive control: the same call with an agy pane and a good key gives an identity, so the refusals below cannot pass on a stub that always answers null.
+  assert.notEqual(agyHookIdentityFrom(status, "k-1", "agy"), null);
+  assert.equal(agyHookIdentityFrom(status, "k-1", "copilot"), null);
+  assert.equal(agyHookIdentityFrom(null, "k-1", "agy"), null);
+  assert.equal(agyHookIdentityFrom({ hookDir: "relative/dir", installCommand: "x" }, "k-1", "agy"), null);
+  assert.equal(agyHookIdentityFrom(status, "../escape", "agy"), null);
+});
+
+test("the missing-plugin notice is one line and carries the install line the human runs (#3919)", () => {
+  const cmd = 'agy plugin install "C:/o/agy-plugin/orrerix"';
+  const text = missingPluginText(cmd);
+  assert.ok(text.includes(cmd), text);
+  assert.doesNotMatch(text, /\n/);
 });

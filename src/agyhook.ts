@@ -103,3 +103,25 @@ export function hookReadFromWire(w: WireHookRecord): HookRead {
   }
   return { state: "waiting" };
 }
+
+/** The identity one spawn of an agy pane carries (#3919). */
+export interface AgyHookIdentity {
+  key: string;
+  env: [string, string][];
+  installCommand: string;
+}
+
+/** The identity for one spawn, or null when the CLI has no hook, the folder is not
+ *  absolute, or the key is not one plain name. Stub on the red commit (#3919). */
+export function agyHookIdentityFrom(
+  _status: { hookDir: string; installCommand: string } | null,
+  _key: string,
+  _program: string,
+): AgyHookIdentity | null {
+  return null;
+}
+
+/** The one-line notice for a pane whose plugin has not recorded it. Stub on the red commit (#3919). */
+export function missingPluginText(_installCommand: string): string {
+  return "";
+}

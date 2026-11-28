@@ -1530,7 +1530,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
     // the worker-block slice lands, and no role can host on it. Its vendor facts
     // are cited in `docs/design/antigravity.md`.
     CliCaps {
-        cli: "agy-absent",
+        cli: "agy",
         // agy compacts older turns itself, and `/compact` continues the same
         // conversation (the compact page of the agy docs).
         compact_command: Some("/compact"),

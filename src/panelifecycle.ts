@@ -15,6 +15,7 @@
 // Design notes: docs/design/pane-render-throttle.md, docs/design/session-restore.md;
 // layout conventions: docs/design/module-layout.md.
 
+import { agyHookIdentity, learnAgyConversation } from "./agyhooklearn.ts";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import {
@@ -331,13 +332,15 @@ export class PaneLifecycle {
       await ensureOutputRouter();
       const cols = Number.isFinite(this.pane.term.cols) && this.pane.term.cols > 1 ? this.pane.term.cols : 80;
       const rows = Number.isFinite(this.pane.term.rows) && this.pane.term.rows > 1 ? this.pane.term.rows : 24;
+      // #3919: an agy pane is spawned with its hook identity beside its own env.
+      const hook = this.pane.agentCli === "agy" ? await agyHookIdentity("agy") : null;
       const ptyId = await spawnPty({
         cols,
         rows,
         cwd: opts.cwd,
         command: opts.command,
         argv: opts.argv,
-        env: opts.env,
+        env: hook ? [...(opts.env ?? []), ...hook.env] : opts.env,
         shellKind: opts.shellKind,
       });
       if (this.pane.disposed) {
@@ -350,6 +353,7 @@ export class PaneLifecycle {
         return;
       }
       this.pane.ptyId = ptyId;
+      if (hook) learnAgyConversation(this.pane, hook, opts.forkOf ?? null, ptyId);
       this.pane.sentSize = `${cols}x${rows}`;
       // Reconcile: if the pane was resized while the spawn was in flight,
       // the debounced fit will notice the size drifted and resend once.

@@ -112,16 +112,18 @@ export interface AgyHookIdentity {
 }
 
 /** The identity for one spawn, or null when the CLI has no hook, the folder is not
- *  absolute, or the key is not one plain name. Stub on the red commit (#3919). */
+ *  absolute, or the key is not one plain name (#3919). */
 export function agyHookIdentityFrom(
-  _status: { hookDir: string; installCommand: string } | null,
-  _key: string,
-  _program: string,
+  status: { hookDir: string; installCommand: string } | null,
+  key: string,
+  program: string,
 ): AgyHookIdentity | null {
-  return null;
+  if (status === null) return null;
+  const env = hookEnvPairs(program, status.hookDir, key);
+  return env === null ? null : { key, env, installCommand: status.installCommand };
 }
 
-/** The one-line notice for a pane whose plugin has not recorded it. Stub on the red commit (#3919). */
-export function missingPluginText(_installCommand: string): string {
-  return "";
+/** The one-line notice for a pane whose plugin has not recorded it (#3919). */
+export function missingPluginText(installCommand: string): string {
+  return `Orrerix has not learned this Antigravity pane's conversation. If the Orrerix plugin is not installed, run this once: ${installCommand}`;
 }

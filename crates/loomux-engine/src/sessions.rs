@@ -498,6 +498,15 @@ pub fn find_session_cwd(source: &str, session_id: &str) -> Result<Option<String>
             None => Ok(None),
         };
     }
+    // #3919. Named before the claude fallback, as the pi and codex arms are: an
+    // agy conversation id is not a claude id, and a miss in claude's store
+    // would read as "no such session".
+    if source == "agy-absent" {
+        return match agy_store_root() {
+            Some(root) => agy_session_cwd(&root, &session),
+            None => Ok(None),
+        };
+    }
     match claude_projects_root() {
         Some(root) => find_claude_session_cwd(&root, &session),
         None => Ok(None),
@@ -2182,5 +2191,162 @@ mod copilot_session_tests {
         let root = d.path().join("does-not-exist");
         assert!(copilot_session_ids(&root).is_empty());
         assert_eq!(newest_new_copilot_session(&root, &HashSet::new(), "C:/x"), None);
+    }
+}
+
+// ---------- Antigravity (`agy`) conversations (#3919) ----------
+//
+// The store's layout is taken from the agy docs: `cache/last_conversations.json`
+// (https://antigravity.google/docs/cli/commands/resume/) and one folder per
+// conversation under `brain/` (https://antigravity.google/docs/cli/conversations/).
+// Nothing inside a conversation's folder is read, because its layout is not
+// documented.
+
+thread_local! {
+    /// Test seam for `agy_store_root()`, scoped to the calling thread like the
+    /// pi and copilot seams.
+    static AGY_STORE_ROOT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only seam: point the agy store at a fixture, for the calling thread.
+#[doc(hidden)] // pub for integration tests
+pub fn set_agy_store_root_for_test(root: Option<PathBuf>) {
+    AGY_STORE_ROOT_OVERRIDE.with(|c| *c.borrow_mut() = root);
+}
+
+/// Where agy keeps its per-user store: `<home>/.gemini/antigravity-cli`.
+pub fn agy_store_root() -> Option<PathBuf> {
+    if let Some(root) = AGY_STORE_ROOT_OVERRIDE.with(|c| c.borrow().clone()) {
+        return Some(root);
+    }
+    dirs::home_dir().map(|h| h.join(".gemini").join("antigravity-cli"))
+}
+
+/// The folder each conversation id was last active in, from
+/// `cache/last_conversations.json`. That file is an object that maps an
+/// absolute folder to a conversation id. A missing or unreadable file maps to
+/// nothing.
+fn agy_folders_by_id(root: &Path) -> std::collections::HashMap<String, String> {
+    let mut by_id = std::collections::HashMap::new();
+    let Ok(text) = fs::read_to_string(root.join("cache").join("last_conversations.json")) else {
+        return by_id;
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        return by_id;
+    };
+    for (folder, id) in map {
+        if let Value::String(id) = id {
+            if !id.is_empty() {
+                by_id.insert(id, folder);
+            }
+        }
+    }
+    by_id
+}
+
+/// One conversation found in an agy store (#3919).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyConversation {
+    pub id: String,
+    /// The folder `last_conversations.json` names for this id, or empty when it
+    /// names none. Nothing else in the store names a folder.
+    pub cwd: String,
+    pub modified_ms: u64,
+}
+
+/// The conversations under `<root>/brain/`, newest first, at most `limit`. A
+/// name that is not one plain path segment is skipped, because the name is
+/// typed later as a command-line argument.
+pub fn agy_conversations(root: &Path, limit: usize) -> Vec<AgyConversation> {
+    let folders = agy_folders_by_id(root);
+    let Ok(entries) = fs::read_dir(root.join("brain-absent")) else {
+        return Vec::new();
+    };
+    let mut out: Vec<AgyConversation> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let id = path.file_name()?.to_str()?.to_string();
+            PathSegment::parse(&id).ok()?;
+            let cwd = folders.get(&id).cloned().unwrap_or_default();
+            Some(AgyConversation { modified_ms: mtime_ms(&path), id, cwd })
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));
+    out.truncate(limit);
+    out
+}
+
+/// The folder a `find_session_cwd` lookup names for an agy id, or `None` when
+/// `last_conversations.json` maps no folder to it.
+fn agy_session_cwd(root: &Path, session: &PathSegment) -> Result<Option<String>, String> {
+    Ok(agy_folders_by_id(root).remove(session.as_str()))
+}
+
+#[cfg(test)]
+mod agy_tests {
+    use super::*;
+
+    /// A fresh store root under the OS temp dir. The name carries the process
+    /// id and the clock, so no two runs share a folder.
+    fn fresh_store(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("loomux-agy-{tag}-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(root.join("brain")).expect("brain folder");
+        fs::create_dir_all(root.join("cache")).expect("cache folder");
+        root
+    }
+
+    #[test]
+    fn a_brain_folder_is_a_conversation_and_the_json_names_a_folder_only_where_it_does() {
+        let root = fresh_store("list");
+        fs::create_dir_all(root.join("brain").join("conv-a")).unwrap();
+        fs::create_dir_all(root.join("brain").join("conv-b")).unwrap();
+        fs::write(
+            root.join("cache").join("last_conversations.json"),
+            r#"{"C:\work\repo": "conv-a"}"#,
+        )
+        .unwrap();
+        let rows = agy_conversations(&root, 10);
+        let by_id: std::collections::HashMap<&str, &str> =
+            rows.iter().map(|c| (c.id.as_str(), c.cwd.as_str())).collect();
+        assert_eq!(by_id.len(), 2, "both brain folders are conversations");
+        assert_eq!(by_id["conv-a"], r"C:\work\repo");
+        assert_eq!(by_id["conv-b"], "", "no folder is named, so none is invented");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_plain_segment_is_no_conversation() {
+        let root = fresh_store("names");
+        fs::create_dir_all(root.join("brain").join("bad name")).unwrap();
+        fs::create_dir_all(root.join("brain").join("ok-1")).unwrap();
+        fs::write(root.join("brain").join("loose.txt"), "x").unwrap();
+        let ids: Vec<String> = agy_conversations(&root, 10).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec!["ok-1".to_string()], "the plain folder stays, the others go");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_session_cwd_names_only_the_folder_the_json_maps_to_that_id() {
+        let root = fresh_store("find");
+        fs::write(
+            root.join("cache").join("last_conversations.json"),
+            r#"{"D:\p": "conv-a"}"#,
+        )
+        .unwrap();
+        let a = PathSegment::parse("conv-a").ok().expect("a plain id");
+        let b = PathSegment::parse("conv-b").ok().expect("a plain id");
+        assert_eq!(agy_session_cwd(&root, &a), Ok(Some(r"D:\p".to_string())));
+        assert_eq!(agy_session_cwd(&root, &b), Ok(None), "an id the json does not name has no folder");
+        let _ = fs::remove_dir_all(&root);
     }
 }

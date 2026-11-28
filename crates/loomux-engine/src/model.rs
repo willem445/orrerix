@@ -1548,7 +1548,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         context_reader: ContextReader::None,
         orchestration: false,
         mcp_argv_seam: false,
-        premints_session_id: true,
+        premints_session_id: false,
         max_containment: Containment::None,
         containment_note: "agy has no per-process permission or MCP seam. Its rules live in the user settings file, and plan mode is a prompt prefix, not enforcement",
         effort_levels: EFFORT_LEVELS,

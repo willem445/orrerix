@@ -1484,3 +1484,30 @@ Options:
         assert_eq!(cached_context_window(KEY, "gemini-3-pro"), None);
     }
 }
+
+// Set-aside stub (scratch): the agy parser is absent on this branch.
+pub fn parse_agy_models(_out: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod agy_scratch {
+    use super::*;
+
+#[test]
+fn parse_agy_models_reads_the_slug_column_and_never_the_label() {
+    // Two columns, a slug then a label. The header and the repeated row
+    // must not add anything.
+    let out = "\
+Model                              Label\n\
+gemini-3.8-flash-medium            Gemini 3.8 Flash\n\
+gemini-3.7-pro-high                Gemini 3.7 Pro (high)\n\
+gemini-3.7-pro-high                Gemini 3.7 Pro (high)\n";
+    let models = parse_agy_models(out);
+    assert_eq!(models, vec!["gemini-3.8-flash-medium", "gemini-3.7-pro-high"]);
+    // Control: no label word comes back as a model.
+    assert!(models.iter().all(|m| !m.contains(' ') && !m.contains('(') && m != "Label"));
+}
+
+
+}

@@ -137,3 +137,20 @@ test("#3898: a typed fork adopts ONLY the session carrying its marker — never 
   // The parent, claimed, is never a candidate even if its title matched.
   assert.deepEqual(planSessionAdoption([pane], [session(PARENT, marker)], new Set([PARENT])), []);
 });
+
+// #3919 B1: a typed fork types `/fork` through an identity. A re-mint gives one
+// only for a line that carries an MCP flag, so a line without one needs a
+// delivery-only identity minted for the fork.
+import { typedForkNeedsIdentity } from "../src/typedfork.ts";
+
+test("a typed fork with no identity on its line needs one minted, whatever the CLI (#3919 B1)", () => {
+  // agy's line carries no MCP flag, so it has no identity from the re-mint.
+  assert.equal(typedForkNeedsIdentity(true, false, "agy"), true);
+  // A copilot line launched with Channel tools off has no MCP flag either.
+  assert.equal(typedForkNeedsIdentity(true, false, "copilot"), true);
+  // Controls: a fork whose line already has an identity needs none, a plain
+  // fork needs none, and a line that names no program has nothing to mint for.
+  assert.equal(typedForkNeedsIdentity(true, true, "copilot"), false);
+  assert.equal(typedForkNeedsIdentity(false, false, "agy"), false);
+  assert.equal(typedForkNeedsIdentity(true, false, null), false);
+});

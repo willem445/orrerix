@@ -47,3 +47,8 @@ export function forkMarker(paneName: string, nonce: string): string {
 export function forkMarkerNonce(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 6);
 }
+
+// #3919 B1: a typed fork's identity. Stub for the red commit.
+export function typedForkNeedsIdentity(_typed: boolean, _hasIdentity: boolean, _program: string | null): boolean {
+  return false;
+}

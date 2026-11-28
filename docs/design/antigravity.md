@@ -158,7 +158,7 @@ The hook can do nothing else, for these reasons:
 - It writes only when both variables are set, the folder is absolute, the key is one
   plain name, and the target sits directly in the folder. No variable means no write. A
   key with a separator or `..` means no write.
-- It records only a `conversationId` that is one plain name.
+- It records only the `conversationId`, which is one plain name, and the event name.
 - It exits 0 on every path, so a failed record does not stop the agent.
 
 `test/agyhookscript.test.ts` pins each refusal. The reader in
@@ -173,8 +173,9 @@ learned id takes (`session-id-learning.md`). A fork's parent id is skipped, so t
 is recorded against its parent (`session-fork.md`). A pane restored with its id does not
 poll.
 
-If the record is still absent after 30 seconds, one notice shows the install line with
-the resolved path. The poll stops after 30 minutes, when the pane closes, or when the
+If the record is still absent after 30 seconds, one notice asks the human to install the
+plugin. Its Copy action copies the install line, with the resolved path, and the notice
+stays up for one minute. The poll stops after 30 minutes, when the pane closes, or when the
 pane's pty changes. A pane is never keyed by its folder, because a fork shares its
 parent's folder (#3888).
 
@@ -184,6 +185,10 @@ parent's folder (#3888).
   `agy`. The roster lists the two commands as `disabled`, local-only.
 - Orrerix rewrites its source folder on each status read, but agy runs the copy it staged
   at install. After an upgrade that changes the plugin, run `agy plugin install` again.
+- The reconciler can bind a plugin pane to another conversation in the same folder. That
+  happens when the folder's last conversation is adopted before the pane's first record,
+  and then `adoptSessionId` refuses the hook's id. This change does not fix it. L-reconcile
+  measures it.
 
 ## Residuals
 
@@ -247,6 +252,9 @@ Each check needs a real `agy` install. Agents do not run `agy`.
   child id, and the pane adopts that id. The parent id is not adopted.
 - **L-restart, resume.** Restart Orrerix. The restored fork pane resumes the child
   conversation, not the parent.
+- **L-reconcile, folder race.** In a folder with a Solo `agy` pane, start `agy` outside
+  Orrerix and type one prompt before the pane's first record. Check which conversation the
+  pane shows.
 - **L-upgrade, staged copy.** After an upgrade that changes the plugin, run
   `agy plugin install` again. Check that the next record matches the new plugin.
 

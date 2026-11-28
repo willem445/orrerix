@@ -269,7 +269,7 @@ on CLI default and the launch adds no flag for it. The model list fills in once
 `agy models` answers.
 
 To let Orrerix record each agy pane's conversation, install Orrerix's plugin once. When a
-new agy pane does not report its conversation, the app shows the line to run:
+new agy pane does not report its conversation, the app offers a Copy button for the line to run:
 `agy plugin install "<path>"`. Without the plugin, a restart can reopen the wrong
 conversation in a folder that holds more than one.
 

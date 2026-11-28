@@ -154,3 +154,26 @@ test("a typed fork with no identity on its line needs one minted, whatever the C
   assert.equal(typedForkNeedsIdentity(false, false, "agy"), false);
   assert.equal(typedForkNeedsIdentity(true, false, null), false);
 });
+
+// #3919 R1: a typed fork's identity adopts the new pane's pty. It mints no token,
+// so the pane can never be a channel sender.
+import { typingIdentityCall } from "../src/typedfork.ts";
+
+test("a typed fork's identity adopts the new pane's pty and mints no token, for copilot and agy (#3919 R1)", () => {
+  assert.deepEqual(typingIdentityCall({ ptyId: 7, name: "fork", cwd: "C:/work" }, "copilot"), {
+    ptyId: 7,
+    name: "fork",
+    cwd: "C:/work",
+    cli: "copilot",
+    sessionId: null,
+  });
+  assert.deepEqual(typingIdentityCall({ ptyId: 7, name: "fork", cwd: null }, "agy"), {
+    ptyId: 7,
+    name: "fork",
+    cwd: "",
+    cli: "agy",
+    sessionId: null,
+  });
+  // Control: a pane whose pty is not open yet has nothing to adopt.
+  assert.equal(typingIdentityCall({ ptyId: null, name: "fork", cwd: "C:/work" }, "copilot"), null);
+});

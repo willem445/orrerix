@@ -1423,7 +1423,7 @@ export class WelcomeForm {
       .then((k) => k?.effort.values ?? [])
       .then((levels) => {
         if (!current()) return;
-        const offered = soloKnobsOffered(program, ORCH_CLIS.map((c) => c.id), levels);
+        const offered = soloKnobsOffered(program, levels);
         this.soloKnobsField.hidden = !offered;
         if (!offered) return;
         this.soloEffort.replaceChildren(...["", ...levels].map((v) => new Option(v === "" ? "CLI default" : v, v)));
@@ -2707,7 +2707,7 @@ export class WelcomeForm {
     // returns ""). OFF → command is untouched.
     setAutopilot(plan.autopilot);
     // #3919: Solo model and thinking flags go before the autopilot flags.
-    const knobFlags = this.soloKnobsField.hidden || plan.isCustom ? "" : soloKnobFlags(this.soloModel.value, this.soloEffort.value, [...this.soloEffort.options].map((o) => o.value));
+    const knobFlags = this.soloKnobsField.hidden || plan.isCustom ? "" : soloKnobFlags(program ?? "", this.soloModel.value, this.soloEffort.value, [...this.soloEffort.options].map((o) => o.value));
     if (knobFlags === null) {
       this.showError("This model or thinking level is not one the CLI accepts.");
       this.setBusy(false);

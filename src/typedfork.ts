@@ -55,3 +55,11 @@ export function forkMarkerNonce(): string {
 export function typedForkNeedsIdentity(typed: boolean, hasIdentity: boolean, program: string | null): boolean {
   return typed && !hasIdentity && program !== null;
 }
+
+// #3919 R1: the call that mints a typed fork's identity. Stub for the red commit.
+export function typingIdentityCall(
+  _pane: { ptyId: number | null; name: string; cwd: string | null },
+  _program: string
+): { ptyId: number; name: string; cwd: string; cli: string; sessionId: null } | null {
+  return null;
+}

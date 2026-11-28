@@ -265,6 +265,14 @@ fn a_cli_with_no_fork_seam_is_refused_with_its_own_note() {
     assert!(unknown.contains("hermes"), "{unknown}");
 }
 
+/// agy's typed fork takes no name (#3919). The command is typed bare, and no
+/// marker follows it. The child is learned from the pane's hook file instead.
+#[test]
+fn agy_typed_fork_is_the_bare_command() {
+    assert_eq!(slash_fork_text("agy", "my-pane-fork-3f9a2c"), Ok("/fork".to_string()));
+    assert_eq!(cli_caps("agy").unwrap().fork.token(), Some("/fork"));
+}
+
 /// Every row states its fork position, and every `None` row explains it — the
 /// same "empty is a claim, not an omission" rule `effort_note` already carries.
 #[test]
@@ -284,6 +292,11 @@ fn every_cli_row_states_its_fork_position() {
             ForkSeam::Slash(command) => assert!(
                 command.starts_with('/') && command.len() > 1 && !command.contains(' '),
                 "{}: a typed fork is one slash command",
+                caps.cli
+            ),
+            ForkSeam::SlashBare(command) => assert!(
+                command.starts_with('/') && command.len() > 1 && !command.contains(' '),
+                "{}: a typed bare fork is one slash command",
                 caps.cli
             ),
             ForkSeam::None(note) => assert!(

@@ -943,6 +943,10 @@ pub enum ForkSeam {
     /// ([`fork_delegate_refusal`]), and the line builders never see this
     /// variant as a fork line. Never pre-mints — the vendor names the child.
     Slash(&'static str),
+    /// A typed command that takes no name (#3919): agy's `/fork`. The command
+    /// is typed bare into the new Solo pane, so no marker is typed, and the
+    /// child is learned by other means (the pane's hook file, decision D5).
+    SlashBare(&'static str),
     /// loomux cannot fork this CLI from argv. The note says *why*, and is
     /// quoted into the refusal so a rejected gesture names what is missing
     /// rather than saying "unsupported".
@@ -960,6 +964,7 @@ impl ForkSeam {
             ForkSeam::Subcommand(word) => Some(word),
             ForkSeam::ParentFlag(flag) => Some(flag),
             ForkSeam::Slash(command) => Some(command),
+            ForkSeam::SlashBare(command) => Some(command),
             ForkSeam::None(_) => None,
         }
     }
@@ -971,7 +976,7 @@ impl ForkSeam {
         match self {
             ForkSeam::Flag { premints_child, .. } => *premints_child,
             ForkSeam::ParentFlag(_) => true,
-            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::None(_) => false,
+            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::SlashBare(_) | ForkSeam::None(_) => false,
         }
     }
 }
@@ -1033,7 +1038,8 @@ pub fn fork_refusal(cli: &str) -> Option<String> {
             ForkSeam::Flag { .. }
             | ForkSeam::Subcommand(_)
             | ForkSeam::ParentFlag(_)
-            | ForkSeam::Slash(_) => None,
+            | ForkSeam::Slash(_)
+            | ForkSeam::SlashBare(_) => None,
         },
         None => Some(format!(
             "loomux cannot fork a {cli} session: loomux has no capability record for {cli} at all, \
@@ -1065,6 +1071,9 @@ pub fn fork_delegate_refusal(cli: &str) -> Option<String> {
         return Some(refusal);
     }
     match cli_caps(cli).map(|c| c.fork) {
+        Some(ForkSeam::SlashBare(_)) => Some(format!(
+            "loomux does not fork a {cli} delegate: {cli} runs Solo only in this slice (#3919)"
+        )),
         Some(ForkSeam::Slash(command)) => Some(format!(
             "loomux cannot fork a {cli} delegate: {cli}'s fork is the interactive {command}, which \
              loomux types into a new pane resuming the parent — and a delegate fork opens in a new \
@@ -2068,7 +2077,7 @@ mod tests {
         assert!(!caps.premints_session_id);
         assert_eq!(caps.max_containment, Containment::None);
         assert_eq!(caps.effort_levels, EFFORT_LEVELS);
-        assert_eq!(caps.fork, ForkSeam::Slash("/fork"));
+        assert_eq!(caps.fork, ForkSeam::SlashBare("/fork"));
         assert!(cli_can_host("agy", Role::Solo).is_ok());
         assert!(
             cli_can_host("agy", Role::Reviewer).is_err(),

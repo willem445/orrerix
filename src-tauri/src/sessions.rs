@@ -989,7 +989,7 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
         // emitting `claude --resume ses_…`, i.e. the WRONG CLI handed an id
         // belonging to another vendor's store.
         // #3919. agy's own flag, as its resume page documents it.
-        "agy-absent" => format!("agy --conversation {session_id}"),
+        "agy" => format!("agy --conversation {session_id}"),
         "opencode" => format!("opencode --session {session_id}"),
         // #2126 P2. `--session <id>` CONTINUES an existing session, matching a
         // stored file by exact id or a partial UUID (`DOCS` `sessions.md`), and

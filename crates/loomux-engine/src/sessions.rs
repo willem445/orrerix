@@ -501,7 +501,7 @@ pub fn find_session_cwd(source: &str, session_id: &str) -> Result<Option<String>
     // #3919. Named before the claude fallback, as the pi and codex arms are: an
     // agy conversation id is not a claude id, and a miss in claude's store
     // would read as "no such session".
-    if source == "agy-absent" {
+    if source == "agy" {
         return match agy_store_root() {
             Some(root) => agy_session_cwd(&root, &session),
             None => Ok(None),
@@ -2260,7 +2260,7 @@ pub struct AgyConversation {
 /// typed later as a command-line argument.
 pub fn agy_conversations(root: &Path, limit: usize) -> Vec<AgyConversation> {
     let folders = agy_folders_by_id(root);
-    let Ok(entries) = fs::read_dir(root.join("brain-absent")) else {
+    let Ok(entries) = fs::read_dir(root.join("brain")) else {
         return Vec::new();
     };
     let mut out: Vec<AgyConversation> = entries

@@ -9,6 +9,7 @@ import {
   hookReadFromWire,
   isPlainConversationId,
   learnStep,
+  copyFailedText,
   missingPluginText,
   newHookKey,
   pollAgyHook,
@@ -188,4 +189,14 @@ test("the missing-plugin notice is one short line, so the toast shows it whole, 
   assert.doesNotMatch(text, /\n/);
   assert.ok(text.length <= 100, `${text.length} characters`);
   assert.doesNotMatch(text, /agy plugin install/, "the command is copied by the action, not printed");
+  // A pane whose plugin works is not told to install it, so the notice is conditional.
+  assert.match(text, /If the Orrerix plugin is missing, install it\./);
+});
+
+test("the copy-failure notice is one short line that names the plugin folder, since the install line is not on screen (#3919)", () => {
+  const text = copyFailedText();
+  assert.doesNotMatch(text, /\n/);
+  assert.ok(text.length <= 100, `${text.length} characters`);
+  assert.match(text, /Copy failed/);
+  assert.match(text, /plugin folder/);
 });

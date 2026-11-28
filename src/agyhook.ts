@@ -129,3 +129,8 @@ export function agyHookIdentityFrom(
 export function missingPluginText(): string {
   return "Antigravity has not reported this pane's conversation. Install the Orrerix plugin once.";
 }
+
+/** The notice when the install line could not be copied (#3919). Stub on the red commit. */
+export function copyFailedText(): string {
+  return "";
+}

@@ -2184,3 +2184,6 @@ mod copilot_session_tests {
         assert_eq!(newest_new_copilot_session(&root, &HashSet::new(), "C:/x"), None);
     }
 }
+
+// Set-aside stub (scratch): the agy test seam is absent on this branch.
+pub fn set_agy_store_root_for_test(_root: Option<std::path::PathBuf>) {}

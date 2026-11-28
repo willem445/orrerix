@@ -11,14 +11,18 @@
 const fs = require('fs');
 const path = require('path');
 
-const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
+// One plain name: at most 64 characters, the same limit the reader applies
+// (crates/loomux-engine/src/pathseg.rs, MAX_SEGMENT_LEN).
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+// Windows opens these names as devices, with or without an extension.
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
 /** The one file this session may write, or null when Orrerix did not launch it. */
 function targetFor(env) {
   const dir = env.ORRERIX_AGY_HOOK_DIR;
   const key = env.ORRERIX_AGY_HOOK_KEY;
   if (!dir || !key) return null;
-  if (!path.isAbsolute(dir) || !PLAIN.test(key)) return null;
+  if (!path.isAbsolute(dir) || !PLAIN.test(key) || RESERVED.test(key)) return null;
   const resolved = path.resolve(dir);
   const target = path.join(resolved, key + '.json');
   return path.dirname(target) === resolved ? target : null;

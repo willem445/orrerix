@@ -12,8 +12,8 @@ export const HOOK_ENV_KEY = "ORRERIX_AGY_HOOK_KEY";
 /** The CLIs whose panes get the hook identity. An explicit per-CLI fact. */
 const HOOK_CLIS: readonly string[] = ["agy"];
 
-/** One plain name: a letter or digit, then letters, digits, `-` and `_`, at most 96 characters. */
-const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/;
+/** One plain name: a letter or digit, then letters, digits, `-` and `_`, at most 64 characters. */
+const PLAIN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 /** An absolute path on Windows (`C:\` or `C:/`) or on POSIX (`/`). */
 const ABSOLUTE = /^([A-Za-z]:[\\/]|\/)/;

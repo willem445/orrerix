@@ -745,6 +745,7 @@
 //! raises the finish notice is `src-tauri/src/orchestration/qdtick.rs`. See
 //! `docs/design/quick-orchestration.md`.
 
+pub mod agyhook;
 pub mod brand;
 pub mod boundedread;
 pub mod budget;

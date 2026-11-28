@@ -1,3 +1,4 @@
+pub mod agyhook; // pub: the #3919 integration tests link its pure fns and commands
 mod blocking; // the shared P1 delegation helper for the #746 gesture commands
 pub mod buildpaths; // pub: shared with build.rs via include!; tests/buildpaths.rs pins it (#3897)
 mod cliprobe;

@@ -66,7 +66,7 @@ export async function typeForkInto(
   marker: string,
   close: () => void
 ): Promise<boolean> {
-  // #3919 B1: the re-mint gives an identity only for a line with an MCP flag, so an
+  // #3919: the re-mint gives an identity only for a line with an MCP flag, so an
   // agy line, or a copilot line launched with Channel tools off, has none. Mint a
   // delivery-only one and give it to the pane. No MCP arguments are appended, so the
   // pane keeps no channel tools.

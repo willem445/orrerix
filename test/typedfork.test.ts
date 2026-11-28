@@ -138,12 +138,12 @@ test("#3898: a typed fork adopts ONLY the session carrying its marker — never 
   assert.deepEqual(planSessionAdoption([pane], [session(PARENT, marker)], new Set([PARENT])), []);
 });
 
-// #3919 B1: a typed fork types `/fork` through an identity. A re-mint gives one
+// #3919: a typed fork types `/fork` through an identity. A re-mint gives one
 // only for a line that carries an MCP flag, so a line without one needs a
 // delivery-only identity minted for the fork.
 import { typedForkNeedsIdentity } from "../src/typedfork.ts";
 
-test("a typed fork with no identity on its line needs one minted, whatever the CLI (#3919 B1)", () => {
+test("a typed fork with no identity on its line needs one minted, whatever the CLI (#3919)", () => {
   // agy's line carries no MCP flag, so it has no identity from the re-mint.
   assert.equal(typedForkNeedsIdentity(true, false, "agy"), true);
   // A copilot line launched with Channel tools off has no MCP flag either.
@@ -155,11 +155,11 @@ test("a typed fork with no identity on its line needs one minted, whatever the C
   assert.equal(typedForkNeedsIdentity(true, false, null), false);
 });
 
-// #3919 R1: a typed fork's identity adopts the new pane's pty. It mints no token,
+// #3919: a typed fork's identity adopts the new pane's pty. It mints no token,
 // so the pane can never be a channel sender.
 import { typingIdentityCall } from "../src/typedfork.ts";
 
-test("a typed fork's identity adopts the new pane's pty and mints no token, for copilot and agy (#3919 R1)", () => {
+test("a typed fork's identity adopts the new pane's pty and mints no token, for copilot and agy (#3919)", () => {
   assert.deepEqual(typingIdentityCall({ ptyId: 7, name: "fork", cwd: "C:/work" }, "copilot"), {
     ptyId: 7,
     name: "fork",

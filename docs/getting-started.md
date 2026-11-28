@@ -264,6 +264,10 @@ without asking, unless one of your own ask or deny rules matches. Apart from
 Antigravity, Orrerix never uses `--dangerously-skip-permissions`.
 Your last choice is remembered for next time.
 
+A Solo Antigravity (`agy`) pane also has a Model field and a Thinking level field. Leave either
+on CLI default and the launch adds no flag for it. The model list fills in once
+`agy models` answers.
+
 That posture survives a **restore**, too (an app restart, or resuming from the
 session browser) — but only when orrerix launched the session itself *and*
 recorded an unambiguous toggle state for it. For Claude that record is per

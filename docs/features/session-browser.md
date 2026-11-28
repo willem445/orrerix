@@ -215,7 +215,7 @@ means the fork carries the conversation up to this moment. Expect to re-approve
 tools you had allowed "for this session" — the fork is a new process, so those
 approvals are not expected to carry.
 
-**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the child is not linked to that pane until a follow-up ships. On a standalone agent pane the
+**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the child is not linked to that pane until a follow-up ships. Until then, a restart reopens the original conversation in that pane. On a standalone agent pane the
 item is always there: greyed out with the reason on gemini (it has no fork), and
 greyed out until the agent has been prompted at least once (there is no
 conversation to fork before that). A codex or opencode fork learns its own

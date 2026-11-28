@@ -128,10 +128,8 @@ the line. Without the hook plugin (D5), the child is not recorded.
 
 - **Hook plugin (follow-up PR).** The follow-up PR carries the plugin source, its
   install hint, the two identity variables on each Solo pane, and child-id recording
-  from the hook file. It is not open yet. The text below describes the state until it
-  lands. The plugin source, its install hint and the two identity
-  variables on each Solo pane are not in this slice. Until they ship, a fork's
-  child stays unrecorded.
+  from the hook file. It is not open yet. Until it lands, a fork's child stays
+  unrecorded.
 - **Workflow blocks.** Worker blocks, the worktree plugin and the trust hold come
   in a later slice.
 

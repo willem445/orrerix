@@ -1756,7 +1756,8 @@ A **fork** opens a new agent whose conversation starts as a copy of an existing 
 while the original keeps running untouched — for a side quest that needs what that agent
 already knows (an alternative approach, an investigation off a half-finished task), without
 briefing a fresh agent from nothing. It is the CLI's own fork, never a copy of its files:
-Claude Code, codex, pi and opencode can fork; gemini has no fork, and orrerix refuses it with
+Claude Code, codex, pi and opencode can fork; Antigravity (`agy`) forks from a Solo pane with a
+typed `/fork`; gemini has no fork, and orrerix refuses it with
 the reason. Copilot's fork is the interactive `/fork`, which orrerix types into a new
 **standalone** pane ([Session browser](features/session-browser.html#fork-a-session)). So a
 lead can fork its own copilot pane, but a copilot worker, reviewer or planner is refused:

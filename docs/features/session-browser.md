@@ -87,6 +87,12 @@ Below that, the individual agent sessions orrerix found on this machine:
   (`$CODEX_HOME` is honoured, and it names Codex's *home*, so the sessions live
   one level inside it — exactly as Codex itself resolves it), titled by the first
   real prompt and resumed with `codex resume <id>`.
+- **Antigravity (`agy`)** — `~/.gemini/antigravity-cli/`. Each conversation folder
+  under `brain/` is one row, and a workspace folder appears only where
+  `cache/last_conversations.json` names one for that conversation. A row with no
+  folder says so, and the conversation may not resume from another folder. It
+  resumes with `agy --conversation <id>`. The layout inside a conversation folder
+  is not documented, so orrerix reads none of it.
 
 If you have moved your pi store using the `sessionDir` key in
 `~/.pi/agent/settings.json` rather than either environment variable, orrerix

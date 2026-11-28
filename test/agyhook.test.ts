@@ -3,7 +3,7 @@
 // learning step, and the poll that waits for the hook file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hookEnvPairs, isPlainConversationId, learnStep, newHookKey, pollAgyHook, type HookRead } from "../src/agyhook.ts";
+import { hookEnvPairs, hookReadFromWire, isPlainConversationId, learnStep, newHookKey, pollAgyHook, type HookRead } from "../src/agyhook.ts";
 
 test("a conversation id is plain: letters, digits, '-' and '_', and not leading '-' (#3919)", () => {
   assert.equal(isPlainConversationId("conv-1_A"), true);
@@ -135,4 +135,14 @@ test("a hook file that never appears is reported missing once, and the poll then
   });
   assert.equal(missing, 1);
   assert.ok(reads > 1, `the poll read ${reads} times`);
+});
+
+test("a record from the reader maps to one HookRead, and a shape or id this module refuses reads as waiting (#3919)", () => {
+  assert.deepEqual(hookReadFromWire({ state: "found", conversationId: "conv-1" }), { state: "found", conversationId: "conv-1" });
+  assert.deepEqual(hookReadFromWire({ state: "absent", conversationId: null }), { state: "absent" });
+  assert.deepEqual(hookReadFromWire({ state: "waiting", conversationId: null }), { state: "waiting" });
+  // Edges: a found record whose id is not plain, a found record with no id, and an unknown state.
+  assert.deepEqual(hookReadFromWire({ state: "found", conversationId: "../x" }), { state: "waiting" });
+  assert.deepEqual(hookReadFromWire({ state: "found", conversationId: null }), { state: "waiting" });
+  assert.deepEqual(hookReadFromWire({ state: "bogus", conversationId: null }), { state: "waiting" });
 });

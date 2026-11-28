@@ -88,3 +88,13 @@ test("input that is not a conversation record writes nothing (#3919)", () => {
     assert.deepEqual(readdirSync(hookDir), [], "neither input left a file");
   });
 });
+
+test("the hook answers on stdout with a JSON object in every case, as the documented contract asks (#3919)", () => {
+  sandbox((root, hookDir) => {
+    const env = { ORRERIX_AGY_HOOK_DIR: hookDir, ORRERIX_AGY_HOOK_KEY: "k-5" };
+    // A session Orrerix launched, one it did not, and input that is not a record.
+    assert.deepEqual(JSON.parse(runHook("SessionStart", env, RECORD).stdout), {});
+    assert.deepEqual(JSON.parse(runHook("SessionStart", {}, RECORD, root).stdout), {});
+    assert.deepEqual(JSON.parse(runHook("Stop", env, "not json").stdout), {});
+  });
+});

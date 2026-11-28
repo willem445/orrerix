@@ -25,7 +25,9 @@ test("the hook group runs SessionStart and Stop as relative, shell-free command 
     const handlers = group[event];
     assert.ok(Array.isArray(handlers) && handlers.length === 1, `${event} has one handler`);
     assert.equal(handlers[0].type, "command", "the handler type is command");
-    assert.equal(handlers[0].command, `node record-conversation.cjs ${event}`);
+    // The documented form is a relative path, e.g. `node ./scripts/policy.mjs`
+    // (https://antigravity.google/docs/build-plugins/).
+    assert.equal(handlers[0].command, `node ./record-conversation.cjs ${event}`);
   }
   // Controls: no plugin-root placeholder, no absolute path, and no shell operator in any command.
   const raw = read("hooks.json");

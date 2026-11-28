@@ -90,3 +90,11 @@ export async function pollAgyHook(opts: {
     await new Promise((resolve) => setTimeout(resolve, opts.intervalMs));
   }
 }
+
+/** The wire record the reader returns over IPC. Mirrors `AgyHookRecord` in src-tauri. */
+export type WireHookRecord = { state: string; conversationId?: string | null };
+
+/** Maps the reader's wire record to a `HookRead`. Stub on the red commit (#3919). */
+export function hookReadFromWire(_w: WireHookRecord): HookRead {
+  return { state: "waiting" };
+}

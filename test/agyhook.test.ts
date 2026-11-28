@@ -23,6 +23,9 @@ test("a conversation id is plain: letters, digits, '-' and '_', and not leading 
   assert.equal(isPlainConversationId("-x"), false);
   assert.equal(isPlainConversationId(""), false);
   assert.equal(isPlainConversationId("a".repeat(97)), false);
+  // The reader's limit is 64 characters (PathSegment::MAX_LEN): the boundary is pinned on both sides.
+  assert.equal(isPlainConversationId("a".repeat(64)), true);
+  assert.equal(isPlainConversationId("a".repeat(65)), false);
 });
 
 test("the hook environment names the directory and the pane's key, for agy only (#3919)", () => {

@@ -98,3 +98,21 @@ test("the hook answers on stdout with a JSON object in every case, as the docume
     assert.deepEqual(JSON.parse(runHook("Stop", env, "not json").stdout), {});
   });
 });
+
+test("a key that names a Windows device is refused, so no file named CON.json is written (#3919)", () => {
+  sandbox((_root, hookDir) => {
+    const r = runHook("SessionStart", { ORRERIX_AGY_HOOK_DIR: hookDir, ORRERIX_AGY_HOOK_KEY: "CON" }, RECORD);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readdirSync(hookDir), [], "Windows opens CON as a device, so the name is refused");
+  });
+});
+
+test("an id one character past the 64-character limit is not recorded, and one at the limit is (#3919)", () => {
+  sandbox((_root, hookDir) => {
+    const env = { ORRERIX_AGY_HOOK_DIR: hookDir, ORRERIX_AGY_HOOK_KEY: "k-7" };
+    runHook("SessionStart", env, JSON.stringify({ conversationId: "a".repeat(65) }));
+    assert.deepEqual(readdirSync(hookDir), [], "a 65-character id is refused");
+    runHook("SessionStart", env, JSON.stringify({ conversationId: "a".repeat(64) }));
+    assert.equal(JSON.parse(readFileSync(path.join(hookDir, "k-7.json"), "utf8")).conversationId, "a".repeat(64));
+  });
+});

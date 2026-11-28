@@ -341,6 +341,8 @@ pub fn run() {
             orchestration::orch_quick_list,
             orchestration::orch_confirm_solo_copilot_autopilot,
             orchestration::orch_solo_adopt,
+            agyhook::agy_plugin_status,
+            agyhook::agy_hook_read,
             orchestration::orch_human_pane_session,
             orchestration::orch_fork_agent,
             orchestration::orch_fork_solo_result,

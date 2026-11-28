@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agy-hook-read"
+description = "Enables the agy_hook_read command without any pre-configured scope."
+commands.allow = ["agy_hook_read"]
+
+[[permission]]
+identifier = "deny-agy-hook-read"
+description = "Denies the agy_hook_read command without any pre-configured scope."
+commands.deny = ["agy_hook_read"]

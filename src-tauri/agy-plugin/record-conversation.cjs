@@ -42,13 +42,31 @@ function record(event, body, target) {
   }
 }
 
+// The agent expects a JSON object on stdout. An empty object changes nothing
+// (https://antigravity.google/docs/build-plugins/).
+function answer() {
+  process.stdout.write('{}');
+}
+
 function main() {
   const target = targetFor(process.env);
-  if (!target) return; // Not an Orrerix pane: read nothing and write nothing.
   const event = process.argv[2] === 'Stop' ? 'Stop' : 'SessionStart';
   const chunks = [];
+  let answered = false;
+  const done = () => {
+    if (!answered) {
+      answered = true;
+      answer();
+    }
+  };
   process.stdin.on('data', (chunk) => chunks.push(chunk));
-  process.stdin.on('end', () => record(event, Buffer.concat(chunks).toString('utf8'), target));
+  process.stdin.on('end', () => {
+    // Drain the payload even when Orrerix did not launch this session. Only a
+    // target lets a write happen.
+    if (target) record(event, Buffer.concat(chunks).toString('utf8'), target);
+    done();
+  });
+  process.stdin.on('error', done);
 }
 
 main();

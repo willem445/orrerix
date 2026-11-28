@@ -94,7 +94,12 @@ export async function pollAgyHook(opts: {
 /** The wire record the reader returns over IPC. Mirrors `AgyHookRecord` in src-tauri. */
 export type WireHookRecord = { state: string; conversationId?: string | null };
 
-/** Maps the reader's wire record to a `HookRead`. Stub on the red commit (#3919). */
-export function hookReadFromWire(_w: WireHookRecord): HookRead {
+/** Maps the reader's wire record to a `HookRead`. A `found` id that is not plain,
+ *  and any state this module does not know, read as waiting. */
+export function hookReadFromWire(w: WireHookRecord): HookRead {
+  if (w.state === "absent") return { state: "absent" };
+  if (w.state === "found" && typeof w.conversationId === "string" && isPlainConversationId(w.conversationId)) {
+    return { state: "found", conversationId: w.conversationId };
+  }
   return { state: "waiting" };
 }

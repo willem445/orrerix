@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agy-plugin-status"
+description = "Enables the agy_plugin_status command without any pre-configured scope."
+commands.allow = ["agy_plugin_status"]
+
+[[permission]]
+identifier = "deny-agy-plugin-status"
+description = "Denies the agy_plugin_status command without any pre-configured scope."
+commands.deny = ["agy_plugin_status"]

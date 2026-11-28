@@ -13,6 +13,14 @@ let toastBody: HTMLElement | null = null;
 let toastBtn: HTMLButtonElement | null = null;
 let toastTimer: number | undefined;
 
+/** Optional behaviour for one toast. */
+export interface ToastOptions {
+  /** How long the toast stays up, in milliseconds. The default is five seconds. */
+  durationMs?: number;
+  /** Let a long message wrap onto more lines, instead of ending in an ellipsis. */
+  wrap?: boolean;
+}
+
 /** The one gesture a toast may offer. `label` is the button's text; `run` is
  *  called on click, and the toast dismisses itself either way. */
 export interface ToastAction {
@@ -27,6 +35,9 @@ function hide(): void {
 /**
  * Show a transient toast. `kind` tints it: "error" (red) or "info" (neutral).
  *
+ * `options.durationMs` replaces the five-second dismissal, and `options.wrap` lets a long
+ * message wrap. Both are for a notice that asks the human to act.
+ *
  * `action`, when given, adds one trailing button. The button is REBUILT on
  * every call rather than reconfigured, and the handler is held in a closure
  * over this call's `action` — so a second toast can never fire the first one's
@@ -36,7 +47,8 @@ function hide(): void {
 export function showToast(
   message: string,
   kind: "error" | "info" = "error",
-  action?: ToastAction
+  action?: ToastAction,
+  options: ToastOptions = {}
 ): void {
   if (!toastEl) {
     toastEl = document.createElement("div");
@@ -66,7 +78,8 @@ export function showToast(
     toastBtn = btn;
   }
   toastEl.classList.toggle("info", kind === "info");
+  toastEl.classList.toggle("wrap", options.wrap === true);
   toastEl.classList.add("visible");
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(hide, 5000);
+  toastTimer = window.setTimeout(hide, options.durationMs ?? 5000);
 }

@@ -1,3 +1,4 @@
+pub mod agyhook; // pub: the #3919 integration tests link its pure fns and commands
 mod blocking; // the shared P1 delegation helper for the #746 gesture commands
 pub mod buildpaths; // pub: shared with build.rs via include!; tests/buildpaths.rs pins it (#3897)
 mod cliprobe;
@@ -340,6 +341,8 @@ pub fn run() {
             orchestration::orch_quick_list,
             orchestration::orch_confirm_solo_copilot_autopilot,
             orchestration::orch_solo_adopt,
+            agyhook::agy_plugin_status,
+            agyhook::agy_hook_read,
             orchestration::orch_human_pane_session,
             orchestration::orch_fork_agent,
             orchestration::orch_fork_solo_result,

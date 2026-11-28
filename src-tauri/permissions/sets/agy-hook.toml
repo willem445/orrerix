@@ -1,0 +1,7 @@
+[[set]]
+identifier = "agy-hook"
+description = "The Antigravity hook plugin (#3919): the install line the app shows, and the record it reads back for one Solo pane. Both are local to the machine that runs agy, so the roster lists them as disabled for a remote engine."
+permissions = [
+    "allow-agy-plugin-status",
+    "allow-agy-hook-read",
+]

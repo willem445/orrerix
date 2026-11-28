@@ -2866,6 +2866,9 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    identity azure carries — what differs is which question the token answers). */
 .app-toast.info { background: color-mix(in srgb, var(--state-working) 14%, transparent); color: var(--state-working); border-color: color-mix(in srgb, var(--state-working) 35%, transparent); }
 .app-toast.visible { display: flex; align-items: center; gap: 10px; }
+/* A notice that asks the human to act may wrap, so the whole sentence stays readable at the
+   window's minimum width (640 px). Other toasts keep the one-line ellipsis. */
+.app-toast.wrap { white-space: normal; }
 /* The one action a toast may carry (#3263 S5 — reminders and undo). It borrows the
    toast's own state colour rather than introducing a pigment: the button is part of
    the same notice, and a second hue here would say there are two things happening. */

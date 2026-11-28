@@ -448,6 +448,16 @@ means a session to claude or copilot is an unverified vendor fact, and the rule
 for those is to check the reference rather than assume — so their lines read
 exactly as they did before.
 
+## The agy hook record (#3919)
+
+An agy pane learns its conversation id from its hook record, not from a folder scan.
+The record is named by the pane's own key, so two panes in one folder cannot read each
+other's id. The learned id goes through `Pane.adoptSessionId`, as every learned id does. Adoption fires
+`onSessionIdentified`, which calls `onGridChanged`, so the layout is saved and the id survives
+a crash.
+The poll rules are in `src/agyhook.ts`. `antigravity.md` (The hook plugin) names the
+install line and the live checks.
+
 ## What's out of scope
 
 - **Minting `--session-id` onto a custom command line.** Explicitly barred by

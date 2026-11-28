@@ -580,13 +580,15 @@ are where the 64-vs-66 drift above lives).
 | **uistate** (12) | 10 | **client-local** | — | `load/save_ui_tabs`, `load/save_settings` — client UI state, plus the `engine_id` binding of §4.3. Six placed at #3679, the same kind of thing: `load/save_board_prefs` (a board's collapse and filter state; keyed by engine group ids, so it needs that binding too), `load/save_session_log` (the names and notes the human gave sessions — the engine never reads it) and `load/save_quick_presets` (instruction presets the launcher fills a form from; the engine sees only the text inside a start request). None of the three is the SSH-profile case below: the engine reads none of them |
 | | 2 | wire | operator | `load/save_ssh_profiles` — **named consequence:** in remote mode an SSH pane is opened *by the engine*, so the hosts it can reach and the identity files it names are the server's, not the client's. The profile store follows the panes. The no-secrets invariant of `sshprofile.ts` is what makes this survivable |
 | **voice** (3) | 3 | **client-local** | — | mic capture and whisper are client hardware; the transcript rides `write_pty` like any other keystrokes |
+| **agy_hook** (2) | 2 | **disabled** | — | `agy_plugin_status` writes the plugin folder and the hook directory under the data root of the machine that runs `agy`, and returns the one line a human runs there, `agy plugin install`; `agy_hook_read` reads one Solo pane's hook record from that directory. Local-only: a remote engine would need its own plugin install and its own read, which this change does not design (#3919) |
 
 Totals, **counted by `scripts/command-roster.cjs`, which parses this table and
 `APP_COMMANDS` and compares them** (#3679): **162 wire**, **15 client-local**
 (`take_startup_notice`, `liveness_stamp`, the ten `uistate` UI-state commands,
-the three `voice_*`), **6 disabled** (`open_in_editor`, `fm_open`,
-`fm_open_with`, `fm_reveal`, `admit_root`, `ssh_add_identity`), **1 retargeted**
-(`orch_open_ref`) = **184**, the total `app_commands_len_is_<N>` pins.
+the three `voice_*`), **8 disabled** (`open_in_editor`, `fm_open`,
+`fm_open_with`, `fm_reveal`, `admit_root`, `ssh_add_identity`, `agy_plugin_status`,
+`agy_hook_read`), **1 retargeted**
+(`orch_open_ref`) = **186**, the total `app_commands_len_is_<N>` pins.
 
 **That script is the count-level half of what this section said nothing
 enforced.** `test/commandroster.test.ts` runs it: a family whose manifest

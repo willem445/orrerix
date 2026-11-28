@@ -701,7 +701,7 @@ function eventsFor(ws: Workspace): PaneEvents {
       void sessionLog.rekey(pane.key, sessionId, Date.now()).then(() => recordPaneSession(pane));
       // #3831: a session learned after the pane's identity was set. Reporting it
       // here is what gives a restored or launched pane the chip from its next request.
-      reportHumanSession(pane);
+      reportHumanSession(pane); onGridChanged(); // #3919: a learned id is saved here.
     },
   };
 }

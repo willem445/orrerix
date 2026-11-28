@@ -16,4 +16,5 @@ permissions = [
     "filemgr-read",
     "filemgr-write",
     "misc",
+    "agy-hook",
 ]

@@ -29,13 +29,15 @@ The human made these decisions for issue #3919.
   before the agent begins file indexing"
   (https://antigravity.google/docs/settings?tab=cli). The dialog text is not
   documented.
-- **D5, session ids.** Orrerix's hook plugin, once shipped, records each Solo pane's
-  conversation id. The human installs it once with `agy plugin install <path>`.
-  **This slice does not ship the plugin.** Without it, a fork opens but its child
-  is not recorded. The reconciler can still adopt an id for a Solo agy pane: it takes
+- **D5, session ids.** Orrerix's hook plugin records each Solo pane's conversation
+  id. It ships in `src-tauri/agy-plugin/`, and Orrerix writes it under its data root.
+  The human installs it once with `agy plugin install <path>`, and the app shows that
+  line with the resolved path. Orrerix writes nothing under `~/.gemini`. Without the
+  plugin, a fork's child is not recorded. The reconciler can still adopt an id for a Solo agy pane: it takes
   the conversation that `last_conversations.json` names for the pane's folder, when
   no other pane claims it. That is the folder's last conversation, which is not
-  always this pane's (live check L13).
+  always this pane's (live check L13). A pane with the plugin learns its id from its
+  hook record and does not need that fallback (see "The hook plugin").
 - **D6, read-back.** Orrerix shows the model and effort it launched with. The
   status line is not read. A Solo agy pane has a Model field and a Thinking level
   field. Each adds its flag only when the human picks a value.
@@ -107,7 +109,99 @@ history up to the current turn into a new, independent session"
 new session. The source pane is not written to.
 
 The command takes no name, so no marker is typed. The child id is not named on
-the line. Without the hook plugin (D5), the child is not recorded.
+the line. With the hook plugin installed, the child's id comes from the pane's hook
+record, and the parent's id is skipped (see "The hook plugin"). Without the plugin,
+the child is not recorded.
+
+## The hook plugin
+
+The plugin is `src-tauri/agy-plugin/`. It has three files: `plugin.json`, the hook
+group `hooks.json`, and the record script `record-conversation.cjs`. Orrerix embeds
+the three files. It writes them to `<data root>/agy-plugin/orrerix` each time it reads
+the plugin status.
+
+The vendor facts the plugin depends on:
+
+- Install: `agy plugin install </path/to/local/plugin>` installs a local folder
+  (https://antigravity.google/docs/plugins/).
+- Manifest: a plugin folder has a `plugin.json`. `agy plugin install` requires `name`
+  (https://antigravity.google/docs/build-plugins/).
+- Hook group: `hooks.json` maps each group name to its event arrays. `SessionStart` and
+  `Stop` take a flat array of handler objects (https://antigravity.google/docs/hooks/).
+- Handler: `type` (default `command`), `command` (required) and `timeout` (default 30
+  seconds) (https://antigravity.google/docs/hooks/).
+- Working directory: a command hook runs with its working directory set to the plugin
+  root. The documented form is a relative path, such as `node ./script.mjs`
+  (https://antigravity.google/docs/build-plugins/).
+- Input and output: a hook gets the event as JSON on stdin, with `conversationId` among
+  its fields. It answers with a JSON object on stdout. A non-zero exit is logged and
+  ignored (https://antigravity.google/docs/build-plugins/,
+  https://antigravity.google/docs/hooks/).
+- Staging: `agy plugin install` stages the plugin's assets in the global configuration
+  directory (https://antigravity.google/docs/plugins/).
+
+Three facts are not documented, so each is a live check below: the shell that runs a
+hook `command`, whether a hook inherits agy's environment, and whether `node` is on the
+path a hook runs with.
+
+### What Orrerix passes, and what the hook may write
+
+Each agy spawn gets two variables. `ORRERIX_AGY_HOOK_DIR` is the absolute hook folder,
+`<data root>/agy-hooks`. `ORRERIX_AGY_HOOK_KEY` is a UUID made for that spawn. The hook
+writes one file, `<dir>/<key>.json`, through a temporary file that it renames over the
+target.
+
+The hook can do nothing else, for these reasons:
+
+- The command is fixed: `node ./record-conversation.cjs <Event>`. The script reads stdin
+  and writes stdout. It opens no other file and starts no other process.
+- It writes only when both variables are set, the folder is absolute, the key is one
+  plain name, and the target sits directly in the folder. No variable means no write. A
+  key with a separator or `..` means no write.
+- It records only the `conversationId`, which is one plain name, and the event name.
+- It exits 0 on every path, so a failed record does not stop the agent.
+
+`test/agyhookscript.test.ts` pins each refusal. The reader in
+`crates/loomux-engine/src/agyhook.rs` refuses a key that is not one plain name before it
+reads.
+
+### Learning the id
+
+A pane polls its key's record once a second, and only while the window is visible. The
+first id it reads, other than the id of the fork's parent, is adopted through
+`Pane.adoptSessionId`. That fires `onSessionIdentified`, which calls `onGridChanged`, the
+layout's save point, so the id survives a crash. The reconciler and the orch-session-learned
+listener still save their own adoptions (`session-id-learning.md`). A fork's parent id is skipped, so the child
+is recorded against its parent (`session-fork.md`). A pane restored with its id does not
+poll.
+
+If the record is still absent after 30 seconds, one notice says the pane has no conversation
+yet, and asks the human to install the plugin if it is missing. Its Copy action copies the
+install line, with the resolved path. The notice stays up for one minute and wraps at the
+window's minimum width, 640 px. If the copy fails, a second notice names the plugin folder. The poll stops after 30 minutes of visible time, when the id is adopted, when the pane
+closes or exits, or when the pane's pty changes. A catch-up read runs when the window comes
+back, and it counts no time toward the notice or the limit. A pane is never keyed by its folder, because a fork shares its
+parent's folder (#3888).
+
+### Plugin residuals
+
+- A pane on a remote engine learns no id. Its hook writes on the machine that runs
+  `agy`. The roster lists the two commands as `disabled`, local-only.
+- Orrerix rewrites its source folder on each status read, but agy runs the copy it staged
+  at install. After an upgrade that changes the plugin, run `agy plugin install` again.
+- A new toast replaces the one on screen, and its Copy action goes with it. A pane whose
+  notice was replaced does not show it again. The next pane with no record does. The toast
+  has one slot by design (`src/toast.ts`).
+- A first prompt more than 30 minutes after launch. The poll has stopped, so a record that
+  arrives later is never read, and the id is not learned from the hook. L-first-prompt
+  measures it.
+- A nested or subagent session that inherits both variables. It writes its own
+  `conversationId` to the same key, and the pane adopts whichever id it reads first.
+  L-nested measures it.
+- The reconciler can bind a plugin pane to another conversation in the same folder. That
+  happens when the folder's last conversation is adopted before the pane's first record,
+  and then `adoptSessionId` refuses the hook's id. This change does not fix it. L-reconcile
+  measures it.
 
 ## Residuals
 
@@ -126,10 +220,7 @@ the line. Without the hook plugin (D5), the child is not recorded.
 
 ## Not in this slice
 
-- **Hook plugin (follow-up PR).** The follow-up PR carries the plugin source, its
-  install hint, the two identity variables on each Solo pane, and child-id recording
-  from the hook file. It is not open yet. Until it lands, a fork's child stays
-  unrecorded.
+
 - **Workflow blocks.** Worker blocks, the worktree plugin and the trust hold come
   in a later slice.
 
@@ -158,8 +249,32 @@ Each check needs a real `agy` install. Agents do not run `agy`.
 - **L14, folder times.** Make an old conversation active again. Check whether its
   `brain/<id>/` folder time moves. If it does not, the Sessions browser sorts that
   conversation as old.
-- **Probe kit, plugin (after the plugin ships).** Run
-  `agy plugin install <path>`. Run `agy plugin validate`. Then check that the hook
-  file names the pane's conversation id.
+- **L2, install.** Run the install line the app shows. Run `agy plugin validate` on the
+  same folder. Paste both outputs on #3919.
+- **L3, shell and environment.** Open a Solo `agy` pane. Find the newest `*.json` file in
+  the hook folder. If it names the pane's conversation id, the hook received both
+  variables and `node` ran. If no file appears, paste any hook error text agy printed.
+  Also record which shell agy used for the hook command.
+- **L-node, PATH.** Remove `node` from the path that agy sees, and open a Solo `agy`
+  pane. Expect no record, and the notice after 30 seconds.
+- **L-start, SessionStart.** Note when the first record appears, relative to the first
+  turn.
+- **L-stop, Stop.** After one turn, the record's `event` field reads `Stop`, and it names
+  the same conversation id.
+- **L-fork, child recorded.** Fork a recorded pane. The fork pane's record names the
+  child id, and the pane adopts that id. The parent id is not adopted.
+- **L-restart, resume.** Restart Orrerix. The restored fork pane resumes the child
+  conversation, not the parent.
+- **L-first-prompt, late first turn.** Launch a Solo `agy` pane, leave it idle for more than
+  30 minutes, then send the first prompt. Check whether the pane learns its id, and when the
+  record file appears.
+- **L-nested, inherited variables.** From a Solo `agy` pane, start a nested or subagent session.
+  Check which conversation id the pane adopts, and whether the record file names the nested
+  session.
+- **L-reconcile, folder race.** In a folder with a Solo `agy` pane, start `agy` outside
+  Orrerix and type one prompt before the pane's first record. Check which conversation the
+  pane shows.
+- **L-upgrade, staged copy.** After an upgrade that changes the plugin, run
+  `agy plugin install` again. Check that the next record matches the new plugin.
 
 Paste each capture on issue #3919.

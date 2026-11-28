@@ -704,9 +704,10 @@ into a new, independent session" (https://antigravity.google/docs/cli/conversati
 So the row for agy uses `ForkSeam::SlashBare("/fork")`. The frontend mirror
 keeps the `slash` kind, because a Solo fork handles both shapes the same way.
 `slash_fork_text` types the command bare for `SlashBare`, and it types no marker.
-The child is then not named by any text loomux types. It will be learned from the
-pane's hook file, once the hook plugin ships (decision D5 in
-`docs/design/antigravity.md`). Until then the child stays unrecorded.
+The child is then not named by any text loomux types. With the hook plugin installed,
+the pane's hook record names the child, the parent's id is skipped, and the child is
+recorded against its parent (`antigravity.md`, The hook plugin). Without the plugin,
+the child stays unrecorded.
 
 A delegate fork of a `SlashBare` row is refused with a reason that names the
 CLI. No delegate fork is reachable for agy in this slice.

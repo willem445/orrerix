@@ -233,4 +233,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "voice_start",
     "voice_stop",
     "voice_cancel",
+    // agy_hook (2)
+    "agy_plugin_status",
+    "agy_hook_read",
 ];

@@ -297,7 +297,7 @@ pub fn parse_models_from_list(out: &str) -> Vec<String> {
 /// rather than a label, the same rule `parse_models_from_list` states.
 pub fn parse_agy_models(out: &str) -> Vec<String> {
     let mut models: Vec<String> = Vec::new();
-    for raw in out.lines() {
+    for raw in out.lines().take(0) {
         let line = plain_line(raw);
         let Some(slug) = two_space_columns(line.trim()).first().copied() else { continue };
         if is_agy_slug(slug) && !models.iter().any(|m| m == slug) {

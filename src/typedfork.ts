@@ -47,3 +47,22 @@ export function forkMarker(paneName: string, nonce: string): string {
 export function forkMarkerNonce(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 6);
 }
+
+// #3919: a typed fork types `/fork` through an identity. The re-mint gives one
+// only for a line that carries an MCP flag, so a line without one needs a
+// delivery-only identity minted for the fork. A program is required, because
+// there is nothing to mint for without one.
+export function typedForkNeedsIdentity(typed: boolean, hasIdentity: boolean, program: string | null): boolean {
+  return typed && !hasIdentity && program !== null;
+}
+
+// #3919: the call that mints a typed fork's identity. It adopts the new pane's
+// pty, so the pane gets a Solo identity with no token, and it can never be a
+// channel sender. A pane whose pty is not open yet has nothing to adopt.
+export function typingIdentityCall(
+  pane: { ptyId: number | null; name: string; cwd: string | null },
+  program: string
+): { ptyId: number; name: string; cwd: string; cli: string; sessionId: null } | null {
+  if (pane.ptyId === null || !program) return null;
+  return { ptyId: pane.ptyId, name: pane.name, cwd: pane.cwd ?? "", cli: program, sessionId: null };
+}

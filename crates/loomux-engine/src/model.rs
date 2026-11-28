@@ -943,6 +943,11 @@ pub enum ForkSeam {
     /// ([`fork_delegate_refusal`]), and the line builders never see this
     /// variant as a fork line. Never pre-mints — the vendor names the child.
     Slash(&'static str),
+    /// A typed command that takes no name (#3919): agy's `/fork`. The command
+    /// is typed bare into the new Solo pane, so no marker is typed, and the
+    /// child will be learned by other means: the follow-up PR reads it from the
+    /// pane's hook file (decision D5).
+    SlashBare(&'static str),
     /// loomux cannot fork this CLI from argv. The note says *why*, and is
     /// quoted into the refusal so a rejected gesture names what is missing
     /// rather than saying "unsupported".
@@ -960,6 +965,7 @@ impl ForkSeam {
             ForkSeam::Subcommand(word) => Some(word),
             ForkSeam::ParentFlag(flag) => Some(flag),
             ForkSeam::Slash(command) => Some(command),
+            ForkSeam::SlashBare(command) => Some(command),
             ForkSeam::None(_) => None,
         }
     }
@@ -971,7 +977,7 @@ impl ForkSeam {
         match self {
             ForkSeam::Flag { premints_child, .. } => *premints_child,
             ForkSeam::ParentFlag(_) => true,
-            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::None(_) => false,
+            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::SlashBare(_) | ForkSeam::None(_) => false,
         }
     }
 }
@@ -1033,7 +1039,8 @@ pub fn fork_refusal(cli: &str) -> Option<String> {
             ForkSeam::Flag { .. }
             | ForkSeam::Subcommand(_)
             | ForkSeam::ParentFlag(_)
-            | ForkSeam::Slash(_) => None,
+            | ForkSeam::Slash(_)
+            | ForkSeam::SlashBare(_) => None,
         },
         None => Some(format!(
             "loomux cannot fork a {cli} session: loomux has no capability record for {cli} at all, \
@@ -1065,6 +1072,9 @@ pub fn fork_delegate_refusal(cli: &str) -> Option<String> {
         return Some(refusal);
     }
     match cli_caps(cli).map(|c| c.fork) {
+        Some(ForkSeam::SlashBare(_)) => Some(format!(
+            "loomux does not fork a {cli} delegate: {cli} runs Solo only in this slice (#3919)"
+        )),
         Some(ForkSeam::Slash(command)) => Some(format!(
             "loomux cannot fork a {cli} delegate: {cli}'s fork is the interactive {command}, which \
              loomux types into a new pane resuming the parent — and a delegate fork opens in a new \
@@ -1525,6 +1535,34 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // shorter rule; a block on a 30-minute model declares it (#3407).
         cache_ttl_minutes: Some(5),
         fork: ForkSeam::Subcommand("fork"),
+    },
+    // agy (#3919). Solo only in this slice: `orchestration` stays false until
+    // the worker-block slice lands, and no role can host on it. Its vendor facts
+    // are cited in `docs/design/antigravity.md`.
+    CliCaps {
+        cli: "agy",
+        // agy compacts older turns itself, and `/compact` continues the same
+        // conversation (the compact page of the agy docs).
+        compact_command: Some("/compact"),
+        self_compacts: true,
+        compact_note: "",
+        context_reader: ContextReader::None,
+        orchestration: false,
+        mcp_argv_seam: false,
+        premints_session_id: false,
+        max_containment: Containment::None,
+        containment_note: "agy has no per-process permission or MCP seam. Its rules live in the user settings file, and plan mode is a prompt prefix, not enforcement",
+        effort_levels: EFFORT_LEVELS,
+        effort_note: "--effort <level> applies to one run. A level the chosen model does not offer is an error in the pane",
+        context_variants: &[],
+        context_note: "agy has no launch flag for a context window. Its flag table lists --model and --effort only",
+        ready_marker: None,
+        structured_driver: None,
+        // agy publishes no fixed cache lifetime loomux could assume (#3407).
+        cache_ttl_minutes: None,
+        // The fork is the interactive `/fork`, typed into a new Solo pane that
+        // resumes the parent (#3919 S3). A delegate fork is not offered.
+        fork: ForkSeam::SlashBare("/fork"),
     },
 ];
 
@@ -1992,6 +2030,7 @@ mod tests {
                 ContextReader::OpencodeDb,
             ),
             ("pi", Some("/compact"), true, ContextReader::PiSession),
+            ("agy", Some("/compact"), true, ContextReader::None),
             (
                 "codex",
                 Some("/compact"),
@@ -2021,10 +2060,30 @@ mod tests {
             .map(|caps| caps.cli)
             .collect();
         let expected: std::collections::BTreeSet<_> =
-            ["claude", "codex", "copilot", "opencode", "pi"]
+            ["agy", "claude", "codex", "copilot", "opencode", "pi"]
             .into_iter()
             .collect();
         assert_eq!(actual, expected);
+    }
+
+    /// agy's row is pinned field by field (#3919). In this slice it is Solo
+    /// only: no argv seam, no pre-minted id, no containment above None. Its
+    /// fork is the typed `/fork`. A change to any of these changes what the CLI
+    /// can host, so it must show up here.
+    #[test]
+    fn agy_row_is_solo_only_with_a_typed_fork() {
+        let caps = cli_caps("agy").expect("agy has a capability row");
+        assert!(!caps.orchestration, "agy joins workflows in its worker-block slice");
+        assert!(!caps.mcp_argv_seam);
+        assert!(!caps.premints_session_id);
+        assert_eq!(caps.max_containment, Containment::None);
+        assert_eq!(caps.effort_levels, EFFORT_LEVELS);
+        assert_eq!(caps.fork, ForkSeam::SlashBare("/fork"));
+        assert!(cli_can_host("agy", Role::Solo).is_ok());
+        assert!(
+            cli_can_host("agy", Role::Reviewer).is_err(),
+            "agy has no enforceable deny, so it cannot host a reviewer"
+        );
     }
 
     /// The wire/label name of every capability class, written out once as

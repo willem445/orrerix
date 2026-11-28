@@ -128,6 +128,7 @@
   --cli-hermes: #b67c94;
   --cli-ante: #c3c455;
   --cli-pi: #00d2f0;
+  --cli-agy: #f25cd8;
 
   /* The per-LEVEL marks (#3261) — the task board's kind mark and kind chip, and
      the second sub-table of the identity channel after --cli-* above. "Which
@@ -253,6 +254,7 @@
 .cli-hermes   { color: var(--cli-hermes); }
 .cli-ante     { color: var(--cli-ante); }
 .cli-pi       { color: var(--cli-pi); }
+.cli-agy      { color: var(--cli-agy); }
 
 * { box-sizing: border-box; }
 
@@ -1779,6 +1781,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .session-badge.copilot { background: color-mix(in srgb, var(--cli-copilot) 16%, transparent); color: var(--cli-copilot); }
 .session-badge.opencode { background: color-mix(in srgb, var(--cli-opencode) 16%, transparent); color: var(--cli-opencode); }
 .session-badge.pi { background: color-mix(in srgb, var(--cli-pi) 16%, transparent); color: var(--cli-pi); }
+.session-badge.agy { background: color-mix(in srgb, var(--cli-agy) 16%, transparent); color: var(--cli-agy); }
 .session-badge.codex { background: color-mix(in srgb, var(--cli-codex) 16%, transparent); color: var(--cli-codex); }
 /* The agent roles, in the one role table this app has: orchestrator azure, worker
    jade, reviewer violet, planner amber, manager orchid, lead cyan. Every surface that names a role uses it — this
@@ -6368,6 +6371,7 @@ button.wf-finding:hover { background: var(--surface-2); }
 .spane-cli[data-cli="hermes"] { --spane-cli-hue: var(--cli-hermes); }
 .spane-cli[data-cli="ante"] { --spane-cli-hue: var(--cli-ante); }
 .spane-cli[data-cli="pi"] { --spane-cli-hue: var(--cli-pi); }
+.spane-cli[data-cli="agy"] { --spane-cli-hue: var(--cli-agy); }
 
 .spane-meta {
   display: flex;

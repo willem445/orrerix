@@ -8,8 +8,9 @@
 
 import { invoke } from "./transport.ts";
 import type { Pane } from "./pane";
-import { confirmSoloCopilotAutopilot, soloBind } from "./orchestration";
-import { shouldWatchCopilotOnRestore } from "./panerestore";
+import { SOLO_GROUP, confirmSoloCopilotAutopilot, soloAdopt, soloBind } from "./orchestration";
+import { programFromRestore, shouldWatchCopilotOnRestore } from "./panerestore";
+import { typedForkNeedsIdentity, typingIdentityCall } from "./typedfork";
 import { showToast } from "./toast";
 
 /** Type a typed fork's command into a just-opened Solo fork pane, through the
@@ -21,6 +22,24 @@ import { showToast } from "./toast";
  *  Module-private: `typeForkInto` is its only caller. */
 const orchSoloForkDeliver = (agentId: string, parentSession: string, marker: string): Promise<void> =>
   invoke("orch_solo_fork_deliver", { agentId, parentSession, marker });
+
+/** A delivery-only Solo identity for a typed fork's pane, minted when the re-mint
+ *  gave none. It adopts the pane's pty and mints no token, so the pane can never be
+ *  a channel sender. Null when there is nothing to adopt or the adopt fails, which
+ *  leaves `typeForkInto` to close the pane and say why. */
+async function mintTypingIdentity(
+  pane: Pane,
+  program: string
+): Promise<{ group: string; agentId: string; role: string; canSend: boolean } | null> {
+  const call = typingIdentityCall({ ptyId: pane.ptyId, name: pane.name, cwd: pane.cwdForRooting }, program);
+  if (!call) return null;
+  try {
+    const { agent_id } = await soloAdopt(call.ptyId, call.name, call.cwd, call.cli, call.sessionId);
+    return { group: SOLO_GROUP, agentId: agent_id, role: "solo", canSend: false };
+  } catch {
+    return null;
+  }
+}
 
 /** Type `/fork <marker>` into THIS pane — never the source — once it is open.
  *
@@ -47,7 +66,16 @@ export async function typeForkInto(
   marker: string,
   close: () => void
 ): Promise<boolean> {
-  const agentId = remint.channelAgent?.agentId;
+  // #3919: the re-mint gives an identity only for a line with an MCP flag, so an
+  // agy line, or a copilot line launched with Channel tools off, has none. Mint a
+  // delivery-only one and give it to the pane. No MCP arguments are appended, so the
+  // pane keeps no channel tools.
+  const program = programFromRestore(remint.command ?? null, remint.argv ?? null);
+  const minted = typedForkNeedsIdentity(true, remint.channelAgent !== undefined, program)
+    ? await mintTypingIdentity(pane, program ?? "")
+    : null;
+  if (minted) pane.setChannelAgent(minted);
+  const agentId = (minted ?? remint.channelAgent)?.agentId;
   let why = "the new pane has no terminal identity to type /fork through.";
   if (agentId && pane.ptyId !== null) {
     try {

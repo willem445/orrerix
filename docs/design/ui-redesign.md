@@ -477,12 +477,13 @@ means a new prefix:
 | **hermes** | `--cli-hermes` | `#b67c94` | — loomux's own pick |
 | **ante** | `--cli-ante` | `#c3c455` | — loomux's own pick |
 | **pi** | `--cli-pi` | `#00d2f0` | — loomux's own pick |
+| **agy** | `--cli-agy` | `#f25cd8` | — loomux's own pick, the ninth CLI pigment (#3919) |
 
 **Evocation, never replication.** Not one value above is a vendor's own hex, and none is
 presented as one. Leaning a pigment toward a brand's family is the same nominative use that
 lets loomux draw GitHub's own glyph for a pane running GitHub Copilot (§The second tier);
 *copying* a trademark colour exactly would be a claim of affiliation loomux does not make and
-does not need. Four of the eight have no vendor colour identity to lean on at all, so they
+does not need. Five of the nine have no vendor colour identity to lean on at all, so they
 were picked outright, for separation and nothing else — and the table says so rather than
 implying an association that isn't there.
 
@@ -516,33 +517,37 @@ floor. A tempered `#4ccfe8` measures 28.5 ΔE from copilot and is therefore not 
 > this feature. Two surfaces disagreeing because one of them measured differently is a class
 > of error, not a rounding.
 
-**Colour-vision deficiency — and the worst case is tritan, not the red-green ones.** Eight
+**Colour-vision deficiency — and the worst case is tritan, not the red-green ones.** Nine
 hues on one dark ground do not survive CVD and these do not. Closest pair per simulation:
 
 | Simulation | Closest pair | ΔE |
 | --- | --- | --- |
-| protan | copilot/pi | 14.2 |
-| deutan | copilot/pi | 8.6 |
-| tritan | codex/copilot | **1.4** |
+| protan | gemini/agy | 11.4 |
+| deutan | copilot/agy | 1.7 |
+| tritan | claude/agy | **0.5** |
 
-The first two rows are pi's arrival rather than a regression it caused: before it they read
-`opencode`/`ante` 15.6 and `codex`/`hermes` 9.5, and pi takes both over by a little. Neither
-is a collapse, and `copilot`/`pi` is the safest shape pairing on the roster — the vendored
-octicon against a letter `P`.
+Before `agy` (#3919) the closest pairs were `copilot`/`pi` (protan 14.2, deutan 8.6) and
+`codex`/`copilot` (tritan 1.4). `agy` took each of them over. Every new closest pair is
+shape-distinct, a letter against the octicon or two different letters, except `ante`/`agy`,
+covered below.
 
-1.4 ΔE is the honest headline: a tritanope sees codex and copilot as *one colour*. That is
+0.5 ΔE is the honest headline: a tritanope sees `claude` and `agy` as *one colour*. That is
 the same trade identity already makes and states — *which thing this is* is always also
 carried by position, label and **shape**. Here the shape is usually a single letter, so the
 trade holds only while no two CLIs draw the same one; where two do, colour is the last
 channel left and has to survive what the others are excused from.
 
-The roster has three CLIs starting with `C`, and exactly one pair where colour is the **only**
-remaining channel: `claude`/`codex`, both badging a plain `C` (`copilot` draws the vendored
-octicon, so it is shape-distinct). Its worst view is **25.1 ΔE** (protan; deutan 42.2, tritan
-135.4), against a floor of 15. And every pair that *does* collapse is shape-distinct —
-codex/copilot is a `C` against the octicon, copilot/pi (8.6, deutan) the octicon against a
-`P`. The test computes the collision set *from the renderer* rather than listing it, so a
-further CLI starting with `C` inherits the obligation the day it is added.
+The roster has three CLIs starting with `C`, and two pairs where colour is the **only**
+remaining channel. The first is `claude`/`codex`, both badging a plain `C` (`copilot` draws
+the vendored octicon, so it is shape-distinct). Its worst view is **25.1 ΔE** (protan; deutan
+42.2, tritan 135.4), against a floor of 15. The second is `ante`/`agy`, both badging an `A`,
+whose worst view is **24.1 ΔE** (tritan; protan 112.0, deutan 88.4). It clears the floor of 15,
+but it sits 1.0 below the `claude`/`codex` figure. That is a residual, not a fix: one of the two
+would need a different letter, and that is a design call for the human (#3919). And every pair
+that *does* collapse is shape-distinct: `codex`/`copilot` is a `C` against the octicon,
+`claude`/`agy` (0.5, tritan) a `C` against an `A`, `copilot`/`agy` (1.7, deutan) the octicon
+against an `A`. The test computes the collision set *from the renderer* rather than listing it,
+so a further CLI starting with `C` or `A` inherits the obligation the day it is added.
 
 **Distance from the neutrals, not just from each other.** The first copilot candidate was a
 pewter (`#93a8c4`) chosen to evoke GitHub's monochrome mark. It cleared AA on every ground and

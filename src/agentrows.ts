@@ -78,7 +78,7 @@ export interface PaneFacts {
    *  show up here as itself, not inherit an else-branch.
    *
    *  **Its `null` is NARROWER than "no agent is running here", and that is by
-   *  design rather than a gap.** `sessionCliFromCommand` answers only the four
+   *  design rather than a gap.** `sessionCliFromCommand` answers only the six
    *  CLIs loomux can scan sessions for, because its answer is matched against
    *  `listSessions()` rows; a `codex` or `gemini` pane is a real agent pane
    *  that no session store covers, so it reads `null` here and correctly so.

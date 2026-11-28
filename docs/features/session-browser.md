@@ -87,6 +87,12 @@ Below that, the individual agent sessions orrerix found on this machine:
   (`$CODEX_HOME` is honoured, and it names Codex's *home*, so the sessions live
   one level inside it — exactly as Codex itself resolves it), titled by the first
   real prompt and resumed with `codex resume <id>`.
+- **Antigravity (`agy`)** — `~/.gemini/antigravity-cli/`. Each conversation folder
+  under `brain/` is one row, and a workspace folder appears only where
+  `cache/last_conversations.json` names one for that conversation. A row with no
+  folder says so, and the conversation may not resume from another folder. It
+  resumes with `agy --conversation <id>`. The layout inside a conversation folder
+  is not documented, so orrerix reads none of it.
 
 If you have moved your pi store using the `sessionDir` key in
 `~/.pi/agent/settings.json` rather than either environment variable, orrerix
@@ -204,12 +210,12 @@ invisible to the pane you forked.
 
 The fork is the CLI's own: orrerix asks the CLI to fork the session rather
 than copying any files around — Claude Code's `--fork-session`, codex's
-`codex fork`, pi's `--fork`, opencode's `--fork` and copilot's `/fork`. That
+`codex fork`, pi's `--fork`, opencode's `--fork`, copilot's `/fork` and Antigravity's bare `/fork`. That
 means the fork carries the conversation up to this moment. Expect to re-approve
 tools you had allowed "for this session" — the fork is a new process, so those
 approvals are not expected to carry.
 
-**Claude Code, codex, pi, opencode and copilot.** On a standalone agent pane the
+**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the child is not linked to that pane until a follow-up ships. Until then, a restart reopens the original conversation in that pane. On a standalone agent pane the
 item is always there: greyed out with the reason on gemini (it has no fork), and
 greyed out until the agent has been prompted at least once (there is no
 conversation to fork before that). A codex or opencode fork learns its own

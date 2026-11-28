@@ -46,6 +46,7 @@ import type { PersistedPane, PersistedLayoutNode, PersistedEmbed } from "./tabst
 // The CLIs loomux can scan sessions for (`SessionInfo["source"]`), imported
 // rather than re-spelled — see `sessionCliFromCommand` (#722).
 import type { Cli } from "./sessionreconcile";
+import { AGY_CONVERSATION_FLAG, agyBareArgv, agyBareCommand, agyConversationId, agyFreshCommand, agyResumeCommand } from "./agysession.ts";
 
 /** The adopted default (#194): auto-resume agent panes into their prior session.
  *  Set to false for the conservative all-dormant behavior (every agent gets a
@@ -746,6 +747,7 @@ export function agentResumeCommand(
   // different flag NAME (property 5), and — for claude or no CLI detected at
   // all — the space-form `--resume` this function has always emitted.
   const program = programFromRestore(command, argv);
+  if (program === "agy") return agyResumeCommand(command, argv, sessionId);
   const isCopilot = program === "copilot";
   const isOpencode = program === "opencode";
   const isPi = program === "pi";
@@ -841,6 +843,7 @@ export function agentFreshCommand(
   sessionId: string
 ): { command?: string; argv?: string[] } {
   const program = programFromRestore(command, argv);
+  if (program === "agy") return agyFreshCommand(command, argv);
   const isOpencode = program === "opencode";
   if (program === "codex") {
     // Drop the resume subcommand, append nothing — see the doc above.
@@ -1309,6 +1312,7 @@ export function sessionIdFromCommand(command: string | null, argv: string[] | nu
   // same ground the scan below falls through to — the asymmetry `hasForkSession`
   // was fixed for (review NB1), avoided here by never deriving it twice.
   const program = programFromRestore(command, argv);
+  if (program === "agy") return agyConversationId(command, argv);
   const names =
     program === "opencode"
       ? OPENCODE_SESSION_FLAG_NAMES
@@ -1436,6 +1440,7 @@ const FORK_SEAMS: Readonly<Record<string, ForkSpelling>> = {
   codex: { kind: "subcommand", word: "fork" },
   pi: { kind: "parentFlag", flag: "--fork" },
   copilot: { kind: "slash", command: "/fork" },
+  agy: { kind: "slash", command: "/fork" },
 };
 
 /** The fork spelling for a recorded program, or null for one loomux cannot
@@ -1605,6 +1610,8 @@ function forkGrammarOf(program: string | null): ForkGrammar {
         forkTail: (parent) => [`--resume=${parent}`],
         resumeTail: (id) => [`--resume=${id}`],
       };
+    case "agy": // #3919: a typed `/fork`, as copilot's is; the line is agy's plain resume of the parent
+      return { bareCommand: agyBareCommand, bareArgv: agyBareArgv, forkTail: (p) => [AGY_CONVERSATION_FLAG, p], resumeTail: (id) => [AGY_CONVERSATION_FLAG, id] };
     case "pi": {
       // `--fork` takes a value on pi, so it is excised by the value-consuming
       // flag excision beside the session flags rather than as a bare token.
@@ -1869,7 +1876,8 @@ export function sessionCliFromCommand(command: string | null | undefined): Cli |
     program === "copilot" ||
     program === "opencode" ||
     program === "pi" ||
-    program === "codex"
+    program === "codex" ||
+    program === "agy"
     ? program
     : null;
 }

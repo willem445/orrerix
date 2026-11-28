@@ -693,3 +693,20 @@ the second is the eviction rule the log already documents.
   [copilot: a typed fork](#copilot-a-typed-fork-3898)); live check L4 is the human's.
 - **The Agents tab does not show "fork of …" yet.** The roster records the
   parent; rendering it is a UI follow-up, not part of F2's brief.
+
+## A typed fork that takes no name (#3919)
+
+`ForkSeam::Slash` names a typed command that takes a child name, as copilot's
+`/fork [NAME]` does. agy's `/fork` takes no name. Its conversations page says
+the command "clones your entire conversation history up to the current turn
+into a new, independent session" (https://antigravity.google/docs/cli/conversations/).
+
+So the row for agy uses `ForkSeam::SlashBare("/fork")`. The frontend mirror
+keeps the `slash` kind, because a Solo fork handles both shapes the same way.
+`slash_fork_text` types the command bare for `SlashBare`, and it types no marker.
+The child is then not named by any text loomux types. It will be learned from the
+pane's hook file, once the hook plugin ships (decision D5 in
+`docs/design/antigravity.md`). Until then the child stays unrecorded.
+
+A delegate fork of a `SlashBare` row is refused with a reason that names the
+CLI. No delegate fork is reachable for agy in this slice.

@@ -37,6 +37,7 @@ export const AGENTS: readonly AgentDef[] = [
   { id: "opencode", label: "OpenCode", command: "opencode" },
   { id: "pi", label: "pi", command: "pi" },
   { id: "gemini", label: "Gemini CLI", command: "gemini" },
+  { id: "agy", label: "Antigravity", command: "agy" },
   { id: "hermes", label: "Hermes", command: "hermes" },
   { id: "ante", label: "Ante", command: "ante" },
   { id: "custom", label: "Custom…", command: "" },
@@ -51,7 +52,7 @@ export const AGENTS: readonly AgentDef[] = [
  *
  *  **This set answers "is this pane an agent at all", and `agentrows.ts`'s
  *  `isAgentPane` is its one caller (#2514).** It is deliberately NOT the
- *  session-store set (`sessionCliFromCommand`, four names) and deliberately
+ *  session-store set (`sessionCliFromCommand`, six names) and deliberately
  *  NOT "does this resolve to any program at all": the first would drop a
  *  `codex` pane out of the Agents tab, and the second would put a
  *  hand-typed `make` pane into it. A custom-command pane naming a program

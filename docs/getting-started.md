@@ -258,8 +258,15 @@ own first Enter — so orrerix runs a watcher that answers it for you rather tha
 leaving it on screen. For OpenCode it's `--auto`, which answers each permission
 ask itself as it comes up rather than opening a separate confirmation dialog, so
 no watcher is needed on a fresh launch. Uncheck the box to launch in the CLI's
-normal interactive mode. Orrerix never uses `--dangerously-skip-permissions`.
+normal interactive mode. For Antigravity (`agy`) the box is on by default and adds
+`--dangerously-skip-permissions`, so agy runs commands, web requests and MCP tools
+without asking, unless one of your own ask or deny rules matches. Apart from
+Antigravity, Orrerix never uses `--dangerously-skip-permissions`.
 Your last choice is remembered for next time.
+
+A Solo Antigravity (`agy`) pane also has a Model field and a Thinking level field. Leave either
+on CLI default and the launch adds no flag for it. The model list fills in once
+`agy models` answers.
 
 That posture survives a **restore**, too (an app restart, or resuming from the
 session browser) — but only when orrerix launched the session itself *and*

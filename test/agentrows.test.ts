@@ -871,7 +871,7 @@ test("the launchable set is the launcher's own catalog (#2514)", () => {
   // tab's membership rather than a silent widening.
   assert.deepEqual(
     [...LAUNCHABLE_AGENT_PROGRAMS].sort(),
-    ["ante", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "pi"],
+    ["agy", "ante", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "pi"],
   );
   // And that it is DERIVED, not a copy that can drift: exactly the catalog
   // minus the `custom` row, whose command names no program.
@@ -1054,7 +1054,7 @@ test("the catalog cannot be widened at runtime behind the tab (#2514 review roun
   const snapshot = AGENTS.map((a) => a.id);
   assert.deepEqual(
     snapshot,
-    ["claude", "copilot", "codex", "opencode", "pi", "gemini", "hermes", "ante", "custom"],
+    ["claude", "copilot", "codex", "opencode", "pi", "gemini", "agy", "hermes", "ante", "custom"],
     "the catalog changed — widen LAUNCHABLE_AGENT_PROGRAMS' pin above deliberately",
   );
   assert.equal(LAUNCHABLE_AGENT_PROGRAMS.size, snapshot.length - 1);

@@ -125,6 +125,25 @@ same PR that introduces the dependency. A CLI with no reference docs gets
 its observed behavior recorded in `docs/design/` with the version it was
 observed against — labeled observation, never presented as contract.
 
+Antigravity (`agy`) (root: https://antigravity.google/docs/):
+
+- CLI reference (flags such as `--model`, `--effort`, `--conversation`, `--add-dir`):
+  https://antigravity.google/docs/cli/reference/
+- Conversations (history is scoped to the working directory):
+  https://antigravity.google/docs/cli/conversations/
+- Resume (`agy --conversation <id>`, `last_conversations.json`):
+  https://antigravity.google/docs/cli/commands/resume/
+- Hooks (events, stdin fields, `PreToolUse` answers): https://antigravity.google/docs/hooks/
+- Plugins (`.agents/plugins/`, `agy plugin install`, `agy plugin validate`):
+  https://antigravity.google/docs/plugins/
+- Permissions and modes: https://antigravity.google/docs/permissions/ and
+  https://antigravity.google/docs/cli/modes/
+- Rules (`trigger` frontmatter; the 24,000-byte cap): https://antigravity.google/docs/rules/
+- Compaction (`/compact`): https://antigravity.google/docs/commands/compact
+- Effort and models: https://antigravity.google/docs/cli/commands/effort/ and
+  https://antigravity.google/docs/models/
+- Status line (not yet read for this CLI): https://antigravity.google/docs/cli/statusline/
+
 ## Citation discipline
 
 - PR bodies and design notes that rest on a CLI fact cite the page (and

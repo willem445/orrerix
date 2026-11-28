@@ -117,7 +117,7 @@ pub struct SessionInfo {
     /// Session id understood by the agent's `--resume` flag.
     pub id: String,
     /// Which agent owns the session: "claude" | "copilot" | "opencode" | "pi" |
-    /// "codex".
+    /// "codex" | "agy".
     ///
     /// The frontend declares this same set as a union type
     /// (`SessionInfo["source"]` in `src/pty.ts`), and nothing checks the two
@@ -988,6 +988,8 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
         // Without this arm the `_` fallback below would answer for opencode —
         // emitting `claude --resume ses_…`, i.e. the WRONG CLI handed an id
         // belonging to another vendor's store.
+        // #3919. agy's own flag, as its resume page documents it.
+        "agy" => format!("agy --conversation {session_id}"),
         "opencode" => format!("opencode --session {session_id}"),
         // #2126 P2. `--session <id>` CONTINUES an existing session, matching a
         // stored file by exact id or a partial UUID (`DOCS` `sessions.md`), and
@@ -1369,6 +1371,31 @@ fn scan_opencode(limit: usize, intent: &LaunchIntentStore) -> Vec<SessionInfo> {
         .collect()
 }
 
+/// Antigravity conversations (#3919). Their rows come from the agy store on
+/// every scan, and not from the session index. A workspace folder names only
+/// its last conversation there, and a `brain/` folder names no folder at all.
+/// Nothing in the store is parsed beyond its names and modification times.
+fn scan_agy(limit: usize, intent: &LaunchIntentStore) -> Vec<SessionInfo> {
+    let Some(root) = loomux_engine::sessions::agy_store_root() else {
+        return Vec::new();
+    };
+    loomux_engine::sessions::agy_conversations(&root, limit)
+        .into_iter()
+        .map(|c| SessionInfo {
+            resume_command: build_resume_command("agy", &c.id, &c.cwd, intent),
+            id: c.id,
+            source: "agy".to_string(),
+            // agy documents no title for a conversation. The row names the
+            // source and claims nothing else.
+            title: "Antigravity conversation".to_string(),
+            cwd: c.cwd,
+            modified_ms: c.modified_ms,
+            orch_role: None,
+            orch_group: None,
+        })
+        .collect()
+}
+
 /// What one scan actually did. Exposed (via `list_sessions_for_test`) so the
 /// #493 tests can pin the SHAPE of the work — "no file was opened twice", "the
 /// parse count is bounded by the row limit, not by history" — instead of
@@ -1496,6 +1523,11 @@ fn scan_sessions() -> (Vec<SessionInfo>, ScanStats) {
     let opencode = scan_opencode(LIST_LIMIT, &intent);
     let opencode_rows = opencode.len();
     out.extend(opencode);
+    out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    out.truncate(LIST_LIMIT);
+
+    // #3919. Antigravity rows, merged the same way as opencode's.
+    out.extend(scan_agy(LIST_LIMIT, &intent));
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
     out.truncate(LIST_LIMIT);
 

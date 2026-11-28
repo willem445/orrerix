@@ -246,8 +246,8 @@ test("QUICK_STEP_CLIS is exactly what the engine's cli_can_host allows (#3679)",
 
   // What each CLI can be held to.
   const table = rust.slice(rust.indexOf("pub const CLI_CAPS: &[CliCaps] = &["));
-  const caps = [...table.slice(0, table.indexOf("\n];")).matchAll(/cli: "([a-z]+)",[\s\S]*?max_containment: Containment::(\w+)/g)].map(
-    (m) => [m[1], m[2]] as const
+  const caps = [...table.slice(0, table.indexOf("\n];")).matchAll(/cli: "([a-z]+)",[\s\S]*?orchestration: (true|false),[\s\S]*?max_containment: Containment::(\w+)/g)].map(
+    (m) => [m[1], m[2] === "true", m[3]] as const
   );
   assert.ok(caps.length >= 6, `the capability table was read (${caps.length} rows)`);
   // The launcher offers a SUBSET of what the engine can spawn (it has no row
@@ -260,7 +260,9 @@ test("QUICK_STEP_CLIS is exactly what the engine's cli_can_host allows (#3679)",
 
   for (const step of QUICK_STEPS) {
     const want = ranks.get(wants.get(QUICK_STEP_ROLE[step])!)!;
-    const allowed = caps.filter(([, max]) => want <= ranks.get(max)!).map(([cli]) => cli);
+    // A quick step is a group spawn, so only an orchestration row can fill one.
+    // agy's row is Solo only (orchestration: false), so it fills no step.
+    const allowed = caps.filter(([, group, max]) => group && want <= ranks.get(max)!).map(([cli]) => cli);
     assert.deepEqual(
       [...QUICK_STEP_CLIS[step]].sort(),
       allowed.sort(),
@@ -277,9 +279,14 @@ test("QUICK_STEP_CLIS is exactly what the engine's cli_can_host allows (#3679)",
   // table, and the list of CLIs that can host it is derived the same way.
   assert.ok(wants.has("quick"), "the engine names a containment for the quick root's class");
   const rootWant = ranks.get(wants.get("quick")!)!;
-  const rootAllowed = caps.filter(([, max]) => rootWant <= ranks.get(max)!).map(([cli]) => cli);
+  // The root is a group spawn too, so only an orchestration row can fill it.
+  const rootAllowed = caps.filter(([, group, max]) => group && rootWant <= ranks.get(max)!).map(([cli]) => cli);
   assert.deepEqual([...QUICK_ROOT_CLIS].sort(), rootAllowed.sort(), "the root offers exactly the CLIs the engine can hold to its class");
-  assert.deepEqual([...QUICK_ROOT_CLIS].sort(), [...engineClis].sort(), "which today is every CLI: the class is not clamped");
+  assert.deepEqual(
+    [...QUICK_ROOT_CLIS].sort(),
+    caps.filter(([, group]) => group).map(([cli]) => cli).sort(),
+    "which today is every group-spawnable CLI: the class is not clamped"
+  );
 });
 
 // ── the launcher's own planner and preview, for this kind ───────────────────

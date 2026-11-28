@@ -183,9 +183,9 @@ test("no identity for another CLI, for no status, for a folder that is not absol
   assert.equal(agyHookIdentityFrom(status, "../escape", "agy"), null);
 });
 
-test("the missing-plugin notice is one line and carries the install line the human runs (#3919)", () => {
-  const cmd = 'agy plugin install "C:/o/agy-plugin/orrerix"';
-  const text = missingPluginText(cmd);
-  assert.ok(text.includes(cmd), text);
+test("the missing-plugin notice is one short line, so the toast shows it whole, and the install line is left to its Copy action (#3919)", () => {
+  const text = missingPluginText();
   assert.doesNotMatch(text, /\n/);
+  assert.ok(text.length <= 100, `${text.length} characters`);
+  assert.doesNotMatch(text, /agy plugin install/, "the command is copied by the action, not printed");
 });

@@ -50,7 +50,7 @@ test("a session Orrerix launched records its conversation id against its key, fo
     const written = JSON.parse(readFileSync(path.join(hookDir, "k-1.json"), "utf8"));
     assert.equal(written.conversationId, "conv-9");
     assert.equal(written.event, "SessionStart");
-    assert.equal(written.workspacePaths[0], "C:/w", "the record keeps the documented stdin fields");
+    assert.deepEqual(written, { conversationId: "conv-9", event: "SessionStart" }, "the record holds the id and the event, and nothing else");
   });
 });
 
@@ -114,5 +114,22 @@ test("an id one character past the 64-character limit is not recorded, and one a
     assert.deepEqual(readdirSync(hookDir), [], "a 65-character id is refused");
     runHook("SessionStart", env, JSON.stringify({ conversationId: "a".repeat(64) }));
     assert.equal(JSON.parse(readFileSync(path.join(hookDir, "k-7.json"), "utf8")).conversationId, "a".repeat(64));
+  });
+});
+
+test("the user's last prompt and the transcript path are not written, and a payload field cannot rename the event (#3919)", () => {
+  sandbox((_root, hookDir) => {
+    // A payload that carries the user's last prompt, and a field that tries to rename the event.
+    const payload = JSON.stringify({
+      conversationId: "conv-10",
+      lastUserInput: "my token is SECRET123",
+      transcriptPath: "C:/x/t.jsonl",
+      event: "spoofed",
+    });
+    const r = runHook("SessionStart", { ORRERIX_AGY_HOOK_DIR: hookDir, ORRERIX_AGY_HOOK_KEY: "k-8" }, payload);
+    assert.equal(r.status, 0, r.stderr);
+    const text = readFileSync(path.join(hookDir, "k-8.json"), "utf8");
+    assert.doesNotMatch(text, /SECRET123|transcriptPath/, "nothing from the prompt or the paths is on disk");
+    assert.deepEqual(JSON.parse(text), { conversationId: "conv-10", event: "SessionStart" });
   });
 });

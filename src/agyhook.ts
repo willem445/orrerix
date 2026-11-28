@@ -127,10 +127,11 @@ export function agyHookIdentityFrom(
  *  install line is not printed here. The toast's Copy action carries it, so the
  *  notice fits the toast on a narrow window. */
 export function missingPluginText(): string {
-  return "Antigravity has not reported this pane's conversation. Install the Orrerix plugin once.";
+  return "Antigravity has not reported this pane's conversation. If the Orrerix plugin is missing, install it.";
 }
 
-/** The notice when the install line could not be copied (#3919). Stub on the red commit. */
+/** The notice when the install line could not be copied (#3919). It names the plugin
+ *  folder, because the line itself is not on screen. */
 export function copyFailedText(): string {
-  return "";
+  return "Copy failed. Install the plugin from the plugin folder in Orrerix's data directory.";
 }

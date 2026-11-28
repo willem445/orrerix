@@ -6,6 +6,7 @@
 import { agyHookRead, agyPluginStatus } from "./agyhookbridge.ts";
 import {
   agyHookIdentityFrom,
+  copyFailedText,
   missingPluginText,
   newHookKey,
   pollAgyHook,
@@ -48,6 +49,14 @@ export async function agyHookIdentity(program: string): Promise<AgyHookIdentity 
   return agyHookIdentityFrom(await readPluginStatus(), newHookKey(), program);
 }
 
+/** Copy the install line. A refused write is said aloud, because a silent failure
+ *  leaves the user pasting whatever the clipboard held before. */
+function copyInstallLine(installCommand: string): void {
+  void writeClipboard(installCommand).then((ok) => {
+    if (!ok) showToast(copyFailedText(), "error", undefined, { wrap: true });
+  });
+}
+
 /** Learn the conversation of the pane whose spawn carries `identity`. The poll
  *  stops once the pane has an id, when the pane closes, or when `ptyId` is no
  *  longer the pane's pty (a respawn starts its own poll). */
@@ -62,8 +71,8 @@ export function learnAgyConversation(pane: Pane, identity: AgyHookIdentity, fork
       showToast(
         missingPluginText(),
         "info",
-        { label: "Copy install line", run: () => void writeClipboard(identity.installCommand) },
-        MISSING_NOTICE_MS,
+        { label: "Copy install line", run: () => copyInstallLine(identity.installCommand) },
+        { durationMs: MISSING_NOTICE_MS, wrap: true },
       ),
     isLive: () => !pane.disposed && pane.ptyId === ptyId,
     intervalMs: POLL_MS,

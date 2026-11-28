@@ -286,6 +286,11 @@ fn every_cli_row_states_its_fork_position() {
                 "{}: a typed fork is one slash command",
                 caps.cli
             ),
+            ForkSeam::SlashBare(command) => assert!(
+                command.starts_with('/') && command.len() > 1 && !command.contains(' '),
+                "{}: a typed bare fork is one slash command",
+                caps.cli
+            ),
             ForkSeam::None(note) => assert!(
                 note.len() > 20,
                 "{}: a None fork row must explain itself",

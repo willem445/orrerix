@@ -943,6 +943,7 @@ pub enum ForkSeam {
     /// ([`fork_delegate_refusal`]), and the line builders never see this
     /// variant as a fork line. Never pre-mints — the vendor names the child.
     Slash(&'static str),
+    SlashBare(&'static str),
     /// loomux cannot fork this CLI from argv. The note says *why*, and is
     /// quoted into the refusal so a rejected gesture names what is missing
     /// rather than saying "unsupported".
@@ -960,6 +961,7 @@ impl ForkSeam {
             ForkSeam::Subcommand(word) => Some(word),
             ForkSeam::ParentFlag(flag) => Some(flag),
             ForkSeam::Slash(command) => Some(command),
+            ForkSeam::SlashBare(command) => Some(command),
             ForkSeam::None(_) => None,
         }
     }
@@ -971,7 +973,7 @@ impl ForkSeam {
         match self {
             ForkSeam::Flag { premints_child, .. } => *premints_child,
             ForkSeam::ParentFlag(_) => true,
-            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::None(_) => false,
+            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::SlashBare(_) | ForkSeam::None(_) => false,
         }
     }
 }
@@ -1033,7 +1035,8 @@ pub fn fork_refusal(cli: &str) -> Option<String> {
             ForkSeam::Flag { .. }
             | ForkSeam::Subcommand(_)
             | ForkSeam::ParentFlag(_)
-            | ForkSeam::Slash(_) => None,
+            | ForkSeam::Slash(_)
+            | ForkSeam::SlashBare(_) => None,
         },
         None => Some(format!(
             "loomux cannot fork a {cli} session: loomux has no capability record for {cli} at all, \

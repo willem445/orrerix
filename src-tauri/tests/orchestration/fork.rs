@@ -265,6 +265,14 @@ fn a_cli_with_no_fork_seam_is_refused_with_its_own_note() {
     assert!(unknown.contains("hermes"), "{unknown}");
 }
 
+/// agy's typed fork takes no name (#3919). The command is typed bare, and no
+/// marker follows it. The child is learned from the pane's hook file instead.
+#[test]
+fn agy_typed_fork_is_the_bare_command() {
+    assert_eq!(slash_fork_text("agy", "my-pane-fork-3f9a2c"), Ok("/fork".to_string()));
+    assert_eq!(cli_caps("agy").unwrap().fork.token(), Some("/fork"));
+}
+
 /// Every row states its fork position, and every `None` row explains it — the
 /// same "empty is a claim, not an omission" rule `effort_note` already carries.
 #[test]
@@ -286,6 +294,11 @@ fn every_cli_row_states_its_fork_position() {
                 "{}: a typed fork is one slash command",
                 caps.cli
             ),
+            ForkSeam::SlashBare(command) => assert!(
+                command.starts_with('/') && command.len() > 1 && !command.contains(' '),
+                "{}: a typed bare fork is one slash command",
+                caps.cli
+            ),
             ForkSeam::None(note) => assert!(
                 note.len() > 20,
                 "{}: a None fork row must explain itself",
@@ -298,7 +311,7 @@ fn every_cli_row_states_its_fork_position() {
     // #3898, as a typed fork.
     let mut wired: Vec<&str> = CLI_CAPS.iter().filter(|c| c.fork.token().is_some()).map(|c| c.cli).collect();
     wired.sort();
-    assert_eq!(wired, vec!["claude", "codex", "copilot", "opencode", "pi"]);
+    assert_eq!(wired, vec!["agy", "claude", "codex", "copilot", "opencode", "pi"]);
     assert_eq!(cli_caps("copilot").unwrap().fork, ForkSeam::Slash("/fork"), "copilot's fork is its typed /fork");
     // …and exactly the CLIs that can name the child up front pre-mint one: pi
     // always, claude per L1. codex, opencode and copilot never can.

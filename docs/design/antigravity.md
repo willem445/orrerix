@@ -167,17 +167,20 @@ reads.
 
 ### Learning the id
 
-A pane polls its key's record once a second. The first id it reads, other than the id of
-the fork's parent, is adopted through `Pane.adoptSessionId`. That is the path every
-learned id takes (`session-id-learning.md`). A fork's parent id is skipped, so the child
+A pane polls its key's record once a second, and only while the window is visible. The
+first id it reads, other than the id of the fork's parent, is adopted through
+`Pane.adoptSessionId`. That fires `onSessionIdentified`, which calls `onGridChanged`, the
+layout's save point, so the id survives a crash. The reconciler and the orch-session-learned
+listener still save their own adoptions (`session-id-learning.md`). A fork's parent id is skipped, so the child
 is recorded against its parent (`session-fork.md`). A pane restored with its id does not
 poll.
 
 If the record is still absent after 30 seconds, one notice says the pane has no conversation
 yet, and asks the human to install the plugin if it is missing. Its Copy action copies the
 install line, with the resolved path. The notice stays up for one minute and wraps at the
-window's minimum width, 640 px. If the copy fails, a second notice names the plugin folder. The poll stops after 30 minutes, when the pane closes, or when the
-pane's pty changes. A pane is never keyed by its folder, because a fork shares its
+window's minimum width, 640 px. If the copy fails, a second notice names the plugin folder. The poll stops after 30 minutes of visible time, when the id is adopted, when the pane
+closes or exits, or when the pane's pty changes. A catch-up read runs when the window comes
+back, and it counts no time toward the notice or the limit. A pane is never keyed by its folder, because a fork shares its
 parent's folder (#3888).
 
 ### Plugin residuals
@@ -189,6 +192,12 @@ parent's folder (#3888).
 - A new toast replaces the one on screen, and its Copy action goes with it. A pane whose
   notice was replaced does not show it again. The next pane with no record does. The toast
   has one slot by design (`src/toast.ts`).
+- A first prompt more than 30 minutes after launch. The poll has stopped, so a record that
+  arrives later is never read, and the id is not learned from the hook. L-first-prompt
+  measures it.
+- A nested or subagent session that inherits both variables. It writes its own
+  `conversationId` to the same key, and the pane adopts whichever id it reads first.
+  L-nested measures it.
 - The reconciler can bind a plugin pane to another conversation in the same folder. That
   happens when the folder's last conversation is adopted before the pane's first record,
   and then `adoptSessionId` refuses the hook's id. This change does not fix it. L-reconcile
@@ -256,6 +265,12 @@ Each check needs a real `agy` install. Agents do not run `agy`.
   child id, and the pane adopts that id. The parent id is not adopted.
 - **L-restart, resume.** Restart Orrerix. The restored fork pane resumes the child
   conversation, not the parent.
+- **L-first-prompt, late first turn.** Launch a Solo `agy` pane, leave it idle for more than
+  30 minutes, then send the first prompt. Check whether the pane learns its id, and when the
+  record file appears.
+- **L-nested, inherited variables.** From a Solo `agy` pane, start a nested or subagent session.
+  Check which conversation id the pane adopts, and whether the record file names the nested
+  session.
 - **L-reconcile, folder race.** In a folder with a Solo `agy` pane, start `agy` outside
   Orrerix and type one prompt before the pane's first record. Check which conversation the
   pane shows.

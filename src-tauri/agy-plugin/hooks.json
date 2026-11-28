@@ -1,0 +1,7 @@
+{
+  "orrerix": {
+    "SessionStart": [
+      { "type": "command", "command": "node record-conversation.cjs SessionStart" }
+    ]
+  }
+}

@@ -56,10 +56,13 @@ export function typedForkNeedsIdentity(typed: boolean, hasIdentity: boolean, pro
   return typed && !hasIdentity && program !== null;
 }
 
-// #3919 R1: the call that mints a typed fork's identity. Stub for the red commit.
+// #3919 R1: the call that mints a typed fork's identity. It adopts the new pane's
+// pty, so the pane gets a Solo identity with no token, and it can never be a
+// channel sender. A pane whose pty is not open yet has nothing to adopt.
 export function typingIdentityCall(
-  _pane: { ptyId: number | null; name: string; cwd: string | null },
-  _program: string
+  pane: { ptyId: number | null; name: string; cwd: string | null },
+  program: string
 ): { ptyId: number; name: string; cwd: string; cli: string; sessionId: null } | null {
-  return null;
+  if (pane.ptyId === null || !program) return null;
+  return { ptyId: pane.ptyId, name: pane.name, cwd: pane.cwd ?? "", cli: program, sessionId: null };
 }

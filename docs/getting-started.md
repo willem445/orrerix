@@ -268,6 +268,11 @@ A Solo Antigravity (`agy`) pane also has a Model field and a Thinking level fiel
 on CLI default and the launch adds no flag for it. The model list fills in once
 `agy models` answers.
 
+To let Orrerix record each agy pane's conversation, install Orrerix's plugin once. When a
+new agy pane does not report its conversation, the app shows the line to run:
+`agy plugin install "<path>"`. Without the plugin, a restart can reopen the wrong
+conversation in a folder that holds more than one.
+
 That posture survives a **restore**, too (an app restart, or resuming from the
 session browser) — but only when orrerix launched the session itself *and*
 recorded an unambiguous toggle state for it. For Claude that record is per

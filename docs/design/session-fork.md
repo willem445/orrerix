@@ -710,3 +710,7 @@ pane's hook file, once the hook plugin ships (decision D5 in
 
 A delegate fork of a `SlashBare` row is refused with a reason that names the
 CLI. No delegate fork is reachable for agy in this slice.
+
+With the hook plugin installed, the child's id comes from the pane's hook record, and the
+parent's id is skipped. The child is then recorded against its parent by the fork
+recording path (`antigravity.md`, The hook plugin).

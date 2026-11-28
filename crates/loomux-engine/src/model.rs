@@ -1561,7 +1561,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         cache_ttl_minutes: None,
         // The fork is the interactive `/fork`, typed into a new Solo pane that
         // resumes the parent (#3919 S3). A delegate fork is not offered.
-        fork: ForkSeam::Slash("/fork"),
+        fork: ForkSeam::SlashBare("/fork"),
     },
 ];
 

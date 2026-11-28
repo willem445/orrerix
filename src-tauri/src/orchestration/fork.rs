@@ -74,12 +74,21 @@ pub(in crate::orchestration) fn fork_line<'a>(cli: &str, fork_of: Option<&'a str
 /// never a way to type an arbitrary command into a pane.
 #[doc(hidden)] // pub for integration tests
 pub fn slash_fork_text(cli: &str, marker: &str) -> Result<String, String> {
-    let Some(ForkSeam::Slash(command)) = cli_caps(cli).map(|c| c.fork) else {
-        return Err(format!(
-            "loomux has no typed fork for {cli}: only a CLI whose fork is an interactive command \
-             is forked by typing it into a pane"
-        ));
+    let (command, takes_name) = match cli_caps(cli).map(|c| c.fork) {
+        Some(ForkSeam::Slash(command)) => (command, true),
+        Some(ForkSeam::SlashBare(command)) => (command, false),
+        _ => {
+            return Err(format!(
+                "loomux has no typed fork for {cli}: only a CLI whose fork is an interactive command \
+                 is forked by typing it into a pane"
+            ));
+        }
     };
+    if !takes_name {
+        // agy's `/fork` takes no name, so no marker is typed (#3919). The child
+        // is learned from the pane's hook file, not from a title.
+        return Ok(command.to_string());
+    }
     let well_formed = !marker.is_empty()
         && marker.len() <= 64
         && !marker.starts_with('-')

@@ -2442,7 +2442,7 @@ test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows,
   const rust = readFileSync(new URL("../crates/loomux-engine/src/model.rs", import.meta.url), "utf8");
   const rows = [
     ...rust.matchAll(
-      /cli: "([a-z]+)",[\s\S]*?fork: ForkSeam::(Flag \{\s*flag: "([^"]+)"|Subcommand\("([^"]+)"\)|ParentFlag\("([^"]+)"\)|Slash\("([^"]+)"\)|None\()/g
+      /cli: "([a-z]+)",[\s\S]*?fork: ForkSeam::(Flag \{\s*flag: "([^"]+)"|Subcommand\("([^"]+)"\)|ParentFlag\("([^"]+)"\)|Slash(?:Bare)?\("([^"]+)"\)|None\()/g
     ),
   ];
   const seen = new Map<string, string | null>();

@@ -17,6 +17,7 @@ import {
   hasForkSession,
   agentForkCommand,
   canForkCli,
+  canForkDelegateCli,
   forkPremintsChild,
   forkPaneName,
   forkIdFlags,
@@ -2396,6 +2397,41 @@ test("#3318 F2: hasForkSession reads every CLI's fork token, gated on the progra
   // …and the controls: the same lines without the token are not forks.
   assert.equal(hasForkSession(`opencode --session ${PARENT}`, null), false);
   assert.equal(hasForkSession(`codex resume ${PARENT}`, null), false);
+});
+
+test("agy: sessionIdFromCommand reads --conversation on an agy line, and on no other CLI's (#3919 S1)", () => {
+  assert.equal(sessionIdFromCommand("agy --conversation conv-1", null), "conv-1");
+  assert.equal(sessionIdFromCommand(null, ["agy", "--conversation", "conv-1"]), "conv-1");
+  // Control: --conversation is not a session flag on a claude line.
+  assert.equal(sessionIdFromCommand("claude --conversation conv-1", null), null);
+});
+
+test("agy: resume rewrites an agy line with --conversation, never claude's --resume (#3919 S1)", () => {
+  assert.deepEqual(agentResumeCommand("agy", null, "conv-2"), { command: "agy --conversation conv-2" });
+  // A recorded --conversation is replaced, not doubled.
+  assert.deepEqual(agentResumeCommand("agy --conversation old", null, "conv-2"), {
+    command: "agy --conversation conv-2",
+  });
+  assert.deepEqual(agentResumeCommand(null, ["agy", "--conversation", "old"], "conv-2"), {
+    argv: ["agy", "--conversation", "conv-2"],
+  });
+});
+
+test("agy: fresh drops the recorded --conversation and appends no id flag (#3919 S1)", () => {
+  // agy cannot pre-assign a conversation id, so a fresh line carries none.
+  assert.deepEqual(agentFreshCommand("agy --conversation old", null, "conv-3"), { command: "agy" });
+  assert.deepEqual(agentFreshCommand("agy", null, "conv-3"), { command: "agy" });
+  assert.deepEqual(agentFreshCommand(null, ["agy", "--conversation", "old"], "conv-3"), { argv: ["agy"] });
+});
+
+test("agy: the restore grammar names agy as its own program (#3919 S1)", () => {
+  assert.equal(sessionCliFromCommand("agy --conversation conv-1"), "agy");
+});
+
+test("agy: a typed /fork is Solo only, and its bare command is /fork (#3919 S3)", () => {
+  assert.equal(canForkCli("agy"), true);
+  assert.equal(forkTypedCommand("agy"), "/fork");
+  assert.equal(canForkDelegateCli("agy"), false);
 });
 
 test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows, row by row", () => {

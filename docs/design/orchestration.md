@@ -7103,7 +7103,8 @@ The release is one row of the footer tier, and it is exact after trimming and lo
 Every other signal still matches.
 
 The released screens are these. The typed delivery's pre-Enter and retry checkpoints see the
-palette row among the last painted lines, and no other question signal is in those windows.
+footer row among the last painted lines, the typed command's own row above it in the window,
+and no other question signal in those windows. A pointer option anywhere in the window still holds.
 Every other reader keeps `prompt_wait_match`. That includes the attention chip and the
 plain-pane reader, and the pre-paste checkpoint.
 

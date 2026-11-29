@@ -52,7 +52,7 @@ The human made these decisions for issue #3919.
 | `context_variants` | none | The flag table lists `--model` and `--effort` and no context flag (https://antigravity.google/docs/cli/reference/) |
 | `compact_command` | `/compact` | "Antigravity automatically compacts older turns" (https://antigravity.google/docs/commands/compact) |
 | `fork` | `SlashBare("/fork")` | Typed `/fork` with no name. See Fork below |
-| `command_palette_footer` | the footer row of agy's `/` command menu | Not documented. Observed on a live pane (#3930): `↑/↓ navigate · enter select · tab complete`. Only a typed `/fork`'s pre-Enter and retry checks release this row |
+| `command_palette_footer` | the footer row of agy's `/` command menu | Not documented. Observed on a live pane (#3930): `↑/↓ navigate · enter select · tab complete`. Only a typed `/fork`'s pre-Enter and retry checks release this row, and only with the command's own row above it |
 
 `mcp_argv_seam` and `premints_session_id` are both `false`. The reference lists no
 flag for an MCP config or for a conversation id, and agy mints its own id.
@@ -189,20 +189,26 @@ parent's folder (#3888).
 
 A keyed pane follows its own record. The record moves when the human uses `/new`, `/switch`
 or `/resume` in the pane, so the id the pane holds can differ from the conversation on screen.
-The pane takes the record's id at three points. The poll does not run for this.
+The pane takes the record's id at four points. The poll does not run for this.
 
 - **Fork session.** The parent is the id the record names, so the fork opens on the
   conversation the pane is on.
 - **Restore.** The resume line is built from the record's id. The read uses the key the last
   spawn was given, which the pane keeps as `agyHookKey` in `tabs.json`.
-- **Exit.** One last read when the process exits, so a record written while the window was
-  hidden is taken.
+- **Exit.** One last read when the process exits, kept open or closed, so a record written while
+  the window was hidden is taken.
+- **Sessions refresh.** Every keyed live pane is read when the Sessions browser refreshes, and
+  when Return to session looks for a pane, so the rows and the fork tree name the current conversation.
 
 `mayTakeSessionId` (`src/agyhook.ts`) is the one rule for a replacement. A keyed pane may take
 a different id from its own record. An unkeyed pane, and every other source, adopt once, as
-before. A fork never takes its parent's id. The reconciler does not bind a keyed pane by
-folder, unless the poll reported the record missing, which means the plugin is not installed
-(#3927).
+before. A fork never takes its parent's id. The reconciler binds a keyed pane by folder only while the
+plugin is not reporting: the poll reported the record missing, and no record was ever seen (#3927).
+Once a record is seen, a folder-bound id is replaced by the record's id.
+
+A pane with no id yet is read at its exit (if it closes, it has no conversation left to resume)
+and at each Sessions refresh. It has no fork, because the fork menu needs an id, and no restore read,
+because it restores dormant.
 
 ### Plugin residuals
 
@@ -214,10 +220,13 @@ folder, unless the poll reported the record missing, which means the plugin is n
   notice was replaced does not show it again. The next pane with no record does. The toast
   has one slot by design (`src/toast.ts`).
 - A first prompt more than 30 minutes after launch. The poll has stopped, so a record that
-  arrives later is not read until the next fork, restore or exit. L-first-prompt measures
-  it.
+  arrives later is not read until the next Sessions refresh, or at its exit if it is kept open.
+  L-first-prompt measures it.
 - A nested or subagent session that inherits both variables. It writes its own
-  `conversationId` to the same key, and the pane adopts whichever id it reads first.
+  `conversationId` to the same key. The record is the last writer's, and the pane takes it at
+  each point of use, so a restart while a nested session holds the record resumes that session
+  until the parent's next `Stop`. The first evidence, one pane with two subagents keeping its own
+  id, is favourable (#3919).
   L-nested measures it.
 
 ## Residuals
@@ -298,8 +307,10 @@ Each check needs a real `agy` install. Agents do not run `agy`.
 - **L-nested, inherited variables.** From a Solo `agy` pane, start a nested or subagent session.
   Check which conversation id the pane adopts, and whether the record file names the nested
   session.
-- **L-reconcile, folder race (retired by #3930).** A keyed pane is never bound by folder, so
-  there is no outcome left to check. The pane's own record decides its conversation.
+- **L-reconcile, folder race.** In a folder with a Solo `agy` pane, start `agy` outside Orrerix
+  and type one prompt before the pane's first record. Expected: the pane shows its own record's
+  conversation once the record is seen. A keyed pane is bound by folder only while the plugin is
+  not reporting (#3927).
 - **L-upgrade, staged copy.** After an upgrade that changes the plugin, run
   `agy plugin install` again. Check that the next record matches the new plugin.
 

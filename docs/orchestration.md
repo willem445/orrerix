@@ -1759,7 +1759,7 @@ already knows (an alternative approach, an investigation off a half-finished tas
 briefing a fresh agent from nothing. It is the CLI's own fork, never a copy of its files:
 Claude Code, codex, pi and opencode can fork; Antigravity (`agy`) forks from a Solo pane with a
 typed `/fork`, and it reports the fork only once the `/fork` is submitted. If the `/fork` is not
-submitted within a minute, the new pane closes and the original is untouched; gemini has no
+submitted within a minute, the new pane closes if the `/fork` was never sent, and stays open, unrecorded, if it cannot be confirmed; the original is untouched either way. Gemini has no
 fork, and orrerix refuses it with the reason. Copilot's fork is the interactive `/fork`, which orrerix types into a new
 **standalone** pane ([Session browser](features/session-browser.html#fork-a-session)). So a
 lead can fork its own copilot pane, but a copilot worker, reviewer or planner is refused:

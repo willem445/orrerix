@@ -215,7 +215,7 @@ means the fork carries the conversation up to this moment. Expect to re-approve
 tools you had allowed "for this session" — the fork is a new process, so those
 approvals are not expected to carry.
 
-**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the child is not linked to that pane until a follow-up ships. Until then, a restart reopens the original conversation in that pane. On a standalone agent pane the
+**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the new pane follows the conversation it is in. After its `/fork`, a restart reopens the fork. If the `/fork` cannot be confirmed within a minute, the new pane stays open and says so, and it is not recorded as the fork. On a standalone agent pane the
 item is always there: greyed out with the reason on gemini (it has no fork), and
 greyed out until the agent has been prompted at least once (there is no
 conversation to fork before that). A codex or opencode fork learns its own
@@ -232,8 +232,7 @@ with a short code on the end (for example `poc-fork-3f9a2c`). That is how orreri
 recognises the fork's session, usually within a minute, and it also tells forks
 apart in copilot's own `/resume` list. If you rename that session inside copilot
 before orrerix has recognised it, orrerix does not record it, and on the next
-restart the pane opens a fresh session. If orrerix cannot type the `/fork`, it
-closes the new pane and says why. It does not leave two panes on one session.
+restart the pane opens a fresh session. If the `/fork` was never sent, orrerix closes the new pane and says why. If it may have been sent but cannot be confirmed within a minute, the new pane stays open and says so, and orrerix does not record it as the fork. Either way it does not leave two panes on one session.
 
 If the pane restarted between opening the menu and clicking **Fork session…**,
 orrerix refuses and asks you to open the menu again, rather than forking the

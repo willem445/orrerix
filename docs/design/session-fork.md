@@ -271,7 +271,8 @@ If the new pane cannot be typed into, it is closed and the human is told. That
 covers a failed solo mint (which is best-effort for every other fork, but here
 the identity is the only thing that can type), a failed bind, or a refused
 delivery. Left open, the pane would be a second pane in the parent's session
-with nothing to make it fork.
+with nothing to make it fork. A submit that cannot be confirmed is settled by its state
+("The submit, and the command menu"): the pane closes only when the Enter was never sent.
 
 ### How the child's id is learned (#3888)
 
@@ -714,20 +715,37 @@ CLI. No delegate fork is reachable for agy in this slice.
 
 ### The submit, and the command menu (#3930)
 
-A typed `/fork` is not reported as done when it is queued. `deliver_solo_fork` waits for
-the pane's own delivery to confirm its submit, for up to 60 seconds from the queue. When the
-submit is not confirmed, the fork fails with a message. The frontend then closes the new pane,
-and the original is untouched. A copilot typed fork takes the same wait.
+A typed `/fork` is not reported as done when it is queued. `deliver_solo_fork` waits for the
+pane's own delivery to show its submit, for up to 60 seconds from the queue. It then answers
+with one of three states (`TypedForkState`):
 
-Typing `/` opens agy's command menu. The menu's footer row reads as a question to the
-pre-Enter gate, and the gate held Enter. The CLI row names that one row as
-`command_palette_footer`. `prompt_wait_match_with_palette` skips it, and only for the typed
-fork's own delivery, at its pre-Enter and retry checkpoints. The row is read after trimming
-and lowercasing, and it must match exactly. Every other signal still holds: yes/no and
-permission tokens, numbered menus, pointer options, prose permission phrases, and any other
-footer. A screen that shows the palette row and one of those signals still holds.
+- `confirmed`: the fork's own submit was observed, from the human's sender, after the queue.
+- `not-submitted`: the first Enter was never sent, or the pane closed before any Enter. Nothing
+  can fork from the text. The frontend closes the new pane, and the original is untouched.
+- `unconfirmed`: the Enter may have been sent, and nothing confirms it. Pending, a box veto,
+  or a human who typed into the pane since the queue all land here. The pane stays open, and
+  orrerix does not record it as the fork.
 
-**The residual.** The release assumes agy's menu paints no pointer row. If agy marks the
-highlighted command with a pointer, the pointer holds Enter, and the fork fails at the bound.
-That failure is safe. Live check L-palette decides it (`antigravity.md`).
+A refusal before anything is queued is an error, so nothing was typed, and the pane closes.
 
+The frontend then settles the pane (`typedForkFate`). A confirmed submit is the fork. So is
+positive evidence that the child exists: for agy, the pane's record names a conversation other
+than the parent; for copilot, a session carries the marker as its title. Any other `unconfirmed`
+or `not-submitted` pane is kept or closed as the state says. The pane that stays open loses its
+fork lineage, so the sessions log does not record it as a child.
+
+**The command menu.** Typing `/` opens agy's command menu, and its footer row reads as a
+question to the pre-Enter gate. The CLI row names that one row as `command_palette_footer`.
+`prompt_wait_match_with_palette` releases it only when all of these hold: the delivery is this
+pane's fork, with its own text; the checkpoint is the pre-Enter or the retry check; the command's
+own row sits above the footer within the window; and the footer is among the last painted lines.
+Once released, the pointer tier reads the whole window, so a pointer option anywhere in it still
+holds. Every other signal still holds, as before.
+
+**Queued text.** A typed fork is sent alone and bare on every pass. A retry never adds the
+flush header or a coalesced batch, because either would break the command. `typed_fork_send_plan`
+is the rule, and the drainer applies it to the entries it takes.
+
+**The residual.** The release assumes agy's menu paints no pointer on the command's own row. If
+it does, the pointer holds Enter, and the fork fails at the bound, unconfirmed. That failure is
+safe. Live check L-palette decides it (`antigravity.md`).

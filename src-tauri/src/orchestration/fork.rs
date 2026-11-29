@@ -245,6 +245,9 @@ pub enum TypedForkState {
     NotSubmitted,
     /// The Enter may have been sent, and nothing can confirm it.
     Unconfirmed,
+    /// The human typed into the pane since the fork was queued, so nothing can be said
+    /// about its submit, and the pane's record is not read as the fork's child.
+    HumanTyped,
 }
 
 /// The facts `typed_fork_state` decides from (#3930).
@@ -330,9 +333,9 @@ pub fn typed_fork_state(s: &TypedForkSnapshot, past_deadline: bool) -> Option<Ty
     if !s.pane_alive {
         return Some(if s.entered { TypedForkState::Unconfirmed } else { TypedForkState::NotSubmitted });
     }
-    // What the human typed is never closed on: the pane stays open, unconfirmed.
+    // What the human typed is never closed on, and it is never read as the fork.
     if s.human_typed_since_queue {
-        return Some(TypedForkState::Unconfirmed);
+        return Some(TypedForkState::HumanTyped);
     }
     if past_deadline {
         return Some(if s.entered { TypedForkState::Unconfirmed } else { TypedForkState::NotSubmitted });

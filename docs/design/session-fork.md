@@ -722,16 +722,19 @@ with one of three states (`TypedForkState`):
 - `confirmed`: the fork's own submit was observed, from the human's sender, after the queue.
 - `not-submitted`: the first Enter was never sent, or the pane closed before any Enter. Nothing
   can fork from the text. The frontend closes the new pane, and the original is untouched.
-- `unconfirmed`: the Enter may have been sent, and nothing confirms it. Pending, a box veto,
-  or a human who typed into the pane since the queue all land here. The pane stays open, and
-  orrerix does not record it as the fork.
+- `unconfirmed`: the Enter may have been sent, and nothing confirms it. Pending and a box veto
+  land here. The pane stays open, and orrerix does not record it as the fork unless its child is
+  positively seen.
+- `human-typed`: the human typed into the pane since the fork was queued. Nothing can be said
+  about the submit, and the pane is never closed on it. It stays open and unrecorded, and its
+  record is never read as the fork, whatever it names.
 
 A refusal before anything is queued is an error, so nothing was typed, and the pane closes.
 
-The frontend then settles the pane (`typedForkFate`). A confirmed submit is the fork. So is
-positive evidence that the child exists: for agy, the pane's record names a conversation other
-than the parent; for copilot, a session carries the marker as its title. Any other `unconfirmed`
-or `not-submitted` pane is kept or closed as the state says. The pane that stays open loses its
+The frontend then settles the pane (`typedForkFate`). A confirmed submit is the fork. For an
+`unconfirmed` submit, positive evidence that the child exists also makes it the fork: for agy, the
+pane's record names a conversation other than the parent; for copilot, a session carries the marker
+as its title. A `human-typed` pane is never the fork. A `not-submitted` pane closes. The pane that stays open loses its
 fork lineage, so the sessions log does not record it as a child.
 
 **The command menu.** Typing `/` opens agy's command menu, and its footer row reads as a

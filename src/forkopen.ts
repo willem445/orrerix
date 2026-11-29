@@ -97,7 +97,9 @@ export async function typeForkInto(
       why = `${String(err)}.`;
     }
     if (state !== null) {
-      const fate = typedForkFate(state, state === "confirmed" ? false : await childSeen(pane, marker));
+      // Only an unconfirmed submit asks the record whether the child exists. A human who typed
+      // into the pane has made the record's change, so that change is never read as the fork.
+      const fate = typedForkFate(state, state === "unconfirmed" && (await childSeen(pane, marker)));
       if (fate === "fork") return "confirmed";
       if (fate === "close") {
         close();
@@ -109,7 +111,9 @@ export async function typeForkInto(
       pane.forkOf = null;
       pane.forkMarker = null;
       showToast(
-        "The /fork could not be confirmed. The new pane is open, and it may still show the original conversation. It is not recorded as a fork.",
+        state === "human-typed"
+          ? "The /fork could not be confirmed, because you typed into the new pane first. It is open and may still show the original conversation. It is not recorded as a fork."
+          : "The /fork could not be confirmed. The new pane is open, and it may still show the original conversation. It is not recorded as a fork.",
         "error"
       );
       return "unconfirmed";

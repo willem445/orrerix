@@ -100,6 +100,7 @@ import {
 } from "./orchestration";
 import { LEAD_RESTORE_GUARDRAILS } from "./agents";
 import { typeForkInto } from "./forkopen";
+import { agyMayBindPane, restoredAgyForPane } from "./agyhooklearn.ts";
 import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
 import { AttentionGate } from "./attentiongate";
 import {
@@ -1361,7 +1362,8 @@ async function openActionPane(
       if (a.cwd) await admitRoot(a.cwd);
       // Resume into the idle TUI — loads context, spends nothing until a prompt,
       // and NEVER carries a replayed prompt (agentResumeCommand only rewrites flags).
-      const resume = agentResumeCommand(a.command, a.argv, a.sessionId);
+      const sessionId = await restoredAgyForPane(a); // #3930: the record names the conversation the pane is on
+      const resume = agentResumeCommand(a.command, a.argv, sessionId);
       // #439: the recorded command may carry a solo channel identity's MCP flags
       // pointing at a config file this pane's own last exit already deleted (and
       // cleared the token for) — re-mint a fresh identity before replaying it.
@@ -1372,7 +1374,7 @@ async function openActionPane(
           cwd: a.cwd ?? undefined,
           command: remint.command,
           argv: remint.argv,
-          sessionId: a.sessionId,
+          sessionId,
           channelAgent: remint.channelAgent,
           // #3318 F1: the pane comes back still marked as loomux's own fork, so
           // its next capture discharges the flag idempotently rather than
@@ -3490,7 +3492,7 @@ async function reconcileSessionIds(): Promise<void> {
       // alone — see that function's filter).
       const key = String(p.ptyId);
       keyed.set(key, p);
-      planPanes.push({ key, cli: p.agentCli!, cwd: p.workdir!, eligibleSinceMs: p.firstInputAt!, title: p.forkMarker ?? undefined });
+      planPanes.push({ key, cli: p.agentCli!, cwd: p.workdir!, eligibleSinceMs: p.firstInputAt!, title: p.forkMarker ?? undefined, hookKeyed: !agyMayBindPane(p) });
     }
     const adoptions = planSessionAdoption(planPanes, records, claimedSessionIds());
     if (!adoptions.length) return;

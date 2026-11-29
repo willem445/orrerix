@@ -134,29 +134,45 @@ export function copyFailedText(): string {
   return "Copy failed. Install the plugin from the plugin folder in Orrerix's data directory.";
 }
 
-/** Where a learned conversation id came from (#3930). */
+/** Where a conversation id came from (#3930). */
 export type IdSource = "hook" | "other";
 
-/** Whether `_key` names one pane's hook file (#3930). Stub: not implemented yet. */
-export function isPlainHookKey(_key: string): boolean {
-  return true;
+/** Whether a string is one plain name a hook key may be (#3930). The key names a
+ *  file, so it takes the rule a conversation id takes. */
+export function isPlainHookKey(key: string): boolean {
+  return PLAIN.test(key);
 }
 
-/** Whether a pane may take `_incoming` as its conversation id (#3930). Stub: not implemented yet. */
+/** Whether a pane may take `incoming` as its conversation id (#3930).
+ *
+ *  A pane adopts its first id once, from any source. A keyed agy pane, one that
+ *  carries a hook key, may also replace its id with a different one that its own
+ *  hook record names. That is how the pane follows the conversation the human
+ *  moved to inside it (`/new`, `/switch`, `/resume`). No other replacement is
+ *  allowed, and a fork never takes its parent's id. */
 export function mayTakeSessionId(
-  _state: { hookKey: string | null; current: string | null; forkOf: string | null },
-  _incoming: string,
-  _source: IdSource,
+  state: { hookKey: string | null; current: string | null; forkOf: string | null },
+  incoming: string,
+  source: IdSource,
 ): boolean {
-  return false;
+  if (!isPlainConversationId(incoming)) return false;
+  if (state.forkOf !== null && incoming === state.forkOf) return false;
+  if (state.current === null) return true;
+  return source === "hook" && state.hookKey !== null && incoming !== state.current;
 }
 
-/** The conversation a restored agy pane resumes (#3930). Stub: not implemented yet. */
-export function restoredConversationId(recorded: string, _read: HookRead, _forkOf: string | null): string {
-  return recorded;
+/** The conversation a restored agy pane resumes (#3930). The record wins over the
+ *  saved id when it names a conversation, unless that conversation is the fork's
+ *  parent. A record that is absent, or that does not name one, keeps the saved id. */
+export function restoredConversationId(recorded: string, read: HookRead, forkOf: string | null): string {
+  if (read.state !== "found") return recorded;
+  if (forkOf !== null && read.conversationId === forkOf) return recorded;
+  return read.conversationId;
 }
 
-/** Whether the reconciler may bind a session to this pane (#3930, #3927). Stub: not implemented yet. */
-export function reconcileMayBindPane(_state: { hookKey: string | null; recordMissing: boolean }): boolean {
-  return true;
+/** Whether the reconciler may bind a session to this pane (#3927). A keyed pane is
+ *  bound only when its hook record was reported missing, because the record names
+ *  the conversation and a folder match may name another one. */
+export function reconcileMayBindPane(state: { hookKey: string | null; recordMissing: boolean }): boolean {
+  return state.hookKey === null || state.recordMissing;
 }

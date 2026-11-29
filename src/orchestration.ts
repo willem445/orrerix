@@ -24,6 +24,7 @@ import {
   sessionIdFromCommand,
 } from "./panerestore";
 import { forkMarker, forkMarkerNonce } from "./typedfork";
+import { followAgyConversation } from "./agyhooklearn.ts";
 import type { AutonomyState } from "./autonomy";
 import type { NeedsYouView, OrchQuestion } from "./decisions";
 import type { WorkflowEntry, WorkflowListing, WorkflowPreview } from "./roster";
@@ -1488,7 +1489,8 @@ async function forkPaneSession(
     // pane now, and refuse if what the fork line is built from has moved —
     // forking the captured id would fork a conversation the pane is no longer
     // having. The line itself is re-read too, for the same reason.
-    const moved = forkClickRefusal(action, { sessionId: pane.sessionId, agentCli: pane.agentCli });
+    const parent = (await followAgyConversation(pane)) ?? action.sessionId; // #3930: the conversation the pane is on
+    const moved = forkClickRefusal({ sessionId: parent, cli: action.cli }, { sessionId: pane.sessionId, agentCli: pane.agentCli });
     if (moved) {
       showToast(`Can't fork “${action.sourceName}”: ${moved}`, "error");
       return { opened: false, why: moved };
@@ -1499,7 +1501,7 @@ async function forkPaneSession(
       return { opened: false, why: "its launch line is no longer recorded" };
     }
     const childId = crypto.randomUUID();
-    const line = agentForkCommand(now.command, now.argv, action.sessionId, childId);
+    const line = agentForkCommand(now.command, now.argv, parent, childId);
     if (!line) {
       // The menu already refuses a CLI with no fork seam, so reaching here means
       // the pane's CLI changed under an open menu. Say so rather than opening a
@@ -1526,7 +1528,7 @@ async function forkPaneSession(
       // the reconciler learns it — recording the unused mint would give the
       // pane an id it is not running under.
       sessionId: forkPremintsChild(programFromRestore(now.command, now.argv)) ? childId : undefined,
-      forkOf: action.sessionId,
+      forkOf: parent,
       sourceWasLead: action.sourceWasLead,
       typedFork,
     })) ?? false;

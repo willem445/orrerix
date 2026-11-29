@@ -17,8 +17,9 @@ import { showToast } from "./toast";
  *  backend's delivery pipeline (readiness wait, copilot's focus-in prefix, echo
  *  check, submit confirm) rather than a raw pty write. The backend builds the
  *  text from its own row and refuses anything but a bound Solo pane on a
- *  typed-fork CLI and a marker in `forkMarker`'s grammar. Resolves once the
- *  delivery is QUEUED; the queue's own badge reports one that never lands.
+ *  typed-fork CLI and a marker in `forkMarker`'s grammar. Resolves once the submit
+ *  is confirmed. It rejects when the submit is not confirmed within the backend's
+ *  bound (#3930), so the caller closes the pane instead of leaving it on the parent.
  *  Module-private: `typeForkInto` is its only caller. */
 const orchSoloForkDeliver = (agentId: string, parentSession: string, marker: string): Promise<void> =>
   invoke("orch_solo_fork_deliver", { agentId, parentSession, marker });
@@ -57,8 +58,8 @@ async function mintTypingIdentity(
  *  in one session, and the human is told. That includes a pane whose Solo
  *  identity could not be minted — best-effort for every other fork, but here
  *  the identity is the only thing that can type the `/fork`, so without one
- *  the "fork" would be a second pane in the parent's session. Resolves whether
- *  the fork is under way. */
+ *  the "fork" would be a second pane in the parent's session. Resolves once the
+ *  fork is confirmed (#3930): a typed fork's submit is waited for, not assumed. */
 export async function typeForkInto(
   pane: Pane,
   remint: { command?: string; argv?: string[]; channelAgent?: { agentId: string } },

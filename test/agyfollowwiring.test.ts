@@ -7,7 +7,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const read = (rel: string): string => readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf8");
+// The sources are CRLF on disk, so every read is normalised to LF before a pin looks at it.
+const read = (rel: string): string =>
+  readFileSync(fileURLToPath(new URL(`../${rel}`, import.meta.url)), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("src/main.ts");
 const SESSIONS = read("src/sessions.ts");
 const HOOK_LEARN = read("src/agyhooklearn.ts");

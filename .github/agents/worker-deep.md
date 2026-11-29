@@ -195,3 +195,7 @@ already open, or the orchestrator asks. Then edit the body from a file
 re-stales the lanes' verdicts, so batch it into a round that is open anyway. Otherwise
 leave the body as it is: the orchestrator corrects a wrong line in the squash message or
 in the disposition comment. After any body edit, re-run step 8's receipt check.
+
+A `MISMATCH` from `pr-body-check` is the exception. `prbodycheck.yml` fails on it, and the
+merge waits for that check. Fix it with a body edit before `report(done)`, even when no
+round is open. Still no new commit.

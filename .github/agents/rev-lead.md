@@ -201,6 +201,8 @@ empty or "n/a" section is a finding against the review, not a pass — the
   finding: name it, label it non-blocking, and pass. The one body finding that blocks is a
   closing keyword (`close`, `fix` or `resolve`, any inflection) next to an issue number
   that the PR does not fully close.
+  A `MISMATCH` is the one body finding CI enforces: `prbodycheck.yml` fails on it, so the
+  body must be fixed before merge.
   Read the human layer once more as the commit message it becomes: a claim that
   needed the fold's receipts to be true, stated above the fold without them, is a
   false claim in `git log` forever.

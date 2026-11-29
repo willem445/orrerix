@@ -91,6 +91,10 @@ non-blocking, and pass. One exception stays blocking: a closing keyword (`close`
 or `resolve`, any inflection) next to an issue number that this PR does not fully close.
 A squash merge closes that issue, so mark the finding blocking.
 
+**A `MISMATCH` is the body finding CI enforces.** `prbodycheck.yml` fails on any MISMATCH,
+and the merge gate reads that failure, so the merge waits for a body fix. Keep the verdict
+label non-blocking, and say in the review that the body must be fixed before merge.
+
 ## Rule 3b - your review has two layers
 
 Above the fold, the **human layer**: the verdict; the mergeability line; each

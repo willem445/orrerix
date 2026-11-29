@@ -119,6 +119,10 @@ leave the body as it is: the orchestrator corrects a wrong line in the squash me
 in the disposition comment. After any body edit, run the checks in **Before report(done)**
 again.
 
+A `MISMATCH` from `pr-body-check` is the exception. `prbodycheck.yml` fails on it, and the
+merge waits for that check. Fix it with a body edit before `report(done)`, even when no
+round is open. Still no new commit.
+
 ## When to hand back
 
 `report("blocked", ...)` immediately, with what you tried and the exact error,

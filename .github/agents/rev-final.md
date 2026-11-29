@@ -123,6 +123,8 @@ base and head" rule polices - that stays on the PR body (#2138).
   id or claim in the PR body, where the diff itself is right. Name it, label it
   non-blocking, and pass. One exception stays blocking: a closing keyword (`close`, `fix`
   or `resolve`, any inflection) next to an issue number that this PR does not fully close.
+  A `MISMATCH` is the one body finding CI enforces: `prbodycheck.yml` fails on it, so the
+  body must be fixed before merge.
 - **Mergeability, not freshness.** A PR merges when GitHub reports it mergeable, so
   a branch merely behind `main` is not a finding and never needs a rebase, a re-run
   or a re-review; only `mergeStateStatus: CONFLICTING` is work, and it is the owning

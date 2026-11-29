@@ -25,9 +25,9 @@
 #     rev-std and rev-final together, by hand, on pass one. It sends the union of both
 #     lanes' findings to the worker, then hands the PR to the driver with
 #     `rounds_already_spent: 1`. The driver still runs its lanes in sequence. For each
-#     trial PR, record the findings that only one lane raised, the review rounds, and
-#     the tokens each lane used. After the third trial PR, sequence the lanes again
-#     unless the human decides otherwise.
+#     trial PR, record in a comment on #3931 the findings that only one lane raised, the
+#     review rounds, and the tokens each lane used. After the third trial PR, sequence the
+#     lanes again unless the human decides otherwise.
 #     DEFER RULE (human decision q-38, #2168): aim to resolve reviews in 2 passes
 #     (3 passes max). Pass 1 may flag small non-blocking items alongside main
 #     points. At review round >= 2, once main points are addressed, reviewers let
@@ -36,8 +36,8 @@
 #     remaining non-blocking items (reason, a line in the PR's disposition comment,
 #     one line to the human -- not a new issue, #3441) instead of routing another
 #     round -- UNLESS a finding names a real defect (a wrong value, an unreachable arm,
-#     a claim the code contradicts). Those route as blocking. (#2168; strict at pass
-#     two, #3931)
+#     a claim in the diff that the code contradicts). Those route as blocking. (#2168;
+#     strict at pass two, #3931)
 #
 #  2. ROUTE BY DIFF SHAPE (gates.merge.routing below, #1176). The static gate is
 #     rev-std alone; rev-final is REQUIRED only when the diff touches code, tests,
@@ -245,9 +245,9 @@ gates:
 #    correctness, and STE-100 docs; `pr-body-check.cjs` does the receipt checks.
 # 6. Read rev-final's "review findings" per PR; when three consecutive PRs show no
 #    blocking miss by rev-std, propose dropping rev-final (the human's rule).
-# 7. TRIAL (#3931), the next three code PRs over ~500 changed lines: spawn rev-std and
-#    rev-final by hand on pass one; send the union to the worker; hand the PR to the
-#    driver with `rounds_already_spent: 1`. Record per PR: findings only one lane
-#    raised, rounds, tokens.
+# 7. TRIAL (#3931), the next three code PRs over about 500 changed lines: spawn rev-std
+#    and rev-final by hand on pass one; send the union to the worker; hand the PR to the
+#    driver with `rounds_already_spent: 1`. Record per PR, in a comment on #3931: findings
+#    only one lane raised, rounds, tokens.
 # 8. A version bump PR gets rev-std alone, by hand, no drive; the human merges it. The
 #    gate still lists rev-final: unchanged.

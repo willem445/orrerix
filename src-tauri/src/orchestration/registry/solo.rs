@@ -1306,7 +1306,7 @@ impl OrchRegistry {
     /// text into a pane. Audited as `solo-fork-typed` beside the delivery's own
     /// rows, naming the parent and the marker, so the log says which session
     /// this pane was asked to branch off.
-    pub fn deliver_solo_fork(&self, agent_id: &str, parent_session: &str, marker: &str) -> Result<(), String> {
+    pub fn deliver_solo_fork(&self, agent_id: &str, parent_session: &str, marker: &str) -> Result<TypedForkState, String> {
         let (cli, pty) = {
             let agents = self.agents.lock_safe();
             let a = agents.get(agent_id).ok_or("unknown agent")?;
@@ -1327,47 +1327,63 @@ impl OrchRegistry {
             "parent_session": parent,
             "marker": marker,
         }));
-        // #3930: a CLI whose command menu the fork opens releases that one footer row
-        // for this delivery's pre-Enter check, and nothing else (`typed_fork_palette`).
-        let palette = loomux_engine::model::cli_caps(&cli).and_then(|c| c.command_palette_footer);
-        if let Some(palette) = palette {
-            self.typed_forks.lock_safe().insert(pty, (text.clone(), palette));
-        }
+        let footer = loomux_engine::model::cli_caps(&cli).and_then(|c| c.command_palette_footer);
+        self.typed_forks.lock_safe().begin(pty, &text, footer);
         let queued_ms = now_ms();
         let result = self
             .deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
-            .and_then(|()| self.await_typed_fork(pty, queued_ms));
-        self.typed_forks.lock_safe().remove(&pty);
+            .map(|()| self.await_typed_fork(agent_id, pty, queued_ms));
+        self.typed_forks.lock_safe().end(pty);
         result
     }
 
-    /// The command-menu footer row this pane's in-flight typed fork releases, when
-    /// `pasted` is that fork's own text (#3930). `None` for every other delivery.
-    pub(in crate::orchestration) fn typed_fork_palette(&self, pty_id: u32, pasted: &str) -> Option<&'static str> {
-        let forks = self.typed_forks.lock_safe();
-        let (text, palette) = forks.get(&pty_id)?;
-        (text.as_str() == pasted.trim()).then_some(*palette)
+    /// The command-menu release for this pane's in-flight typed fork, when `pasted` is
+    /// that fork's own text (#3930). Stub: not implemented yet.
+    pub(in crate::orchestration) fn typed_fork_release(&self, pty_id: u32, pasted: &str) -> Option<PaletteRelease> {
+        let _ = (pty_id, pasted);
+        None
     }
 
-    /// Wait until the pane's typed fork is confirmed, or fail once
-    /// [`SOLO_FORK_CONFIRM_BOUND`] has passed since it was queued (#3930). The wait
-    /// runs on the delivery command's blocking thread, never on the window thread.
-    fn await_typed_fork(&self, pty: u32, queued_ms: u64) -> Result<(), String> {
+    /// Whether `text` is this pane's in-flight typed fork's text (#3930). Stub.
+    pub(in crate::orchestration) fn typed_fork_is_text(&self, pty_id: u32, text: &str) -> bool {
+        self.typed_forks.lock_safe().is_text(pty_id, text)
+    }
+
+    /// Record the first Enter of this pane's typed fork (#3930). Stub.
+    pub(in crate::orchestration) fn mark_typed_fork_entered(&self, pty_id: u32, pasted: &str) -> bool {
+        self.typed_forks.lock_safe().mark_entered(pty_id, pasted)
+    }
+
+    /// The pane's facts for the typed fork's decision (#3930).
+    fn typed_fork_snapshot(&self, agent_id: &str, pty: u32, queued_ms: u64) -> TypedForkSnapshot {
+        let entered = self.typed_forks.lock_safe().entered(pty);
+        let last = self
+            .last_delivery
+            .lock_safe()
+            .get(&pty)
+            .map(|o| (o.from.clone(), o.confirmed, o.submit_sent_ms));
+        let app = self.app.lock_safe().clone();
+        let human_typed_since_queue = app.as_ref().is_some_and(|app| {
+            use tauri::Manager;
+            app.state::<crate::pty::PtyManager>()
+                .last_user_input_ms(pty)
+                .is_some_and(|ms| ms >= queued_ms)
+        });
+        let pane_alive = self.agent(agent_id).is_some_and(|a| a.status != AgentStatus::Dead);
+        TypedForkSnapshot { entered, last, human_typed_since_queue, pane_alive, queued_ms }
+    }
+
+    /// Wait for the typed fork's state, or read the state at the bound (#3930).
+    fn await_typed_fork(&self, agent_id: &str, pty: u32, queued_ms: u64) -> TypedForkState {
         let deadline = std::time::Instant::now() + SOLO_FORK_CONFIRM_BOUND;
         loop {
-            let confirmed = {
-                let outcomes = self.last_delivery.lock_safe();
-                let last = outcomes.get(&pty).map(|o| (o.from.as_str(), o.confirmed, o.submit_sent_ms));
-                typed_fork_confirmed(last, queued_ms)
-            };
-            if confirmed {
-                return Ok(());
+            let past_deadline = std::time::Instant::now() >= deadline;
+            let snapshot = self.typed_fork_snapshot(agent_id, pty, queued_ms);
+            if let Some(state) = typed_fork_state(&snapshot, past_deadline) {
+                return state;
             }
-            if std::time::Instant::now() >= deadline {
-                return Err(format!(
-                    "the /fork command was not submitted within {} s, so the new pane was not forked",
-                    SOLO_FORK_CONFIRM_BOUND.as_secs()
-                ));
+            if past_deadline {
+                return TypedForkState::Unconfirmed;
             }
             std::thread::sleep(SOLO_FORK_CONFIRM_POLL);
         }

@@ -234,3 +234,81 @@ pub const TYPED_FORK_SENDER: &str = "human";
 pub fn typed_fork_confirmed(outcome: Option<(&str, bool, u64)>, queued_ms: u64) -> bool {
     matches!(outcome, Some((from, true, submitted)) if from == TYPED_FORK_SENDER && submitted >= queued_ms)
 }
+
+/// What a typed fork's submit came to, as `deliver_solo_fork` reports it (#3930).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TypedForkState {
+    /// The fork's own submit was observed.
+    Confirmed,
+    /// The Enter was never sent, so nothing was typed to fork with.
+    NotSubmitted,
+    /// The Enter may have been sent, and nothing can confirm it.
+    Unconfirmed,
+}
+
+/// The facts `typed_fork_state` decides from (#3930).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedForkSnapshot {
+    /// The first Enter of this fork has been sent.
+    pub entered: bool,
+    /// The pane's last delivery as `(from, confirmed, submit_sent_ms)`.
+    pub last: Option<(String, bool, u64)>,
+    /// The human typed into the pane at or after the fork was queued.
+    pub human_typed_since_queue: bool,
+    /// The pane's agent is still live.
+    pub pane_alive: bool,
+    /// When the fork was queued, in unix milliseconds.
+    pub queued_ms: u64,
+}
+
+/// The typed fork in flight on one pane (#3930).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedFork {
+    pub text: String,
+    pub footer: Option<&'static str>,
+    pub entered: bool,
+}
+
+/// The typed forks in flight, by pty id (#3930). Stub: not implemented yet.
+#[derive(Debug, Default)]
+pub struct TypedForks {
+    by_pty: std::collections::HashMap<u32, TypedFork>,
+}
+
+impl TypedForks {
+    pub fn begin(&mut self, pty: u32, text: &str, footer: Option<&'static str>) {
+        let _ = (pty, text, footer);
+    }
+    pub fn mark_entered(&mut self, pty: u32, pasted: &str) -> bool {
+        let _ = (pty, pasted);
+        false
+    }
+    pub fn entered(&self, pty: u32) -> bool {
+        let _ = pty;
+        false
+    }
+    pub fn is_text(&self, pty: u32, text: &str) -> bool {
+        let _ = (pty, text);
+        false
+    }
+    pub fn release(&self, pty: u32, pasted: &str) -> Option<&'static str> {
+        let _ = (pty, pasted);
+        None
+    }
+    pub fn end(&mut self, pty: u32) {
+        let _ = pty;
+    }
+}
+
+/// The state a typed fork is in, from its snapshot. `None` keeps waiting (#3930). Stub: not implemented yet.
+pub fn typed_fork_state(snapshot: &TypedForkSnapshot, past_deadline: bool) -> Option<TypedForkState> {
+    let _ = (snapshot, past_deadline);
+    None
+}
+
+/// How one pass sends its text: how many queued entries it takes, and whether it carries the flush header (#3930). Stub: not implemented yet.
+pub fn typed_fork_send_plan(is_typed: bool, batch_len: usize, header_pending: bool) -> (usize, bool) {
+    let _ = is_typed;
+    (batch_len, header_pending)
+}

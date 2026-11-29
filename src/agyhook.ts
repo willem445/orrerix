@@ -173,6 +173,10 @@ export function restoredConversationId(recorded: string, read: HookRead, forkOf:
 /** Whether the reconciler may bind a session to this pane (#3927). A keyed pane is
  *  bound only when its hook record was reported missing, because the record names
  *  the conversation and a folder match may name another one. */
-export function reconcileMayBindPane(state: { hookKey: string | null; recordMissing: boolean }): boolean {
+export function reconcileMayBindPane(state: {
+  hookKey: string | null;
+  recordMissing: boolean;
+  recordSeen?: boolean;
+}): boolean {
   return state.hookKey === null || state.recordMissing;
 }

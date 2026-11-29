@@ -727,8 +727,11 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // delivery.
                 // #903 B1': what the prompt record may take from this paste —
                 // the entries' own texts, never the framed string built below.
+                // #3930: a typed fork is sent alone and bare (see `typed_fork_send_plan`).
+                let typed = reg.typed_fork_is_text(pty_id, text);
+                let (take, header) = typed_fork_send_plan(typed, batch.len(), header_pending);
                 let record_contributions = record_contributions_for(&batch);
-                let payload = if batch.len() > 1 {
+                let payload = if take > 1 {
                     let items: Vec<queue::FlushConstituent> = batch
                         .iter()
                         .filter_map(|e| {
@@ -768,7 +771,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                         )
                     );
                     rendered
-                } else if header_pending {
+                } else if header {
                     // #445: the flush header ("N deliveries queued ... are
                     // now delivering") rides on the front of the FIRST
                     // replayed text this drain sends, rather than as its own

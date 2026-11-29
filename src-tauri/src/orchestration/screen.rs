@@ -433,7 +433,20 @@ fn pointer_rendered(visible: &str) -> bool {
 /// last — chosen so the audit names the most diagnostic evidence available;
 /// the boolean is a disjunction and is unaffected by the order.
 pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
-    prompt_wait_match_with_palette(tail, None)
+    prompt_wait_match_inner(tail, None)
+}
+
+/// The command a typed slash command was typed as, and the footer row its menu paints (#3930).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteRelease {
+    pub footer: &'static str,
+    pub command: String,
+}
+
+/// [`prompt_wait_match`], with one footer row released for a typed command (#3930). Stub: not implemented yet.
+pub fn prompt_wait_match_with_palette(tail: &str, release: Option<&PaletteRelease>) -> Option<QuestionMatch> {
+    let _ = release;
+    prompt_wait_match(tail)
 }
 
 /// [`prompt_wait_match`], with one footer row released (#3930).
@@ -443,7 +456,7 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
 /// skips that row and nothing else, so a different footer, a permission phrase, a
 /// pointer or a numbered menu on the same screen still matches. `None` is
 /// [`prompt_wait_match`] exactly.
-pub fn prompt_wait_match_with_palette(tail: &str, palette: Option<&'static str>) -> Option<QuestionMatch> {
+fn prompt_wait_match_inner(tail: &str, palette: Option<&'static str>) -> Option<QuestionMatch> {
     let lines: Vec<String> = tail
         .lines()
         .map(|l| l.trim().to_lowercase())

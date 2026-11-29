@@ -282,8 +282,10 @@ mod providerlimits;
 mod ghclose;
 mod fork;
 mod palette;
+mod typedfork;
 use loomux_lib::orchestration::{
     prompt_wait_match_with_palette, question_hold_predicate_sampled_with_palette, typed_fork_confirmed,
+    typed_fork_send_plan, typed_fork_state, PaletteRelease, TypedForkSnapshot, TypedForkState, TypedForks,
 };
 mod cacheage;
 mod promptcost;

@@ -798,7 +798,7 @@ pub(in crate::orchestration) fn deliver_now(
     let submit = submit_sequence(&cli);
     let pasted_text = text;
     // #3930: the command-menu footer a typed fork opened, when this delivery is that fork.
-    let palette = reg.as_ref().and_then(|r| r.typed_fork_palette(pty_id, &pasted_text));
+    let palette = reg.as_ref().and_then(|r| r.typed_fork_release(pty_id, &pasted_text));
 
     // Delivery-held badge plumbing (#246): fired around each blocking
     // human-input hold below so a pane-header badge can appear the instant
@@ -1313,7 +1313,7 @@ pub(in crate::orchestration) fn deliver_now(
     // dialog; masking out our own known lines leaves only what the CLI
     // itself painted, whenever it painted it.
     let (question_decision_preenter, question_seen_preenter) = wait_for_question_clear(
-        &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette,
+        &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette.clone(),
         &emit_held, &emit_held_cleared,
     );
     match question_decision_preenter {
@@ -1486,6 +1486,7 @@ pub(in crate::orchestration) fn deliver_now(
         // "is our text still in that box?" for every later reader.
         Some(pasted_text.clone()),
     );
+    let _ = reg.as_ref().map(|r| r.mark_typed_fork_entered(pty_id, &pasted_text));
     let _ = ptys.write_bytes(pty_id, submit);
 
     // Copilot autopilot consent (#101/#179): a fresh --autopilot copilot
@@ -1692,7 +1693,7 @@ pub(in crate::orchestration) fn deliver_now(
                 break;
             }
             let (question_decision, question_seen_retry) = wait_for_question_clear(
-                &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette,
+                &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette.clone(),
                 &emit_held, &emit_held_cleared,
             );
             match retry_gate(question_decision) {

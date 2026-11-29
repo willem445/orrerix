@@ -358,7 +358,7 @@ pub fn question_hold_predicate_sampled_with_palette<T>(
     pasted_text: Option<String>,
     witness: Option<QuestionWitness>,
     delivered: Vec<String>,
-    palette: Option<&'static str>,
+    palette: Option<PaletteRelease>,
 ) -> impl Fn() -> bool
 where
     T: Fn() -> QuestionSample,
@@ -388,7 +388,7 @@ where
             }
         };
         let ring_match =
-            s.ring.as_deref().and_then(|out| prompt_wait_match_with_palette(&mask(&strip_ansi(out)), palette));
+            s.ring.as_deref().and_then(|out| prompt_wait_match_with_palette(&mask(&strip_ansi(out)), palette.as_ref()));
         // #903 rev-427 B1: BOTH views are kept, and the fully-masked one is still
         // the only thing "is a question displayed" is asked of. The other answers
         // one narrow question the masked one structurally cannot — is the CLI's
@@ -465,7 +465,7 @@ pub(in crate::orchestration) fn wait_for_question_clear(
     pty_id: u32,
     pasted_text: Option<&str>,
     delivered: Vec<String>,
-    palette: Option<&'static str>,
+    palette: Option<PaletteRelease>,
     emit_held: &impl Fn(HeldReason),
     emit_held_cleared: &impl Fn(),
 ) -> (PasteDecision, Option<QuestionWitnessed>) {

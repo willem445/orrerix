@@ -232,7 +232,7 @@ with a short code on the end (for example `poc-fork-3f9a2c`). That is how orreri
 recognises the fork's session, usually within a minute, and it also tells forks
 apart in copilot's own `/resume` list. If you rename that session inside copilot
 before orrerix has recognised it, orrerix does not record it, and on the next
-restart the pane opens a fresh session. If the `/fork` was never sent, orrerix closes the new pane and says why. If it may have been sent but cannot be confirmed within a minute, the new pane stays open and says so, and orrerix does not record it as the fork.
+restart the pane opens a fresh session. If the `/fork` was never sent, orrerix closes the new pane and says why. If it may have been sent but cannot be confirmed within a minute, the new pane stays open and says so, and orrerix does not record it as the fork. If you type into the new pane before the `/fork` goes out, the pane stays open and says so too; it may still show the original conversation, and orrerix does not record it as the fork.
 
 If the pane restarted between opening the menu and clicking **Fork session…**,
 orrerix refuses and asks you to open the menu again, rather than forking the

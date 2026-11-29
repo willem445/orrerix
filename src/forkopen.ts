@@ -14,7 +14,7 @@ import { SOLO_GROUP, confirmSoloCopilotAutopilot, soloAdopt, soloBind } from "./
 import { programFromRestore, shouldWatchCopilotOnRestore } from "./panerestore";
 import { typedForkNeedsIdentity, typingIdentityCall } from "./typedfork";
 import { typedForkFate, type TypedForkState } from "./typedforkfate.ts";
-import { followAgyConversation } from "./agyhooklearn.ts";
+import { agyChildSeenOnPane } from "./agyhooklearn.ts";
 import { listSessions } from "./pty.ts";
 import { showToast } from "./toast";
 
@@ -42,11 +42,11 @@ async function mintTypingIdentity(
   }
 }
 
-/** Whether the typed fork's child is positively seen (#3930): for agy, the pane's record
- *  now names a conversation other than the parent; for copilot, a session carries the
- *  marker as its title. Any other CLI has no such evidence. */
+/** Whether the typed fork's child is positively seen (#3930). For agy, the pane's own record
+ *  names a conversation other than the parent, and the pane holds it. For copilot, a session
+ *  carries the marker as its title. Any other CLI has no such evidence. */
 async function childSeen(pane: Pane, marker: string): Promise<boolean> {
-  if (pane.agentCli === "agy") return (await followAgyConversation(pane)) !== null;
+  if (pane.agentCli === "agy") return agyChildSeenOnPane(pane);
   if (pane.agentCli === "copilot") return (await listSessions().catch(() => [])).some((s) => s.title === marker);
   return false;
 }

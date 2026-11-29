@@ -3,7 +3,7 @@
 // The reader is injected, so each point runs here without the app.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { followLivePanes, followPane, restoredAgyId, type AgyFollowable, type HookReader } from "../src/agyfollow.ts";
+import { agyChildSeen, followLivePanes, followPane, restoredAgyId, type AgyFollowable, type HookReader } from "../src/agyfollow.ts";
 import { mayTakeSessionId, reconcileMayBindPane, type HookRead } from "../src/agyhook.ts";
 
 const KEY = "3f9a2c10-7b1e-4d2a-9c3b-5e6f7081a2b3";
@@ -129,4 +129,29 @@ test("a keyed pane is never folder-bound once a record was seen (#3927, #3930)",
     "a keyed pane is not folder-bound before the poll reports the record missing",
   );
   assert.equal(reconcileMayBindPane({ hookKey: null, recordMissing: false, recordSeen: false }), true);
+});
+
+test("a child the poll already moved the pane onto still counts as seen (#3930)", async () => {
+  // The poll reads first, so the verdict's own read finds the pane holding the child.
+  const pane = new FakePane(KEY, null, "parent-p");
+  await followLivePanes([pane], reader(found("child-c")));
+  assert.equal(pane.agentSessionId, "child-c", "the poll adopted the child");
+  assert.equal(await agyChildSeen(pane, reader(found("child-c"))), true);
+});
+
+test("a child the verdict's own read moves the pane onto is seen (#3930)", async () => {
+  const pane = new FakePane(KEY, null, "parent-p");
+  assert.equal(await agyChildSeen(pane, reader(found("child-c"))), true);
+  assert.equal(pane.agentSessionId, "child-c");
+});
+
+test("a record that names the parent is never the child, even when the pane holds it (#3930)", async () => {
+  const pane = new FakePane(KEY, "parent-p", "parent-p");
+  assert.equal(await agyChildSeen(pane, reader(found("parent-p"))), false);
+});
+
+test("a folder-bound id is not the child: no record names one, so nothing is seen (#3930)", async () => {
+  const pane = new FakePane(KEY, "folder-bound-s", "parent-p");
+  assert.equal(await agyChildSeen(pane, reader({ state: "absent" })), false);
+  assert.equal(pane.agentSessionId, "folder-bound-s", "the folder-bound id is left as it was");
 });

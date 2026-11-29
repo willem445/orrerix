@@ -5,7 +5,7 @@
 // the visibility gate and the toast. It has no unit test: the pane and the DOM
 // are checked by hand.
 import { agyHookRead, agyPluginStatus } from "./agyhookbridge.ts";
-import { followPane, followLivePanes, restoredAgyId, type HookReader } from "./agyfollow.ts";
+import { agyChildSeen, followPane, followLivePanes, restoredAgyId, type HookReader } from "./agyfollow.ts";
 import {
   AGY_POLL_START,
   agyHookIdentityFrom,
@@ -165,6 +165,12 @@ const readRecord: HookReader = (key) => agyHookRead(key);
  *  Sessions refresh call it. The rule is in `agyfollow.ts`. */
 export function followAgyConversation(pane: Pane): Promise<string | null> {
   return followPane(pane, readRecord);
+}
+
+/** Whether a typed fork's child is positively seen on this agy pane (#3930). The rule is in
+ *  `agyfollow.ts`. */
+export function agyChildSeenOnPane(pane: Pane): Promise<boolean> {
+  return agyChildSeen(pane, readRecord);
 }
 
 /** Follow every keyed pane in `panes`, for the Sessions refresh and the Return gesture

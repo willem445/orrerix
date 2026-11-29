@@ -726,16 +726,21 @@ with one of four states (`TypedForkState`):
   land here. The pane stays open, and orrerix does not record it as the fork unless its child is
   positively seen.
 - `human-typed`: the human typed into the pane since the fork was queued. Nothing can be said
-  about the submit, and the pane is never closed on it. It stays open and unrecorded, and its record never makes it the fork, whatever it names.
+  about the submit, and the pane is never closed on it. It stays open and unrecorded, and its record never makes it the fork, whatever it names. It can stay open on the parent, with a message. This amends the #3930 rule that
+  a fork which cannot be submitted never stays on the parent: a pane a person typed into is kept,
+  not closed.
 
 A refusal before anything is queued is an error, so nothing was typed, and the pane closes.
 
 The frontend then settles the pane (`typedForkFate`). A confirmed submit is the fork. For an
 `unconfirmed` submit, positive evidence that the child exists also makes it the fork: for agy, the
-pane's record names a conversation other than the parent; for copilot, a session carries the marker
-as its title. A `human-typed` pane is never the fork. A `not-submitted` pane closes. The pane that stays open keeps its parent for its saved command, and loses its fork lineage, so the sessions log does not record it as a child. A fork whose Enter was never sent is withdrawn
-at its verdict: its queued text is retired unsent, and a stranded marker it queued never presses
-Enter. Text already pasted stays in the box of a pane that stays open.
+pane's own record names a conversation other than the parent, and the pane holds it. A folder-bound
+id does not count. For copilot, a session carries the marker
+as its title. A `human-typed` pane is never the fork. A `not-submitted` pane closes. The pane that stays open keeps its parent for its saved command, and loses its fork lineage, so the sessions log does not record it as a child. A fork whose Enter was never sent is withdrawn at its verdict. The withdrawn fork sends no Enter of
+its own: its queued text is retired unsent, and a stranded marker it queued never presses Enter.
+Text it already pasted stays in the box of a pane that stays open. Residual: a later delivery's
+stranded-text flush (`registry/delivery.rs`) can still press Enter on that pasted text. No code covers
+that path yet.
 
 **The command menu.** Typing `/` opens agy's command menu, and its footer row reads as a
 question to the pre-Enter gate. The CLI row names that one row as `command_palette_footer`.

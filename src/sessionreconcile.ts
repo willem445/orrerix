@@ -102,6 +102,11 @@ export interface ReconcilePane {
    *  that does not carry it is not a candidate at all: when copilot did not
    *  record the name, the pane stays unrecorded rather than guessing. */
   title?: string;
+  /** The pane has a hook key and its own record decides its conversation (#3927).
+   *  Such a pane is never bound by folder, so it is left out of the plan entirely,
+   *  and its candidates cannot contest another pane's. Set for an Antigravity pane
+   *  whose record was not reported missing. */
+  hookKeyed?: boolean;
 }
 
 export interface SessionAdoption {
@@ -169,7 +174,9 @@ export function planSessionAdoption(
         (pane.title === undefined || s.title === pane.title)
     );
 
-  const perPane = panes.map((pane) => ({ pane, candidates: candidatesFor(pane) }));
+  const perPane = panes
+    .filter((pane) => pane.hookKeyed !== true)
+    .map((pane) => ({ pane, candidates: candidatesFor(pane) }));
 
   // How many DISTINCT panes (in this call) each session id is a candidate
   // for. >1 means it's contested and gets refused everywhere it appears —

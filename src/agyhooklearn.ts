@@ -13,6 +13,8 @@ import {
   copyFailedText,
   missingPluginText,
   newHookKey,
+  reconcileMayBindPane,
+  restoredConversationId,
   type AgyHookIdentity,
   type AgyPollState,
   type HookRead,
@@ -126,6 +128,7 @@ class AgyConversationPoll {
       return;
     }
     if (step.notify) {
+      this.pane.agyRecordMissing = true; // #3927: the reconciler may bind this pane by folder now
       showToast(
         missingPluginText(),
         "info",
@@ -145,4 +148,42 @@ class AgyConversationPoll {
 export function learnAgyConversation(pane: Pane, identity: AgyHookIdentity, forkOf: string | null, ptyId: number): void {
   if (pane.agentSessionId !== null) return; // restored with its conversation already
   new AgyConversationPoll(pane, identity, forkOf, ptyId).start();
+}
+
+/** Read the pane's own hook record now, and take the conversation it names (#3930).
+ *  This is the point-of-use read: fork and restore call it, so the parent or the
+ *  saved id is the conversation the pane is on. The key is read synchronously, so
+ *  a respawn that starts before the read answers does not move the read to the
+ *  new key. Returns the id the pane moved to, or null when it did not move. */
+export async function followAgyConversation(pane: Pane): Promise<string | null> {
+  const key = pane.agyHookKey;
+  if (key === null) return null;
+  const read = await agyHookRead(key).catch((): HookRead => ({ state: "waiting" }));
+  if (read.state !== "found" || pane.agyHookKey !== key) return null;
+  return pane.adoptHookSessionId(read.conversationId) ? read.conversationId : null;
+}
+
+/** The last read of a pane whose process has just exited (#3927). The record may hold
+ *  an id the hook wrote while the window was hidden, and the poll stops at the exit,
+ *  so this is the one read that can still learn it. Fire and forget: the follow
+ *  applies its own result. */
+export function readAgyRecordAtExit(pane: Pane): void {
+  void followAgyConversation(pane);
+}
+
+/** The conversation a restored pane resumes (#3930), read before its resume line is
+ *  built. A pane with no key keeps its saved id. A keyed pane resumes the conversation
+ *  its record names, unless that is the fork's parent, and a read that fails keeps
+ *  the saved id. */
+export async function restoredAgyForPane(a: { agyHookKey?: string; sessionId: string; forkOf: string | null }): Promise<string> {
+  if (a.agyHookKey === undefined) return a.sessionId;
+  const read = await agyHookRead(a.agyHookKey).catch((): HookRead => ({ state: "waiting" }));
+  return restoredConversationId(a.sessionId, read, a.forkOf);
+}
+
+/** Whether the reconciler may bind a session by folder to this pane (#3927). A pane
+ *  with a hook key takes only its own record's conversation, so folder matching stays
+ *  for it only when the record was reported missing. */
+export function agyMayBindPane(p: Pane): boolean {
+  return reconcileMayBindPane({ hookKey: p.agyHookKey, recordMissing: p.agyRecordMissing });
 }

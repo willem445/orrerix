@@ -66,6 +66,10 @@ export type RestoreAction =
       argv: string[] | null;
       /** The recorded session id to --resume into (guaranteed present here). */
       sessionId: string;
+      /** The hook key the pane's last spawn was given, for an Antigravity pane (#3930).
+       *  The restore reads the record under this key before it builds the resume
+       *  line, so the pane resumes the conversation it was on, not the one it saved. */
+      agyHookKey?: string;
       /** This pane was a LEAD (#2519): re-mint it a FRESH lead group before it
        *  boots, instead of the channel-scoped solo identity an ordinary agent
        *  pane re-mints. See `PersistedPane.lead` for why a lead is re-minted
@@ -337,6 +341,7 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
           sessionId: pane.sessionId,
           lead: pane.lead,
           forkOf: pane.forkOf ?? null,
+          ...(pane.agyHookKey ? { agyHookKey: pane.agyHookKey } : {}),
         };
       }
       return {

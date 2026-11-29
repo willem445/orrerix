@@ -113,6 +113,9 @@ export function capturePane(pane: Pane): PersistedPane | null {
     // (`sshMintsSessionId`). A remote copilot/opencode pane captures null here
     // and reconnects to a fresh conversation, honestly.
     sessionId: kind === "agent" || kind === "orch" || kind === "ssh" ? pane.agentSessionId : null,
+    // #3930: the spawn's hook key, so a restore can read the pane's record (an
+    // Antigravity pane only). Absent, not null, for every other pane.
+    ...(kind === "agent" && pane.agyHookKey ? { agyHookKey: pane.agyHookKey } : {}),
     // The orchestration role distinguishes the orchestrator from its delegates.
     role: kind === "orch" ? pane.orchRoleName : null,
     // …and the group says WHICH group's orchestrator/delegate it is (#485).

@@ -80,6 +80,8 @@ import { PaneBadges } from "./panebadges";
 import { PaneCompose } from "./panecompose";
 import { PaneLifecycle } from "./panelifecycle";
 import { capturePane } from "./panecapture";
+import { mayTakeSessionId } from "./agyhook.ts";
+import { readAgyRecordAtExit } from "./agyhooklearn.ts";
 import { resetToastMessage, terminalModeResetSequence } from "./termmodes";
 
 // The header's icons, from the registry (#879 slice K). They were hand-drawn
@@ -439,9 +441,12 @@ export interface PaneEvents {
   /** This pane just LEARNED its agent session id (#2116, and
    *  `docs/design/session-id-learning.md`).
    *
-   *  Fires from `adoptSessionId` and from nowhere else, at most once per pane
-   *  per adopted id — `adoptSessionId` refuses a second adoption, so this
-   *  inherits that. The spawn-time path (`--session-id` on the launch line,
+   *  Fires from `adoptSessionId` and from `adoptHookSessionId` (#3930) and from
+   *  nowhere else. `adoptSessionId` refuses a second adoption, so it fires at
+   *  most once per pane per adopted id. `adoptHookSessionId` fires once per id
+   *  change, and only for a keyed Antigravity pane whose own record names the new
+   *  id. A host re-keys its notes and records the pane's session on each call.
+   *  The spawn-time path (`--session-id` on the launch line,
    *  which is claude's) never goes through `adoptSessionId` and so never fires
    *  this; the host records that pane directly instead. The host's job here is
    *  to re-key any notes written against the pane before the id existed. */
@@ -565,6 +570,14 @@ export class Pane implements VoiceTargetPane {
   spawnArgv: string[] | null = null;
   spawnShellKind: ShellKind | null = null;
   agentSessionId: string | null = null;
+  /** The hook key this process was spawned with (#3930), or null when the CLI has
+   *  no hook (only Antigravity has one). Set by `attachPty` and read by the
+   *  conversation follow, which reads the one record file this key names. */
+  agyHookKey: string | null = null;
+  /** The hook poll reported this pane's record missing, so the plugin is probably
+   *  not installed (#3927). Only then may the reconciler bind a session to a keyed
+   *  pane by folder. Set by the poll, once. */
+  agyRecordMissing = false;
   /** #3318 F1 — the parent session this pane was forked from, or null. Set
    *  from `PaneOptions.forkOf` on every path that starts a pane, and read only
    *  by `capture()`. */
@@ -2561,6 +2574,24 @@ export class Pane implements VoiceTargetPane {
     this.events.onSessionIdentified(this);
   }
 
+  /** Take the conversation id this keyed Antigravity pane's own hook record names
+   *  (#3930). Unlike `adoptSessionId`, this may replace an id the pane already has,
+   *  because the human can move the pane to another conversation (`/new`,
+   *  `/switch`, `/resume`). `mayTakeSessionId` decides, so a fork keeps its parent
+   *  out and an unkeyed pane keeps the once-only rule. Returns whether the id
+   *  changed. */
+  adoptHookSessionId(id: string): boolean {
+    const may = mayTakeSessionId(
+      { hookKey: this.agyHookKey, current: this.agentSessionId, forkOf: this.forkOf },
+      id,
+      "hook",
+    );
+    if (!may) return false;
+    this.agentSessionId = id;
+    this.events.onSessionIdentified(this);
+    return true;
+  }
+
   /** Show the Notes button only where a note has something to be keyed to.
    *
    *  Three gates, and only one of them is a CSS class. `pty-only` hides the
@@ -2952,6 +2983,7 @@ export class Pane implements VoiceTargetPane {
     // agent counter stops counting it as live (#194 P4 LOW-7). ptyId is left set
     // (the buffer/scrollback is still attached) so isExited, not ptyId, gates live.
     this.exited = true;
+    readAgyRecordAtExit(this); // #3930, #3927: the record written before this exit
     // #720: the process's own last bytes were produced BEFORE this banner, so
     // they must be written before it. Without this the banner could print above
     // the final prompt/goodbye it is announcing the end of.

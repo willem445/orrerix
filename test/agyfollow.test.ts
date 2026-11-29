@@ -11,6 +11,8 @@ import {
   restoredConversationId,
   type HookRead,
 } from "../src/agyhook.ts";
+import { decodeTabs, encodeTabs, type PersistedPane, type PersistedTabs } from "../src/tabstore.ts";
+import { planPaneRestore } from "../src/panerestore.ts";
 
 const KEY = "3f9a2c10-7b1e-4d2a-9c3b-5e6f7081a2b3";
 const found = (conversationId: string): HookRead => ({ state: "found", conversationId });
@@ -87,9 +89,6 @@ test("the reconciler binds a keyed pane only when its record was reported missin
 // The persisted key and the restore plan (#3930). The key rides the pane's own
 // record, so a restore can read the record the last spawn wrote.
 
-import { decodeTabs, encodeTabs, type PersistedPane, type PersistedTabs } from "../src/tabstore.ts";
-import { planPaneRestore } from "../src/panerestore.ts";
-
 const agyLeaf = (over: Partial<PersistedPane>): PersistedPane => ({
   paneKind: "agent",
   name: "agy",
@@ -132,4 +131,38 @@ test("a restore carries the pane's hook key into its resume action, so the recor
   const action = planPaneRestore(agyLeaf({ agyHookKey: KEY }));
   assert.equal(action.type, "resume-agent");
   assert.equal(action.type === "resume-agent" ? action.agyHookKey : undefined, KEY);
+});
+
+// The reconciler's plan for a keyed pane (#3927): a folder match may not bind it.
+import { planSessionAdoption, type ReconcilePane, type SessionRecord } from "../src/sessionreconcile.ts";
+
+const folderSession = (id: string): SessionRecord => ({
+  id,
+  cli: "agy",
+  cwd: "C:/repo",
+  modifiedMs: 2_000,
+  title: "",
+  resumeCommand: `agy --conversation ${id}`,
+});
+const folderPane = (key: string, over: Partial<ReconcilePane> = {}): ReconcilePane => ({
+  key,
+  cli: "agy",
+  cwd: "C:/repo",
+  eligibleSinceMs: 1_000,
+  ...over,
+});
+
+test("a keyed pane takes no folder match, and its candidate does not contest an unkeyed pane's (#3927)", () => {
+  const sessions = [folderSession("conv-other")];
+  // Keyed: its own record names the conversation, so no folder match is planned.
+  assert.deepEqual(planSessionAdoption([folderPane("keyed", { hookKeyed: true })], sessions, new Set()), []);
+  // An unkeyed pane in the same folder still adopts the one candidate...
+  assert.deepEqual(planSessionAdoption([folderPane("plain")], sessions, new Set()), [
+    { key: "plain", sessionId: "conv-other" },
+  ]);
+  // ...and the keyed pane's candidate does not make that match contested.
+  assert.deepEqual(
+    planSessionAdoption([folderPane("keyed", { hookKeyed: true }), folderPane("plain")], sessions, new Set()),
+    [{ key: "plain", sessionId: "conv-other" }],
+  );
 });

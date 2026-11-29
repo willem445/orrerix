@@ -1328,11 +1328,23 @@ impl OrchRegistry {
             "marker": marker,
         }));
         let footer = loomux_engine::model::cli_caps(&cli).and_then(|c| c.command_palette_footer);
-        self.typed_forks.lock_safe().begin(pty, &text, footer);
         let queued_ms = now_ms();
+        {
+            let mut forks = self.typed_forks.lock_safe();
+            forks.begin(pty, &text, footer);
+            forks.stamp_queued(pty, queued_ms);
+        }
         let result = self
             .deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
-            .map(|()| self.await_typed_fork(agent_id, pty, queued_ms));
+            .map(|()| {
+                let state = self.await_typed_fork(agent_id, pty, queued_ms);
+                // #3930: a verdict that is not confirmed withdraws the fork before its first
+                // Enter, so the text is never sent after the report says it was not forked.
+                if state != TypedForkState::Confirmed {
+                    self.typed_forks.lock_safe().withdraw(pty);
+                }
+                state
+            });
         self.typed_forks.lock_safe().end(pty);
         result
     }
@@ -1349,9 +1361,24 @@ impl OrchRegistry {
         self.typed_forks.lock_safe().is_text(pty_id, text)
     }
 
-    /// Record the first Enter of this pane's typed fork (#3930).
-    pub(in crate::orchestration) fn mark_typed_fork_entered(&self, pty_id: u32, pasted: &str) -> bool {
-        self.typed_forks.lock_safe().mark_entered(pty_id, pasted)
+    /// Whether the first Enter of `pasted` may go out, recording it when it may (#3930).
+    pub(in crate::orchestration) fn typed_fork_enter(&self, pty_id: u32, pasted: &str) -> bool {
+        self.typed_forks.lock_safe().enter_typed(pty_id, pasted)
+    }
+
+    /// Whether `text` is this pane's withdrawn typed fork's queued text (#3930).
+    pub(in crate::orchestration) fn typed_fork_withdrawn_text(&self, pty_id: u32, text: &str) -> bool {
+        self.typed_forks.lock_safe().withdrawn_text(pty_id, text)
+    }
+
+    /// Whether a stranded marker queued at `marker_ms` is this pane's withdrawn fork's (#3930).
+    pub(in crate::orchestration) fn typed_fork_withdrawn_marker(&self, pty_id: u32, marker_ms: u64) -> bool {
+        self.typed_forks.lock_safe().withdrawn_marker(pty_id, marker_ms)
+    }
+
+    /// Forget this pane's withdrawn typed fork once it is retired (#3930).
+    pub(in crate::orchestration) fn typed_fork_retire_withdrawn(&self, pty_id: u32) {
+        self.typed_forks.lock_safe().retire_withdrawn(pty_id);
     }
 
     /// The pane's facts for the typed fork's decision (#3930).

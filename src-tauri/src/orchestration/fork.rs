@@ -271,6 +271,11 @@ pub struct TypedFork {
     pub text: String,
     pub footer: Option<&'static str>,
     pub entered: bool,
+    /// Withdrawn before its first Enter (#3930). Its queued text is retired unsent.
+    pub withdrawn: bool,
+    /// When the fork was queued. A stranded marker queued at or after this
+    /// instant came from this fork's own attempt (#3930).
+    pub queued_ms: u64,
 }
 
 /// The typed forks in flight, by pty id (#3930). Only a fork in flight is kept, so a
@@ -285,10 +290,18 @@ impl TypedForks {
     /// `None` for a CLI whose fork opens no menu.
     pub fn begin(&mut self, pty: u32, text: &str, footer: Option<&'static str>) {
         let text = text.trim().to_string();
-        self.by_pty.insert(pty, TypedFork { text, footer, entered: false });
+        self.by_pty.insert(pty, TypedFork { text, footer, entered: false, withdrawn: false, queued_ms: 0 });
     }
 
-    /// Record the first Enter of this pane's fork, when `pasted` is its text.
+    /// Record when this pane's fork was queued (#3930).
+    pub fn stamp_queued(&mut self, pty: u32, queued_ms: u64) {
+        if let Some(fork) = self.by_pty.get_mut(&pty) {
+            fork.queued_ms = queued_ms;
+        }
+    }
+
+    /// Record the first Enter of this pane's fork, when `pasted` is its text. Returns whether
+    /// it marked the fork.
     pub fn mark_entered(&mut self, pty: u32, pasted: &str) -> bool {
         match self.by_pty.get_mut(&pty) {
             Some(fork) if fork.text == pasted.trim() => {
@@ -296,6 +309,24 @@ impl TypedForks {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Whether the first Enter of `pasted` may go out, and records it when it may (#3930).
+    ///
+    /// The check and the record are one step under the caller's lock, so a withdrawal cannot
+    /// land between them. A withdrawn fork's Enter never goes out. Other text is not this
+    /// fork's, so it passes.
+    pub fn enter_typed(&mut self, pty: u32, pasted: &str) -> bool {
+        match self.by_pty.get_mut(&pty) {
+            Some(fork) if fork.text == pasted.trim() => {
+                if fork.withdrawn {
+                    return false;
+                }
+                fork.entered = true;
+                true
+            }
+            _ => true,
         }
     }
 
@@ -308,18 +339,65 @@ impl TypedForks {
         self.by_pty.get(&pty).is_some_and(|fork| fork.text == text.trim())
     }
 
-    /// The footer row to release for `pasted` on `pty`: only for this pane's fork in
-    /// flight, with its own text, and only when its CLI names a footer.
+    /// The footer row to release for `pasted` on `pty`: only for this pane's fork in flight,
+    /// with its own text, not withdrawn, and only when its CLI names a footer.
     pub fn release(&self, pty: u32, pasted: &str) -> Option<&'static str> {
         self.by_pty
             .get(&pty)
-            .filter(|fork| fork.text == pasted.trim())
+            .filter(|fork| !fork.withdrawn && fork.text == pasted.trim())
             .and_then(|fork| fork.footer)
     }
 
-    pub fn end(&mut self, pty: u32) {
-        self.by_pty.remove(&pty);
+    /// Withdraw this pane's fork before its first Enter (#3930). After the Enter the fork is no
+    /// longer withdrawable, because its submit may already have landed.
+    pub fn withdraw(&mut self, pty: u32) {
+        if let Some(fork) = self.by_pty.get_mut(&pty) {
+            if !fork.entered {
+                fork.withdrawn = true;
+            }
+        }
     }
+
+    /// Whether `text` is this pane's withdrawn fork, whose queued text is retired (#3930).
+    pub fn withdrawn_text(&self, pty: u32, text: &str) -> bool {
+        self.by_pty
+            .get(&pty)
+            .is_some_and(|fork| fork.withdrawn && fork.text == text.trim())
+    }
+
+    /// Whether a stranded marker queued at `marker_ms` is this pane's withdrawn fork's own (#3930).
+    pub fn withdrawn_marker(&self, pty: u32, marker_ms: u64) -> bool {
+        self.by_pty
+            .get(&pty)
+            .is_some_and(|fork| fork.withdrawn && marker_ms >= fork.queued_ms)
+    }
+
+    /// Forget a withdrawn fork once its queued text or marker is retired (#3930).
+    pub fn retire_withdrawn(&mut self, pty: u32) {
+        if self.by_pty.get(&pty).is_some_and(|fork| fork.withdrawn) {
+            self.by_pty.remove(&pty);
+        }
+    }
+
+    /// End the gesture. A withdrawn fork stays until its queued text or marker is retired, so
+    /// the withdrawal cannot be forgotten while the queue still holds the text (#3930).
+    pub fn end(&mut self, pty: u32) {
+        if !self.by_pty.get(&pty).is_some_and(|fork| fork.withdrawn) {
+            self.by_pty.remove(&pty);
+        }
+    }
+}
+
+/// How many of a batch's leading entries may be sent together (#3930). The first entry is
+/// always taken. Any later entry flagged as a withdrawn fork ends the batch before it, so a
+/// withdrawn fork is never coalesced behind other text.
+pub fn withdrawn_cut(withdrawn: &[bool]) -> usize {
+    withdrawn
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, flagged)| **flagged)
+        .map_or(withdrawn.len(), |(index, _)| index)
 }
 
 /// The state a typed fork is in, from its snapshot. `None` keeps waiting (#3930).

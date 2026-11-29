@@ -1,6 +1,6 @@
 //! A typed fork's submit and its pane: the state the submit came to, the release
-//! that is granted for the fork's own text, and the way its queued text is sent
-//! (#3930).
+//! that is granted for the fork's own text, the way its queued text is sent, and
+//! what a withdrawn fork leaves behind (#3930).
 //!
 //! One module of the `orchestration` integration-test target (`main.rs`).
 //! Design note: `docs/design/session-fork.md`, "The submit, and the command menu".
@@ -108,6 +108,62 @@ fn the_first_enter_is_recorded_only_for_this_fork_on_its_own_pane() {
     assert!(forks.entered(5));
     assert!(forks.is_text(5, "/fork"));
     assert!(!forks.is_text(5, "/forkx"));
+}
+
+#[test]
+fn a_withdrawn_fork_is_never_entered_and_its_queued_text_is_retired_once() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    assert!(!forks.enter_typed(7, "/fork"), "a withdrawn fork's Enter never goes out");
+    assert!(forks.withdrawn_text(7, "/fork"), "its queued text is retired when it reaches the front");
+    forks.retire_withdrawn(7);
+    assert!(!forks.withdrawn_text(7, "/fork"), "and the withdrawal is spent once it is retired");
+}
+
+#[test]
+fn a_fork_entered_before_the_verdict_is_not_withdrawn() {
+    // A control: the Enter already went out, so the verdict has nothing to withdraw.
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    assert!(forks.enter_typed(7, "/fork"));
+    forks.withdraw(7);
+    assert!(!forks.withdrawn_text(7, "/fork"), "an Enter already sent is not withdrawn");
+}
+
+#[test]
+fn a_withdrawn_fork_keeps_its_row_until_it_is_retired() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    forks.end(7);
+    assert!(forks.withdrawn_text(7, "/fork"), "ending the gesture does not forget the withdrawal");
+}
+
+#[test]
+fn a_withdrawn_fork_releases_no_menu() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    assert_eq!(forks.release(7, "/fork"), None, "a withdrawn fork releases no menu");
+}
+
+#[test]
+fn a_withdrawn_marker_is_retired_only_when_this_fork_queued_it() {
+    // The stranded marker an earlier delivery queued is not this fork's to retire.
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.stamp_queued(7, 100);
+    forks.withdraw(7);
+    assert!(!forks.withdrawn_marker(7, 50), "a marker queued before this fork is another delivery's");
+    assert!(forks.withdrawn_marker(7, 150), "a marker this fork's own attempt queued is retired");
+}
+
+#[test]
+fn a_withdrawn_fork_is_never_coalesced_behind_other_text() {
+    assert_eq!(withdrawn_cut(&[false, true, false]), 1, "the batch stops before the withdrawn fork");
+    assert_eq!(withdrawn_cut(&[false, false]), 2, "no withdrawn entry: the whole batch");
+    assert_eq!(withdrawn_cut(&[true]), 1, "a withdrawn front is taken alone");
 }
 
 #[test]

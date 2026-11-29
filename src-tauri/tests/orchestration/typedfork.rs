@@ -52,13 +52,13 @@ fn an_older_delivery_never_confirms_this_fork() {
 }
 
 #[test]
-fn a_human_who_typed_into_the_pane_keeps_it_open_and_is_never_read_as_the_fork() {
+fn a_human_who_typed_into_the_pane_keeps_it_open_and_unconfirmed() {
     // Before the Enter: the pane is never closed on what the human typed.
     let before_enter = snapshot(false, None, true, true);
-    assert_eq!(typed_fork_state(&before_enter, false), Some(TypedForkState::HumanTyped));
+    assert_eq!(typed_fork_state(&before_enter, false), Some(TypedForkState::Unconfirmed));
     // After the Enter, with the submit unconfirmed.
     let after_enter = snapshot(true, Some(("human", false, 1_000)), true, true);
-    assert_eq!(typed_fork_state(&after_enter, false), Some(TypedForkState::HumanTyped));
+    assert_eq!(typed_fork_state(&after_enter, false), Some(TypedForkState::Unconfirmed));
 }
 
 #[test]

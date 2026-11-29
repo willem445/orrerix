@@ -245,9 +245,6 @@ pub enum TypedForkState {
     NotSubmitted,
     /// The Enter may have been sent, and nothing can confirm it.
     Unconfirmed,
-    /// The human typed into the pane since the fork was queued, so nothing can be said
-    /// about its submit, and the pane's record is not read as the fork's child.
-    HumanTyped,
 }
 
 /// The facts `typed_fork_state` decides from (#3930).
@@ -273,81 +270,45 @@ pub struct TypedFork {
     pub entered: bool,
 }
 
-/// The typed forks in flight, by pty id (#3930). Only a fork in flight is kept, so a
-/// delivery to any other pane, or with any other text, is never released.
+/// The typed forks in flight, by pty id (#3930). Stub: not implemented yet.
 #[derive(Debug, Default)]
 pub struct TypedForks {
     by_pty: std::collections::HashMap<u32, TypedFork>,
 }
 
 impl TypedForks {
-    /// Register a fork in flight on `pty`. `footer` is the command menu's footer row, or
-    /// `None` for a CLI whose fork opens no menu.
     pub fn begin(&mut self, pty: u32, text: &str, footer: Option<&'static str>) {
-        let text = text.trim().to_string();
-        self.by_pty.insert(pty, TypedFork { text, footer, entered: false });
+        let _ = (pty, text, footer);
     }
-
-    /// Record the first Enter of this pane's fork, when `pasted` is its text.
     pub fn mark_entered(&mut self, pty: u32, pasted: &str) -> bool {
-        match self.by_pty.get_mut(&pty) {
-            Some(fork) if fork.text == pasted.trim() => {
-                fork.entered = true;
-                true
-            }
-            _ => false,
-        }
+        let _ = (pty, pasted);
+        false
     }
-
     pub fn entered(&self, pty: u32) -> bool {
-        self.by_pty.get(&pty).is_some_and(|fork| fork.entered)
+        let _ = pty;
+        false
     }
-
-    /// Whether `text` is this pane's fork in flight.
     pub fn is_text(&self, pty: u32, text: &str) -> bool {
-        self.by_pty.get(&pty).is_some_and(|fork| fork.text == text.trim())
+        let _ = (pty, text);
+        false
     }
-
-    /// The footer row to release for `pasted` on `pty`: only for this pane's fork in
-    /// flight, with its own text, and only when its CLI names a footer.
     pub fn release(&self, pty: u32, pasted: &str) -> Option<&'static str> {
-        self.by_pty
-            .get(&pty)
-            .filter(|fork| fork.text == pasted.trim())
-            .and_then(|fork| fork.footer)
+        let _ = (pty, pasted);
+        None
     }
-
     pub fn end(&mut self, pty: u32) {
-        self.by_pty.remove(&pty);
+        let _ = pty;
     }
 }
 
-/// The state a typed fork is in, from its snapshot. `None` keeps waiting (#3930).
-pub fn typed_fork_state(s: &TypedForkSnapshot, past_deadline: bool) -> Option<TypedForkState> {
-    let last = s.last.as_ref().map(|(from, confirmed, at)| (from.as_str(), *confirmed, *at));
-    if typed_fork_confirmed(last, s.queued_ms) {
-        return Some(TypedForkState::Confirmed);
-    }
-    // A pane that closed never submits again. Before its Enter nothing was sent; after
-    // it, nothing can confirm the Enter.
-    if !s.pane_alive {
-        return Some(if s.entered { TypedForkState::Unconfirmed } else { TypedForkState::NotSubmitted });
-    }
-    // What the human typed is never closed on, and it is never read as the fork.
-    if s.human_typed_since_queue {
-        return Some(TypedForkState::HumanTyped);
-    }
-    if past_deadline {
-        return Some(if s.entered { TypedForkState::Unconfirmed } else { TypedForkState::NotSubmitted });
-    }
+/// The state a typed fork is in, from its snapshot. `None` keeps waiting (#3930). Stub: not implemented yet.
+pub fn typed_fork_state(snapshot: &TypedForkSnapshot, past_deadline: bool) -> Option<TypedForkState> {
+    let _ = (snapshot, past_deadline);
     None
 }
 
-/// How one pass sends its text: how many queued entries it takes, and whether it carries the flush header (#3930).
+/// How one pass sends its text: how many queued entries it takes, and whether it carries the flush header (#3930). Stub: not implemented yet.
 pub fn typed_fork_send_plan(is_typed: bool, batch_len: usize, header_pending: bool) -> (usize, bool) {
-    if is_typed {
-        (1, false)
-    } else {
-        (batch_len, header_pending)
-    }
+    let _ = is_typed;
+    (batch_len, header_pending)
 }

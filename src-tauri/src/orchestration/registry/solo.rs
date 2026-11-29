@@ -1338,18 +1338,18 @@ impl OrchRegistry {
     }
 
     /// The command-menu release for this pane's in-flight typed fork, when `pasted` is
-    /// that fork's own text (#3930).
+    /// that fork's own text (#3930). Stub: not implemented yet.
     pub(in crate::orchestration) fn typed_fork_release(&self, pty_id: u32, pasted: &str) -> Option<PaletteRelease> {
-        let footer = self.typed_forks.lock_safe().release(pty_id, pasted)?;
-        Some(PaletteRelease { footer, command: pasted.trim().to_string() })
+        let _ = (pty_id, pasted);
+        None
     }
 
-    /// Whether `text` is this pane's in-flight typed fork's text (#3930).
+    /// Whether `text` is this pane's in-flight typed fork's text (#3930). Stub.
     pub(in crate::orchestration) fn typed_fork_is_text(&self, pty_id: u32, text: &str) -> bool {
         self.typed_forks.lock_safe().is_text(pty_id, text)
     }
 
-    /// Record the first Enter of this pane's typed fork (#3930).
+    /// Record the first Enter of this pane's typed fork (#3930). Stub.
     pub(in crate::orchestration) fn mark_typed_fork_entered(&self, pty_id: u32, pasted: &str) -> bool {
         self.typed_forks.lock_safe().mark_entered(pty_id, pasted)
     }

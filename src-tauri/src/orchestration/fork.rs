@@ -317,9 +317,47 @@ impl TypedForks {
             .and_then(|fork| fork.footer)
     }
 
+    /// Stub (#3930). Keeps the old answer.
+    pub fn stamp_queued(&mut self, pty: u32, queued_ms: u64) {
+        let _ = (pty, queued_ms);
+    }
+
+    /// Stub (#3930). Keeps the old answer.
+    pub fn enter_typed(&mut self, pty: u32, pasted: &str) -> bool {
+        let _ = (pty, pasted);
+        true
+    }
+
+    /// Stub (#3930). Keeps the old answer.
+    pub fn withdraw(&mut self, pty: u32) {
+        let _ = pty;
+    }
+
+    /// Stub (#3930). Keeps the old answer.
+    pub fn withdrawn_text(&self, pty: u32, text: &str) -> bool {
+        let _ = (pty, text);
+        false
+    }
+
+    /// Stub (#3930). Keeps the old answer.
+    pub fn withdrawn_marker(&self, pty: u32, marker_ms: u64) -> bool {
+        let _ = (pty, marker_ms);
+        false
+    }
+
+    /// Stub (#3930). Keeps the old answer.
+    pub fn retire_withdrawn(&mut self, pty: u32) {
+        let _ = pty;
+    }
+
     pub fn end(&mut self, pty: u32) {
         self.by_pty.remove(&pty);
     }
+}
+
+/// Stub (#3930). Keeps the old answer: nothing is cut.
+pub fn withdrawn_cut(withdrawn: &[bool]) -> usize {
+    withdrawn.len()
 }
 
 /// The state a typed fork is in, from its snapshot. `None` keeps waiting (#3930).

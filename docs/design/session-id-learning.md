@@ -458,6 +458,18 @@ a crash.
 The poll rules are in `src/agyhook.ts`. `antigravity.md` (The hook plugin) names the
 install line and the live checks.
 
+### Following the record (#3930)
+
+A keyed pane's record can name a different conversation from the one the pane holds, after a
+`/new`, `/switch` or `/resume` in the pane. The pane takes the record's id at fork, restore and
+exit, not on a timer (`antigravity.md`, "Following the record"). `mayTakeSessionId` is the one
+rule for a replacement. Only a keyed pane may replace an id, and only with an id from its own
+record. Every other source adopts once, as before. The reconciler's folder match skips a keyed
+pane, unless its poll reported the record missing (#3927). The persisted key is
+`PersistedPane.agyHookKey`. It is optional, it must be a plain name, and it is absent for every
+other pane.
+
+
 ## What's out of scope
 
 - **Minting `--session-id` onto a custom command line.** Explicitly barred by

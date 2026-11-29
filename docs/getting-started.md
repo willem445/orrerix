@@ -274,6 +274,9 @@ new agy pane does not report its conversation, the app offers a Copy button for 
 conversation in a folder that holds more than one. The plugin folder is
 `%APPDATA%\orrerix\agy-plugin\orrerix` on Windows, under Orrerix's data directory.
 
+A pane follows the conversation you are in. After `/new`, `/switch` or `/resume`, Fork session
+and a restart use the conversation the pane is on, once the plugin has recorded it.
+
 That posture survives a **restore**, too (an app restart, or resuming from the
 session browser) — but only when orrerix launched the session itself *and*
 recorded an unambiguous toggle state for it. For Claude that record is per

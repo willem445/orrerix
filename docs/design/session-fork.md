@@ -711,3 +711,23 @@ the child stays unrecorded.
 
 A delegate fork of a `SlashBare` row is refused with a reason that names the
 CLI. No delegate fork is reachable for agy in this slice.
+
+### The submit, and the command menu (#3930)
+
+A typed `/fork` is not reported as done when it is queued. `deliver_solo_fork` waits for
+the pane's own delivery to confirm its submit, for up to 60 seconds from the queue. When the
+submit is not confirmed, the fork fails with a message. The frontend then closes the new pane,
+and the original is untouched. A copilot typed fork takes the same wait.
+
+Typing `/` opens agy's command menu. The menu's footer row reads as a question to the
+pre-Enter gate, and the gate held Enter. The CLI row names that one row as
+`command_palette_footer`. `prompt_wait_match_with_palette` skips it, and only for the typed
+fork's own delivery, at its pre-Enter and retry checkpoints. The row is read after trimming
+and lowercasing, and it must match exactly. Every other signal still holds: yes/no and
+permission tokens, numbered menus, pointer options, prose permission phrases, and any other
+footer. A screen that shows the palette row and one of those signals still holds.
+
+**The residual.** The release assumes agy's menu paints no pointer row. If agy marks the
+highlighted command with a pointer, the pointer holds Enter, and the fork fails at the bound.
+That failure is safe. Live check L-palette decides it (`antigravity.md`).
+

@@ -30,6 +30,7 @@
 // valid blob.
 
 import type { ShellKind } from "./panesetup";
+import { isPlainHookKey } from "./agyhook.ts";
 
 /** Bump when the persisted shape changes in a way decode must branch on. v1 was
  *  the pre-#194 {tabs,activeIndex} blob; v2 adds layout + restorePref. */
@@ -253,6 +254,12 @@ export interface PersistedPane {
    *  multi-slot/git+editor generalizations), which all decode as `[]` —
    *  same as a pane that was simply never docked. */
   embeds: PersistedEmbed[];
+  /** The hook key the pane's last spawn was given (#3930), for an Antigravity pane
+   *  only. The key names one record file the hook wrote, so a restore can read the
+   *  conversation the pane was on before it resumes. Absent for every other pane
+   *  and for every snapshot written before #3930. It is a plain name, and a key
+   *  that is not one reads as absent. */
+  agyHookKey?: string;
 }
 
 /** The views a pane's embed preference can name (#361) — a subset of
@@ -571,6 +578,9 @@ function decodePane(v: unknown): PersistedPane | null {
     // rewrite on a pane nothing forked.
     forkOf: typeof r.forkOf === "string" && r.forkOf.trim() ? r.forkOf : null,
     embeds: decodeEmbeds(r.embeds, r.embed, r.taskEmbed),
+    // #3930: absent or not one plain name -> no key. The key names a file, so
+    // it is checked here as well as on read.
+    ...(typeof r.agyHookKey === "string" && isPlainHookKey(r.agyHookKey) ? { agyHookKey: r.agyHookKey } : {}),
   };
 }
 

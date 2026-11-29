@@ -100,6 +100,7 @@ import {
 } from "./orchestration";
 import { LEAD_RESTORE_GUARDRAILS } from "./agents";
 import { typeForkInto } from "./forkopen";
+import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
 import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
 import { AttentionGate } from "./attentiongate";
 import {
@@ -146,7 +147,8 @@ import {
   type RestoreCardState,
 } from "./restorecard";
 import { SessionLogStore } from "./sessionlog";
-import { forkCrumbLabel, gatherForkPointers } from "./forklineage";
+import { forkCrumbLabel, gatherForkPointers, unrecordedMayBind } from "./forklineage";
+import { SingleFlight } from "./singleflight";
 import { openNotes } from "./notesdialog";
 import { noteTargetFor } from "./notesmodel";
 import { loadSessionLog, saveSessionLog } from "./pty";
@@ -265,15 +267,17 @@ function refreshForkCrumbs(): void {
       title: known
         ? `Forked from “${name}” — click to go to it (resumes it if its pane is gone)`
         : `Forked from session ${parent}, which orrerix no longer has a record of`,
-      go: known ? () => returnToSession(parent) : null,
+      go: known ? () => returnGate.run(() => returnToSession(parent)) : null,
     });
   }
 }
 
+const returnGate = new SingleFlight(); // #3930: one return at a time; a click mid-restore is dropped
 /** "Return to parent" (#3368): reveal the pane running this session — live or
  *  dormant — or, with none open, resume it from the session browser the way a
  *  row click does. A session in no CLI store and no pane says so. */
-function returnToSession(sessionId: string): void {
+async function returnToSession(sessionId: string): Promise<void> {
+  await followLiveAgyPanes(everyPane()); // #3930: the pane's id is its record's now
   for (const ws of tabs.tabs) {
     for (const pane of ws.grid.allPanes()) {
       if (paneSessionOf(pane) === sessionId) {
@@ -284,7 +288,7 @@ function returnToSession(sessionId: string): void {
   }
   const row = sessions.cached.find((s) => s.id === sessionId);
   if (row) {
-    void restoreSession(row);
+    await restoreSession(row);
     return;
   }
   showToast(
@@ -955,13 +959,14 @@ const orchWiring: OrchWiring = {
       source
     );
     if (pane.ptyId !== null && !opts.typedFork) remint.bind(pane.ptyId); // a typed fork's bind is typeForkInto's, awaited
-    if (opts.typedFork && !(await typeForkInto(pane, remint, opts.forkOf, opts.typedFork.marker, () => ws.grid.closePane(pane)))) return false;
+    const typed = opts.typedFork ? await typeForkInto(pane, remint, opts.forkOf, opts.typedFork.marker, () => ws.grid.closePane(pane)) : "confirmed";
+    if (typed === "failed") return false;
     if (pane.agentCli !== null) await adoptIfEligible(pane);
     reportHumanSession(pane);
     reapIfExited(ws, pane);
     onGridChanged();
     persistTabs();
-    showToast(`Forked “${source.name}” — the original is untouched.`, "info");
+    if (typed === "confirmed") showToast(`Forked “${source.name}” — the original is untouched.`, "info");
     return true;
   },
   findByPty(ptyId): Pane | undefined {
@@ -1361,7 +1366,8 @@ async function openActionPane(
       if (a.cwd) await admitRoot(a.cwd);
       // Resume into the idle TUI — loads context, spends nothing until a prompt,
       // and NEVER carries a replayed prompt (agentResumeCommand only rewrites flags).
-      const resume = agentResumeCommand(a.command, a.argv, a.sessionId);
+      const sessionId = await restoredAgyForPane(a); // #3930: the record names the conversation the pane is on
+      const resume = agentResumeCommand(a.command, a.argv, sessionId);
       // #439: the recorded command may carry a solo channel identity's MCP flags
       // pointing at a config file this pane's own last exit already deleted (and
       // cleared the token for) — re-mint a fresh identity before replaying it.
@@ -1372,7 +1378,7 @@ async function openActionPane(
           cwd: a.cwd ?? undefined,
           command: remint.command,
           argv: remint.argv,
-          sessionId: a.sessionId,
+          sessionId,
           channelAgent: remint.channelAgent,
           // #3318 F1: the pane comes back still marked as loomux's own fork, so
           // its next capture discharges the flag idempotently rather than
@@ -3008,6 +3014,7 @@ const openPane = (dir: "row" | "column" = "row", relativeTo?: Pane): void => {
  *  brief toast instead of left open with nothing to read. The generic
  *  "output" rule exists to protect a real crash's output; there is none here. */
 function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenReason | null): void {
+  readAgyRecordAtExit(pane); // #3927: the record written before this exit, kept open or closed
   if (
     isDoaRevival({
       orchRole: pane.orchRole,
@@ -3283,7 +3290,8 @@ const sessions = new SessionBrowser(
     ],
     openPaneName: (id) => everyPane().find((p) => paneSessionOf(p) === id)?.name,
     forkedAtMs: (id) => sessionLog.createdMs(id),
-    returnTo: (id) => returnToSession(id),
+    followLive: () => followLiveAgyPanes(everyPane()),
+    returnTo: (id) => returnGate.run(() => returnToSession(id)),
     refreshed: () => refreshForkCrumbs(),
   }
 );
@@ -3422,7 +3430,7 @@ function reconcileCandidates(): Pane[] {
         p.workdir !== null &&
         p.firstInputAt !== null &&
         p.ptyId !== null && // input can queue before the PTY attaches; the key below needs it
-        (!p.hasForkSession || p.forkedFrom !== null)
+        (!p.hasForkSession || p.forkedFrom !== null) && unrecordedMayBind(p.forkUnrecorded, p.forkMarker)
     );
 }
 
@@ -3438,7 +3446,7 @@ function claimedSessionIds(): Set<string> {
     for (const p of ws.grid.allPanes()) {
       const id = p.isDormant ? p.restoreRecord?.sessionId : p.sessionId;
       if (id) ids.add(id);
-      const parent = p.isDormant ? p.restoreRecord?.forkOf : p.forkedFrom;
+      const parent = p.isDormant ? p.restoreRecord?.forkOf : p.forkOf;
       if (parent) ids.add(parent);
     }
   }
@@ -3490,7 +3498,7 @@ async function reconcileSessionIds(): Promise<void> {
       // alone — see that function's filter).
       const key = String(p.ptyId);
       keyed.set(key, p);
-      planPanes.push({ key, cli: p.agentCli!, cwd: p.workdir!, eligibleSinceMs: p.firstInputAt!, title: p.forkMarker ?? undefined });
+      planPanes.push({ key, cli: p.agentCli!, cwd: p.workdir!, eligibleSinceMs: p.firstInputAt!, title: p.forkMarker ?? undefined, hookKeyed: !agyMayBindPane(p) });
     }
     const adoptions = planSessionAdoption(planPanes, records, claimedSessionIds());
     if (!adoptions.length) return;

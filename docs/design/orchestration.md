@@ -7095,6 +7095,19 @@ consumers stay on the byte ring: the late-confirmation monitor
 an audit disposition, the other raises a badge — so neither carries the harm this evidence exists
 to bound, and extending them belongs with whoever is measuring those surfaces.
 
+### A typed command's own menu footer (#3930)
+
+`prompt_wait_match_with_palette` releases one footer row, and only for one delivery: a typed
+command whose CLI row names that row as `command_palette_footer`. Today that is agy's `/fork`.
+The release is one row of the footer tier, and it is exact after trimming and lowercasing.
+Every other signal still matches.
+
+The released screens are these. The typed delivery's pre-Enter and retry checkpoints see the
+footer row among the last painted lines, the typed command's own row above it in the window,
+and no other question signal in those windows. A pointer option anywhere in the window still holds.
+Every other reader keeps `prompt_wait_match`. That includes the attention chip and the
+plain-pane reader, and the pre-paste checkpoint.
+
 ### What the audit now records (#513(c)/F2)
 
 `delivery-aborted-question` recorded `to`/`stage`/`held_ms`/`recheck_round` — everything except

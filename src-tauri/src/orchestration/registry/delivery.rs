@@ -797,6 +797,8 @@ pub(in crate::orchestration) fn deliver_now(
     let paste = bracketed_paste(&text);
     let submit = submit_sequence(&cli);
     let pasted_text = text;
+    // #3930: the command-menu footer a typed fork opened, when this delivery is that fork.
+    let palette = reg.as_ref().and_then(|r| r.typed_fork_release(pty_id, &pasted_text));
 
     // Delivery-held badge plumbing (#246): fired around each blocking
     // human-input hold below so a pane-header badge can appear the instant
@@ -1079,6 +1081,8 @@ pub(in crate::orchestration) fn deliver_now(
                 // wrapped, a case `mask_own_paste`'s whole-line matching
                 // structurally cannot see.
                 delivered_lines(&reg, pty_id),
+                // No palette: this checkpoint runs before the typed text is on screen.
+                None,
                 &emit_held,
                 &emit_held_cleared,
             )
@@ -1309,7 +1313,7 @@ pub(in crate::orchestration) fn deliver_now(
     // dialog; masking out our own known lines leaves only what the CLI
     // itself painted, whenever it painted it.
     let (question_decision_preenter, question_seen_preenter) = wait_for_question_clear(
-        &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id),
+        &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette.clone(),
         &emit_held, &emit_held_cleared,
     );
     match question_decision_preenter {
@@ -1476,6 +1480,11 @@ pub(in crate::orchestration) fn deliver_now(
     // in-flight marker. The final `confirmed` value is written to the same
     // key at the end of the window below; until then the honest state is
     // exactly what this records — a delivery in flight, not yet landed.
+    // #3930: a withdrawn typed fork never sends its Enter. The text it pasted stays in
+    // the box, unsent.
+    if reg.as_ref().is_some_and(|r| !r.typed_fork_enter(pty_id, &pasted_text)) {
+        return DeliverOutcome::Retired(crate::orchestration::StrandedRetireReason::Withdrawn);
+    }
     record_inflight_delivery(
         &last_delivery, pty_id, submit_sent_ms, delivery_from.clone(),
         // #813: the paste has landed by this point, so this record can answer
@@ -1688,7 +1697,7 @@ pub(in crate::orchestration) fn deliver_now(
                 break;
             }
             let (question_decision, question_seen_retry) = wait_for_question_clear(
-                &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id),
+                &ptys, pty_id, Some(&pasted_text), delivered_lines(&reg, pty_id), palette.clone(),
                 &emit_held, &emit_held_cleared,
             );
             match retry_gate(question_decision) {

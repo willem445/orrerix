@@ -1089,6 +1089,9 @@ pub enum StrandedRetireReason {
     /// name would put a person in the audit trail who was never there, and it
     /// is the one of these two that licenses taking the badge down.
     TextGone,
+    /// A typed fork withdrawn before its first Enter (#3930). Its queued text is
+    /// retired unsent, and its stranded marker never presses Enter.
+    Withdrawn,
 }
 
 impl StrandedRetireReason {
@@ -1097,6 +1100,7 @@ impl StrandedRetireReason {
             StrandedRetireReason::NothingStranded => "nothing-stranded",
             StrandedRetireReason::HumanResolved => "human-resolved",
             StrandedRetireReason::TextGone => "text-gone",
+            StrandedRetireReason::Withdrawn => "withdrawn",
         }
     }
 

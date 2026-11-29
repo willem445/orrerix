@@ -433,6 +433,29 @@ fn pointer_rendered(visible: &str) -> bool {
 /// last — chosen so the audit names the most diagnostic evidence available;
 /// the boolean is a disjunction and is unaffected by the order.
 pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
+    prompt_wait_match_inner(tail, None)
+}
+
+/// The command a typed slash command was typed as, and the footer row its menu paints (#3930).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteRelease {
+    pub footer: &'static str,
+    pub command: String,
+}
+
+/// [`prompt_wait_match`], with one footer row released for a typed command (#3930).
+pub fn prompt_wait_match_with_palette(tail: &str, release: Option<&PaletteRelease>) -> Option<QuestionMatch> {
+    prompt_wait_match_inner(tail, release)
+}
+
+/// [`prompt_wait_match`], with one footer row released (#3930).
+///
+/// `palette` is the footer row a typed slash command's menu paints. It is read
+/// the way the detector reads every line: trimmed and lowercased. The footer tier
+/// skips that row and nothing else, so a different footer, a permission phrase, a
+/// pointer or a numbered menu on the same screen still matches. `None` is
+/// [`prompt_wait_match`] exactly.
+fn prompt_wait_match_inner(tail: &str, release: Option<&PaletteRelease>) -> Option<QuestionMatch> {
     let lines: Vec<String> = tail
         .lines()
         .map(|l| l.trim().to_lowercase())
@@ -490,7 +513,22 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
     // fired on the same dialog, prefer the one whose evidence survives
     // recomposition. This cannot change the boolean — that is a disjunction —
     // only which evidence gets recorded and re-read.
-    if let Some((token, line)) = token_in(last_painted, MENU_FOOTER_TOKENS) {
+    // #3930: the footer row is released only for the typed command's own menu, which
+    // lists the command above its footer. Without that row, the footer holds as before.
+    // The pointer tier then reads the whole window, so a pointer option anywhere in it
+    // still holds a released menu (N1).
+    let footer = release.map(|r| r.footer.trim().to_lowercase());
+    let command = release.map(|r| r.command.trim().to_lowercase());
+    let released = match (&footer, &command) {
+        (Some(footer), Some(command)) => command_row_above_footer(recent, footer, command),
+        _ => false,
+    };
+    let footer_rows: Vec<String> = last_painted
+        .iter()
+        .filter(|l| !(released && footer.as_deref() == Some(l.as_str())))
+        .cloned()
+        .collect();
+    if let Some((token, line)) = token_in(&footer_rows, MENU_FOOTER_TOKENS) {
         return Some(QuestionMatch::token("menu-footer", token, line));
     }
     // #903: permission-shaped phrasings that are ALSO ordinary English, read
@@ -508,13 +546,30 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
     // (`demo ❯ npm run dev`), UI breadcrumbs (`Home › Prefs`), diff/log arrows.
     // Requiring it to lead rules those out; requiring it in the last painted
     // lines also rules out a *leading* glyph in finished prose above the idle box.
-    if let Some(line) = last_painted.iter().find(|l| leads_with_pointer(l.as_str())) {
+    let pointer_window = if released { recent } else { last_painted };
+    if let Some(line) = pointer_window.iter().find(|l| leads_with_pointer(l.as_str())) {
         // A POSITION, not a substring — re-read on the grid by
         // `pointer_rendered`, never by searching for `line` (see the needle's
         // own doc for what happens when that distinction is left implicit).
         return Some(QuestionMatch::new("pointer-option", QuestionNeedle::LeadingPointer, line));
     }
     None
+}
+
+/// Whether the typed command's own row sits above the footer row in `window` (#3930).
+///
+/// A row is the command's when, once its frame is stripped, it starts with the command
+/// and the command ends there. The footer must be in the window too, so a row below the
+/// footer never counts.
+fn command_row_above_footer(window: &[String], footer: &str, command: &str) -> bool {
+    let Some(at) = window.iter().rposition(|l| l.as_str() == footer) else {
+        return false;
+    };
+    window[..at].iter().any(|l| {
+        deframe(l.as_str()).strip_prefix(command).is_some_and(|rest| {
+            rest.chars().next().map_or(true, |c| c.is_whitespace() || is_frame_char(c))
+        })
+    })
 }
 
 /// The literal substrings [`prompt_wait_match`] keys on, hoisted out of the

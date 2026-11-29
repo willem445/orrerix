@@ -344,6 +344,25 @@ pub fn question_hold_predicate_sampled<T>(
 where
     T: Fn() -> QuestionSample,
 {
+    question_hold_predicate_sampled_with_palette(sample, pasted_text, witness, delivered, None)
+}
+
+/// [`question_hold_predicate_sampled`], with one footer row released (#3930).
+///
+/// `palette` is the command-menu footer a typed slash command opened, or `None`.
+/// It is passed only by a delivery whose own text is that command, at its checkpoints
+/// after the paste. Everything else reads the ring as before, through
+/// [`prompt_wait_match_with_palette`].
+pub fn question_hold_predicate_sampled_with_palette<T>(
+    sample: T,
+    pasted_text: Option<String>,
+    witness: Option<QuestionWitness>,
+    delivered: Vec<String>,
+    palette: Option<PaletteRelease>,
+) -> impl Fn() -> bool
+where
+    T: Fn() -> QuestionSample,
+{
     let ever_shown = std::cell::Cell::new(false);
     let consecutive_clear = std::cell::Cell::new(0u32);
     move || {
@@ -369,7 +388,7 @@ where
             }
         };
         let ring_match =
-            s.ring.as_deref().and_then(|out| prompt_wait_match(&mask(&strip_ansi(out))));
+            s.ring.as_deref().and_then(|out| prompt_wait_match_with_palette(&mask(&strip_ansi(out)), palette.as_ref()));
         // #903 rev-427 B1: BOTH views are kept, and the fully-masked one is still
         // the only thing "is a question displayed" is asked of. The other answers
         // one narrow question the masked one structurally cannot — is the CLI's
@@ -446,15 +465,17 @@ pub(in crate::orchestration) fn wait_for_question_clear(
     pty_id: u32,
     pasted_text: Option<&str>,
     delivered: Vec<String>,
+    palette: Option<PaletteRelease>,
     emit_held: &impl Fn(HeldReason),
     emit_held_cleared: &impl Fn(),
 ) -> (PasteDecision, Option<QuestionWitnessed>) {
     let witness: QuestionWitness = Default::default();
-    let predicate = question_hold_predicate_sampled(
+    let predicate = question_hold_predicate_sampled_with_palette(
         || question_sample(ptys, pty_id),
         pasted_text.map(str::to_string),
         Some(std::rc::Rc::clone(&witness)),
         delivered,
+        palette,
     );
     let will_hold = predicate();
     if will_hold {
@@ -1086,3 +1107,4 @@ pub(in crate::orchestration) fn preenter_override_admits(
     }
     override_enter_admits(&reads)
 }
+

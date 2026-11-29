@@ -1573,7 +1573,7 @@ pub async fn orch_solo_fork_deliver(
     agent_id: String,
     parent_session: String,
     marker: String,
-) -> Result<(), String> {
+) -> Result<crate::orchestration::TypedForkState, String> {
     let reg = reg_of(&app);
     run_blocking(move || reg.deliver_solo_fork(&agent_id, &parent_session, &marker)).await
 }

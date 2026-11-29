@@ -353,6 +353,10 @@ export class PaneLifecycle {
         return;
       }
       this.pane.ptyId = ptyId;
+      // #3930: this spawn's key, so the conversation can be read from its record at
+      // the points of use. A respawn gets a new key, and the old record is no longer read.
+      this.pane.agyHookKey = hook?.key ?? null;
+      this.pane.agyRecordMissing = false;
       if (hook) learnAgyConversation(this.pane, hook, opts.forkOf ?? null, ptyId);
       this.pane.sentSize = `${cols}x${rows}`;
       // Reconcile: if the pane was resized while the spawn was in flight,

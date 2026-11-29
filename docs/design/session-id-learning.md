@@ -458,36 +458,19 @@ a crash.
 The poll rules are in `src/agyhook.ts`. `antigravity.md` (The hook plugin) names the
 install line and the live checks.
 
-## What's out of scope
+### Following the record (#3930)
 
-- **Minting `--session-id` onto a custom command line.** Explicitly barred by
-  the issue: it rewrites a line the human owns, the same objection that ruled
-  out option C's `--settings` approach above.
-- **Orchestration (`dormant-group`) restore.** Its session ids are backend-
-  built and parsed via the unguarded `sessionIdFromCommand`
-  (`orchestration.ts`, #194.5) — a different path #440 doesn't touch. **This
-  bullet used to call that path already-correct, and it was not**: it is
-  correct only for a CLI whose id is on the command line at spawn, which is
-  claude alone. See **An id the backend learns** above for what #1563 found
-  and what it added.
-- **Any backend change.** For #440: `list_sessions` already returned every
-  field its fix needed (`id`, `source`, `cwd`, `modified_ms`,
-  `resume_command` — `src-tauri/src/sessions.rs`). #1563 did need one — the
-  `orch-session-learned` event above — for the reason that section gives:
-  there is no frontend-observable trace of a post-boot binding at all.
+A keyed agy pane's record can name a different conversation from the one the pane holds,
+after a `/new`, `/switch` or `/resume` in the pane. The pane takes the record's id at four
+points: Fork session, restore, the process's exit and the Sessions refresh. The poll does not
+run for this (`antigravity.md`, "Following the record"). `mayTakeSessionId` is the one rule
+for a replacement. Only a keyed pane may replace an id, and only with an id from its own
+record. Every other source adopts once, as before.
 
-## Where the pieces live
+The reconciler's folder match binds a keyed pane only while the plugin is not reporting: the
+poll reported the record missing, and no record was ever seen (#3927). Once a record is seen,
+the pane's record decides its conversation, and a folder-bound id is replaced by it. The poll
+replaces through the same rule, and it stops once it has an id from a record.
 
-| Concern | File | Notes |
-| --- | --- | --- |
-| Guarded line-extraction (option A) | `src/panerestore.ts` — `adoptableSessionId`, `hasForkSession` | `--fork-session`-aware sibling of the existing unguarded `sessionIdFromCommand`; `hasForkSession` scans both `command` and `argv`, shared by A's guard and B3's exclusion below. Unit-tested. |
-| Learn-on-spawn fallback | `src/panelifecycle.ts` — `start()` / `respawnFresh()` | Falls back to `adoptableSessionId` when the caller doesn't already know the id. |
-| First-input timestamp (B2, corrected B2-R) | `src/pane.ts` — `firstInputMs` / `firstInputAt` / `markFirstInput()`, called from `term.onKey` and both `term.paste()` sites — NEVER `term.onData` | Reset to null on every `start`/`respawnFresh`; survives a respawn's listener reuse. `test/xterm-humaninput.test.ts` pins the underlying xterm fact this depends on. |
-| Fork exclusion (B3) | `src/pane.ts` — `hasForkSession` getter | Reads the live pane's own recorded command/argv via the shared helper above. |
-| Post-start matcher (option B) + D2 lookup | `src/sessionreconcile.ts` | Pure, DOM/IPC-free — `planSessionAdoption` (refusal-biased, strict no-slack boundary) and `dormantResumeCandidate` (advisory). Unit-tested. |
-| Reconciler wiring | `src/main.ts` — `reconcileSessionIds`, `reconcileCandidates` | Two triggers (prefetch-chained one-shot + periodic), single-flight, throttled, boot-path-safe; candidacy gated on `firstInputAt` + `!hasForkSession`. |
-| D2 card | `src/main.ts` — the `dormant-agent` case of `openActionPane`, `addDormantCardAction` | Renders synchronously; enriches asynchronously; skips enrichment for a fork-carrying record. |
-| D1c fix | `src/main.ts` — `restoreSession` | One-line: pass the id already in hand. |
-| Backend emit (#1563) | `src-tauri/src/orchestration/registry/persist.rs` — `emit_session_learned`, called last in `associate_session` | One `orch-session-learned` per binding; both refusal branches return above it. Pinned by `associating_a_session_emits_one_learned_event` through the no-app-handle capture seam. |
-| Frontend listener (#1563) | `src/orchestration.ts` — the `orch-session-learned` handler; `OrchWiring.persistLayout` (`src/main.ts`) | Sweeps every tab by agent id, adopts via `adoptSessionId`, persists via `persistTabs`. DOM wiring, hand-validated; its rate/bound row is in `test/perfpolicy.test.ts`'s `STREAMS`. |
-| opencode `--session` capture (#1563) | `src/panerestore.ts` — `sessionIdFromCommand` | Reads opencode's own session flag, gated on the program the line names so claude's and copilot's `--session` are untouched. Unit-tested. |
+The persisted key is `PersistedPane.agyHookKey`. It is optional, it must be a plain name, and
+it is absent for every other pane.

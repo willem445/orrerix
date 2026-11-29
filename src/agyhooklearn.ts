@@ -5,6 +5,7 @@
 // the visibility gate and the toast. It has no unit test: the pane and the DOM
 // are checked by hand.
 import { agyHookRead, agyPluginStatus } from "./agyhookbridge.ts";
+import { agyChildSeen, followPane, followLivePanes, restoredAgyId, type HookReader } from "./agyfollow.ts";
 import {
   AGY_POLL_START,
   agyHookIdentityFrom,
@@ -13,6 +14,7 @@ import {
   copyFailedText,
   missingPluginText,
   newHookKey,
+  reconcileMayBindPane,
   type AgyHookIdentity,
   type AgyPollState,
   type HookRead,
@@ -111,21 +113,29 @@ class AgyConversationPoll {
   }
 
   /** One read. `counted` is true on a timer tick, and false on the catch-up read. */
+  /** A record that was read, of any kind, means the plugin reports for this pane (#3927).
+   *  A failed read is not called here, so it is no evidence. */
+  private seen(read: HookRead): HookRead {
+    if (read.state !== "absent") this.pane.agyRecordSeen = true;
+    return read;
+  }
+
   private async readOnce(counted: boolean): Promise<void> {
     if (!agyPollLive(this.pane, this.ptyId)) return this.stop();
     const read = await this.flight.run(() =>
-      agyHookRead(this.identity.key).catch((): HookRead => ({ state: "waiting" })),
+      agyHookRead(this.identity.key).then((r) => this.seen(r)).catch((): HookRead => ({ state: "waiting" })),
     );
     if (read === undefined) return; // a read is already in flight
     if (!agyPollLive(this.pane, this.ptyId)) return this.stop();
     const step = agyPollStep(this.state, read, this.forkOf, counted);
     this.state = step.state;
     if (step.adopt !== null) {
-      this.pane.adoptSessionId(step.adopt);
+      this.pane.adoptHookSessionId(step.adopt);
       this.stop();
       return;
     }
     if (step.notify) {
+      this.pane.agyRecordMissing = true; // #3927: the reconciler may bind this pane by folder now
       showToast(
         missingPluginText(),
         "info",
@@ -145,4 +155,47 @@ class AgyConversationPoll {
 export function learnAgyConversation(pane: Pane, identity: AgyHookIdentity, forkOf: string | null, ptyId: number): void {
   if (pane.agentSessionId !== null) return; // restored with its conversation already
   new AgyConversationPoll(pane, identity, forkOf, ptyId).start();
+}
+
+/** The reader for the real app: one pane's record, by its key. */
+const readRecord: HookReader = (key) => agyHookRead(key);
+
+/** Read the pane's own hook record now, and take the conversation it names (#3930).
+ *  Each call is one read at a point of use: Fork session, restore, exit and the
+ *  Sessions refresh call it. The rule is in `agyfollow.ts`. */
+export function followAgyConversation(pane: Pane): Promise<string | null> {
+  return followPane(pane, readRecord);
+}
+
+/** Whether a typed fork's child is positively seen on this agy pane (#3930). The rule is in
+ *  `agyfollow.ts`. */
+export function agyChildSeenOnPane(pane: Pane): Promise<boolean> {
+  return agyChildSeen(pane, readRecord);
+}
+
+/** Follow every keyed pane in `panes`, for the Sessions refresh and the Return gesture
+ *  (#3930). */
+export function followLiveAgyPanes(panes: readonly Pane[]): Promise<void> {
+  return followLivePanes(panes, readRecord);
+}
+
+/** The last read of a pane whose process has just exited (#3927). The record may hold
+ *  an id the hook wrote while the window was hidden, and the poll stops at the exit,
+ *  so this is the one read that can still learn it. Fire and forget: the follow
+ *  applies its own result. */
+export function readAgyRecordAtExit(pane: Pane): void {
+  void followAgyConversation(pane);
+}
+
+/** The conversation a restored pane resumes (#3930), read before its resume line is
+ *  built. A pane with no key keeps its saved id, and so does a read that fails. */
+export function restoredAgyForPane(a: { agyHookKey?: string; sessionId: string; forkOf: string | null }): Promise<string> {
+  return restoredAgyId(a, readRecord);
+}
+
+/** Whether the reconciler may bind a session by folder to this pane (#3927). A keyed
+ *  pane is bound by folder only while the plugin is not reporting: its poll reported the
+ *  record missing, and no record was ever seen. */
+export function agyMayBindPane(p: Pane): boolean {
+  return reconcileMayBindPane({ hookKey: p.agyHookKey, recordMissing: p.agyRecordMissing, recordSeen: p.agyRecordSeen });
 }

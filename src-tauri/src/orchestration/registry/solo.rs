@@ -6,6 +6,13 @@
 
 use super::*;
 
+/// How long a typed fork waits, from the moment it is queued, for its `/fork` to be
+/// submitted (#3930). It covers the pane's boot wait (`READY_MAX_WAIT`), a quick
+/// question hold, and the submit's own confirmation window.
+pub const SOLO_FORK_CONFIRM_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often the wait reads the pane's last delivery (#3930).
+const SOLO_FORK_CONFIRM_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl OrchRegistry {
     // ---------- standalone panes (#271 W3 addendum, part A) ----------
     //
@@ -1299,7 +1306,7 @@ impl OrchRegistry {
     /// text into a pane. Audited as `solo-fork-typed` beside the delivery's own
     /// rows, naming the parent and the marker, so the log says which session
     /// this pane was asked to branch off.
-    pub fn deliver_solo_fork(&self, agent_id: &str, parent_session: &str, marker: &str) -> Result<(), String> {
+    pub fn deliver_solo_fork(&self, agent_id: &str, parent_session: &str, marker: &str) -> Result<TypedForkState, String> {
         let (cli, pty) = {
             let agents = self.agents.lock_safe();
             let a = agents.get(agent_id).ok_or("unknown agent")?;
@@ -1308,9 +1315,9 @@ impl OrchRegistry {
             }
             (a.solo_cli.clone().unwrap_or_default(), a.pty_id)
         };
-        if pty.is_none() {
+        let Some(pty) = pty else {
             return Err(format!("{agent_id} is not bound to a pane yet, so there is nowhere to type the fork"));
-        }
+        };
         let parent = sanitize_session(parent_session)
             .ok_or_else(|| format!("{parent_session:?} is not a session id"))?;
         let text = slash_fork_text(&cli, marker)?;
@@ -1320,6 +1327,92 @@ impl OrchRegistry {
             "parent_session": parent,
             "marker": marker,
         }));
-        self.deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
+        let footer = loomux_engine::model::cli_caps(&cli).and_then(|c| c.command_palette_footer);
+        let queued_ms = now_ms();
+        {
+            let mut forks = self.typed_forks.lock_safe();
+            forks.begin(pty, &text, footer);
+            forks.stamp_queued(pty, queued_ms);
+        }
+        let result = self
+            .deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
+            .map(|()| {
+                let state = self.await_typed_fork(agent_id, pty, queued_ms);
+                // #3930: a verdict that is not confirmed withdraws the fork before its first
+                // Enter, so the text is never sent after the report says it was not forked.
+                if state != TypedForkState::Confirmed {
+                    self.typed_forks.lock_safe().withdraw(pty);
+                }
+                state
+            });
+        self.typed_forks.lock_safe().end(pty);
+        result
+    }
+
+    /// The command-menu release for this pane's in-flight typed fork, when `pasted` is
+    /// that fork's own text (#3930).
+    pub(in crate::orchestration) fn typed_fork_release(&self, pty_id: u32, pasted: &str) -> Option<PaletteRelease> {
+        let footer = self.typed_forks.lock_safe().release(pty_id, pasted)?;
+        Some(PaletteRelease { footer, command: pasted.trim().to_string() })
+    }
+
+    /// Whether `text` is this pane's in-flight typed fork's text (#3930).
+    pub(in crate::orchestration) fn typed_fork_is_text(&self, pty_id: u32, text: &str) -> bool {
+        self.typed_forks.lock_safe().is_text(pty_id, text)
+    }
+
+    /// Whether the first Enter of `pasted` may go out, recording it when it may (#3930).
+    pub(in crate::orchestration) fn typed_fork_enter(&self, pty_id: u32, pasted: &str) -> bool {
+        self.typed_forks.lock_safe().enter_typed(pty_id, pasted)
+    }
+
+    /// Whether `text` is this pane's withdrawn typed fork's queued text (#3930).
+    pub(in crate::orchestration) fn typed_fork_withdrawn_text(&self, pty_id: u32, text: &str) -> bool {
+        self.typed_forks.lock_safe().withdrawn_text(pty_id, text)
+    }
+
+    /// Whether a stranded marker queued at `marker_ms` is this pane's withdrawn fork's (#3930).
+    pub(in crate::orchestration) fn typed_fork_withdrawn_marker(&self, pty_id: u32, marker_ms: u64) -> bool {
+        self.typed_forks.lock_safe().withdrawn_marker(pty_id, marker_ms)
+    }
+
+    /// Forget this pane's withdrawn typed fork once it is retired (#3930).
+    pub(in crate::orchestration) fn typed_fork_retire_withdrawn(&self, pty_id: u32) {
+        self.typed_forks.lock_safe().retire_withdrawn(pty_id);
+    }
+
+    /// The pane's facts for the typed fork's decision (#3930).
+    fn typed_fork_snapshot(&self, agent_id: &str, pty: u32, queued_ms: u64) -> TypedForkSnapshot {
+        let entered = self.typed_forks.lock_safe().entered(pty);
+        let last = self
+            .last_delivery
+            .lock_safe()
+            .get(&pty)
+            .map(|o| (o.from.clone(), o.confirmed, o.submit_sent_ms));
+        let app = self.app.lock_safe().clone();
+        let human_typed_since_queue = app.as_ref().is_some_and(|app| {
+            use tauri::Manager;
+            app.state::<crate::pty::PtyManager>()
+                .last_user_input_ms(pty)
+                .is_some_and(|ms| ms >= queued_ms)
+        });
+        let pane_alive = self.agent(agent_id).is_some_and(|a| a.status != AgentStatus::Dead);
+        TypedForkSnapshot { entered, last, human_typed_since_queue, pane_alive, queued_ms }
+    }
+
+    /// Wait for the typed fork's state, or read the state at the bound (#3930).
+    fn await_typed_fork(&self, agent_id: &str, pty: u32, queued_ms: u64) -> TypedForkState {
+        let deadline = std::time::Instant::now() + SOLO_FORK_CONFIRM_BOUND;
+        loop {
+            let past_deadline = std::time::Instant::now() >= deadline;
+            let snapshot = self.typed_fork_snapshot(agent_id, pty, queued_ms);
+            if let Some(state) = typed_fork_state(&snapshot, past_deadline) {
+                return state;
+            }
+            if past_deadline {
+                return TypedForkState::Unconfirmed;
+            }
+            std::thread::sleep(SOLO_FORK_CONFIRM_POLL);
+        }
     }
 }

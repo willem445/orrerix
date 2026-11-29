@@ -725,6 +725,10 @@ pub(in crate::orchestration) fn run_queue_drainer(
         let (take, header) = typed_fork_send_plan(typed_front, batch.len(), header_pending);
         let batch: Vec<queue::QueuedDelivery> = batch.into_iter().take(take).collect();
         let outcome = match &front.payload {
+            // #3930: a withdrawn typed fork is retired unsent, never delivered.
+            queue::QueuedPayload::Text(text) if reg.typed_fork_withdrawn_text(pty_id, text) => {
+                DeliverOutcome::Retired(StrandedRetireReason::Withdrawn)
+            }
             queue::QueuedPayload::Text(text) => {
                 // #533-A: when this pass's plan holds more than one entry,
                 // the ENTIRE flushable backlog goes out as this one paste —
@@ -827,6 +831,9 @@ pub(in crate::orchestration) fn run_queue_drainer(
                     header_pending = false;
                 }
                 out
+            }
+            queue::QueuedPayload::StrandedSubmit if reg.typed_fork_withdrawn_marker(pty_id) => {
+                DeliverOutcome::Retired(StrandedRetireReason::Withdrawn)
             }
             queue::QueuedPayload::StrandedSubmit => {
                 let _guard = lock.lock_safe();

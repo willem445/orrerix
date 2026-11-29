@@ -1349,6 +1349,24 @@ impl OrchRegistry {
         self.typed_forks.lock_safe().is_text(pty_id, text)
     }
 
+    /// The first Enter of this pane's typed fork may go out (#3930). Stub: keeps the old answer.
+    pub(in crate::orchestration) fn typed_fork_enter(&self, pty_id: u32, pasted: &str) -> bool {
+        let _ = (pty_id, pasted);
+        true
+    }
+
+    /// Consume a withdrawn fork's queued text (#3930). Stub: keeps the old answer.
+    pub(in crate::orchestration) fn typed_fork_withdrawn_text(&self, pty_id: u32, text: &str) -> bool {
+        let _ = (pty_id, text);
+        false
+    }
+
+    /// Consume a withdrawn fork's stranded marker (#3930). Stub: keeps the old answer.
+    pub(in crate::orchestration) fn typed_fork_withdrawn_marker(&self, pty_id: u32) -> bool {
+        let _ = pty_id;
+        false
+    }
+
     /// Record the first Enter of this pane's typed fork (#3930).
     pub(in crate::orchestration) fn mark_typed_fork_entered(&self, pty_id: u32, pasted: &str) -> bool {
         self.typed_forks.lock_safe().mark_entered(pty_id, pasted)

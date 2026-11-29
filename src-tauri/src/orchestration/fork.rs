@@ -317,6 +317,29 @@ impl TypedForks {
             .and_then(|fork| fork.footer)
     }
 
+    /// Stub (#3930): the first Enter may go out. Keeps the old answer.
+    pub fn enter_typed(&mut self, pty: u32, pasted: &str) -> bool {
+        let _ = (pty, pasted);
+        true
+    }
+
+    /// Stub (#3930): withdraw the fork before its first Enter. Keeps the old answer.
+    pub fn withdraw(&mut self, pty: u32) {
+        let _ = pty;
+    }
+
+    /// Stub (#3930): consume a withdrawn fork's queued text. Keeps the old answer.
+    pub fn consume_withdrawn(&mut self, pty: u32, text: &str) -> bool {
+        let _ = (pty, text);
+        false
+    }
+
+    /// Stub (#3930): consume a withdrawn fork's stranded marker. Keeps the old answer.
+    pub fn withdrawn_marker(&mut self, pty: u32) -> bool {
+        let _ = pty;
+        false
+    }
+
     pub fn end(&mut self, pty: u32) {
         self.by_pty.remove(&pty);
     }

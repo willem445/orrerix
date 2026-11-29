@@ -111,6 +111,44 @@ fn the_first_enter_is_recorded_only_for_this_fork_on_its_own_pane() {
 }
 
 #[test]
+fn a_withdrawn_fork_is_never_entered_and_its_queued_text_is_retired_once() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    assert!(!forks.enter_typed(7, "/fork"), "a withdrawn fork\x27s Enter never goes out");
+    assert!(forks.consume_withdrawn(7, "/fork"), "its queued text is retired");
+    assert!(!forks.consume_withdrawn(7, "/fork"), "and only once");
+}
+
+#[test]
+fn a_fork_that_was_entered_before_the_verdict_is_not_withdrawn() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    assert!(forks.enter_typed(7, "/fork"));
+    forks.withdraw(7);
+    assert!(!forks.consume_withdrawn(7, "/fork"), "an Enter already sent is not withdrawn");
+}
+
+#[test]
+fn a_withdrawn_fork_keeps_its_row_until_its_queued_text_is_retired() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    forks.end(7);
+    assert!(forks.consume_withdrawn(7, "/fork"), "ending the gesture does not forget the withdrawal");
+}
+
+#[test]
+fn a_withdrawn_fork_releases_nothing_and_retires_its_stranded_marker_once() {
+    let mut forks = TypedForks::default();
+    forks.begin(7, "/fork", Some(FOOTER));
+    forks.withdraw(7);
+    assert_eq!(forks.release(7, "/fork"), None, "a withdrawn fork releases no menu");
+    assert!(forks.withdrawn_marker(7), "its stranded marker is retired");
+    assert!(!forks.withdrawn_marker(7), "and only once");
+}
+
+#[test]
 fn a_typed_fork_is_sent_alone_and_bare_on_every_pass() {
     assert_eq!(typed_fork_send_plan(true, 3, true), (1, false), "not coalesced, no flush header");
     assert_eq!(typed_fork_send_plan(true, 1, false), (1, false));

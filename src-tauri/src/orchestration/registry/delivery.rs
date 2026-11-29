@@ -1480,13 +1480,16 @@ pub(in crate::orchestration) fn deliver_now(
     // in-flight marker. The final `confirmed` value is written to the same
     // key at the end of the window below; until then the honest state is
     // exactly what this records — a delivery in flight, not yet landed.
+    // #3930: a withdrawn typed fork never sends its Enter.
+    if reg.as_ref().is_some_and(|r| !r.typed_fork_enter(pty_id, &pasted_text)) {
+        return DeliverOutcome::Retired(StrandedRetireReason::Withdrawn);
+    }
     record_inflight_delivery(
         &last_delivery, pty_id, submit_sent_ms, delivery_from.clone(),
         // #813: the paste has landed by this point, so this record can answer
         // "is our text still in that box?" for every later reader.
         Some(pasted_text.clone()),
     );
-    let _ = reg.as_ref().map(|r| r.mark_typed_fork_entered(pty_id, &pasted_text));
     let _ = ptys.write_bytes(pty_id, submit);
 
     // Copilot autopilot consent (#101/#179): a fresh --autopilot copilot

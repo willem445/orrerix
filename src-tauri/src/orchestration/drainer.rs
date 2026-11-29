@@ -716,6 +716,14 @@ pub(in crate::orchestration) fn run_queue_drainer(
             .map(|f| (f.wait_ready, f.confirm_autopilot, f.fresh_kickoff))
             .unwrap_or((false, false, false));
 
+        // #3930: a typed fork is sent alone and bare on every pass, and the entries this
+        // pass takes are cut to match before anything is sent or consumed.
+        let typed_front = matches!(
+            &front.payload,
+            queue::QueuedPayload::Text(text) if reg.typed_fork_is_text(pty_id, text)
+        );
+        let (take, header) = typed_fork_send_plan(typed_front, batch.len(), header_pending);
+        let batch: Vec<queue::QueuedDelivery> = batch.into_iter().take(take).collect();
         let outcome = match &front.payload {
             queue::QueuedPayload::Text(text) => {
                 // #533-A: when this pass's plan holds more than one entry,
@@ -727,9 +735,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // delivery.
                 // #903 B1': what the prompt record may take from this paste —
                 // the entries' own texts, never the framed string built below.
-                // #3930: a typed fork is sent alone and bare (see `typed_fork_send_plan`).
-                let typed = reg.typed_fork_is_text(pty_id, text);
-                let (take, header) = typed_fork_send_plan(typed, batch.len(), header_pending);
                 let record_contributions = record_contributions_for(&batch);
                 let payload = if take > 1 {
                     let items: Vec<queue::FlushConstituent> = batch

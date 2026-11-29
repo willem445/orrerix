@@ -517,6 +517,14 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
     None
 }
 
+/// [`prompt_wait_match`], with one footer row released for a typed command (#3930).
+///
+/// Stub: not implemented yet. It answers exactly what `prompt_wait_match` answers.
+pub fn prompt_wait_match_with_palette(tail: &str, palette: Option<&'static str>) -> Option<QuestionMatch> {
+    let _ = palette;
+    prompt_wait_match(tail)
+}
+
 /// The literal substrings [`prompt_wait_match`] keys on, hoisted out of the
 /// function so the match can report the one that fired and
 /// [`match_still_rendered`] can look for that same one on the composed screen.

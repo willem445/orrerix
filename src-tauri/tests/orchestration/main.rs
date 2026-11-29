@@ -281,6 +281,10 @@ mod comments;
 mod providerlimits;
 mod ghclose;
 mod fork;
+mod palette;
+use loomux_lib::orchestration::{
+    prompt_wait_match_with_palette, question_hold_predicate_sampled_with_palette, typed_fork_confirmed,
+};
 mod cacheage;
 mod promptcost;
 mod postcompact;

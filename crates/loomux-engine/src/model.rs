@@ -866,6 +866,11 @@ pub struct CliCaps {
     /// [`Self::effort_levels`] is: it says loomux will refuse a fork on this
     /// CLI and why, rather than leaving a gesture that quietly does nothing.
     pub fork: ForkSeam,
+    /// The row a typed slash command opens in this CLI's command menu, as the
+    /// menu's footer paints it, or `None` when the CLI has no such menu. A typed
+    /// command's pre-Enter question check releases this one row, and only this
+    /// one. See `screen::prompt_wait_match_with_palette` (#3930).
+    pub command_palette_footer: Option<&'static str>,
     /// The provider prompt-cache TTL (minutes) loomux assumes for this CLI
     /// when a block does not declare `cache_ttl_minutes:` (#3407) AND nothing
     /// was read off the session's own cache writes (#3831) — the last rung of
@@ -1240,6 +1245,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // `cache_ttl_minutes: 60` (#3407), and a session seen writing to the
         // 1-hour cache is read as 60 without it (#3831).
         cache_ttl_minutes: Some(5),
+        command_palette_footer: None,
         fork: ForkSeam::Flag {
             flag: "--fork-session",
             premints_child: CLAUDE_FORK_PREMINTS_CHILD_ID,
@@ -1278,6 +1284,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // Copilot routes to several providers, each with its own cache rule,
         // so there is no single TTL to assume (#3407).
         cache_ttl_minutes: None,
+        command_palette_footer: None,
         fork: ForkSeam::Slash("/fork"),
     },
     CliCaps {
@@ -1310,6 +1317,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // Gemini's implicit caching documents no fixed lifetime loomux could
         // honestly assume (#3407).
         cache_ttl_minutes: None,
+        command_palette_footer: None,
         fork: ForkSeam::None(
             "gemini has no fork: its command reference documents /chat checkpoints and /resume only",
         ),
@@ -1378,6 +1386,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // Provider-agnostic: the TTL is whichever provider the session is
         // configured for, which loomux does not resolve (#3407).
         cache_ttl_minutes: None,
+        command_palette_footer: None,
         fork: ForkSeam::Flag { flag: "--fork", premints_child: false },
     },
     CliCaps {
@@ -1454,6 +1463,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // fork is as exact as a pi resume and needs no watcher.
         // Provider-agnostic, for opencode's reason (#3407).
         cache_ttl_minutes: None,
+        command_palette_footer: None,
         fork: ForkSeam::ParentFlag("--fork"),
     },
     CliCaps {
@@ -1534,6 +1544,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // on earlier models. The model is a block setting, so the default is the
         // shorter rule; a block on a 30-minute model declares it (#3407).
         cache_ttl_minutes: Some(5),
+        command_palette_footer: None,
         fork: ForkSeam::Subcommand("fork"),
     },
     // agy (#3919). Solo only in this slice: `orchestration` stays false until
@@ -1562,6 +1573,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         cache_ttl_minutes: None,
         // The fork is the interactive `/fork`, typed into a new Solo pane that
         // resumes the parent (#3919 S3). A delegate fork is not offered.
+        command_palette_footer: None,
         fork: ForkSeam::SlashBare("/fork"),
     },
 ];
@@ -2079,6 +2091,12 @@ mod tests {
         assert_eq!(caps.max_containment, Containment::None);
         assert_eq!(caps.effort_levels, EFFORT_LEVELS);
         assert_eq!(caps.fork, ForkSeam::SlashBare("/fork"));
+        assert_eq!(
+            caps.command_palette_footer,
+            Some("↑/↓ navigate · enter select · tab complete"),
+            "agy's command menu footer is the one row a typed /fork may release (#3930)"
+        );
+
         assert!(cli_can_host("agy", Role::Solo).is_ok());
         assert!(
             cli_can_host("agy", Role::Reviewer).is_err(),

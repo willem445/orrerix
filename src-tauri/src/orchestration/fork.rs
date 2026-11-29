@@ -220,3 +220,12 @@ pub fn fork_kickoff_prompt(
         delivery = kickoff_delivery_note(group_id, agent_id),
     )
 }
+
+/// Whether a typed fork's submit is confirmed (#3930).
+///
+/// `outcome` is the pane's last delivery as `(from, confirmed, submit_sent_ms)`.
+/// Stub: not implemented yet.
+pub fn typed_fork_confirmed(outcome: Option<(&str, bool, u64)>, queued_ms: u64) -> bool {
+    let _ = (outcome, queued_ms);
+    false
+}

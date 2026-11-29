@@ -1086,3 +1086,20 @@ pub(in crate::orchestration) fn preenter_override_admits(
     }
     override_enter_admits(&reads)
 }
+
+/// [`question_hold_predicate_sampled`], with a command palette released (#3930).
+///
+/// Stub: not implemented yet. It ignores `palette`.
+pub fn question_hold_predicate_sampled_with_palette<T>(
+    sample: T,
+    pasted_text: Option<String>,
+    witness: Option<QuestionWitness>,
+    delivered: Vec<String>,
+    palette: Option<&'static str>,
+) -> impl Fn() -> bool
+where
+    T: Fn() -> QuestionSample,
+{
+    let _ = palette;
+    question_hold_predicate_sampled(sample, pasted_text, witness, delivered)
+}

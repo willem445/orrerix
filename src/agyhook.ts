@@ -133,3 +133,30 @@ export function missingPluginText(): string {
 export function copyFailedText(): string {
   return "Copy failed. Install the plugin from the plugin folder in Orrerix's data directory.";
 }
+
+/** Where a learned conversation id came from (#3930). */
+export type IdSource = "hook" | "other";
+
+/** Whether `_key` names one pane's hook file (#3930). Stub: not implemented yet. */
+export function isPlainHookKey(_key: string): boolean {
+  return true;
+}
+
+/** Whether a pane may take `_incoming` as its conversation id (#3930). Stub: not implemented yet. */
+export function mayTakeSessionId(
+  _state: { hookKey: string | null; current: string | null; forkOf: string | null },
+  _incoming: string,
+  _source: IdSource,
+): boolean {
+  return false;
+}
+
+/** The conversation a restored agy pane resumes (#3930). Stub: not implemented yet. */
+export function restoredConversationId(recorded: string, _read: HookRead, _forkOf: string | null): string {
+  return recorded;
+}
+
+/** Whether the reconciler may bind a session to this pane (#3930, #3927). Stub: not implemented yet. */
+export function reconcileMayBindPane(_state: { hookKey: string | null; recordMissing: boolean }): boolean {
+  return true;
+}

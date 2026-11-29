@@ -717,7 +717,7 @@ CLI. No delegate fork is reachable for agy in this slice.
 
 A typed `/fork` is not reported as done when it is queued. `deliver_solo_fork` waits for the
 pane's own delivery to show its submit, for up to 60 seconds from the queue. It then answers
-with one of three states (`TypedForkState`):
+with one of four states (`TypedForkState`):
 
 - `confirmed`: the fork's own submit was observed, from the human's sender, after the queue.
 - `not-submitted`: the first Enter was never sent, or the pane closed before any Enter. Nothing
@@ -726,16 +726,16 @@ with one of three states (`TypedForkState`):
   land here. The pane stays open, and orrerix does not record it as the fork unless its child is
   positively seen.
 - `human-typed`: the human typed into the pane since the fork was queued. Nothing can be said
-  about the submit, and the pane is never closed on it. It stays open and unrecorded, and its
-  record is never read as the fork, whatever it names.
+  about the submit, and the pane is never closed on it. It stays open and unrecorded, and its record never makes it the fork, whatever it names.
 
 A refusal before anything is queued is an error, so nothing was typed, and the pane closes.
 
 The frontend then settles the pane (`typedForkFate`). A confirmed submit is the fork. For an
 `unconfirmed` submit, positive evidence that the child exists also makes it the fork: for agy, the
 pane's record names a conversation other than the parent; for copilot, a session carries the marker
-as its title. A `human-typed` pane is never the fork. A `not-submitted` pane closes. The pane that stays open loses its
-fork lineage, so the sessions log does not record it as a child.
+as its title. A `human-typed` pane is never the fork. A `not-submitted` pane closes. The pane that stays open keeps its parent for its saved command, and loses its fork lineage, so the sessions log does not record it as a child. A fork whose Enter was never sent is withdrawn
+at its verdict: its queued text is retired unsent, and a stranded marker it queued never presses
+Enter. Text already pasted stays in the box of a pane that stays open.
 
 **The command menu.** Typing `/` opens agy's command menu, and its footer row reads as a
 question to the pre-Enter gate. The CLI row names that one row as `command_palette_footer`.

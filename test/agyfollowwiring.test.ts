@@ -58,7 +58,8 @@ test("the poll replaces an id through the hook rule, so a folder-bound id is rep
   assert.doesNotMatch(HOOK_LEARN, /this\.pane\.adoptSessionId\(step\.adopt\)/);
 });
 
-test("an unconfirmed typed fork is decided by typedForkFate, and clears its fork lineage (#3930)", () => {
+test("an unconfirmed typed fork is decided by typedForkFate, and is marked unrecorded (#3930)", () => {
   assert.match(FORKOPEN, /typedForkFate\(/, "the fate comes from the one pure decision");
-  assert.match(FORKOPEN, /pane\.forkOf = null/, "a pane that may not have forked is not recorded as a child");
+  assert.match(FORKOPEN, /pane\.forkUnrecorded = true/, "a pane that may not have forked is not recorded as a child");
+  assert.doesNotMatch(FORKOPEN, /pane\.forkOf = null/, "its parent stays, so its saved command never resumes the parent");
 });

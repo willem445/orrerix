@@ -158,7 +158,7 @@ export function capturePane(pane: Pane): PersistedPane | null {
     // recorded even after the fork flag it gates has been discharged out of
     // the command line above: it is this pane's provenance, and the gate
     // that keeps the discharge idempotent across every later capture.
-    forkOf: kind === "agent" ? pane.forkOf : null,
+    forkOf: kind === "agent" ? pane.forkedFrom : null,
     // Every view CURRENTLY docked (#361), and at what side + share of the
     // split — up to three entries, one per occupied slot. Empty = nothing
     // embedded — every view opens as its floating overlay (the default).

@@ -1,5 +1,5 @@
 // What a typed fork's submit tells the new pane's caller (#3930). The backend
-// reports one of three states. The caller then decides the pane's fate, from the
+// reports one of four states. The caller then decides the pane's fate, from the
 // state and from any positive evidence that the child exists.
 
 /** The backend's verdict on a typed fork's submit (`deliver_solo_fork`). */

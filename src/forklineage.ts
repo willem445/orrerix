@@ -260,3 +260,17 @@ export function sessionDisplayName(
 export function forkCrumbLabel(parentName: string): string {
   return `↰ ${parentName}`;
 }
+
+/** The parent a pane names as its fork (#3930). An unrecorded pane keeps its parent on the
+ *  pane, so its saved command never resumes the parent. The lineage, the fork tree and the
+ *  session log read this value, so they name no parent for it. */
+export function recordedForkOf(forkOf: string | null, unrecorded: boolean): string | null {
+  return unrecorded ? null : forkOf;
+}
+
+/** Whether the reconciler may bind a session to a pane (#3930). An unrecorded pane binds only
+ *  the session its marker names. A pane with no marker, such as one a human typed into, binds
+ *  nothing: a folder match there would be an unrelated session. */
+export function unrecordedMayBind(unrecorded: boolean, marker: string | null): boolean {
+  return !unrecorded || marker !== null;
+}

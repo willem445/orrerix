@@ -147,7 +147,8 @@ import {
   type RestoreCardState,
 } from "./restorecard";
 import { SessionLogStore } from "./sessionlog";
-import { forkCrumbLabel, gatherForkPointers } from "./forklineage";
+import { forkCrumbLabel, gatherForkPointers, unrecordedMayBind } from "./forklineage";
+import { SingleFlight } from "./singleflight";
 import { openNotes } from "./notesdialog";
 import { noteTargetFor } from "./notesmodel";
 import { loadSessionLog, saveSessionLog } from "./pty";
@@ -266,11 +267,12 @@ function refreshForkCrumbs(): void {
       title: known
         ? `Forked from “${name}” — click to go to it (resumes it if its pane is gone)`
         : `Forked from session ${parent}, which orrerix no longer has a record of`,
-      go: known ? () => returnToSession(parent) : null,
+      go: known ? () => returnGate.run(() => returnToSession(parent)) : null,
     });
   }
 }
 
+const returnGate = new SingleFlight(); // #3930: one return at a time; a click mid-restore is dropped
 /** "Return to parent" (#3368): reveal the pane running this session — live or
  *  dormant — or, with none open, resume it from the session browser the way a
  *  row click does. A session in no CLI store and no pane says so. */
@@ -286,7 +288,7 @@ async function returnToSession(sessionId: string): Promise<void> {
   }
   const row = sessions.cached.find((s) => s.id === sessionId);
   if (row) {
-    void restoreSession(row);
+    await restoreSession(row);
     return;
   }
   showToast(
@@ -3289,7 +3291,7 @@ const sessions = new SessionBrowser(
     openPaneName: (id) => everyPane().find((p) => paneSessionOf(p) === id)?.name,
     forkedAtMs: (id) => sessionLog.createdMs(id),
     followLive: () => followLiveAgyPanes(everyPane()),
-    returnTo: (id) => returnToSession(id),
+    returnTo: (id) => returnGate.run(() => returnToSession(id)),
     refreshed: () => refreshForkCrumbs(),
   }
 );
@@ -3428,7 +3430,7 @@ function reconcileCandidates(): Pane[] {
         p.workdir !== null &&
         p.firstInputAt !== null &&
         p.ptyId !== null && // input can queue before the PTY attaches; the key below needs it
-        (!p.hasForkSession || p.forkedFrom !== null)
+        (!p.hasForkSession || p.forkedFrom !== null) && unrecordedMayBind(p.forkUnrecorded, p.forkMarker)
     );
 }
 
@@ -3444,7 +3446,7 @@ function claimedSessionIds(): Set<string> {
     for (const p of ws.grid.allPanes()) {
       const id = p.isDormant ? p.restoreRecord?.sessionId : p.sessionId;
       if (id) ids.add(id);
-      const parent = p.isDormant ? p.restoreRecord?.forkOf : p.forkedFrom;
+      const parent = p.isDormant ? p.restoreRecord?.forkOf : p.forkOf;
       if (parent) ids.add(parent);
     }
   }

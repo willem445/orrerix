@@ -106,10 +106,12 @@ export async function typeForkInto(
         showToast("The /fork was not submitted, so the new pane was closed. The original is untouched.", "error");
         return "failed";
       }
-      // It may have forked, and nothing confirms it. The pane is kept, and is not recorded
-      // as the fork's child, so the lineage and the reconciler do not claim it.
-      pane.forkOf = null;
-      pane.forkMarker = null;
+      // It may have forked, and nothing confirms it. The pane is kept and is not recorded as
+      // the fork's child (#3930). Its parent stays, so its saved command never resumes the
+      // parent. Its marker stays too, so the reconciler binds only the child it names. A
+      // human-typed pane drops the marker: nothing names it the child.
+      pane.forkUnrecorded = true;
+      if (state === "human-typed") pane.forkMarker = null;
       showToast(
         state === "human-typed"
           ? "The /fork could not be confirmed, because you typed into the new pane first. It is open and may still show the original conversation. It is not recorded as a fork."

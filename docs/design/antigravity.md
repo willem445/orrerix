@@ -299,6 +299,8 @@ Each check needs a real `agy` install. Agents do not run `agy`.
   (https://antigravity.google/docs/cli/reference/), and the default highlight is not documented.
   The conversations page says "Type `/fork` inside the prompt panel and press Enter"
   (https://antigravity.google/docs/cli/conversations/). Record the result on #3930.
+  Repeat it in a narrow pane whose footer row wraps. The release then does not match, Enter is
+  held, and the new pane closes at the bound with the fork not submitted. That is the safe result.
 - **L-restart, resume.** Restart Orrerix. The restored fork pane resumes the child
   conversation, not the parent.
 - **L-first-prompt, late first turn.** Launch a Solo `agy` pane, leave it idle for more than

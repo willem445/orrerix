@@ -22,6 +22,7 @@ import { pathTail, type ShellKind } from "./panesetup";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
 import { invoke } from "./transport.ts";
 import { createOrderedWriter } from "./ptywrite";
+import { recordedForkOf } from "./forklineage.ts";
 import { createHumanOriginLatch } from "./humanorigin";
 import { decideRefresh, REPO_SIGNAL_WINDOW_MS } from "./refreshthrottle";
 import { showToast } from "./toast";
@@ -593,6 +594,9 @@ export class Pane implements VoiceTargetPane {
    *  (`forkRecordCommand`), which has no marker to match. Set by
    *  `noteTypedFork`. */
   forkMarker: string | null = null;
+  /** The typed fork's child is not recorded (#3930). The parent stays on the pane, so the
+   *  saved command never resumes it, but the lineage names no parent. */
+  forkUnrecorded = false;
   /** Wall-clock time the HUMAN's first input (keystroke/paste) reached this
    *  pane's current process — not when the process was spawned (#440; review
    *  round 2, B2). The session-reconciler needs a boundary before which a
@@ -2520,7 +2524,7 @@ export class Pane implements VoiceTargetPane {
    *  on it is the parent and holds that one out of the match; a human's line
    *  stays under B3's exclusion. */
   get forkedFrom(): string | null {
-    return this.forkOf;
+    return recordedForkOf(this.forkOf, this.forkUnrecorded);
   }
 
   /** Record that orrerix is about to TYPE `/fork <marker>` into this pane

@@ -5,6 +5,7 @@
 // the visibility gate and the toast. It has no unit test: the pane and the DOM
 // are checked by hand.
 import { agyHookRead, agyPluginStatus } from "./agyhookbridge.ts";
+import { followPane, followLivePanes, restoredAgyId, type HookReader } from "./agyfollow.ts";
 import {
   AGY_POLL_START,
   agyHookIdentityFrom,
@@ -14,7 +15,6 @@ import {
   missingPluginText,
   newHookKey,
   reconcileMayBindPane,
-  restoredConversationId,
   type AgyHookIdentity,
   type AgyPollState,
   type HookRead,
@@ -113,17 +113,24 @@ class AgyConversationPoll {
   }
 
   /** One read. `counted` is true on a timer tick, and false on the catch-up read. */
+  /** A record that was read, of any kind, means the plugin reports for this pane (#3927).
+   *  A failed read is not called here, so it is no evidence. */
+  private seen(read: HookRead): HookRead {
+    if (read.state !== "absent") this.pane.agyRecordSeen = true;
+    return read;
+  }
+
   private async readOnce(counted: boolean): Promise<void> {
     if (!agyPollLive(this.pane, this.ptyId)) return this.stop();
     const read = await this.flight.run(() =>
-      agyHookRead(this.identity.key).catch((): HookRead => ({ state: "waiting" })),
+      agyHookRead(this.identity.key).then((r) => this.seen(r)).catch((): HookRead => ({ state: "waiting" })),
     );
     if (read === undefined) return; // a read is already in flight
     if (!agyPollLive(this.pane, this.ptyId)) return this.stop();
     const step = agyPollStep(this.state, read, this.forkOf, counted);
     this.state = step.state;
     if (step.adopt !== null) {
-      this.pane.adoptSessionId(step.adopt);
+      this.pane.adoptHookSessionId(step.adopt);
       this.stop();
       return;
     }
@@ -150,17 +157,20 @@ export function learnAgyConversation(pane: Pane, identity: AgyHookIdentity, fork
   new AgyConversationPoll(pane, identity, forkOf, ptyId).start();
 }
 
+/** The reader for the real app: one pane's record, by its key. */
+const readRecord: HookReader = (key) => agyHookRead(key);
+
 /** Read the pane's own hook record now, and take the conversation it names (#3930).
- *  This is the point-of-use read: fork and restore call it, so the parent or the
- *  saved id is the conversation the pane is on. The key is read synchronously, so
- *  a respawn that starts before the read answers does not move the read to the
- *  new key. Returns the id the pane moved to, or null when it did not move. */
-export async function followAgyConversation(pane: Pane): Promise<string | null> {
-  const key = pane.agyHookKey;
-  if (key === null) return null;
-  const read = await agyHookRead(key).catch((): HookRead => ({ state: "waiting" }));
-  if (read.state !== "found" || pane.agyHookKey !== key) return null;
-  return pane.adoptHookSessionId(read.conversationId) ? read.conversationId : null;
+ *  Each call is one read at a point of use: Fork session, restore, exit and the
+ *  Sessions refresh call it. The rule is in `agyfollow.ts`. */
+export function followAgyConversation(pane: Pane): Promise<string | null> {
+  return followPane(pane, readRecord);
+}
+
+/** Follow every keyed pane in `panes`, for the Sessions refresh and the Return gesture
+ *  (#3930). */
+export function followLiveAgyPanes(panes: readonly Pane[]): Promise<void> {
+  return followLivePanes(panes, readRecord);
 }
 
 /** The last read of a pane whose process has just exited (#3927). The record may hold
@@ -172,18 +182,14 @@ export function readAgyRecordAtExit(pane: Pane): void {
 }
 
 /** The conversation a restored pane resumes (#3930), read before its resume line is
- *  built. A pane with no key keeps its saved id. A keyed pane resumes the conversation
- *  its record names, unless that is the fork's parent, and a read that fails keeps
- *  the saved id. */
-export async function restoredAgyForPane(a: { agyHookKey?: string; sessionId: string; forkOf: string | null }): Promise<string> {
-  if (a.agyHookKey === undefined) return a.sessionId;
-  const read = await agyHookRead(a.agyHookKey).catch((): HookRead => ({ state: "waiting" }));
-  return restoredConversationId(a.sessionId, read, a.forkOf);
+ *  built. A pane with no key keeps its saved id, and so does a read that fails. */
+export function restoredAgyForPane(a: { agyHookKey?: string; sessionId: string; forkOf: string | null }): Promise<string> {
+  return restoredAgyId(a, readRecord);
 }
 
-/** Whether the reconciler may bind a session by folder to this pane (#3927). A pane
- *  with a hook key takes only its own record's conversation, so folder matching stays
- *  for it only when the record was reported missing. */
+/** Whether the reconciler may bind a session by folder to this pane (#3927). A keyed
+ *  pane is bound by folder only while the plugin is not reporting: its poll reported the
+ *  record missing, and no record was ever seen. */
 export function agyMayBindPane(p: Pane): boolean {
-  return reconcileMayBindPane({ hookKey: p.agyHookKey, recordMissing: p.agyRecordMissing });
+  return reconcileMayBindPane({ hookKey: p.agyHookKey, recordMissing: p.agyRecordMissing, recordSeen: p.agyRecordSeen });
 }

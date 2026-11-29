@@ -81,7 +81,6 @@ import { PaneCompose } from "./panecompose";
 import { PaneLifecycle } from "./panelifecycle";
 import { capturePane } from "./panecapture";
 import { mayTakeSessionId } from "./agyhook.ts";
-import { readAgyRecordAtExit } from "./agyhooklearn.ts";
 import { resetToastMessage, terminalModeResetSequence } from "./termmodes";
 
 // The header's icons, from the registry (#879 slice K). They were hand-drawn
@@ -578,6 +577,9 @@ export class Pane implements VoiceTargetPane {
    *  not installed (#3927). Only then may the reconciler bind a session to a keyed
    *  pane by folder. Set by the poll, once. */
   agyRecordMissing = false;
+  /** A record was read for this pane, so the plugin reports for it (#3927). A keyed pane
+   *  is then never bound by folder. Set by every read that finds a file. */
+  agyRecordSeen = false;
   /** #3318 F1 — the parent session this pane was forked from, or null. Set
    *  from `PaneOptions.forkOf` on every path that starts a pane, and read only
    *  by `capture()`. */
@@ -2983,7 +2985,6 @@ export class Pane implements VoiceTargetPane {
     // agent counter stops counting it as live (#194 P4 LOW-7). ptyId is left set
     // (the buffer/scrollback is still attached) so isExited, not ptyId, gates live.
     this.exited = true;
-    readAgyRecordAtExit(this); // #3930, #3927: the record written before this exit
     // #720: the process's own last bytes were produced BEFORE this banner, so
     // they must be written before it. Without this the banner could print above
     // the final prompt/goodbye it is announcing the end of.

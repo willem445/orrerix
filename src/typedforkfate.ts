@@ -8,7 +8,9 @@ export type TypedForkState = "confirmed" | "not-submitted" | "unconfirmed";
 /** What happens to the new pane. */
 export type TypedForkFate = "fork" | "close" | "keep-unrecorded";
 
-/** The fate of a typed fork's pane. Stub: not implemented yet. */
-export function typedForkFate(_state: TypedForkState, _childEvidence: boolean): TypedForkFate {
-  return "keep-unrecorded";
+/** The fate of a typed fork's pane. A pane that may have forked is kept and not
+ *  recorded as the fork, unless its child is positively seen. */
+export function typedForkFate(state: TypedForkState, childEvidence: boolean): TypedForkFate {
+  if (childEvidence || state === "confirmed") return "fork";
+  return state === "not-submitted" ? "close" : "keep-unrecorded";
 }

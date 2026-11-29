@@ -178,5 +178,5 @@ export function reconcileMayBindPane(state: {
   recordMissing: boolean;
   recordSeen?: boolean;
 }): boolean {
-  return state.hookKey === null || state.recordMissing;
+  return state.hookKey === null || (state.recordMissing && state.recordSeen !== true);
 }

@@ -100,7 +100,7 @@ import {
 } from "./orchestration";
 import { LEAD_RESTORE_GUARDRAILS } from "./agents";
 import { typeForkInto } from "./forkopen";
-import { agyMayBindPane, restoredAgyForPane } from "./agyhooklearn.ts";
+import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
 import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
 import { AttentionGate } from "./attentiongate";
 import {
@@ -274,7 +274,8 @@ function refreshForkCrumbs(): void {
 /** "Return to parent" (#3368): reveal the pane running this session — live or
  *  dormant — or, with none open, resume it from the session browser the way a
  *  row click does. A session in no CLI store and no pane says so. */
-function returnToSession(sessionId: string): void {
+async function returnToSession(sessionId: string): Promise<void> {
+  await followLiveAgyPanes(everyPane()); // #3930: the pane's id is its record's now
   for (const ws of tabs.tabs) {
     for (const pane of ws.grid.allPanes()) {
       if (paneSessionOf(pane) === sessionId) {
@@ -956,13 +957,14 @@ const orchWiring: OrchWiring = {
       source
     );
     if (pane.ptyId !== null && !opts.typedFork) remint.bind(pane.ptyId); // a typed fork's bind is typeForkInto's, awaited
-    if (opts.typedFork && !(await typeForkInto(pane, remint, opts.forkOf, opts.typedFork.marker, () => ws.grid.closePane(pane)))) return false;
+    const typed = opts.typedFork ? await typeForkInto(pane, remint, opts.forkOf, opts.typedFork.marker, () => ws.grid.closePane(pane)) : "confirmed";
+    if (typed === "failed") return false;
     if (pane.agentCli !== null) await adoptIfEligible(pane);
     reportHumanSession(pane);
     reapIfExited(ws, pane);
     onGridChanged();
     persistTabs();
-    showToast(`Forked “${source.name}” — the original is untouched.`, "info");
+    if (typed === "confirmed") showToast(`Forked “${source.name}” — the original is untouched.`, "info");
     return true;
   },
   findByPty(ptyId): Pane | undefined {
@@ -3010,6 +3012,7 @@ const openPane = (dir: "row" | "column" = "row", relativeTo?: Pane): void => {
  *  brief toast instead of left open with nothing to read. The generic
  *  "output" rule exists to protect a real crash's output; there is none here. */
 function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenReason | null): void {
+  readAgyRecordAtExit(pane); // #3927: the record written before this exit, kept open or closed
   if (
     isDoaRevival({
       orchRole: pane.orchRole,
@@ -3285,6 +3288,7 @@ const sessions = new SessionBrowser(
     ],
     openPaneName: (id) => everyPane().find((p) => paneSessionOf(p) === id)?.name,
     forkedAtMs: (id) => sessionLog.createdMs(id),
+    followLive: () => followLiveAgyPanes(everyPane()),
     returnTo: (id) => returnToSession(id),
     refreshed: () => refreshForkCrumbs(),
   }

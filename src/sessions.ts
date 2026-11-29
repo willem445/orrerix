@@ -102,6 +102,10 @@ export interface SessionForkHost {
   forkedAtMs(sessionId: string): number | undefined;
   /** Go to this session: focus its pane, or resume it if its pane is gone. */
   returnTo(sessionId: string): void;
+  /** Follow each live keyed Antigravity pane's own record before the list is drawn
+   *  (#3930). Optional, like every member here: without it the list shows each pane's
+   *  stored id. It must not reject. */
+  followLive?(): Promise<void>;
   /** Called after every refresh, once the roles (and so the roster's
    *  pointers) are current — main.ts re-derives the header crumbs off it. */
   refreshed?(): void;
@@ -408,6 +412,9 @@ export class SessionBrowser {
     // any number of dropped calls still end in exactly one fresh fetch.
     if (!this.refreshGate.begin()) return;
     try {
+      // #3930: the live panes' records first, so the rows and the fork tree name the
+      // conversation each pane is on now.
+      await (this.forks?.followLive?.() ?? Promise.resolve());
       const [, roles, orchestrations] = await Promise.all([
         this.store.refresh(),
         this.loadRoles?.().catch(() => []) ?? Promise.resolve([]),

@@ -433,6 +433,17 @@ fn pointer_rendered(visible: &str) -> bool {
 /// last — chosen so the audit names the most diagnostic evidence available;
 /// the boolean is a disjunction and is unaffected by the order.
 pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
+    prompt_wait_match_with_palette(tail, None)
+}
+
+/// [`prompt_wait_match`], with one footer row released (#3930).
+///
+/// `palette` is the footer row a typed slash command's menu paints. It is read
+/// the way the detector reads every line: trimmed and lowercased. The footer tier
+/// skips that row and nothing else, so a different footer, a permission phrase, a
+/// pointer or a numbered menu on the same screen still matches. `None` is
+/// [`prompt_wait_match`] exactly.
+pub fn prompt_wait_match_with_palette(tail: &str, palette: Option<&'static str>) -> Option<QuestionMatch> {
     let lines: Vec<String> = tail
         .lines()
         .map(|l| l.trim().to_lowercase())
@@ -490,7 +501,13 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
     // fired on the same dialog, prefer the one whose evidence survives
     // recomposition. This cannot change the boolean — that is a disjunction —
     // only which evidence gets recorded and re-read.
-    if let Some((token, line)) = token_in(last_painted, MENU_FOOTER_TOKENS) {
+    let palette = palette.map(|p| p.trim().to_lowercase());
+    let footer_rows: Vec<String> = last_painted
+        .iter()
+        .filter(|l| palette.as_deref().map_or(true, |p| l.as_str() != p))
+        .cloned()
+        .collect();
+    if let Some((token, line)) = token_in(&footer_rows, MENU_FOOTER_TOKENS) {
         return Some(QuestionMatch::token("menu-footer", token, line));
     }
     // #903: permission-shaped phrasings that are ALSO ordinary English, read
@@ -515,14 +532,6 @@ pub fn prompt_wait_match(tail: &str) -> Option<QuestionMatch> {
         return Some(QuestionMatch::new("pointer-option", QuestionNeedle::LeadingPointer, line));
     }
     None
-}
-
-/// [`prompt_wait_match`], with one footer row released for a typed command (#3930).
-///
-/// Stub: not implemented yet. It answers exactly what `prompt_wait_match` answers.
-pub fn prompt_wait_match_with_palette(tail: &str, palette: Option<&'static str>) -> Option<QuestionMatch> {
-    let _ = palette;
-    prompt_wait_match(tail)
 }
 
 /// The literal substrings [`prompt_wait_match`] keys on, hoisted out of the

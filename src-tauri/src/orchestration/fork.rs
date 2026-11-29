@@ -221,11 +221,16 @@ pub fn fork_kickoff_prompt(
     )
 }
 
+/// The sender a typed fork's delivery is recorded under (#3930): the human, through
+/// `deliver_solo_fork`. A delivery from any other sender is not this fork's.
+pub const TYPED_FORK_SENDER: &str = "human";
+
 /// Whether a typed fork's submit is confirmed (#3930).
 ///
-/// `outcome` is the pane's last delivery as `(from, confirmed, submit_sent_ms)`.
-/// Stub: not implemented yet.
+/// `outcome` is the pane's last delivery as `(from, confirmed, submit_sent_ms)`, and
+/// `queued_ms` is when the fork was queued. Confirmed means that delivery came from
+/// the typed fork's own sender, its Enter was observed, and the Enter came after the
+/// queue. An older delivery to the same pane never confirms this fork.
 pub fn typed_fork_confirmed(outcome: Option<(&str, bool, u64)>, queued_ms: u64) -> bool {
-    let _ = (outcome, queued_ms);
-    false
+    matches!(outcome, Some((from, true, submitted)) if from == TYPED_FORK_SENDER && submitted >= queued_ms)
 }

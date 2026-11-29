@@ -175,6 +175,10 @@ pub struct OrchRegistry {
     /// before pasting (#81/#84). An `Arc` so a delivery thread can record its
     /// outcome without holding `&self`.
     pub(super) last_delivery: Arc<TrackedMutex<HashMap<u32, DeliveryOutcome>>>,
+    /// The typed fork in flight on each pane, keyed by pty id: the text it types and
+    /// the command-menu footer row that text opens (#3930). Present only while
+    /// `deliver_solo_fork` waits on that fork, so no other delivery releases a row.
+    pub(super) typed_forks: TrackedMutex<HashMap<u32, (String, &'static str)>>,
     /// What loomux knows it WROTE into each pane (#576) — the marker-led lines
     /// of every delivery, bounded per pane by [`DeliveredNotices`]. Read by the
     /// question gate's mask so a notice that wrapped, or one whose marker row
@@ -1378,6 +1382,7 @@ impl OrchRegistry {
             agent_seq_persist: TrackedMutex::new_ranked("agent_seq_persist", lockorder::AGENT_SEQ_PERSIST, ()),
             delivery: TrackedMutex::new("delivery", HashMap::new()),
             last_delivery: Arc::new(TrackedMutex::new("last_delivery", HashMap::new())),
+            typed_forks: TrackedMutex::new("typed_forks", HashMap::new()),
             delivered_notices: Arc::new(TrackedMutex::new_ranked("delivered_notices", lockorder::DELIVERED_NOTICES, HashMap::new())),
             delivered_prompts: Arc::new(TrackedMutex::new_ranked("delivered_prompts", lockorder::DELIVERED_PROMPTS, HashMap::new())),
             queues: Arc::new(queuestate::QueueMap::new_ranked(lockorder::QUEUES)),

@@ -6,6 +6,13 @@
 
 use super::*;
 
+/// How long a typed fork waits, from the moment it is queued, for its `/fork` to be
+/// submitted (#3930). It covers the pane's boot wait (`READY_MAX_WAIT`), a quick
+/// question hold, and the submit's own confirmation window.
+pub const SOLO_FORK_CONFIRM_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often the wait reads the pane's last delivery (#3930).
+const SOLO_FORK_CONFIRM_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
 impl OrchRegistry {
     // ---------- standalone panes (#271 W3 addendum, part A) ----------
     //
@@ -1308,9 +1315,9 @@ impl OrchRegistry {
             }
             (a.solo_cli.clone().unwrap_or_default(), a.pty_id)
         };
-        if pty.is_none() {
+        let Some(pty) = pty else {
             return Err(format!("{agent_id} is not bound to a pane yet, so there is nowhere to type the fork"));
-        }
+        };
         let parent = sanitize_session(parent_session)
             .ok_or_else(|| format!("{parent_session:?} is not a session id"))?;
         let text = slash_fork_text(&cli, marker)?;
@@ -1320,6 +1327,49 @@ impl OrchRegistry {
             "parent_session": parent,
             "marker": marker,
         }));
-        self.deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
+        // #3930: a CLI whose command menu the fork opens releases that one footer row
+        // for this delivery's pre-Enter check, and nothing else (`typed_fork_palette`).
+        let palette = loomux_engine::model::cli_caps(&cli).and_then(|c| c.command_palette_footer);
+        if let Some(palette) = palette {
+            self.typed_forks.lock_safe().insert(pty, (text.clone(), palette));
+        }
+        let queued_ms = now_ms();
+        let result = self
+            .deliver_prompt(agent_id, &text, "human", Delivery::ResumeKickoff)
+            .and_then(|()| self.await_typed_fork(pty, queued_ms));
+        self.typed_forks.lock_safe().remove(&pty);
+        result
+    }
+
+    /// The command-menu footer row this pane's in-flight typed fork releases, when
+    /// `pasted` is that fork's own text (#3930). `None` for every other delivery.
+    pub(in crate::orchestration) fn typed_fork_palette(&self, pty_id: u32, pasted: &str) -> Option<&'static str> {
+        let forks = self.typed_forks.lock_safe();
+        let (text, palette) = forks.get(&pty_id)?;
+        (text.as_str() == pasted.trim()).then_some(*palette)
+    }
+
+    /// Wait until the pane's typed fork is confirmed, or fail once
+    /// [`SOLO_FORK_CONFIRM_BOUND`] has passed since it was queued (#3930). The wait
+    /// runs on the delivery command's blocking thread, never on the window thread.
+    fn await_typed_fork(&self, pty: u32, queued_ms: u64) -> Result<(), String> {
+        let deadline = std::time::Instant::now() + SOLO_FORK_CONFIRM_BOUND;
+        loop {
+            let confirmed = {
+                let outcomes = self.last_delivery.lock_safe();
+                let last = outcomes.get(&pty).map(|o| (o.from.as_str(), o.confirmed, o.submit_sent_ms));
+                typed_fork_confirmed(last, queued_ms)
+            };
+            if confirmed {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "the /fork command was not submitted within {} s, so the new pane was not forked",
+                    SOLO_FORK_CONFIRM_BOUND.as_secs()
+                ));
+            }
+            std::thread::sleep(SOLO_FORK_CONFIRM_POLL);
+        }
     }
 }

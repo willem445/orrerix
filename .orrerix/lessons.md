@@ -78,23 +78,25 @@ When the roster carries `worker-std`/`rev-std`:
    has tried and failed (blocked, or the same finding failed twice — briefed
    fresh, never resumed), or for an extremely complex task, with the reason
    named in the brief.
-4. `rev-std` runs every round, to PASS on a FINAL body (batch body edits before
-   the record). `rev-final` is spawned ONCE, last, only then — and only where
-   the gate's routing requires it (code, tests, CI, manifests).
-5. A rev-std brief focuses on big-picture architecture, simplicity, maintainability,
-   correctness, and STE-100 docs — let `pr-body-check.cjs` handle receipt checks.
-   Pass 1 may note small items; pass 2+ lets unimportant nits go once main points are
-   addressed (2 passes target, 3 max).
+4. `rev-std` runs every round, to PASS on a FINAL body. `rev-final` runs once per
+   head, after rev-std's PASS or with it on a trial PR (item 7), where routing requires it.
+5. A rev-std brief focuses on architecture, simplicity, maintainability,
+   correctness, and STE-100 docs; `pr-body-check.cjs` does the receipt checks.
 6. Read rev-final's "review findings" per PR; when three consecutive PRs show no
    blocking miss by rev-std, propose dropping rev-final (the human's rule).
+7. TRIAL (#3931), the next three code PRs over about 500 changed lines: spawn rev-std
+   and rev-final by hand on pass one; send the union to the worker; hand the PR to the
+   driver with `rounds_already_spent: 1`. Record per PR, in a comment on #3931: findings
+   only one lane raised, rounds, tokens.
+8. A version bump PR gets rev-std alone, by hand, no drive; the human merges it. The
+   gate still lists rev-final: unchanged.
 
 ## Non-blocking findings and review convergence (aim for 2 passes, 3 max)
-
-Reviewers focus on the big picture: architecture, simplicity, long-term maintainability,
-correctness, and concise STE-100 docs/comments written for general future human readers
-(strip overly specific agent notes). Pass 1 may flag small non-blocking items; on pass 2+,
-once main points are addressed, let unimportant nits go and pass. When every required lane
-passes with only non-blocking items open at round >= 2, defer them (reason, a line in the
-PR's disposition comment, one line to the human — not a new issue) instead of routing
-another round, unless a finding names a real defect. Workers always document code and
-docs in STE-100 format. (#2168, #3441)
+At pass two the orchestrator routes nothing but a real defect: "small and quick" is not
+a reason to route. It defers the rest (reason, a line in the disposition comment, one
+line to the human — not a new issue). A finding about the PR body never blocks a review:
+the reviewer names it and passes. A MISMATCH also fails CI, so the worker fixes it by a
+body edit, with no commit. Other body findings: the orchestrator corrects the squash
+message or disposition comment, and the worker edits the body only when a round is open
+or the orchestrator asks. A closing keyword next to an issue the PR does not fully close
+still blocks. Workers document code and docs in STE-100 format. (#2168, #3441, #3931)

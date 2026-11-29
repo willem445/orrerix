@@ -2004,7 +2004,7 @@ loomux-cheap-tier`), five persona files, two workers and two reviewer lanes:
 | `worker-std` | worker | pi | `openrouter/z-ai/glm-5.3-flash` (thinking `high`) | the DEFAULT worker: briefs the orchestrator can write literally — exact files, commands and acceptance checks. Not for work whose deliverable is evidence about itself |
 | `worker-adv` | worker | claude | opus | from the start on a design-shaped issue, on work whose deliverable is EVIDENCE ABOUT ITSELF (a sweep and its population, a coverage or residual claim), or after `worker-std` failed the same finding twice |
 | `rev-std` | reviewer | pi | `openrouter/z-ai/glm-5.3-flash` (thinking `high`) | EVERY round: every finding carries a repro; iterates with the worker to PASS on a final body |
-| `rev-final` | reviewer | claude | opus | ONCE, last, after `rev-std` passed: validates the work **and** the review |
+| `rev-final` | reviewer | claude | opus | once per head: after `rev-std` passed, or with it on a trial PR (#3931): validates the work **and** the review |
 | `process` | worker (`role_hint: process`) | claude | opus | the post-merge process-pro |
 
 The gate is `require: all-pass` with `reviewers: [rev-std]` — and `rev-final` is
@@ -2219,7 +2219,7 @@ resolves a bare `spawn_agent(kind: "reviewer")` to the first *reviewing* block i
 order, so which lane is declared first decides what an unrouted review request gets. In
 the three-lane roster that meant `rev-lead` first, or a qr-* lane would have answered a
 review request with a grep report; in the cheap-tier roster it means `rev-std` first, or
-the once-last `rev-final` would be spent on an unrouted request and the sequencing the
+the `rev-final` lane would be spent on an unrouted request and the sequencing the
 roster is built around would break. Both dogfood tests pin the order as an ordered list
 rather than a set, so a reordering edit fails there instead of silently changing what a
 bare spawn does.

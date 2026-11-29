@@ -17,21 +17,32 @@
 #
 # THE THREE ROUTING RULES (2026-08-30 revision — each one is a measured cost):
 #
-#  1. SEQUENCE THE LANES, never run them in parallel. rev-std iterates with the
-#     worker until it records PASS and the PR body is FINAL (every body edit
-#     re-stales both lanes, so body fixes are batched BEFORE the final record).
-#     Only then is rev-final spawned, ONCE, at that head. If rev-final blocks:
-#     worker fixes -> rev-std re-records (cheap) -> ONE rev-final delta.
+#  1. SEQUENCE THE LANES, never run them in parallel, except on a trial PR (below).
+#     rev-std iterates with the worker until it records PASS and the PR body is FINAL
+#     (every body edit re-stales both lanes, so body fixes are batched BEFORE the
+#     final record). Only then is rev-final spawned, once per head, at that head. If
+#     rev-final blocks: worker fixes -> rev-std re-records (cheap) -> ONE rev-final
+#     delta.
 #     Measured: run in parallel, rev-final was resumed 3-4x per PR for rounds
 #     that were pure re-verification (#1764: four Opus deltas for body receipts).
+#     TRIAL (human decision, #3931): for the next three code PRs (rule 2 routes them
+#     to rev-final) whose diff is over about 500 changed lines, the orchestrator spawns
+#     rev-std and rev-final together, by hand, on pass one. It sends the union of both
+#     lanes' findings to the worker, then hands the PR to the driver with
+#     `rounds_already_spent: 1`. The driver still runs its lanes in sequence. For each
+#     trial PR, record the findings that only one lane raised, the review rounds, and
+#     the tokens each lane used. After the third trial PR, sequence the lanes again
+#     unless the human decides otherwise.
 #     DEFER RULE (human decision q-38, #2168): aim to resolve reviews in 2 passes
 #     (3 passes max). Pass 1 may flag small non-blocking items alongside main
 #     points. At review round >= 2, once main points are addressed, reviewers let
-#     unimportant nits go and pass, and the orchestrator DEFERS any remaining
-#     non-blocking items (reason, a line in the PR's disposition comment, one line
-#     to the human -- not a new issue, #3441) instead of routing another round --
-#     UNLESS a finding names a real defect (a wrong value, an unreachable arm, a
-#     claim the code contradicts). Those route as blocking. (#2168)
+#     unimportant nits go and pass. The orchestrator also routes nothing at pass two
+#     except a real defect: "small and quick" is not a reason to route. It DEFERS the
+#     remaining non-blocking items (reason, a line in the PR's disposition comment,
+#     one line to the human -- not a new issue, #3441) instead of routing another
+#     round -- UNLESS a finding names a real defect (a wrong value, an unreachable arm,
+#     a claim the code contradicts). Those route as blocking. (#2168; strict at pass
+#     two, #3931)
 #
 #  2. ROUTE BY DIFF SHAPE (gates.merge.routing below, #1176). The static gate is
 #     rev-std alone; rev-final is REQUIRED only when the diff touches code, tests,
@@ -43,6 +54,12 @@
 #     `/`, so a rule over-matches rather than under-matches.
 #     Measured: about half of one session's PRs were prose-only and each still
 #     paid an Opus final pass.
+#     A version bump PR (the release skill's bump) is the one case the path rules
+#     cannot draw. Its files are dependency manifests, so the gate's routing is
+#     unchanged and still asks for rev-final on it. Plainly: a bump gets rev-std
+#     ALONE. The orchestrator spawns rev-std by hand, with no drive, and the human
+#     merges the bump on GitHub. rev-final is not run for a bump, because a path
+#     rule cannot tell a bump from a dependency change.
 #
 #  3. CLASSIFY THE WORKER AT INTAKE, not after a failure. worker-std when the
 #     orchestrator can write the brief literally (exact files, commands and
@@ -180,7 +197,7 @@ blocks:
     model: opus
     profile: .github/agents/worker-deep.md
 
-  # -- reviewers: rev-std runs every round; rev-final ONCE, last, code PRs only
+  # -- reviewers: rev-std runs every round; rev-final once per head, code PRs only
   - id: rev-std
     name: "Standard review (EVERY ROUND - codex + GPT-6 Luna medium; focus on big-picture architecture, simplicity, maintainability, correctness, and STE-100 docs; aim for 2 passes, 3 max)"
     kind: reviewer
@@ -190,7 +207,7 @@ blocks:
     profile: .github/agents/rev-std.md
 
   - id: rev-final
-    name: "Final validation (ONCE, LAST, after rev-std PASSED - Opus; big-picture design, simplicity, maintainability, and STE-100 docs; aim for 2 passes, 3 max; code PRs only)"
+    name: "Final validation (once per head: after rev-std PASSED, or with it on a trial PR - Opus; big-picture design, simplicity, maintainability, and STE-100 docs; aim for 2 passes, 3 max; code PRs only)"
     kind: reviewer
     cli: claude
     model: opus
@@ -205,7 +222,8 @@ blocks:
     role_hint: process
 
 # ADVISORY: the intended path. Worker chosen at intake (rule 3); rev-std runs
-# every round; rev-final once, after rev-std's PASS on the final body (rule 1).
+# every round; rev-final once per head, after rev-std's PASS on the final body,
+# or with it on a trial PR (rule 1).
 edges:
   - { from: orchestrator, to: [planner, worker-std, worker-adv, process] }
   - { from: planner, to: [worker-std, worker-adv] }
@@ -239,7 +257,7 @@ gates:
     also: [ci-green, body-unchanged]
 
 # -----------------------------------------------------------------------------
-# .orrerix/lessons.md ENTRY (keep in step with the rules above; ~800 bytes —
+# .orrerix/lessons.md ENTRY (keep in step with the rules above; ~1.7 KB —
 # the injected tail is capped at ~4 KB, so it evicts the oldest unpinned entry):
 #
 # ## Cheap-tier roster: literal briefs, sequenced lanes, worker chosen at intake
@@ -260,5 +278,13 @@ gates:
 #    instance" conclusion -- goes to worker-adv however literal the brief is.
 #    A one-line change can still owe a claim nobody else can check.
 # 4. rev-std runs every round, to PASS on a FINAL body (batch body edits before
-#    the record). rev-final is spawned ONCE, last, only then — and only where
-#    the gate's routing requires it (code, tests, CI, manifests).
+#    the record). rev-final runs once per head, after rev-std's PASS, or with it
+#    on a trial PR (item 5). It runs only where the gate's routing requires it
+#    (code, tests, CI, manifests).
+# 5. TRIAL (#3931), the next three code PRs over about 500 changed lines: spawn
+#    rev-std and rev-final together by hand on pass one; send the union to the
+#    worker; hand the PR to the driver with `rounds_already_spent: 1`. Record per PR
+#    the findings each lane raised alone, the rounds, and the tokens. Then sequence
+#    the lanes again.
+# 6. A version bump PR gets rev-std alone, by hand, with no drive; the human merges
+#    it on GitHub. The gate's routing is unchanged.

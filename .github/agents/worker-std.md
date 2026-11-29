@@ -108,6 +108,17 @@ own edit, #2168):
      the report with why — your role instructions' scratch-PR bullet under
      **Git workflow** (#3441).
 
+## Review findings about the PR body
+
+A review finding about the PR body (a figure, a run id, a claim the body makes) does not
+block the PR, and it needs no new commit. Fix it only when another review round is
+already open, or the orchestrator asks. Then edit the body from a file
+(`./.scratch/body.md`) with `gh pr edit <n> --body-file`, and push nothing. A body edit
+re-stales the lanes' verdicts, so batch it into a round that is open anyway. Otherwise
+leave the body as it is: the orchestrator corrects a wrong line in the squash message or
+in the disposition comment. After any body edit, run the checks in **Before report(done)**
+again.
+
 ## When to hand back
 
 `report("blocked", ...)` immediately, with what you tried and the exact error,

@@ -2515,6 +2515,25 @@ driver:
         }
     }
 
+    /// A pane-only CLI (#3939) is refused at load for every class it cannot
+    /// host, with the pane-only sentence and not "unknown cli". A worker on
+    /// claude, the control, loads.
+    #[test]
+    fn a_pane_only_cli_is_refused_at_load_for_every_group_class() {
+        for kind in ["worker", "reviewer", "planner"] {
+            let doc = format!("version: 1\nblocks:\n  - id: b\n    kind: {kind}\n    cli: agy\n");
+            match parse_workflow(&doc) {
+                Ok(_) => panic!("a {kind} block on agy must be refused at load"),
+                Err(errs) => assert!(
+                    errs.iter().any(|e| e.contains("runs in agent panes only")),
+                    "{kind}: {errs:?}"
+                ),
+            }
+        }
+        let ok = "version: 1\nblocks:\n  - id: w\n    kind: worker\n    cli: claude\n";
+        assert!(parse_workflow(ok).is_ok(), "control: a worker block on claude loads");
+    }
+
     #[test]
     fn a_remote_block_must_spell_out_cli_claude() {
         // Session identity is what DECIDED this originally (plan #1436 part

@@ -7,7 +7,7 @@
 import { mergeRecentDir } from "./recentdirs.ts";
 // The catalog's own first-token parse (#452's single derivation), reused here
 // rather than re-spelled — see `LAUNCHABLE_AGENT_PROGRAMS`.
-import { programFromRestore } from "./panerestore.ts";
+import { normalizeAgentProgram, programFromRestore } from "./panerestore.ts";
 
 export interface AgentDef {
   readonly id: string;
@@ -61,6 +61,18 @@ export const AGENTS: readonly AgentDef[] = [
 export const LAUNCHABLE_AGENT_PROGRAMS: ReadonlySet<string> = new Set(
   AGENTS.map((a) => programFromRestore(a.command, null)).filter((p): p is string => p !== null),
 );
+
+/** The CLIs that run as a Solo agent pane and nothing else (#3939). This is
+ *  the frontend's copy of `CliCaps::pane_only`. `test/panemenu.test.ts` reads
+ *  the engine's table row by row, so a row the engine adds that this list does
+ *  not mirror fails there. */
+const PANE_ONLY_CLIS: readonly string[] = ["agy"];
+
+/** Is this program a pane-only CLI (#3939)? The one question the connect and
+ *  promote gestures ask (`panemenu.ts`), so no site keeps its own list. */
+export function isPaneOnlyCli(program: string | null | undefined): boolean {
+  return PANE_ONLY_CLIS.includes(normalizeAgentProgram(program ?? ""));
+}
 
 const KEY_DEFAULT = "loomux.defaultAgent";
 const KEY_CUSTOM = "loomux.customAgentCommand";

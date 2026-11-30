@@ -194,14 +194,16 @@ impl OrchRegistry {
                 "" => group_cli.as_str(),
                 cli => cli,
             };
+            // #3939: the containment question is asked first, so a pane-only CLI
+            // is refused with its own sentence and not as "unsupported".
+            cli_can_host(cli, role)
+                .map_err(|e| format!("the {step} step cannot run on {cli}: {e}"))?;
             if !SUPPORTED_CLIS.contains(&cli) {
                 return Err(format!(
                     "unsupported CLI {cli:?} for the {step} step — supported: {}",
                     SUPPORTED_CLIS.join(", ")
                 ));
             }
-            cli_can_host(cli, role)
-                .map_err(|e| format!("the {step} step cannot run on {cli}: {e}"))?;
         }
 
         let root_cli = match req.root.cli.trim() {
@@ -209,18 +211,19 @@ impl OrchRegistry {
             cli => cli.to_string(),
         };
         if described {
+            // #3939: asked first, as for the steps, so a pane-only CLI is refused
+            // with its own sentence. Today every other CLI can host this class: it
+            // is not clamped, so no deny tier rules a CLI out. The check is here so
+            // that a class that gains a tier later is refused at the form rather
+            // than at the spawn.
+            cli_can_host(&root_cli, Role::Quick)
+                .map_err(|e| format!("the task's agent cannot run on {root_cli}: {e}"))?;
             if !SUPPORTED_CLIS.contains(&root_cli.as_str()) {
                 return Err(format!(
                     "unsupported CLI {root_cli:?} for the task's agent — supported: {}",
                     SUPPORTED_CLIS.join(", ")
                 ));
             }
-            // Asked like the three above, though today every CLI can host this
-            // class: it is not clamped, so no deny tier rules a CLI out. The
-            // check is here so that a class that gains a tier later is refused
-            // at the form rather than at the spawn.
-            cli_can_host(&root_cli, Role::Quick)
-                .map_err(|e| format!("the task's agent cannot run on {root_cli}: {e}"))?;
         }
         let mut blocks = workflow::default_roster(&[
             (Role::Worker, req.work.cli.as_str(), req.work.model.as_str()),

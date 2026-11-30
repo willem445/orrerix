@@ -121,8 +121,8 @@ impl OrchRegistry {
     ///   exists to bound (the one-channel-per-pane invariant, see the design
     ///   note's Membership section).
     /// Rejects planners (a planner's pane closes the instant it reports done,
-    /// #203 — a member that can vanish mid-session is a liability) and
-    /// dead/unknown/stale agent references.
+    /// #203 — a member that can vanish mid-session is a liability), managers,
+    /// pane-only CLIs (#3939) and dead/unknown/stale agent references.
     ///
     /// `sender_agent` (#271 W3 addendum, part B) means something different
     /// depending on whether this is a MINT or a JOIN — review round 2's B1
@@ -185,6 +185,16 @@ impl OrchRegistry {
                          delivery from any agent (#1161) — a manager can never join a channel. The \
                          orchestrator reaches it with message_manager instead."
                 .into());
+        }
+        // #3939: an agy pane is an agent pane and nothing else. It joins no
+        // channel, as sender or receiver, whichever side the gesture names. The
+        // CLI comes from `cli_for_agent`, the registry's one answer to "which CLI
+        // is this pane", so an adopted pane and a prepared pane are judged alike.
+        for side in [&a, &b] {
+            let cli = self.cli_for_agent(side);
+            if cli_pane_only(&cli) {
+                return Err(pane_only_refusal(&cli));
+            }
         }
 
         let mut channels = self.channels.lock_safe();

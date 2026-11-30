@@ -288,6 +288,17 @@ pub fn create_orchestration_group(
     // caller): a quote would escape the quoted shell line a path is
     // interpolated into, and a repo that is not there cannot host a group.
     validate_group_repo(repo)?;
+    // #3939: a pane-only CLI runs in an agent pane and never in a group. It is
+    // refused here, before anything is created, and never swapped for another
+    // CLI. `Guardrails::clamped` would swap a group default, and a spawn would
+    // refuse a block only after the group existed.
+    for cli in std::iter::once(guardrails.agent_cli.as_str())
+        .chain(guardrails.blocks.iter().map(|b| workflow::cli_of(b, &guardrails.agent_cli)))
+    {
+        if cli_pane_only(cli) {
+            return Err(pane_only_refusal(cli));
+        }
+    }
     let _creation = reg.creation.lock_safe();
     // #407 rev-1 B1: the one refusal that needs a RESOLVED roster, hoisted
     // above `create_group_ex` so that it, like the other six, runs before
@@ -485,6 +496,12 @@ fn register_orchestrator_pane(
     // the workflow parser rejects unknown ones, so an unknown value here is a
     // hand-edited group.json.
     let cli = workflow::cli_of(&block, &group.guardrails.agent_cli);
+    // #3939: a pane-only CLI is refused with its own sentence, before the
+    // membership check. `create_orchestration_group` refuses it first, so this is
+    // the backstop for a group that reaches here some other way.
+    if cli_pane_only(cli) {
+        return Err(pane_only_refusal(cli));
+    }
     if !SUPPORTED_CLIS.contains(&cli) {
         return Err(format!(
             "unsupported orchestrator CLI {cli:?} — supported: {}",

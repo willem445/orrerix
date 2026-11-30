@@ -699,6 +699,37 @@ fn a_launch_that_asks_for_no_starter_workers_opens_none() {
     assert_eq!(starter_workers(Some(0), 4), starter_workers(None, 4));
 }
 
+// ---------- pane-only CLIs at group launch (#3939) ----------
+
+#[test]
+fn a_group_whose_default_or_block_names_agy_is_refused_and_never_swapped() {
+    use std::sync::Arc;
+    let (reg, _d) = test_registry();
+    let reg = Arc::new(reg);
+    let repo = tempfile::tempdir().unwrap();
+    let repo_path = repo.path().to_string_lossy().replace('\\', "/");
+    // The group default: `Guardrails::clamped` would quietly run claude instead.
+    let default_agy = Guardrails { agent_cli: "agy".into(), ..rails() };
+    let Err(err) = create_orchestration_group(&reg, &repo_path, default_agy, SessionOrigin::Fresh, None, None) else {
+        panic!("a group whose default CLI is agy must be refused, not swapped for claude");
+    };
+    assert!(err.contains("runs in agent panes only"), "{err}");
+    // One block on agy, under a claude default.
+    let block_agy = Guardrails {
+        blocks: workflow::default_roster(&[(Role::Orchestrator, "", "opus"), (Role::Worker, "agy", "")]),
+        ..rails()
+    };
+    let Err(err) = create_orchestration_group(&reg, &repo_path, block_agy, SessionOrigin::Fresh, None, None) else {
+        panic!("a group with an agy block must be refused at launch, not at its first spawn");
+    };
+    assert!(err.contains("runs in agent panes only"), "{err}");
+    // Control: the same launch with claude creates the group.
+    assert!(
+        create_orchestration_group(&reg, &repo_path, rails(), SessionOrigin::Fresh, None, None).is_ok(),
+        "control: a claude group launches"
+    );
+}
+
 #[test]
 fn create_orchestration_group_maps_resume_session_onto_the_workflow_pin() {
     use std::sync::Arc;
@@ -1060,6 +1091,22 @@ fn promote_refuses_a_non_claude_pane() {
         .unwrap_err();
     drop_claude_store(&store);
     assert!(err.starts_with("promote-unsupported-cli:"), "got: {err}");
+    assert!(group_fingerprints(&reg).is_empty(), "a refused promote must create nothing");
+}
+
+#[test]
+fn promote_refuses_an_agy_pane_as_a_non_claude_pane() {
+    // #3939: agy runs in agent panes only. Its own sentence is asked before the
+    // claude-only gate, so the promote-unsupported-cli message never reaches it.
+    use std::sync::Arc;
+    let (reg, _d) = test_registry();
+    let reg = Arc::new(reg);
+    let (_repo, repo_path, sid, store) = promotable_pane("promote-agy");
+    let err = promote_to_orchestrator_sync(&reg, &repo_path, &sid, "agy", PromoteConfig::default())
+        .unwrap_err();
+    drop_claude_store(&store);
+    assert!(err.contains("runs in agent panes only"), "got: {err}");
+    assert!(!err.starts_with("promote-unsupported-cli:"), "got: {err}");
     assert!(group_fingerprints(&reg).is_empty(), "a refused promote must create nothing");
 }
 

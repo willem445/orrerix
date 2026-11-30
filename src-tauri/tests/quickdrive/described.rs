@@ -146,6 +146,21 @@ fn a_described_run_opens_one_root_in_the_repository_and_nothing_else() {
     assert_eq!(status(&reg, &steps)["described"], json!(false));
 }
 
+/// A described run's one root is a quick root. agy hosts no class but Solo
+/// (#3939), so the form refuses it before a group exists.
+#[test]
+fn a_described_run_refuses_an_agy_root_before_it_creates_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = relaunch_registry(dir.path());
+    let repo = Repo::new();
+    let mut req = request(&repo);
+    req.mode = "describe".into();
+    req.task = String::new();
+    req.root.cli = "agy".into();
+    let err = reg.quick_start_at(req, T0).expect_err("agy cannot be a described run's root");
+    assert!(err.contains("runs in agent panes only") && err.contains("task's agent"), "{err}");
+}
+
 /// **The two modes take the task in different places, and each refuses the
 /// other's.** A steps run has no agent to tell, so it needs one on the form; a
 /// described run's agent is told in its pane, so a task sent with that mode is

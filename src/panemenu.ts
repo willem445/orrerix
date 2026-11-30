@@ -31,6 +31,7 @@
 import type { MenuItem } from "./contextmenu";
 import { watchMenuLabel } from "./watchedpanes.ts";
 import { canForkCli, canForkDelegateCli } from "./panerestore.ts";
+import { isPaneOnlyCli } from "./agents.ts";
 import type { QuickMenuEntry } from "./quickchip.ts";
 
 /** One pane's orchestration identity, as a connect action needs it — bound at
@@ -226,6 +227,8 @@ const NOT_CAPABLE_REASON =
   "This pane has no connectable agent — only orchestrator, worker, reviewer, and standalone agent panes can join a channel.";
 const PLANNER_REASON =
   "A planner's pane closes as soon as it reports done, so it can never join a channel.";
+const PANE_ONLY_CONNECT_REASON =
+  "Antigravity runs in agent panes only, so it cannot join a channel, as sender or receiver.";
 const CANT_BE_SENDER_REASON =
   "This pane is receive-only — it has no channel token, so it can't be the sender.";
 
@@ -253,7 +256,7 @@ const PROMOTE_NO_WORKDIR_REASON =
  *  `null` (no item) vs disabled-with-a-reason:
  *  - **no item** for a pane the gesture is not about — a shell/content pane, one
  *    running a command that is not an agent CLI at all, or one already in an
- *    orchestration group. A delegate's menu must not grow a permanently-dead row,
+ *    orchestration group, or a pane-only CLI (#3939). A delegate's menu must not grow a permanently-dead row,
  *    and the backend refuses a recorded member anyway (`promote-already-managed`),
  *    including the dormant membership this can't see.
  *  - **disabled + reason** for an AGENT pane that could plausibly be promoted but
@@ -270,6 +273,9 @@ function promoteItem(p: PaneConnectState): PaneMenuItem | null {
   // fixture — can make fire on its own. (A copilot pane answers `"copilot"` and
   // still gets the greyed row below: that is the case worth explaining.)
   if (p.agentCli === null) return null;
+  // #3939: a pane-only CLI is never promoted, so the gesture is not about it and
+  // the row is absent rather than disabled.
+  if (isPaneOnlyCli(p.agentCli)) return null;
   // An orchestration member has a group AND a real role; a standalone pane's
   // identity is the `__solo__` carrier, whose role is "solo". Keyed off the role
   // rather than the `"__solo__"` group sentinel so this module doesn't grow a
@@ -492,6 +498,12 @@ export function buildPaneMenu(pane: PaneConnectState, pending: PendingConnect | 
 }
 
 function connectItems(pane: PaneConnectState, pending: PendingConnect | null): PaneMenuItem[] {
+  // #3939: a pane-only CLI joins no channel, as sender or receiver, so its
+  // Connect row is disabled on either side of a gesture. The check comes first,
+  // so the reason is the CLI's and not the generic "no connectable agent" one.
+  if (isPaneOnlyCli(pane.agentCli)) {
+    return [{ label: "Connect", disabled: true, reason: PANE_ONLY_CONNECT_REASON }];
+  }
   const id = identity(pane);
   if (!id) return [{ label: "Connect", disabled: true, reason: NOT_CAPABLE_REASON }];
   if (pane.role === "planner") return [{ label: "Connect", disabled: true, reason: PLANNER_REASON }];

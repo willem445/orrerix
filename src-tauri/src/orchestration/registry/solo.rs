@@ -602,6 +602,9 @@ impl OrchRegistry {
         max_spawns_per_hour: u32,
         watchdog_stall_minutes: u32,
     ) -> Result<Value, String> {
+        // #3939: the containment question is asked first, so a pane-only CLI is
+        // refused with its own sentence and not as "unsupported".
+        cli_can_host(cli, Role::Lead)?;
         if !SUPPORTED_CLIS.contains(&cli) {
             return Err(format!(
                 "unsupported CLI {cli:?} for a lead pane — supported: {}",

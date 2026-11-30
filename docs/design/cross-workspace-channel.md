@@ -111,6 +111,11 @@ only from the trusted webview (constraint 5), never MCP tools. There is no `chan
   it mirrors the #243 notification-tools exclusion. Enforced in `connect_agents` (both
   sides) and `require_not_planner` (mcp.rs) for the two MCP tools — the same double-gate
   pattern (cosmetic listing filter + real dispatch check) #243 established.
+- **Pane-only CLIs are never members (#3939).** An agy pane is an agent pane only.
+  `connect_agents` refuses it on either side. The refusal holds for a pane prepared at
+  launch and for one adopted on connect, and it reports the one sentence that
+  `pane_only_refusal` gives. The pane menu disables Connect on such a pane for the same
+  reason. A claude pane on either side is not affected.
 - **Death tears a channel down like a disconnect.** `mark_dead` (idle-kill, `kill_agent`, a
   crash, planner auto-close — all four funnel through it) calls `cleanup_agent_channel`,
   which reuses `disconnect_agent`'s below-2-members teardown so a channel down to one live
@@ -195,6 +200,8 @@ directly for connect/disconnect (Tauri-command-backed, exactly like `pause_group
 - the one-channel-per-pane invariant: join vs. reject-different-channels vs. idempotent
   same-channel.
 - planner denial, both at `connect_agents` and at the two MCP tools (listing + dispatch).
+- pane-only denial at `connect_agents`, on either side, for both an adopted and a
+  prepared agy pane (#3939). The control is a claude pair on the same registry.
 - no MCP tool reaches connect/disconnect/open/close/join under any name.
 - disconnect stops delivery and strands (and notifies) the remaining peer.
 - a 3-member channel fans a `channel_send` out to both other members.
@@ -236,7 +243,7 @@ already reflected in the contract this PR builds against).
 CLAUDE.md convention):
 
 - `src/panemenu.ts` — `buildPaneMenu(pane, pending)`: the menu SHAPE for a pane's current
-  state (free / connected / planner / non-capable) crossed with the global pending-arm
+  state (free / connected / planner / pane-only / non-capable) crossed with the global pending-arm
   state. Arming is only ever offered on a FREE pane; an ALREADY-CONNECTED pane is still a
   valid completion target for a pending arm elsewhere — that asymmetry is how a free third
   pane joins an existing channel (multi-party), matching `connect_agents`' join rules

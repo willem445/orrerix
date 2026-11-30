@@ -399,6 +399,11 @@ pub fn promote_to_orchestrator_sync(
     // claude's store, and copilot/opencode panes reach loomux without a known
     // session id at all today. The seam itself is CLI-generic — the plan's
     // follow-up widens this arm, not the machinery under it.
+    // #3939: a pane-only CLI gets its own sentence, asked before the claude-only
+    // gate below, which would otherwise say "not supported yet".
+    if cli_pane_only(cli) {
+        return Err(pane_only_refusal(cli));
+    }
     if cli != "claude" {
         return Err(format!(
             "promote-unsupported-cli: promoting a {cli} pane is not supported yet — v1 covers \

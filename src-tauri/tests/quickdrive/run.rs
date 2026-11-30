@@ -276,7 +276,7 @@ fn a_start_that_cannot_run_is_refused_before_a_group_exists() {
     let mut agy_work = request(&repo);
     agy_work.work.cli = "agy".into();
     let err = reg.quick_start_at(agy_work, T0).expect_err("agy cannot run a work step");
-    assert!(err.contains("unsupported CLI") && err.contains("work step"), "{err}");
+    assert!(err.contains("runs in agent panes only") && err.contains("work step"), "{err}");
 
     // codex cannot be held read-only, so it cannot host the review step — the
     // same containment check a spawn makes, asked while the form is still open.

@@ -496,6 +496,12 @@ fn register_orchestrator_pane(
     // the workflow parser rejects unknown ones, so an unknown value here is a
     // hand-edited group.json.
     let cli = workflow::cli_of(&block, &group.guardrails.agent_cli);
+    // #3939: a pane-only CLI is refused with its own sentence, before the
+    // membership check. `create_orchestration_group` refuses it first, so this is
+    // the backstop for a group that reaches here some other way.
+    if cli_pane_only(cli) {
+        return Err(pane_only_refusal(cli));
+    }
     if !SUPPORTED_CLIS.contains(&cli) {
         return Err(format!(
             "unsupported orchestrator CLI {cli:?} — supported: {}",

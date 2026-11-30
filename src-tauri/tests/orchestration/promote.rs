@@ -1096,8 +1096,8 @@ fn promote_refuses_a_non_claude_pane() {
 
 #[test]
 fn promote_refuses_an_agy_pane_as_a_non_claude_pane() {
-    // #3939: agy runs in agent panes only. It is refused by the same claude-only
-    // gate as every other non-claude pane, and that gate runs first.
+    // #3939: agy runs in agent panes only. Its own sentence is asked before the
+    // claude-only gate, so the promote-unsupported-cli message never reaches it.
     use std::sync::Arc;
     let (reg, _d) = test_registry();
     let reg = Arc::new(reg);
@@ -1105,7 +1105,8 @@ fn promote_refuses_an_agy_pane_as_a_non_claude_pane() {
     let err = promote_to_orchestrator_sync(&reg, &repo_path, &sid, "agy", PromoteConfig::default())
         .unwrap_err();
     drop_claude_store(&store);
-    assert!(err.starts_with("promote-unsupported-cli:"), "got: {err}");
+    assert!(err.contains("runs in agent panes only"), "got: {err}");
+    assert!(!err.starts_with("promote-unsupported-cli:"), "got: {err}");
     assert!(group_fingerprints(&reg).is_empty(), "a refused promote must create nothing");
 }
 

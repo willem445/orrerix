@@ -427,6 +427,17 @@ fn a_group_agent_cannot_send_a_prompt_to_an_agy_pane() {
         assert_eq!(r["isError"], true, "send_prompt to {agy} must be refused: {r}");
         let text = r["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("unknown agent"), "{text}");
+        // A fork of the pane is the same question: the pane is not in the group.
+        let f = dispatch(
+            &reg,
+            &co,
+            "tools/call",
+            &json!({ "name": "fork_session", "arguments": { "agent": agy, "task": "t" } }),
+        )
+        .unwrap();
+        assert_eq!(f["isError"], true, "fork_session of {agy} must be refused: {f}");
+        let text = f["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown agent"), "{text}");
     }
 }
 

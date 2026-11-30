@@ -763,8 +763,10 @@ pub struct CliCaps {
     /// [`Role::Solo`] and no other class, it may not join a channel, and no
     /// spawn, fork or promotion may take it as a pane subagent.
     ///
-    /// Read through [`cli_pane_only`]. Every gate that refuses such a CLI
-    /// reports [`pane_only_refusal`], so the reason is one sentence everywhere.
+    /// Read through [`cli_pane_only`] and [`cli_can_host`]. Each gate that
+    /// reads it reports [`pane_only_refusal`]. A prompt or a fork naming an
+    /// agy pane does not read it: `send_prompt` and `fork_session` name only
+    /// the caller's own group, and refuse that pane as they refuse any other.
     pub pane_only: bool,
     /// Its per-agent MCP config can be delivered **entirely on argv**
     /// (claude's `--mcp-config`, copilot's `--additional-mcp-config`).
@@ -1616,9 +1618,9 @@ pub fn cli_pane_only(cli: &str) -> bool {
 
 /// The refusal for a pane-only CLI asked for anything but a Solo pane (#3939).
 ///
-/// One sentence, on one line. Every gate that refuses a pane-only CLI returns
-/// this text, so a human sees the same reason from the launcher, a workflow
-/// file and a spawn.
+/// One sentence, on one line. Each gate that reads [`CliCaps::pane_only`]
+/// returns this text, so a human sees the same reason from a workflow file, a
+/// spawn, a quick run, a lead, a promotion, a group launch and a connect.
 pub fn pane_only_refusal(cli: &str) -> String {
     format!(
         "{cli:?} runs in agent panes only: it cannot take a role, join a channel, be opened as a \

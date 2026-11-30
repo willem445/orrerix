@@ -18,8 +18,10 @@ The human made these decisions for issue #3919.
   lead, quick run or orchestrator can spawn, fork or promote one as a pane subagent.
   The human made this decision on #3939, and it drops the worker-block slice that
   #3919 had planned. The rule is one field, `CliCaps::pane_only`. Its row sets it, and
-  `cli_pane_only` and `cli_can_host` read it. Every refusal reports the one sentence
-  that `pane_only_refusal` gives.
+  `cli_pane_only` and `cli_can_host` read it. Each gate that reads the field reports
+  the one sentence that `pane_only_refusal` gives. A prompt or a fork to an agy pane
+  is refused by group membership, as any pane outside the caller's group is. A
+  delegate fork keeps its own sentence (see Residuals).
 - **D3, approval.** The Solo autopilot toggle adds `--dangerously-skip-permissions`
   when it is on. When it is off, it adds nothing. The flag is defined once, in
   `src-tauri/src/orchestration/clis/agy.rs`. The permissions page names this flag

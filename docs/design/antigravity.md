@@ -1,8 +1,8 @@
 # Antigravity CLI (`agy`)
 
-Antigravity's CLI, `agy`, runs as a Solo agent pane. It is named `agy` in the
-capability row, the session source and the launch line, and shown as
-"Antigravity" in the UI (decision D1). Workflow blocks do not support it yet.
+Antigravity's CLI, `agy`, runs as a Solo agent pane, and as nothing else (decision
+D2). It is named `agy` in the capability row, the session source and the launch line,
+and shown as "Antigravity" in the UI (decision D1).
 
 Vendor facts below are cited by URL. The vendor pages were read on
 2026-11-28. Where a page does not state a fact, this note says so.
@@ -13,9 +13,13 @@ The human made these decisions for issue #3919.
 
 - **D1, key.** The key is `agy` everywhere. The program name is the key, as for
   every other CLI.
-- **D2, roles.** `agy` has no roles in this slice. Its row sets
-  `orchestration: false`, and a workflow block that names `agy` is refused as an
-  unsupported CLI. Worker blocks come in a later slice.
+- **D2, agent panes only.** `agy` hosts no role: not an orchestrator, worker, reviewer,
+  planner, manager, lead or quick root. It joins no channel, as sender or receiver. No
+  lead, quick run or orchestrator can spawn, fork or promote one as a pane subagent.
+  The human made this decision on #3939, and it drops the worker-block slice that
+  #3919 had planned. The rule is one field, `CliCaps::pane_only`. Its row sets it, and
+  `cli_pane_only` and `cli_can_host` read it. Every refusal reports the one sentence
+  that `pane_only_refusal` gives.
 - **D3, approval.** The Solo autopilot toggle adds `--dangerously-skip-permissions`
   when it is on. When it is off, it adds nothing. The flag is defined once, in
   `src-tauri/src/orchestration/clis/agy.rs`. The permissions page names this flag
@@ -47,6 +51,7 @@ The human made these decisions for issue #3919.
 | Field | Value | Source |
 | --- | --- | --- |
 | `orchestration` | `false` | D2 |
+| `pane_only` | `true` | D2. Every class but `Solo` is refused |
 | `max_containment` | `None` | No per-process permission file or flag is documented. Plan mode "Prepends the `/plan` instruction prefix", and the docs do not say that it removes tools (https://antigravity.google/docs/cli/modes/) |
 | `effort_levels` | all five | `--effort <level>` applies to one run. A level the model does not offer is an error in the pane (https://antigravity.google/docs/cli/commands/effort/) |
 | `context_variants` | none | The flag table lists `--model` and `--effort` and no context flag (https://antigravity.google/docs/cli/reference/) |
@@ -238,17 +243,21 @@ because it restores dormant.
   `docs/design/ui-redesign.md`, "Colour-vision deficiency".
 - **Pigment.** `agy` takes `#f25cd8`, the ninth CLI pigment. No unused pigment
   cleared the 30 ΔE floor against the other eight. See `src/theme.ts`, §CLI_HUES.
-- **Delegate refusal.** `fork_delegate_refusal` for `agy` says that agy is Solo
-  only. A delegate fork of `agy` is not reachable, because `agy` cannot host a
-  block.
+- **Delegate refusal.** `fork_delegate_refusal` for `agy` says that agy runs as a
+  Solo pane only. A delegate fork of `agy` is not reachable, because `agy` is a
+  pane-only CLI.
+- **Custom command line.** The gates read the CLI from the pane's program name. A
+  custom command line whose program Orrerix does not recognise as agy is not covered.
+  The pane has no CLI for the gates to read, so it connects as a pane with no known
+  CLI does today.
 - **Store reads.** The row reads `last_conversations.json` and the names of the
   `brain/` folders. Nothing else in the store is read.
 
-## Not in this slice
+## Channels
 
-
-- **Workflow blocks.** Worker blocks, the worktree plugin and the trust hold come
-  in a later slice.
+An agy pane cannot join a channel. `connect_agents` refuses it on either side, and
+the pane menu disables its Connect row and gives the reason. The pane keeps its Solo
+identity. The typed `/fork`, the plugin, Sessions and the cache chip still use it.
 
 ## Live checks for the human
 

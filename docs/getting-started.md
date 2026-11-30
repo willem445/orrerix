@@ -266,7 +266,8 @@ Your last choice is remembered for next time.
 
 A Solo Antigravity (`agy`) pane also has a Model field and a Thinking level field. Leave either
 on CLI default and the launch adds no flag for it. The model list fills in once
-`agy models` answers.
+`agy models` answers. Antigravity runs in agent panes only: it takes no role in a
+workflow and cannot join a channel.
 
 To let Orrerix record each agy pane's conversation, install Orrerix's plugin once. When a
 new agy pane does not report its conversation, the app offers a Copy button for the line to run:

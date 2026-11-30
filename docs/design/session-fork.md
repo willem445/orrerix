@@ -711,7 +711,7 @@ recorded against its parent (`antigravity.md`, The hook plugin). Without the plu
 the child stays unrecorded.
 
 A delegate fork of a `SlashBare` row is refused with a reason that names the
-CLI. No delegate fork is reachable for agy in this slice.
+CLI. No delegate fork is reachable for agy, because agy is a pane-only CLI (#3939).
 
 ### The submit, and the command menu (#3930)
 

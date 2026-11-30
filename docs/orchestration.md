@@ -1715,7 +1715,9 @@ can actually hold the role — see "receive-only", below). The swap clears every
 reply credit, so both sides start clean under the new direction.
 
 **Standalone panes.** A plain **Agent** pane (opened outside an orchestration group) can
-join a channel too, not just orchestrator/worker/reviewer panes. Launching a fresh
+join a channel too, not just orchestrator/worker/reviewer panes. An Antigravity (`agy`)
+pane is the exception: it runs in agent panes only, and it never joins a channel.
+Launching a fresh
 **claude** or **copilot** agent pane wires it up automatically — nothing to do, it just
 shows up as a normal Connect target — as long as the launcher's **Channel tools** checkbox
 is on (it defaults on; turn it off if you'd rather a fresh pane not carry a live channel

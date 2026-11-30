@@ -10,6 +10,11 @@
 // whole menu.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { ORCH_CLIS } from "../src/orchclis.ts";
+import { WORKFLOW_CLIS } from "../src/workflowtypes.ts";
+import { LEAD_CLIS, SOLO_MCP_CLIS } from "../src/panerestore.ts";
+import { isPaneOnlyCli } from "../src/agents.ts";
 import {
   buildPaneMenu,
   forkActionFor,
@@ -661,4 +666,98 @@ test("#3894: the reset sits in its own section directly above the watch item", (
   assert.equal(items[i + 1].separator, true);
   assert.equal(items[i + 2].action?.kind, "toggle-watch");
   assert.equal(i + 2, items.length - 1);
+});
+
+// ---------- #3939: agy is an agent pane only ----------
+//
+// An agy pane cannot join a channel, as sender or receiver, and it is never
+// promoted. Its Solo fork and its watch item stay. The row-by-row pin reads the
+// engine's capability table, so a CLI the frontend does not mirror fails here.
+
+/** The Connect rows alone: the menu also carries promote and fork rows, which are not this gesture. */
+const connectOnly = (items: PaneMenuItem[]): PaneMenuItem[] => items.filter((i) => /^Connect/.test(i.label));
+
+const agySolo = (overrides: Partial<PaneConnectState> = {}): PaneConnectState =>
+  soloPane({ agentCli: "agy", command: "agy", ...overrides });
+
+/** The engine's capability rows, read from `CLI_CAPS` in model.rs: the CLI and
+ *  whether its row sets `pane_only`. Same extraction as the quick-run pin. */
+function engineRows(): Array<readonly [string, boolean]> {
+  const rust = readFileSync(new URL("../crates/loomux-engine/src/model.rs", import.meta.url), "utf8");
+  const table = rust.slice(rust.indexOf("pub const CLI_CAPS: &[CliCaps] = &["));
+  return [...table.slice(0, table.indexOf("\n];")).matchAll(/cli: "([a-z]+)",[\s\S]*?pane_only: (true|false),/g)].map(
+    (m) => [m[1], m[2] === "true"] as const
+  );
+}
+
+test("#3939: agy is pane-only, and every other program is not", () => {
+  assert.equal(isPaneOnlyCli("agy"), true);
+  assert.equal(isPaneOnlyCli("agy.exe"), true, "the program name is normalized, as every other lookup here does");
+  assert.equal(isPaneOnlyCli("AGY"), true);
+  for (const cli of ["claude", "copilot", "codex", "pi", "opencode", "gemini", "custom-tool", "", null, undefined]) {
+    assert.equal(isPaneOnlyCli(cli), false, `${String(cli)} is not pane-only`);
+  }
+});
+
+test("#3939: an agy pane offers Connect DISABLED, naming why, as a source", () => {
+  const connect = connectOnly(buildPaneMenu(agySolo(), null));
+  assert.equal(connect.length, 1, "one Connect row, and no arm");
+  assert.equal(connect[0].label, "Connect");
+  assert.equal(connect[0].disabled, true);
+  assert.equal(connect[0].action, undefined, "a disabled item must never carry a fireable action");
+  assert.match(connect[0].reason ?? "", /agent panes? only/);
+});
+
+test("#3939: an agy pane is refused as the TARGET of an armed connect too, with no completion item", () => {
+  const items = buildPaneMenu(agySolo(), pendingFrom({ name: "claude-1" }));
+  const connect = connectOnly(items);
+  assert.equal(connect.length, 1);
+  assert.equal(connect[0].disabled, true);
+  assert.match(connect[0].reason ?? "", /agent panes? only/);
+  assert.ok(!items.some((i) => i.action?.kind === "connect-complete"), "no join and no direction on an agy pane");
+});
+
+test("#3939: an agy pane adoption never reached is refused with the same reason, not the generic one", () => {
+  const connect = connectOnly(buildPaneMenu(agySolo({ group: null, agentId: null }), null));
+  assert.equal(connect[0].disabled, true);
+  assert.match(connect[0].reason ?? "", /agent panes? only/);
+});
+
+test("#3939: an agy pane has no promote item at all, not even a disabled one", () => {
+  assert.equal(promoteOf(buildPaneMenu(agySolo(), null)), undefined);
+});
+
+test("#3939: control: a claude solo pane still offers Connect and Promote", () => {
+  const items = buildPaneMenu(soloPane(), null);
+  assert.deepEqual(connectOnly(items).map((i) => i.label), ["Connect…"]);
+  assert.ok(promoteOf(items), "claude keeps its promote item");
+});
+
+test("#3939: an agy pane keeps its Solo fork and its watch item", () => {
+  const items = buildPaneMenu(agySolo(), null);
+  const fork = forkOf(items);
+  assert.ok(fork, "the typed-fork item survives");
+  assert.equal(fork.disabled, undefined, "the Solo fork is offered, not refused");
+  assert.equal(fork.action?.kind, "fork");
+  assert.ok(items.some((i) => i.action?.kind === "toggle-watch"));
+});
+
+test("#3939: the pane-only answer is the engine's, row by row", () => {
+  const rows = engineRows();
+  assert.ok(rows.length >= 6, `the capability table was read (${rows.length} rows)`);
+  assert.ok(rows.some(([, paneOnly]) => paneOnly), "the table names a pane-only CLI (instrument control)");
+  for (const [cli, paneOnly] of rows) {
+    const connect = connectOnly(buildPaneMenu(soloPane({ agentCli: cli, command: cli }), null))[0];
+    assert.equal(connect.disabled === true, paneOnly, `${cli}: Connect is disabled exactly when the engine's row says pane_only`);
+  }
+});
+
+test("#3939: no role, workflow or lead picker offers a pane-only CLI", () => {
+  for (const [cli, paneOnly] of engineRows().filter(([, po]) => po)) {
+    assert.ok(!ORCH_CLIS.some((c) => c.id === cli), `${cli} is not an orchestrator or role CLI`);
+    assert.ok(!(WORKFLOW_CLIS as readonly string[]).includes(cli), `${cli} is not a workflow block CLI`);
+    assert.ok(!(LEAD_CLIS as readonly string[]).includes(cli), `${cli} gets no "orrerix subagents" toggle`);
+    assert.ok(!(SOLO_MCP_CLIS as readonly string[]).includes(cli), `${cli} gets no "Channel tools" toggle`);
+    assert.equal(paneOnly, true);
+  }
 });

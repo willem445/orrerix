@@ -1106,14 +1106,16 @@ fn a_codex_lead_is_refused_naming_its_follow_up() {
 }
 
 /// agy runs in agent panes only (#3939), so it cannot lead a group. The
-/// membership check every lead CLI passes refuses it before the repo is read.
+/// containment check, asked before the membership check, refuses it with its
+/// own sentence before the repo is read.
 #[test]
-fn an_agy_lead_is_refused_as_an_unsupported_cli() {
+fn an_agy_lead_is_refused_with_the_pane_only_sentence() {
     let (reg, _d) = test_registry();
     let err = reg
         .lead_prepare("agy", "Z:/not/a/repo", "l", 4, false, 5, 0, 5)
         .expect_err("an agy lead must be refused");
-    assert!(err.contains("unsupported CLI"), "{err}");
+    assert!(err.contains("runs in agent panes only"), "{err}");
+    assert!(!err.contains("unsupported CLI"), "the pane-only sentence comes first: {err}");
 }
 
 /// **Every argv-seam CLI has a lead arm**, and the arm really carries the MCP

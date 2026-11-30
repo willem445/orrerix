@@ -1105,6 +1105,17 @@ fn a_codex_lead_is_refused_naming_its_follow_up() {
     assert!(!err.contains("loomux bug"), "the refusal is deliberate, not the empty-arm fallback: {err}");
 }
 
+/// agy runs in agent panes only (#3939), so it cannot lead a group. The
+/// membership check every lead CLI passes refuses it before the repo is read.
+#[test]
+fn an_agy_lead_is_refused_as_an_unsupported_cli() {
+    let (reg, _d) = test_registry();
+    let err = reg
+        .lead_prepare("agy", "Z:/not/a/repo", "l", 4, false, 5, 0, 5)
+        .expect_err("an agy lead must be refused");
+    assert!(err.contains("unsupported CLI"), "{err}");
+}
+
 /// **Every argv-seam CLI has a lead arm**, and the arm really carries the MCP
 /// wiring.
 ///

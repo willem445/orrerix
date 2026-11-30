@@ -4207,6 +4207,28 @@ fn unknown_block_cli_is_rejected_at_spawn() {
 }
 
 #[test]
+fn a_hand_edited_agy_block_is_refused_at_spawn_in_the_pane_only_words() {
+    // #3939. The hand-edit of the test above, naming agy. The containment gate
+    // asks first, so the refusal says why rather than "unsupported agent CLI".
+    let (reg, _d) = test_registry();
+    let rails = Guardrails {
+        blocks: workflow::default_roster(&[
+            (Role::Orchestrator, "", ""),
+            (Role::Worker, "agy", ""),
+            (Role::Reviewer, "", ""),
+            (Role::Planner, "", ""),
+        ]),
+        max_agents: 4,
+        ..rails()
+    };
+    let g = reg.create_group("C:/tmp/agy-block-repo", rails).unwrap();
+    let err = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap_err();
+    assert!(err.contains("runs in agent panes only"), "an agy block must be refused: {err}");
+    // Control: a block that inherits the valid group default still spawns.
+    reg.spawn_agent(&g.id, Role::Reviewer, "rev", "t", false, None).unwrap();
+}
+
+#[test]
 fn instruction_files_rendered_with_group_facts() {
     let (reg, _d) = test_registry();
     let g = reg.create_group("C:/tmp/myrepo", rails()).unwrap();

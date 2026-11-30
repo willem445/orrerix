@@ -671,7 +671,7 @@ pub fn orch_workflow_preview_sync(repo: String, agent_cli: String, name: Option<
         Ok(n) => workflow::load_workflow_named(&repo, n),
         Err(e) => Err(vec![format!("that is not a usable workflow name: {e}")]),
     };
-    let (name, blocks, gates, errors, capacity) = match loaded {
+    let (name, blocks, gates, mut errors, capacity) = match loaded {
         Ok(Some(wf)) => {
             let gates: Vec<String> = wf.gates.keys().cloned().collect();
             // #255: same derivation `create_group_ex` records at load time, so the
@@ -694,6 +694,12 @@ pub fn orch_workflow_preview_sync(repo: String, agent_cli: String, name: Option<
             .clamped()
             .blocks
     };
+    // #3939: a pane-only CLI is refused, not swapped. The swap below stays for
+    // every other unsupported CLI. The preview carries the reason as an error,
+    // so `valid` is false and the roster shows why.
+    if cli_pane_only(&agent_cli) {
+        errors.push(pane_only_refusal(&agent_cli));
+    }
     let agent_cli = if SUPPORTED_CLIS.contains(&agent_cli.as_str()) { agent_cli } else { "claude".into() };
     // #255 (rev-1 B1): computed from the RESOLVED blocks so it can never disagree
     // with the roster table below — and handed to the frontend pre-computed so

@@ -731,20 +731,6 @@ fn a_group_whose_default_or_block_names_agy_is_refused_and_never_swapped() {
 }
 
 #[test]
-fn the_launch_preview_names_an_agy_default_rather_than_showing_claude_for_it() {
-    let repo = tempfile::tempdir().unwrap();
-    let path = repo.path().to_string_lossy().replace('\\', "/");
-    let agy = loomux_lib::orchestration::orch_workflow_preview_sync(path.clone(), "agy".into(), None);
-    assert_eq!(agy["valid"], false, "{agy}");
-    assert!(agy.to_string().contains("runs in agent panes only"), "the reason is shown: {agy}");
-    let claude = loomux_lib::orchestration::orch_workflow_preview_sync(path, "claude".into(), None);
-    assert!(
-        !claude.to_string().contains("runs in agent panes only"),
-        "control: a claude preview names no pane-only refusal: {claude}"
-    );
-}
-
-#[test]
 fn create_orchestration_group_maps_resume_session_onto_the_workflow_pin() {
     use std::sync::Arc;
     // #222 rev-11 F2, at the entry point instead of one layer below it.

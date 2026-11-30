@@ -759,6 +759,13 @@ pub struct CliCaps {
     /// `build_agent_argv` / `write_mcp_config`) — i.e. it is in
     /// [`SUPPORTED_CLIS`].
     pub orchestration: bool,
+    /// The CLI runs only as a Solo agent pane (#3939). It may host
+    /// [`Role::Solo`] and no other class, it may not join a channel, and no
+    /// spawn, fork or promotion may take it as a pane subagent.
+    ///
+    /// Read through [`cli_pane_only`]. Every gate that refuses such a CLI
+    /// reports [`pane_only_refusal`], so the reason is one sentence everywhere.
+    pub pane_only: bool,
     /// Its per-agent MCP config can be delivered **entirely on argv**
     /// (claude's `--mcp-config`, copilot's `--additional-mcp-config`).
     ///
@@ -1078,7 +1085,7 @@ pub fn fork_delegate_refusal(cli: &str) -> Option<String> {
     }
     match cli_caps(cli).map(|c| c.fork) {
         Some(ForkSeam::SlashBare(_)) => Some(format!(
-            "loomux does not fork a {cli} delegate: {cli} runs Solo only in this slice (#3919)"
+            "loomux does not fork a {cli} delegate: {cli} runs as a Solo pane only (#3939)"
         )),
         Some(ForkSeam::Slash(command)) => Some(format!(
             "loomux cannot fork a {cli} delegate: {cli}'s fork is the interactive {command}, which \
@@ -1216,6 +1223,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "",
         context_reader: ContextReader::ClaudeStatusline,
         orchestration: true,
+        pane_only: false,
         mcp_argv_seam: true,
         premints_session_id: true,
         max_containment: Containment::ReadOnly,
@@ -1258,6 +1266,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "",
         context_reader: ContextReader::None,
         orchestration: true,
+        pane_only: false,
         mcp_argv_seam: true,
         premints_session_id: false,
         max_containment: Containment::ReadOnly,
@@ -1294,6 +1303,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "Gemini compaction command and automatic-compaction behavior are not established by the S0 references.",
         context_reader: ContextReader::None,
         orchestration: true,
+        pane_only: false,
         mcp_argv_seam: false,
         premints_session_id: false,
         max_containment: Containment::ReadOnly,
@@ -1329,6 +1339,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "",
         context_reader: ContextReader::OpencodeDb,
         orchestration: true,
+        pane_only: false,
         // Its MCP server is a config-document key with no CLI-flag equivalent,
         // and the document is delivered by an environment variable a *group*
         // spawn can set on the pane while a solo launch — which only appends a
@@ -1396,6 +1407,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "",
         context_reader: ContextReader::PiSession,
         orchestration: true,
+        pane_only: false,
         // pi itself ships no MCP at all ("It intentionally does not include
         // built-in MCP, sub-agents, permission popups, plan mode…"), and the
         // seam is the community `pi-mcp-adapter` extension the human installs:
@@ -1475,6 +1487,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // #2515 C1. See the doc paragraph above for why this flipped while
         // `max_containment` did not.
         orchestration: true,
+        pane_only: false,
         // TRUE by the letter of this field's own question, and the letter is
         // what matters: "can this CLI's MCP config be delivered as a flag
         // string appended to a command line the human owns?" codex's servers
@@ -1547,9 +1560,9 @@ pub const CLI_CAPS: &[CliCaps] = &[
         command_palette_footer: None,
         fork: ForkSeam::Subcommand("fork"),
     },
-    // agy (#3919). Solo only in this slice: `orchestration` stays false until
-    // the worker-block slice lands, and no role can host on it. Its vendor facts
-    // are cited in `docs/design/antigravity.md`.
+    // agy (#3919, #3939). An agent pane only: `orchestration` stays false, and
+    // `pane_only` refuses every class but Solo. Its vendor facts are cited in
+    // `docs/design/antigravity.md`.
     CliCaps {
         cli: "agy",
         // agy compacts older turns itself, and `/compact` continues the same
@@ -1559,6 +1572,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         compact_note: "",
         context_reader: ContextReader::None,
         orchestration: false,
+        pane_only: false,
         mcp_argv_seam: false,
         premints_session_id: false,
         max_containment: Containment::None,
@@ -1595,6 +1609,23 @@ pub fn cli_caps(cli: &str) -> Option<&'static CliCaps> {
     CLI_CAPS.iter().find(|c| c.cli == cli)
 }
 
+/// Is this CLI pane-only (#3939)? An unknown CLI answers `false`.
+pub fn cli_pane_only(cli: &str) -> bool {
+    cli_caps(cli).is_some_and(|c| c.pane_only)
+}
+
+/// The refusal for a pane-only CLI asked for anything but a Solo pane (#3939).
+///
+/// One sentence, on one line. Every gate that refuses a pane-only CLI returns
+/// this text, so a human sees the same reason from the launcher, a workflow
+/// file and a spawn.
+pub fn pane_only_refusal(cli: &str) -> String {
+    format!(
+        "{cli:?} runs in agent panes only: it cannot take a role, join a channel, be opened as a \
+         pane subagent, or be promoted into an orchestrator. Open it as a plain agent pane."
+    )
+}
+
 /// Is this CLI handed the session id loomux minted, up front? — the one
 /// question three spawn-path sites used to ask by naming claude (#2126).
 ///
@@ -1618,10 +1649,14 @@ pub fn premints_session_id(cli: &str) -> bool {
 /// (so a hand-edited `group.json` can't route around the parser), the same
 /// belt-and-braces the CLI check itself already gets.
 ///
-/// The check is one comparison — `role.containment()` against the CLI's
-/// [`CliCaps::max_containment`] — because [`Containment`] is an ordered ladder
-/// (see its doc). That is deliberately the *whole* rule: a future CLI is
-/// admitted by writing its row, not by editing this function.
+/// A pane-only CLI (#3939) hosts [`Role::Solo`] and no other class. That rule
+/// is asked before the containment ladder, so its refusal names the real
+/// reason and not "containment".
+///
+/// The containment check is one comparison — `role.containment()` against the
+/// CLI's [`CliCaps::max_containment`] — because [`Containment`] is an ordered
+/// ladder (see its doc). A future CLI is admitted by writing its row, not by
+/// editing this function.
 pub fn cli_can_host(cli: &str, role: Role) -> Result<(), String> {
     let want = role.containment();
     let Some(caps) = cli_caps(cli) else {
@@ -2078,14 +2113,15 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    /// agy's row is pinned field by field (#3919). In this slice it is Solo
-    /// only: no argv seam, no pre-minted id, no containment above None. Its
-    /// fork is the typed `/fork`. A change to any of these changes what the CLI
-    /// can host, so it must show up here.
+    /// agy's row is pinned field by field (#3919). It is a Solo pane and
+    /// nothing else (#3939): no argv seam, no pre-minted id, no containment
+    /// above None, and `pane_only`. Its fork is the typed `/fork`. A change to
+    /// any of these changes what the CLI can host, so it must show up here.
     #[test]
     fn agy_row_is_solo_only_with_a_typed_fork() {
         let caps = cli_caps("agy").expect("agy has a capability row");
-        assert!(!caps.orchestration, "agy joins workflows in its worker-block slice");
+        assert!(!caps.orchestration, "agy is never a group member");
+        assert!(caps.pane_only, "agy runs in agent panes only (#3939)");
         assert!(!caps.mcp_argv_seam);
         assert!(!caps.premints_session_id);
         assert_eq!(caps.max_containment, Containment::None);
@@ -2098,10 +2134,66 @@ mod tests {
         );
 
         assert!(cli_can_host("agy", Role::Solo).is_ok());
-        assert!(
-            cli_can_host("agy", Role::Reviewer).is_err(),
-            "agy has no enforceable deny, so it cannot host a reviewer"
-        );
+    }
+
+    /// The pane-only rule (#3939), for every capability class.
+    ///
+    /// Solo is the positive control: agy hosts a Solo pane. Every other class
+    /// is refused with the one sentence `pane_only_refusal` gives. Claude is
+    /// the negative control: it hosts a worker, so the refusal is about agy's
+    /// row and not about every CLI.
+    #[test]
+    fn a_pane_only_cli_hosts_solo_and_no_other_class() {
+        for role in every_role() {
+            if role == Role::Solo {
+                assert!(cli_can_host("agy", role).is_ok(), "agy hosts a solo pane");
+                continue;
+            }
+            let err = cli_can_host("agy", role)
+                .expect_err(&format!("agy must not host a {} block", role.as_str()));
+            assert_eq!(err, pane_only_refusal("agy"), "{}", role.as_str());
+        }
+        assert!(cli_can_host("claude", Role::Worker).is_ok(), "control: claude hosts a worker");
+    }
+
+    #[test]
+    fn only_agy_is_pane_only_and_its_refusal_is_one_paragraph() {
+        let pane_only: Vec<&str> = CLI_CAPS.iter().filter(|c| c.pane_only).map(|c| c.cli).collect();
+        assert_eq!(pane_only, ["agy"]);
+        assert!(cli_pane_only("agy"));
+        assert!(!cli_pane_only("claude"));
+        assert!(!cli_pane_only("not-a-cli"));
+        let text = pane_only_refusal("agy");
+        assert!(!text.contains('\n'), "a refusal is one line: {text:?}");
+        assert!(!text.contains("          "), "a run of spaces is a broken line break: {text:?}");
+    }
+
+    /// Every capability class, listed once. The match is the check: a new
+    /// `Role` variant stops this compiling until it is named here.
+    fn every_role() -> [Role; 8] {
+        let roles = [
+            Role::Orchestrator,
+            Role::Worker,
+            Role::Reviewer,
+            Role::Planner,
+            Role::Manager,
+            Role::Solo,
+            Role::Lead,
+            Role::Quick,
+        ];
+        for role in roles {
+            match role {
+                Role::Orchestrator
+                | Role::Worker
+                | Role::Reviewer
+                | Role::Planner
+                | Role::Manager
+                | Role::Solo
+                | Role::Lead
+                | Role::Quick => {}
+            }
+        }
+        roles
     }
 
     /// The wire/label name of every capability class, written out once as

@@ -151,6 +151,21 @@ fn a_described_run_opens_one_root_in_the_repository_and_nothing_else() {
 /// described run's agent is told in its pane, so a task sent with that mode is
 /// refused rather than typed or dropped.
 #[test]
+fn a_described_run_refuses_an_agy_root_before_it_creates_anything() {
+    // #3939. A described run's one root is a quick root, and agy hosts no class
+    // but Solo. The refusal is the form's own check, asked before a group exists.
+    let dir = tempfile::tempdir().unwrap();
+    let reg = relaunch_registry(dir.path());
+    let repo = Repo::new();
+    let mut req = request(&repo);
+    req.mode = "describe".into();
+    req.task = String::new();
+    req.root.cli = "agy".into();
+    let err = reg.quick_start_at(req, T0).expect_err("agy cannot be a described run's root");
+    assert!(err.contains("unsupported CLI") && err.contains("task's agent"), "{err}");
+}
+
+#[test]
 fn a_described_run_needs_no_task_and_refuses_one_while_a_steps_run_still_needs_one() {
     let dir = tempfile::tempdir().unwrap();
     let reg = relaunch_registry(dir.path());

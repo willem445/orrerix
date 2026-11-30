@@ -371,6 +371,65 @@ fn connect_agents_rejects_a_planner_on_either_side() {
     assert!(reg.channel_for_pane(&g2.id, &worker.id).is_null());
 }
 
+// ---------- pane-only CLIs (#3939) ----------
+
+/// Two agy panes: one prepared at launch, one adopted on connect. Neither
+/// holds a token, so each can only receive. Returns `(prepared, adopted)`.
+fn agy_panes(reg: &OrchRegistry) -> (String, String) {
+    let prepared = reg.solo_prepare("agy", "C:/tmp/solo", "agy prepared").unwrap();
+    let prepared_id = prepared["agent_id"].as_str().unwrap().to_string();
+    reg.solo_bind(&prepared_id, 811).unwrap();
+    let adopted = reg.solo_adopt(812, "agy adopted", "C:/tmp/solo", Some("agy"), None).unwrap();
+    let adopted_id = adopted["agent_id"].as_str().unwrap().to_string();
+    (prepared_id, adopted_id)
+}
+
+#[test]
+fn an_agy_pane_joins_no_channel_as_sender_or_receiver_prepared_or_adopted() {
+    // The refusal belongs to the CLI, not to the gesture. The last step connects
+    // a claude pane to the same worker, so only the CLI differs between them.
+    let (reg, _d) = test_registry();
+    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
+    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
+    let (prepared_id, adopted_id) = agy_panes(&reg);
+    for (how, agy) in [("prepared", &prepared_id), ("adopted", &adopted_id)] {
+        // agy as the receiver: the worker is the designated sender.
+        let err = reg.connect_agents(&g.id, &w.id, solo_group_id(), agy, &w.id).unwrap_err();
+        assert!(err.contains("runs in agent panes only"), "{how} as receiver: {err}");
+        // agy as the sender: the gesture names it as the designated sender.
+        let err = reg.connect_agents(solo_group_id(), agy, &g.id, &w.id, agy).unwrap_err();
+        assert!(err.contains("runs in agent panes only"), "{how} as sender: {err}");
+        assert!(reg.channel_for_pane(&g.id, &w.id).is_null(), "{how}: a refused connect mints no channel");
+    }
+    let (claude_id, _token) = spawn_solo(&reg, "claude", 813);
+    reg.connect_agents(&g.id, &w.id, solo_group_id(), &claude_id, &w.id)
+        .expect("control: the same gesture with a claude pane connects");
+}
+
+#[test]
+fn a_group_agent_cannot_send_a_prompt_to_an_agy_pane() {
+    // `send_prompt` names only the caller's own group. A solo pane sits in the
+    // `__solo__` group, so an agy pane is unknown from any group. The caller is
+    // an orchestrator, the role that holds `send_prompt`.
+    let (reg, _d) = test_registry();
+    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
+    let orch = reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
+    let co = reg.resolve_token(&orch.token).unwrap();
+    let (prepared_id, adopted_id) = agy_panes(&reg);
+    for agy in [&prepared_id, &adopted_id] {
+        let r = dispatch(
+            &reg,
+            &co,
+            "tools/call",
+            &json!({ "name": "send_prompt", "arguments": { "agent_id": agy, "text": "hi" } }),
+        )
+        .unwrap();
+        assert_eq!(r["isError"], true, "send_prompt to {agy} must be refused: {r}");
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("unknown agent"), "{text}");
+    }
+}
+
 #[test]
 fn one_channel_per_pane_invariant() {
     let (reg, _d, g1, g2, c1, c2) = two_group_setup();

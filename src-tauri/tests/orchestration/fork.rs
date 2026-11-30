@@ -227,7 +227,7 @@ fn every_fork_line_tokenizes_to_its_argv_form() {
 #[test]
 fn a_cli_with_no_fork_seam_is_refused_by_the_builder_in_its_own_words() {
     let (reg, _d) = test_registry();
-    for cli in ["copilot", "gemini", "hermes"] {
+    for cli in ["copilot", "gemini", "hermes", "agy"] {
         let want = fork_delegate_refusal(cli).unwrap_or_else(|| panic!("{cli} has no line fork"));
         let line = fork_test_line(&reg, cli, Some(FORK_PARENT), true, Some(FORK_PARENT));
         assert_eq!(line, Err(want.clone()), "{cli}: the string builder refuses with the row's note");

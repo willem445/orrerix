@@ -13,7 +13,7 @@ import {
   SSH_NO_CLIENT,
   type SshPlan,
 } from "./panesetup.ts";
-import { planRemoteAgent, REMOTE_NO_MACHINE, type RemoteAgentInput, type SshRemoteLaunch } from "./remoteagent.ts";
+import { planRemoteAgent, REMOTE_NO_MACHINE, REMOTE_UNREADABLE, type RemoteAgentInput, type SshRemoteLaunch } from "./remoteagent.ts";
 import { sshAddRefusal, sshPassphraseGate, type SshAddOutcome } from "./sshagent.ts";
 import type { SshProfile } from "./sshprofile.ts";
 
@@ -133,7 +133,7 @@ export interface RemoteAgentHost extends SshLaunchHost {
   /** The picked machine, read from the saved list NOW. Never a snapshot taken when
    *  the form opened: the Remote machines dialog may have edited or deleted it
    *  since, and a launch must use the machine as it is. */
-  readMachine(): Promise<SshProfile | null>;
+  readMachine(): Promise<{ machine: SshProfile | null } | null>;
   /** The autopilot words for `program` (`agent_autopilot_flags` with `argv`), or
    *  null when the backend could not answer. */
   autopilotArgv(program: string): Promise<string[] | null>;
@@ -154,7 +154,14 @@ export async function launchRemoteAgent(
   host: RemoteAgentHost
 ): Promise<SshWelcomeResult | null> {
   host.setBusy(true, "Connecting…");
-  const machine = await host.readMachine();
+  const read = await host.readMachine();
+  if (!read) {
+    // A file that could not be read says nothing about the machine: do not tell
+    // the human to add it again.
+    host.refuse(REMOTE_UNREADABLE);
+    return null;
+  }
+  const machine = read.machine;
   if (!machine) {
     host.refuse(REMOTE_NO_MACHINE);
     return null;

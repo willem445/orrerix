@@ -93,6 +93,8 @@ export function remoteFlagsRefusal(remoteShell: string, flags: readonly string[]
 
 export const REMOTE_NO_MACHINE =
   "That machine is no longer saved. Pick another machine, or add it again with Manage machines.";
+export const REMOTE_UNREADABLE =
+  "Could not read your saved SSH connections, so nothing was started. Try again.";
 export const REMOTE_CUSTOM_REFUSAL =
   "A custom command cannot run on a remote machine. Pick one of the listed agents, or run it on this PC.";
 

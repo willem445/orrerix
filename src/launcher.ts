@@ -2392,7 +2392,10 @@ export class WelcomeForm {
       },
       addIdentity: sshAddIdentity,
       // Read at launch, never from `sshKnown`: the dialog may have edited it since.
-      readMachine: async () => (await this.sshProfiles.read())?.profiles.find((m) => m.id === machineId) ?? null,
+      readMachine: async () => {
+        const store = await this.sshProfiles.read();
+        return store && { machine: store.profiles.find((m) => m.id === machineId) ?? null };
+      },
       autopilotArgv: (program) =>
         invoke<string[]>("agent_autopilot_flags", { program, argv: true }).catch(() => null),
     };

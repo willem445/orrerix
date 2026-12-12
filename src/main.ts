@@ -1703,7 +1703,7 @@ async function openActionPane(
         pendingLabel: "Connecting…",
         errorTitle: "Couldn't reconnect",
         title: a.name,
-        body: "SSH connection — dormant. Reconnect opens it again, resuming the remote session when one was recorded.",
+        body: "SSH connection — dormant. Reconnect opens it again. Claude Code and pi resume their session; another agent starts a new conversation.",
         // A profile-less record can never reconnect, and it can say so at MOUNT
         // time rather than making the human click to find out — the same
         // already-know-it-has-nothing case the dormant-agent card uses `initial`
@@ -2982,7 +2982,7 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
     pendingLabel: "Connecting…",
     errorTitle: "Couldn't reconnect",
     title: pane.name,
-    body: "The SSH connection closed. Reconnect opens it again, resuming the remote session when one was recorded.",
+    body: "The SSH connection closed. Reconnect opens it again. Claude Code and pi resume their session; another agent starts a new conversation.",
     initial: initialError ? errorRestoreCardState(initialError) : undefined,
     onClick: () => attempt(true),
     secondary: sshFreshEscape(profileId, recordedSessionId, () => attempt(false)),

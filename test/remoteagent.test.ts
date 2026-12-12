@@ -12,6 +12,7 @@ import {
   runOnFormState,
   REMOTE_CUSTOM_REFUSAL,
   REMOTE_NO_MACHINE,
+  REMOTE_UNREADABLE,
   type RemoteAgentInput,
   type SshRemoteLaunch,
 } from "../src/remoteagent.ts";
@@ -446,7 +447,7 @@ function host(over: Partial<RemoteAgentHost> = {}, store: { machine: SshProfile 
       calls.identity++;
       return { kind: "added" };
     },
-    readMachine: async () => store.machine,
+    readMachine: async () => ({ machine: store.machine }),
     autopilotArgv: async (program) => AUTOPILOT[program] ?? [],
     ...over,
   };
@@ -502,6 +503,35 @@ test("a machine deleted since the form opened refuses the launch and starts noth
   const { h, calls } = host({}, { machine: null });
   assert.equal(await launchRemoteAgent(form("claude"), h), null);
   assert.deepEqual(calls.refused, [[REMOTE_NO_MACHINE, undefined]]);
+});
+
+test("an unreadable machine list says so, and does not tell the human to add the machine again", async () => {
+  const { h, calls } = host({ readMachine: async () => null });
+  assert.equal(await launchRemoteAgent(form("claude"), h), null);
+  assert.deepEqual(calls.refused, [[REMOTE_UNREADABLE, undefined]]);
+  assert.doesNotMatch(REMOTE_UNREADABLE, /add it again/);
+  assert.notEqual(REMOTE_UNREADABLE, REMOTE_NO_MACHINE);
+});
+
+test("Reconnect says a new conversation starts for every CLI that cannot resume, recorded id or not", () => {
+  const cases: Array<[string | null, string | null, boolean]> = [
+    ["claude", "rec", false],
+    ["claude", null, false],
+    ["pi", "rec", false],
+    ["copilot", null, true], // a Run on copilot pane never records an id
+    ["copilot", "stale", true],
+    ["codex", null, true],
+    ["gemini", null, true],
+    ["opencode", null, true],
+    [null, null, false], // a plain login shell has no conversation to lose
+  ];
+  for (const [cli, recorded, expected] of cases) {
+    const remote = cli ? { cli, flags: [], cwd: null } : null;
+    const r = sshReconnectArgv(SSH, machine(), recorded, MINT, remote);
+    assert.equal(r.newConversation, expected, `${cli} / ${recorded}`);
+  }
+  // A plain SSH pane takes the profile's CLI.
+  assert.equal(sshReconnectArgv(SSH, machine({ defaultCli: "copilot" }), null, MINT).newConversation, true);
 });
 
 test("no local ssh client, an unreadable autopilot table, and a refused plan each end the launch with a reason", async () => {

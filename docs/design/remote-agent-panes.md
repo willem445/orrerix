@@ -234,7 +234,8 @@ reads as absent, and Reconnect then uses the profile's default CLI, as it did be
 Reconnect (`sshReconnectArgv`) takes the CLI, flags and folder from the record and
 everything about the host from the machine as it is now. It resumes claude with
 `--resume <id>` and pi with `--session-id <id>` (pi opens or creates). Any other
-CLI starts a new conversation and the toast says so. The folder in the record wins
+CLI starts a new conversation. A notice says so on every such reconnect, whether or not an id was recorded
+(`newConversation`), and the Reconnect card text says it before the click. The folder in the record wins
 over the machine's default, so a reconnect runs where the first launch ran.
 
 The pane's mark and Agents-tab harness come from the CLI actually launched

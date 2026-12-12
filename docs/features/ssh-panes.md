@@ -288,7 +288,8 @@ Four things to know:
   it there. On this PC orrerix answers it for you; it cannot do that over ssh.
 
 Claude Code and pi get a session id from orrerix, so Reconnect can resume them.
-Every other agent starts a new conversation on Reconnect, and the pane says so.
+Every other agent starts a new conversation on Reconnect. The Reconnect card says so, and a notice
+appears each time it happens.
 
 ### Which shell that runs in, and why it matters
 

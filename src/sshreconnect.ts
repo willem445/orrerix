@@ -145,14 +145,13 @@ async function reconnectSshPaneOnce(
   } catch (err) {
     return { ok: false, message: String(err) };
   }
-  // A reconnect that HAD a session to resume and started a new one anyway is the
-  // one outcome the human would otherwise misread: the pane comes back looking
-  // exactly like a resume, on a conversation the far host has never seen. It
-  // happens when the CLI is one whose session identity loomux cannot carry
-  // (`sshMintsSessionId`), so say so rather than let them discover it by asking the
-  // agent about work it has no memory of. A fresh connect with nothing recorded
-  // needs no such notice — nothing was lost.
-  if (recordedSessionId && plan.mode === "fresh") {
+  // A reconnect into a new conversation is the one outcome the human would
+  // otherwise misread: the pane comes back looking exactly like a resume, on a
+  // conversation the far host has never seen. It happens for every CLI whose
+  // session identity loomux cannot carry (`sshMintsSessionId`), recorded id or not
+  // (a Run on copilot pane never records one), so say so rather than let them
+  // discover it by asking the agent about work it has no memory of.
+  if (plan.newConversation) {
     showToast(
       `${profile.name}: reconnected with a NEW remote session — this CLI ` +
         `has no session id orrerix can resume, so the earlier conversation is not the one on screen.`,

@@ -684,6 +684,11 @@ export interface SshReconnect {
    *  one. The caller says which in the UI — "reconnected" and "reconnected, but
    *  your previous conversation is not the one on screen" are different facts. */
   mode: "resume" | "fresh";
+  /** True when the pane runs a CLI that has a conversation orrerix cannot resume
+   *  (`!sshMintsSessionId`), so every reconnect is a new one — whether or not an
+   *  id was recorded. False for claude and pi, and for a plain login shell, which
+   *  has no conversation to lose. The caller says so in a notice. */
+  newConversation: boolean;
 }
 
 /** Rebuild an SSH pane's launch from its SAVED PROFILE for a reconnect (#887 S4)
@@ -742,10 +747,16 @@ export function sshReconnectArgv(
       argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId, remote), recordedSessionId, cli),
       sessionId: recordedSessionId,
       mode: "resume",
+      newConversation: false,
     };
   }
   const sessionId = mints ? mintSessionId() : null;
-  return { argv: sshLaunchArgv(program, profile, sessionId, remote), sessionId, mode: "fresh" };
+  return {
+    argv: sshLaunchArgv(program, profile, sessionId, remote),
+    sessionId,
+    mode: "fresh",
+    newConversation: cli !== null && !mints,
+  };
 }
 
 /** One side's view of what a pane is about to be: the options a spawn was handed,

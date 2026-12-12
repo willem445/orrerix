@@ -87,6 +87,7 @@ detail. `{schemaVersion: 1, profiles: [...]}`, each profile:
 | `remoteShell` | always written | defaults to `"posix"` on read |
 | `port` | no | loomux passes no `-p` |
 | `identityFile` | no | loomux passes no `-i` |
+| `proxyJump` | no | loomux passes no `-J` (#3950; a comma-separated hop list, each hop guarded like `destination`, and a list with one bad hop is dropped whole) |
 | `remoteCwd` | no | the remote login directory |
 | `defaultCli` | no | a plain remote login shell |
 | `keepaliveSeconds` | no | loomux emits no `ServerAliveInterval` at all |
@@ -674,7 +675,7 @@ What shipped, per field:
 
 | Field | Answer | Where |
 | --- | --- | --- |
-| `port`, `keepaliveSeconds`, `identityFile` | **Refuse at the launch seam**, naming the field and the range | `sshDiscardedFieldError`, called from `planPaneSetup` |
+| `port`, `keepaliveSeconds`, `identityFile`, `proxyJump` | **Refuse at the launch seam**, naming the field and the range | `sshDiscardedFieldError`, called from `planPaneSetup` |
 | `remoteCwd` with no remote CLI | **Keep and warn** — the value stays on the saved connection and the form says it won't apply | `sshRemoteCwdWarning` |
 | `defaultCli` loomux doesn't know | **Keep and warn** — it runs on the far host exactly as written, with no session id and no autopilot flags | `sshRemoteCliWarning` |
 
@@ -754,6 +755,12 @@ it cannot hand over a `schemaVersion` either, which closes a third, quieter leak
 in the old shape — `{ ...this.sshStore, profiles }` carried the version from the
 same unread store, so a v2 file could be re-stamped v1 by a form that never saw
 it, defeating `stampedVersion` (#907 NB2) on exactly the path it was written for.
+
+`remove(id)` (#3950) holds the same rules for a delete: it joins the same write
+queue, awaits the read, and declines on a failed read. And the window has ONE
+store object (`src/sshstore.ts`), shared by the launcher form and the Remote
+machines dialog, because two whole-file stores would each publish a copy the other
+had made stale. See [`remote-agent-panes.md`](remote-agent-panes.md).
 
 The launcher keeps a `sshKnown` snapshot for the picker and the field editor, and
 it is a **display** copy only — `read()` hands out a deep copy, so an edit to it

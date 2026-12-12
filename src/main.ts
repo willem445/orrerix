@@ -150,6 +150,7 @@ import { SessionLogStore } from "./sessionlog";
 import { forkCrumbLabel, gatherForkPointers, unrecordedMayBind } from "./forklineage";
 import { SingleFlight } from "./singleflight";
 import { openNotes } from "./notesdialog";
+import { bindMachinesButton } from "./machinesdialog";
 import { noteTargetFor } from "./notesmodel";
 import { loadSessionLog, saveSessionLog } from "./pty";
 
@@ -3931,13 +3932,12 @@ document.getElementById("btn-split-down")!.addEventListener("click", () => openP
 // the Ctrl+Shift+A path — the button is an affordance for it, not a second
 // implementation of it.
 document.getElementById("btn-autosize")!.addEventListener("click", () => activeGrid().autosize());
-// The side dock (#1020 item 6). A button and no keyboard chord, deliberately: every
-// remaining free chord has to clear the agent-cli-reference check first (a Ctrl+Shift+
-// binding is withheld from every terminal pane, so taking one steals it from whatever
-// CLI is running with no escape hatch), and that check is a doc read this change did not
-// do. A dock nobody can toggle from the keyboard is a missing convenience; a dock that
-// eats an agent's binding is a defect.
+// The side dock (#1020 item 6) and Remote machines (#3950; no command palette exists, so a
+// button is its entry point). Buttons and no keyboard chord, deliberately: every remaining
+// free chord has to clear the agent-cli-reference check first (a Ctrl+Shift+ binding is
+// withheld from every terminal pane, so taking one steals it from whatever CLI is running).
 document.getElementById("btn-sidedock")!.addEventListener("click", () => sideDock?.toggle());
+bindMachinesButton(document.getElementById("btn-machines")!, () => activeGrid().activePane?.focus());
 
 // Keep the browser from hijacking terminal-relevant defaults (Ctrl+F etc.
 // stays inside the shell; F5/F7 reach TUI apps instead of the webview).

@@ -73,18 +73,17 @@ import {
   MAX_SSH_PORT,
   MIN_KEEPALIVE_SECONDS,
   MIN_SSH_PORT,
-  SshProfilesStore,
   type RemoteShell,
   type SshProfile,
 } from "./sshprofile";
 import { sshAddRefusal, sshPassphraseGate } from "./sshagent";
+import { sshProfilesStore } from "./sshstore";
+import { manageMachinesButton } from "./machinesdialog";
 import {
   agentCliKnobs,
   discoverGitBash,
   discoverSsh,
   sshAddIdentity,
-  loadSshProfiles,
-  saveSshProfiles,
   loadQuickPresets,
   saveQuickPresets,
 } from "./pty";
@@ -359,6 +358,7 @@ export class WelcomeForm {
   private sshDestInput: HTMLInputElement;
   private sshPortInput: HTMLInputElement;
   private sshIdentityInput: HTMLInputElement;
+  private sshJumpInput: HTMLInputElement;
   /** **Key passphrase** (#2368 slice A). Used ONCE, to run `ssh-add` on the
    *  identity above so the user's own agent holds the key — never saved, never
    *  put on a profile, never handed to a pane. Read into a local in `submit`
@@ -380,8 +380,9 @@ export class WelcomeForm {
    *  never publishes a list nobody has read (#1332). The form hands it ONE
    *  profile and gets back what happened — it cannot reach the list or the
    *  `schemaVersion`, which is what makes the save-before-load defect
-   *  unrepresentable here rather than merely absent. */
-  private readonly sshProfiles = new SshProfilesStore({ load: loadSshProfiles, save: saveSshProfiles });
+   *  unrepresentable here rather than merely absent. The window's ONE store
+   *  (`sshstore.ts`): the Remote machines dialog edits the same file (#3950). */
+  private readonly sshProfiles = sshProfilesStore;
   /** The saved connections as last read, for the picker and the field editor.
    *  A DISPLAY snapshot and never the source of a save — `sshProfiles` owns
    *  what reaches disk. */
@@ -714,6 +715,7 @@ export class WelcomeForm {
     this.sshPortInput.className = "dlg-input dlg-num";
     this.sshIdentityInput = textInput("path to a private key — optional");
     this.sshIdentityInput.addEventListener("input", () => this.updateSshPassphraseField());
+    this.sshJumpInput = textInput("e.g. bastion.example.net — optional");
     this.sshPassphraseInput = textInput("only if that key is passphrase-protected");
     // `password` so it is never rendered, and `autocomplete="off"` /
     // `name=""` so no browser credential store is invited to remember a value
@@ -730,7 +732,7 @@ export class WelcomeForm {
     this.sshKeepaliveInput.min = String(MIN_KEEPALIVE_SECONDS);
     this.sshKeepaliveInput.max = String(MAX_KEEPALIVE_SECONDS);
     this.sshKeepaliveInput.className = "dlg-input dlg-num";
-    this.sshExtraInput = textInput("e.g. -J jump.example.net");
+    this.sshExtraInput = textInput("e.g. -o StrictHostKeyChecking=ask");
     // The remote CLI list is the same catalog the Agent kind offers, minus
     // "custom…" (whose command line is a LOCAL one the user owns — appending it
     // to a remote command would run a machine's worth of assumptions on another
@@ -768,13 +770,17 @@ export class WelcomeForm {
     this.sshField = document.createElement("div");
     this.sshField.className = "dlg-field";
     this.sshField.append(
-      field("Connection", this.sshProfileSel, "saved connections live in sshprofiles.json — never a credential"),
+      sshRow(
+        field("Connection", this.sshProfileSel, "saved connections live in sshprofiles.json — never a credential"),
+        manageMachinesButton(() => void this.reloadSshMachines())
+      ),
       sshRow(field("Name", this.sshNameInput), field("Destination", this.sshDestInput)),
       sshRow(
         field("Port", this.sshPortInput, "blank = your ssh config"),
         field("Identity file", this.sshIdentityInput, "a path, never a key")
       ),
       this.sshPassphraseField,
+      field("Jump host", this.sshJumpInput, "reach it through other hosts, comma-separated — blank = direct"),
       sshRow(
         field("Remote shell", this.sshRemoteShellSel, "how the remote command is quoted"),
         field("Keepalive (s)", this.sshKeepaliveInput, "blank = your ssh config")
@@ -2117,6 +2123,19 @@ export class WelcomeForm {
   }
   private sshLoad: Promise<void> | null = null;
 
+  /** After the Remote machines dialog closes (#3950): re-read the machines. The
+   *  fields ARE the profile, so a picked machine shows its new values (or clears
+   *  if deleted); a "new" connection being typed is left alone. An unreadable file
+   *  leaves the picker as it was. */
+  private async reloadSshMachines(): Promise<void> {
+    const store = await this.sshProfiles.read();
+    if (!store) return;
+    const wasNew = this.sshProfileSel.value === SSH_NEW;
+    this.sshKnown = store.profiles;
+    this.paintSshProfiles();
+    if (!wasNew) this.applySshProfile();
+  }
+
   /** Rebuild the picker: every saved connection, then the "new" entry. */
   private paintSshProfiles(): void {
     const current = this.sshProfileSel.value;
@@ -2146,6 +2165,7 @@ export class WelcomeForm {
     this.sshDestInput.value = picked?.destination ?? "";
     this.sshPortInput.value = picked?.port !== undefined && picked?.port !== null ? String(picked.port) : "";
     this.sshIdentityInput.value = picked?.identityFile ?? "";
+    this.sshJumpInput.value = picked?.proxyJump ?? "";
     // Nothing about a passphrase is persisted, so there is nothing to seed —
     // and carrying the one typed for the PREVIOUS connection across a switch
     // would send it to a different host's key. Clear it with the rest.
@@ -2252,6 +2272,7 @@ export class WelcomeForm {
       destination,
       port: optionalNumber(this.sshPortInput),
       identityFile: this.sshIdentityInput.value.trim() || null,
+      proxyJump: this.sshJumpInput.value.trim() || null,
       remoteCwd: this.sshRemoteCwdInput.value.trim() || null,
       defaultCli: this.sshCliSel.value || null,
       remoteShell: this.sshRemoteShellSel.value as RemoteShell,

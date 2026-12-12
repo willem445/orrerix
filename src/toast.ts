@@ -32,6 +32,13 @@ function hide(): void {
   toastEl?.classList.remove("visible");
 }
 
+/** Dismiss the current toast now. For a toast that outlives its reason (a progress
+ *  line whose work has ended). */
+export function hideToast(): void {
+  clearTimeout(toastTimer);
+  hide();
+}
+
 /**
  * Show a transient toast. `kind` tints it: "error" (red) or "info" (neutral).
  *

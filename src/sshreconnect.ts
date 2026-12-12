@@ -14,6 +14,7 @@ import {
 } from "./panesetup";
 import { decodeSshProfiles } from "./sshprofile";
 import type { SshRemoteLaunch } from "./remoteagent";
+import { prepareMachineForLaunch } from "./machinepower";
 import type { Pane } from "./pane";
 
 /** What a reconnect card shows: it worked, or why not. Same shape as main.ts's
@@ -120,6 +121,11 @@ async function reconnectSshPaneOnce(
     return { ok: false, message: `Could not read your saved SSH connections: ${String(err)}` };
   }
   if (!profile) return { ok: false, message: SSH_PROFILE_GONE };
+  // A machine with power commands is started and waited for first (#3952); one without
+  // returns at once. The machine that comes back may carry this launch's resolved host.
+  const ready = await prepareMachineForLaunch(profile);
+  if (!ready.ok) return { ok: false, message: ready.message };
+  profile = ready.machine;
   let plan;
   try {
     // Web Crypto — the webview's, never a getrandom crate (constraint 2 governs

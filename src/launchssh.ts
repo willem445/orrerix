@@ -13,6 +13,7 @@ import {
   SSH_NO_CLIENT,
   type SshPlan,
 } from "./panesetup.ts";
+import type { PrepareResult } from "./machinepowermodel.ts";
 import { planRemoteAgent, REMOTE_NO_MACHINE, REMOTE_UNREADABLE, type RemoteAgentInput, type SshRemoteLaunch } from "./remoteagent.ts";
 import { sshAddRefusal, sshPassphraseGate, type SshAddOutcome } from "./sshagent.ts";
 import type { SshProfile } from "./sshprofile.ts";
@@ -137,6 +138,10 @@ export interface RemoteAgentHost extends SshLaunchHost {
   /** The autopilot words for `program` (`agent_autopilot_flags` with `argv`), or
    *  null when the backend could not answer. */
   autopilotArgv(program: string): Promise<string[] | null>;
+  /** Start the machine, wait for ssh and resolve its host, when it has power commands
+   *  (#3952). Absent or a machine with none = the machine as it is. The result's
+   *  machine may carry a different destination, for THIS launch only. */
+  prepareMachine?(machine: SshProfile): Promise<PrepareResult>;
 }
 
 /** What the form hands a Run on launch. */
@@ -192,6 +197,16 @@ export async function launchRemoteAgent(
   } catch (err) {
     host.refuse(String(err instanceof Error ? err.message : err), "folder");
     return null;
+  }
+  // Only after the plan is known good, so a refusal above never starts a cloud machine.
+  const ready = host.prepareMachine ? await host.prepareMachine(plan.profile) : null;
+  if (ready && !ready.ok) {
+    host.refuse(ready.message);
+    return null;
+  }
+  // The same words with the destination this launch resolved. The saved machine is not touched.
+  if (ready && ready.machine.destination !== plan.profile.destination) {
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null, plan.remote);
   }
   return {
     kind: "ssh",

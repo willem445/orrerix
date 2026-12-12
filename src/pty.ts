@@ -19,6 +19,7 @@ import type { CliModelReply } from "./modelwire";
 import type { SessionSource } from "./sessionsource.ts";
 import type { SshAddOutcome } from "./sshagent";
 import type { SshTestResult } from "./machinesmodel";
+import type { MachineCommandResult } from "./machinepowermodel";
 import { PtyRouter, type RouteOwner } from "./ptyroute.ts";
 
 export interface SpawnOptions {
@@ -167,6 +168,23 @@ export const sshAddIdentity = (
  *  `classifySshTest` to turn into one paragraph. */
 export const sshTestConnection = (args: string[]): Promise<SshTestResult> =>
   invoke<SshTestResult>("ssh_test_connection", { args });
+
+/** Run ONE power command of a machine (#3952) — start, stop, status or resolve host —
+ *  and report what happened. The single invoke site for `run_machine_command`, per
+ *  CLAUDE.md constraint 5.
+ *
+ *  `argv` is the program and its arguments, one word per element, exactly as the
+ *  profile stores them. The backend resolves the program on this PC's PATH, runs it with
+ *  no console and no stdin under `timeoutMs` (clamped to 1 to 300 seconds), and returns
+ *  the exit code and the tail of stdout and stderr. It knows no cloud: what the command
+ *  is and what its output means are the profile's and `machinepowermodel.ts`'s.
+ *
+ *  The words are not inert — they name a program that runs. The boundary is that they
+ *  are the human's own text from the machine's profile and that the webview is
+ *  trusted; the command is disabled on the remote-engine roster. Rejects only when the
+ *  command itself could not run. */
+export const runMachineCommand = (argv: string[], timeoutMs: number): Promise<MachineCommandResult> =>
+  invoke<MachineCommandResult>("run_machine_command", { argv, timeoutMs });
 
 /** The model knobs loomux can actually set on an agent CLI (#687) — the CLI's
  *  `CLI_CAPS` row, reported verbatim by the backend so the launcher, the workflow

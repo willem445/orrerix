@@ -589,3 +589,53 @@ test("the SSH kind still launches as before: client, session id, save, then the 
   assert.equal(await launchSshPane({ kind: "ssh", profile, name: "box" }, none.h), null);
   assert.match(none.calls.refused[0][0], /No ssh client/);
 });
+
+// ---------- machine power (#3952) ----------
+
+test("a Run on launch prepares the machine, and the pane connects to the host that came back", async () => {
+  const seen: string[] = [];
+  const { h, calls } = host({
+    prepareMachine: async (m) => {
+      seen.push(m.destination);
+      return { ok: true, machine: { ...m, destination: "dev@resolved.example.net" }, started: true };
+    },
+  });
+  const out = await launchRemoteAgent(form("claude"), h);
+  assert.ok(out);
+  assert.deepEqual(seen, [machine().destination], "it was prepared as the SAVED machine");
+  assert.ok(out.argv.includes("dev@resolved.example.net"), "the launch uses the resolved host");
+  assert.equal(out.argv.includes(machine().destination), false, "and not the saved one");
+  assert.equal(out.profileId, "m1", "the pane still records the machine, not the address");
+  assert.deepEqual(calls.persisted, [], "the resolved host is never saved");
+});
+
+test("a machine that cannot be made ready ends the launch with its reason, and no pane opens", async () => {
+  const { h, calls } = host({
+    prepareMachine: async () => ({ ok: false, cancelled: false, message: "The start command failed." }),
+  });
+  assert.equal(await launchRemoteAgent(form("claude"), h), null);
+  assert.equal(calls.refused[0][0], "The start command failed.");
+});
+
+test("a launch that is refused before it starts never starts a machine", async () => {
+  let prepared = 0;
+  const { h } = host({
+    prepareMachine: async (m) => {
+      prepared++;
+      return { ok: true, machine: m, started: false };
+    },
+  });
+  assert.equal(await launchRemoteAgent(form("claude", { isCustom: true }), h), null, "a custom command is refused");
+  assert.equal(await launchRemoteAgent(form("claude", { folder: "a\nb" }), h), null, "a bad folder is refused");
+  assert.equal(prepared, 0);
+  // Positive control: the same host does prepare for a good launch.
+  assert.ok(await launchRemoteAgent(form("claude"), h));
+  assert.equal(prepared, 1);
+});
+
+test("a host with no prepare step launches as it did before", async () => {
+  const { h } = host();
+  assert.equal("prepareMachine" in h, false);
+  const out = await launchRemoteAgent(form("claude"), h);
+  assert.ok(out && out.argv.includes(machine().destination));
+});

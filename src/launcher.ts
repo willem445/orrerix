@@ -79,6 +79,7 @@ import {
   type SshProfile,
 } from "./sshprofile";
 import { sshProfilesStore } from "./sshstore";
+import { prepareMachineForLaunch } from "./machinepower";
 import { launchRemoteAgent, launchSshPane, type RemoteAgentHost, type SshWelcomeResult } from "./launchssh";
 import { RunOnSection } from "./launcherrunon";
 import { runOnFormState, type RunOnLocalControl } from "./remoteagent";
@@ -2403,6 +2404,7 @@ export class WelcomeForm {
       },
       autopilotArgv: (program) =>
         invoke<string[]>("agent_autopilot_flags", { program, argv: true }).catch(() => null),
+      prepareMachine: (m) => prepareMachineForLaunch(m, { onProgress: (text) => this.setBusy(true, text) }),
     };
   }
 

@@ -143,6 +143,7 @@ import { forkCrumbLabel, gatherForkPointers, unrecordedMayBind } from "./forklin
 import { SingleFlight } from "./singleflight";
 import { openNotes } from "./notesdialog";
 import { bindMachinesButton } from "./machinesdialog";
+import { startMachinePower } from "./machinepower";
 import { noteTargetFor } from "./notesmodel";
 import { loadSessionLog, saveSessionLog } from "./pty";
 
@@ -3803,6 +3804,7 @@ document.getElementById("btn-autosize")!.addEventListener("click", () => activeG
 // withheld from every terminal pane, so taking one steals it from whatever CLI is running).
 document.getElementById("btn-sidedock")!.addEventListener("click", () => sideDock?.toggle());
 bindMachinesButton(document.getElementById("btn-machines")!, () => activeGrid().activePane?.focus());
+startMachinePower(everyPane); // the idle-stop watch and the dialog's open-pane count (#3952)
 
 // Keep the browser from hijacking terminal-relevant defaults (Ctrl+F etc.
 // stays inside the shell; F5/F7 reach TUI apps instead of the webview).

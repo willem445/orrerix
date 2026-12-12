@@ -44,6 +44,7 @@ pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` agains
 pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser and a session against stand-in children
 pub mod remotexfer; // pub: the #3962 integration test drives the batch, the name checks and a job against stand-in children
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
+pub mod treekill; // pub: the #3947 tree-teardown integration tests drive it on real process trees
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
 pub mod usage; // pub: exercised by orchestration integration tests
 pub mod voice; // voice-prompt prototype (#58); pub: pure helpers are unit-tested

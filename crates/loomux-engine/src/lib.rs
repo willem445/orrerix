@@ -744,6 +744,13 @@
 //! declaring a second set. The wiring that opens panes, types briefs and
 //! raises the finish notice is `src-tauri/src/orchestration/qdtick.rs`. See
 //! `docs/design/quick-orchestration.md`.
+//!
+//! [`proctree`] (#3947) is the descendant walk behind pane teardown: given a
+//! process table and a lookup for creation times, it returns every process
+//! below a pane's root, with a creation-time rule that stops a reused PID
+//! from adopting a stranger. Pure, so its rules are unit-tested here; the
+//! OS layers that read the table and send the signals are in
+//! `src-tauri/src/treekill.rs`. See `docs/design/job-object-teardown.md`.
 
 pub mod agyhook;
 pub mod brand;
@@ -768,6 +775,7 @@ pub mod obs;
 pub mod pathseg;
 pub mod plandoc;
 pub mod plandrive;
+pub mod proctree;
 pub mod profiles;
 pub mod providerlimit;
 pub mod published;

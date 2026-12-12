@@ -223,6 +223,12 @@ pub struct PtyHandle {
     /// `None` when job creation failed (fail-soft) — pre-#78 behavior.
     #[cfg(target_os = "windows")]
     _job: Option<JobHandle>,
+    /// The pane's root process — the direct child — by PID and creation time
+    /// (#3947). Every teardown path walks the process tree down from it and
+    /// signals each descendant (`crate::treekill`), because the job above and
+    /// the Unix hang-up both miss processes that left them. `None` when the
+    /// identity could not be read; that pane gets the pre-#3947 teardown.
+    root: Option<crate::treekill::RootId>,
     /// How many characters are currently sitting UNSUBMITTED in this pane's
     /// input box (#111, refined by #171). Tracked from the *content* of each
     /// human write, not from output bytes: printable input adds to the count,
@@ -392,11 +398,42 @@ fn spawn_pane_writer(
     tx
 }
 
+/// Tear one removed pane down, whole tree first (#3947).
+///
+/// The order matters. [`crate::treekill::Teardown::begin`] walks the root's
+/// descendants while the root is still alive — a descendant is found through
+/// its parent — and signals every one of them, in the job or not:
+/// `TerminateProcess` on Windows, `SIGTERM` to the pane's process group and
+/// to each descendant on Unix. Then the root is killed. Then the handle drops,
+/// which closes the job (Windows) and the master side of the pty (the hang-up
+/// on Unix): the second layer, for anything the walk could not reach. Last,
+/// on Unix, `SIGKILL` for what is still alive after `grace`.
+fn tear_down_pane(id: u32, mut h: PtyHandle, grace: std::time::Duration) {
+    let teardown = h.root.map(crate::treekill::Teardown::begin);
+    let _ = h.killer.kill();
+    if let Some(t) = &teardown {
+        if t.found() > 0 {
+            crate::obs::breadcrumb("pty-tree-kill", &format!("id={id} found={}", t.found()));
+        }
+    }
+    drop(h);
+    if let Some(t) = teardown {
+        t.finish(grace);
+    }
+}
+
 impl PtyManager {
     /// Kill every child process; used on app shutdown so shells (and any
     /// agents running in them) don't outlive the window.
+    ///
+    /// Each pane's whole tree goes, not only its root (#3947): see
+    /// [`PtyManager::kill`]. On Unix the `SIGKILL` escalation runs HERE, after
+    /// one shared [`crate::treekill::SHUTDOWN_GRACE`] for all panes, because
+    /// the process exits right after this returns and a background thread
+    /// would not get to send it.
     pub fn kill_all(&self) {
         let handles: Vec<_> = self.ptys.lock_safe().drain().collect();
+        let mut teardowns = Vec::new();
         for (id, mut h) in handles {
             // #2365: the `pty-exit … expected=false` line is written by each
             // pty's waiter thread only after `child.wait()` returns, and this
@@ -409,7 +446,13 @@ impl PtyManager {
             // purpose — it names the whole line, `shutdown kill id=N` — where
             // every other breadcrumb event is one hyphenated token.
             crate::obs::breadcrumb("shutdown kill", &format!("id={id}"));
+            let teardown = h.root.map(crate::treekill::Teardown::begin);
             let _ = h.killer.kill();
+            teardowns.extend(teardown);
+        }
+        let deadline = std::time::Instant::now() + crate::treekill::SHUTDOWN_GRACE;
+        for t in teardowns {
+            t.finish(deadline.saturating_duration_since(std::time::Instant::now()));
         }
     }
 
@@ -851,11 +894,36 @@ impl PtyManager {
     /// looks identical and is not: it extends the lock over the syscall,
     /// which is exactly what `writer_handle`'s stated lock order forbids.
     /// `kill_all` above has the same shape for the same reason.
+    ///
+    /// **The whole tree goes, and not on the caller's thread** (#3947). The
+    /// map removal stays here, so the pane is gone from every lookup when this
+    /// returns. The removed handle goes to a `pane-teardown` thread, which
+    /// runs [`tear_down_pane`]: walk the tree, signal it, kill the root, drop
+    /// the handle. The walk reads the OS process table, which is more work than
+    /// a sync command on the webview thread may do (`kill_pty` is filed
+    /// `cheap` in `tests/perf_dispatch.rs`), and the Unix grace before
+    /// `SIGKILL` must not be waited out here. If no thread can be started,
+    /// the teardown runs here with no grace, so the pane is never left alive.
     pub fn kill(&self, id: u32) {
         self.expected_exits.lock_safe().insert(id);
         let handle = self.ptys.lock_safe().remove(&id);
-        if let Some(mut h) = handle {
-            let _ = h.killer.kill();
+        if let Some(h) = handle {
+            // A spawn that fails drops its closure, and the handle with it, so
+            // the handle rides in a slot the fallback below can take back.
+            let slot = Arc::new(Mutex::new(Some(h)));
+            let theirs = slot.clone();
+            let spawned = std::thread::Builder::new().name("pane-teardown".into()).spawn(move || {
+                let taken = theirs.lock_safe().take();
+                if let Some(h) = taken {
+                    tear_down_pane(id, h, crate::treekill::PANE_GRACE);
+                }
+            });
+            if spawned.is_err() {
+                let taken = slot.lock_safe().take();
+                if let Some(h) = taken {
+                    tear_down_pane(id, h, std::time::Duration::ZERO);
+                }
+            }
         }
     }
 
@@ -962,6 +1030,108 @@ impl PtyManager {
         (captured, gate)
     }
 
+    /// Test-only (#3947): register a pane whose child is a REAL command on a
+    /// real pty, with the root identity `spawn_pty` records and, when
+    /// `with_job` is set, the same Job Object. A test can then drive the real
+    /// [`PtyManager::kill`] over a real process tree. The command must be a
+    /// harmless stand-in, never an agent CLI (CLAUDE.md constraint 3).
+    ///
+    /// Three things differ from `spawn_pty`, each for the test's sake:
+    ///
+    /// - `with_job: false` leaves the job out (Windows), so a test can show
+    ///   that the tree teardown reaps a tree that no job holds.
+    /// - The returned [`HeldConsole`] keeps the pty's master side open after
+    ///   the handle leaves the map. Closing the master is the second layer
+    ///   (ConPTY closes its console clients; Unix sends `SIGHUP`). While the
+    ///   test holds it, a dead descendant can only be the tree teardown's work.
+    /// - A reader thread answers the host's cursor-position query, as xterm.js
+    ///   does in a real pane: the inbox Windows conhost does not start the
+    ///   child until that query is answered (#3897).
+    ///
+    /// Returns the root's PID, or `None` if the pty or the spawn failed.
+    #[doc(hidden)] // pub for integration tests
+    pub fn register_command_for_test(
+        &self,
+        id: u32,
+        program: &str,
+        args: &[&str],
+        with_job: bool,
+    ) -> Option<(u32, HeldConsole)> {
+        let pair = native_pty_system()
+            .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
+            .ok()?;
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd.cwd(std::env::temp_dir());
+        let child = pair.slave.spawn_command(cmd).ok()?;
+        drop(pair.slave);
+        let pid = child.process_id()?;
+        let root = crate::treekill::RootId::of(pid);
+
+        #[cfg(target_os = "windows")]
+        let job = if with_job { assign_kill_on_close_job(pid) } else { None };
+        #[cfg(not(target_os = "windows"))]
+        let _ = with_job;
+
+        let killer = child.clone_killer();
+        let writer: SharedWriter = Arc::new(Mutex::new(pair.master.take_writer().ok()?));
+        let mut reader = pair.master.try_clone_reader().ok()?;
+        let output = Arc::new(Mutex::new(OutputBuf::default()));
+        {
+            const DSR_CPR: &[u8] = b"\x1b[6n";
+            const CPR_REPLY: &[u8] = b"\x1b[1;1R";
+            let output = output.clone();
+            let writer = writer.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                // The last bytes of the previous read, so a query split across
+                // two reads is still seen. Shorter than the query, so a query
+                // already answered cannot be inside it.
+                let mut carry: Vec<u8> = Vec::new();
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = &buf[..n];
+                    output.lock_safe().append(chunk);
+                    carry.extend_from_slice(chunk);
+                    let asked = carry.windows(DSR_CPR.len()).filter(|w| *w == DSR_CPR).count();
+                    for _ in 0..asked {
+                        let mut w = writer.lock_safe();
+                        let _ = w.write_all(CPR_REPLY);
+                        let _ = w.flush();
+                    }
+                    let keep = carry.len().min(DSR_CPR.len() - 1);
+                    carry.drain(..carry.len() - keep);
+                }
+            });
+        }
+
+        let master: SharedMaster = Arc::new(Mutex::new(pair.master));
+        let writer_jobs = spawn_pane_writer(
+            id,
+            Arc::downgrade(&self.ptys),
+            self.neutral_gate_throttle.clone(),
+        );
+        self.ptys.lock_safe().insert(
+            id,
+            PtyHandle {
+                master: master.clone(),
+                writer,
+                killer,
+                output,
+                user_input_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                #[cfg(target_os = "windows")]
+                _job: job,
+                root,
+                input_box_len: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+                shell_kind: ShellKind::PowerShell,
+                writer_jobs,
+            },
+        );
+        Some((pid, HeldConsole { _master: master, child }))
+    }
+
     fn register_fake_inner(
         &self,
         id: u32,
@@ -1035,6 +1205,9 @@ impl PtyManager {
                 user_input_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 #[cfg(target_os = "windows")]
                 _job: job,
+                // A fake's child exits at once and nothing walks from it: the
+                // tree teardown is pinned by `register_command_for_test`.
+                root: None,
                 input_box_len: Arc::new(std::sync::atomic::AtomicI64::new(0)),
                 shell_kind: ShellKind::PowerShell,
                 writer_jobs,
@@ -1097,6 +1270,25 @@ impl PtyManager {
     #[doc(hidden)] // pub for integration tests
     pub fn output_ring_for_test(&self, id: u32) -> Option<Arc<Mutex<OutputBuf>>> {
         Some(self.ptys.lock_safe().get(&id)?.output.clone())
+    }
+}
+
+/// Test-only (#3947): what [`PtyManager::register_command_for_test`] hands
+/// back. It keeps the pty's master side open, so the second teardown layer
+/// (ConPTY closing its console clients, the Unix hang-up) cannot act while a
+/// test holds it, and it keeps the root's child object, so the root's PID
+/// stays pinned to the root.
+#[doc(hidden)] // pub for integration tests
+pub struct HeldConsole {
+    _master: SharedMaster,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+}
+
+impl HeldConsole {
+    /// Whether the root has exited. On Unix this also reaps it, as the pane's
+    /// waiter thread does in production. `None` if the state cannot be read.
+    pub fn root_exited(&mut self) -> Option<bool> {
+        self.child.try_wait().ok().map(|s| s.is_some())
     }
 }
 
@@ -1921,6 +2113,14 @@ fn spawn_pty_blocking(
         }
     };
 
+    // The root's identity for the tree teardown (#3947), read while the child
+    // is certainly alive. A failure is breadcrumbed; the pane then gets the
+    // pre-#3947 teardown.
+    let root = child.process_id().and_then(crate::treekill::RootId::of);
+    if root.is_none() {
+        crate::obs::breadcrumb("pty-root-id-fail", &format!("pid={:?}", child.process_id()));
+    }
+
     let killer = child.clone_killer();
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -1946,6 +2146,7 @@ fn spawn_pty_blocking(
             user_input_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(target_os = "windows")]
             _job: job,
+            root,
             input_box_len: Arc::new(std::sync::atomic::AtomicI64::new(0)),
             // Record what actually spawned, not what was requested, so the
             // folder-picker cd is truthful even after a discovery-miss fallback.
@@ -2017,6 +2218,16 @@ fn spawn_pty_blocking(
     // never noticed the pane). Its three handles were cloned out above.
     std::thread::spawn(move || {
         let status = child.wait();
+        // The root has exited; anything it started must go with the pane
+        // (#3947). Its PID cannot have been reused on Windows: `child` still
+        // holds a handle to it. On Unix `wait` has reaped it, so the teardown
+        // checks the PID's creation time first. Before the handle is removed
+        // below, so the job (Windows) is still open as the second layer. The
+        // Unix escalation runs on its own thread, so `pty-exit` is not held
+        // back by the grace.
+        if let Some(r) = root {
+            crate::treekill::Teardown::begin(r).finish_in_background(crate::treekill::PANE_GRACE);
+        }
         // Snapshot the removed handle's output BEFORE it's dropped (#281): the
         // instant this pty leaves the live map, its ring is gone — before this,
         // a caller asking "why did this die" even a moment later got nothing

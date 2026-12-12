@@ -52,8 +52,13 @@ fn isolate_data_root() {
 /// One live descendant: PID, lowercased image name, depth below the root.
 type Descendant = (u32, String, u32);
 
-fn refresh(sys: &mut System) {
+/// A FRESH read of the process table. A `System` that is only refreshed keeps
+/// the name it first saw for a PID, and on Unix that is the name before
+/// `exec`: a `perl` that `sh` forked reads as `sh` forever (seen on Linux).
+fn table() -> System {
+    let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    sys
 }
 
 /// Every live descendant of `root_pid`, read from the OS process table with
@@ -86,16 +91,13 @@ fn live_descendants(sys: &System, root_pid: u32, born_at_or_after: u64) -> Vec<D
 /// Wait until every `(name, depth)` in `want` hangs off `root_pid`, and return
 /// the tree. Panics with the tree it saw if that does not happen in time.
 fn wait_for_tree(root_pid: u32, want: &[(&str, u32)]) -> Vec<Descendant> {
-    let mut sys = System::new();
-    refresh(&mut sys);
-    let born = sys
+    let born = table()
         .process(Pid::from_u32(root_pid))
         .map(|p| p.start_time())
         .expect("the root must be in the process table");
     let deadline = Instant::now() + TREE_APPEARS;
     loop {
-        refresh(&mut sys);
-        let tree = live_descendants(&sys, root_pid, born);
+        let tree = live_descendants(&table(), root_pid, born);
         let complete = want.iter().all(|(name, depth)| {
             tree.iter().any(|(_, n, d)| n.starts_with(name) && d == depth)
         });
@@ -308,9 +310,8 @@ mod unix_trees {
     /// Wait until every member of `tree` is gone. Returns the survivors.
     fn survivors_after(tree: &[Descendant], budget: Duration) -> Vec<Descendant> {
         let deadline = Instant::now() + budget;
-        let mut sys = System::new();
         loop {
-            refresh(&mut sys);
+            let sys = table();
             let left: Vec<Descendant> = tree.iter().filter(|(pid, _, _)| !gone(&sys, *pid)).cloned().collect();
             if left.is_empty() || Instant::now() >= deadline {
                 return left;
@@ -360,10 +361,8 @@ mod unix_trees {
     /// Both `sleep`s of the trap test, which `sh` starts one after the other.
     fn wait_for_two_sleeps(root_pid: u32) -> Vec<Descendant> {
         let deadline = Instant::now() + TREE_APPEARS;
-        let mut sys = System::new();
         loop {
-            refresh(&mut sys);
-            let tree = live_descendants(&sys, root_pid, 0);
+            let tree = live_descendants(&table(), root_pid, 0);
             if tree.iter().filter(|(_, n, _)| n.starts_with("sleep")).count() >= 2 {
                 return tree;
             }

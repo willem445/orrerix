@@ -260,7 +260,7 @@ mod os {
 
 #[cfg(unix)]
 mod os {
-    use super::{walk, Member, ProcEntry, RootId, Teardown};
+    use super::{walk, ProcEntry, RootId, Teardown};
     use std::time::{Duration, Instant};
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 

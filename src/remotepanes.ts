@@ -31,7 +31,7 @@ import {
   type BranchMemo,
   type RemoteSessionRow,
 } from "./remoteprobemodel";
-import { setRemoteCwdListener } from "./remotecwd";
+import { remoteLaunchedAt, setRemoteCwdListener, setRemotePaneGoneListener } from "./remotecwd";
 import {
   clockSkewMs,
   isRemoteDiscoverable,
@@ -65,7 +65,7 @@ export interface RemotePanesHost {
 
 /** A pane with an SSH connection that is open or opening. */
 function holdsMachine(p: Pane): boolean {
-  return p.isSshPane && p.sshProfile !== null && !p.isDormant && !p.exited;
+  return p.isSshPane && p.sshProfile !== null && !p.isDormant && !p.exited && !p.disposed;
 }
 
 /** Whether the pane is on screen: its tab is shown and it has a box. */
@@ -173,7 +173,9 @@ async function discoverIds(): Promise<void> {
       if (cwd === null || p.firstInputAt === null) continue;
       const key = String(p.ptyId);
       keyed.set(key, p);
-      forPlan.push({ key, cli: remoteCli(p) as RemoteDiscoverable, cwd, firstInputAt: p.firstInputAt });
+      // The process start, not the first input: copilot makes its session when it starts.
+      const startedAt = remoteLaunchedAt(p) ?? p.firstInputAt;
+      forPlan.push({ key, cli: remoteCli(p) as RemoteDiscoverable, cwd, startedAt });
     }
     const since = sinceSeconds(forPlan, skew);
     if (since === null) continue;
@@ -216,6 +218,8 @@ export function startRemotePanes(h: RemotePanesHost): void {
   if (host) return;
   host = h;
   setRemoteCwdListener<Pane>((p) => void readBranch(p));
+  // A closed pane lets its machine go now: the tick below does not run in a hidden window.
+  setRemotePaneGoneListener(() => syncHolds());
   let timer: number | undefined;
   const gate = new PollGate(
     {

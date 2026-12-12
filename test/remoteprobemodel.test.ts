@@ -16,14 +16,23 @@ import {
   folderSuggestions,
   parseBranch,
   parseLsDirs,
+  openFailureIsTransient,
   parseNow,
   parseSessions,
+  parseStart,
   planFolderQuery,
   posixCwdKey,
   posixOscCwd,
   remoteCwdSeed,
 } from "../src/remoteprobemodel.ts";
-import { reportRemoteCwd, seedRemoteCwd, setRemoteCwdListener } from "../src/remotecwd.ts";
+import {
+  noteRemotePaneGone,
+  remoteLaunchedAt,
+  reportRemoteCwd,
+  seedRemoteCwd,
+  setRemoteCwdListener,
+  setRemotePaneGoneListener,
+} from "../src/remotecwd.ts";
 import { sshProbeArgs } from "../src/sshcommand.ts";
 
 // ---------- parsing a reply ----------
@@ -74,21 +83,57 @@ test("the chip shows the branch, a bracketed hash for a detached head, and hides
 });
 
 test("session rows are checked field by field", () => {
-  const good = "S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t/srv/app";
+  const good = "S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t2023-11-14T22:13:00Z\t/srv/app";
   assert.deepEqual(parseSessions([good]), [
-    { id: "11111111-aaaa-bbbb-cccc-222222222222", modifiedMs: 1700000000000, cwd: "/srv/app" },
+    { id: "11111111-aaaa-bbbb-cccc-222222222222", modifiedMs: 1700000000000, startMs: Date.parse("2023-11-14T22:13:00Z"), cwd: "/srv/app" },
   ]);
   const bad = [
-    "S\tnot an id\t1700000000\t/x",
+    "S\tnot an id\t1700000000\t2023-11-14T22:13:00Z\t/x",
     "S\t11111111-aaaa-bbbb-cccc-222222222222\tsoon\t/x",
-    "S\t--flag-1234\t1700000000\t/x",
-    "S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t/x\u001b[31m",
-    "X\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t/x",
+    "S\t--flag-1234\t1700000000\t2023-11-14T22:13:00Z\t/x",
+    "S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t2023-11-14T22:13:00Z\t/x\u001b[31m",
+    "X\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t2023-11-14T22:13:00Z\t/x",
     "S\t11111111-aaaa-bbbb-cccc-222222222222",
   ];
   assert.deepEqual(parseSessions(bad), []);
   // A row with no folder is kept with an empty one (the matcher refuses an unknown folder).
-  assert.equal(parseSessions(["S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t"])[0].cwd, "");
+  assert.equal(parseSessions(["S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t\t"])[0].cwd, "");
+});
+
+test("a session's start is an ISO time with a zone, or nothing", () => {
+  assert.equal(parseStart("2026-12-12T10:05:00.500Z"), Date.parse("2026-12-12T10:05:00.500Z"));
+  assert.equal(parseStart("2026-12-12T10:05:00+02:00"), Date.parse("2026-12-12T08:05:00Z"));
+  assert.equal(parseStart(" 2026-12-12T10:05Z "), Date.parse("2026-12-12T10:05:00Z"));
+  // A time with no zone would be read in THIS PC's zone, which is not the machine's.
+  for (const bad of ["", "2026-12-12T10:05:00", "2026-12-12 10:05:00Z", "yesterday", "1700000000", "2026-13-45T99:99:99Z"]) {
+    assert.equal(parseStart(bad), null, JSON.stringify(bad));
+  }
+  const row = parseSessions(["S\t11111111-aaaa-bbbb-cccc-222222222222\t1700000000\t\t/srv/app"])[0];
+  assert.equal(row.startMs, null, "a file that names no start still lists, with a null start");
+  assert.equal(row.cwd, "/srv/app");
+});
+
+test("only a network-level ssh failure counts as one that may pass", () => {
+  for (const t of [
+    "ssh: connect to host gpu port 22: Connection timed out",
+    "ssh: connect to host gpu port 22: No route to host",
+    "ssh: connect to host gpu port 22: Connection refused",
+    "ssh: Could not resolve hostname gpu: Name or service not known",
+    "connect to host x port 22: Network is unreachable",
+  ]) {
+    assert.equal(openFailureIsTransient(t), true, t);
+  }
+  // A refusal by the server is the human's to fix, and trying again is what a ban counts.
+  for (const t of [
+    "user@gpu: Permission denied (publickey,password).",
+    "Host key verification failed.",
+    "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@",
+    "Too many authentication failures",
+    "",
+    "something nobody has seen before",
+  ]) {
+    assert.equal(openFailureIsTransient(t), false, JSON.stringify(t));
+  }
 });
 
 // ---------- the remote path ----------
@@ -286,4 +331,53 @@ test("the remote reads never name a local-path function, and the pane returns be
   assert.ok(ssh > 0, "the SSH branch hands off to reportRemoteCwd");
   assert.ok(ssh < handler.indexOf("this.cwdRaw = path"), "and it returns before the local cwd is set");
   assert.ok(ssh < handler.indexOf("setGitWatch(this.ptyId, path)"));
+});
+
+test("the launch time is stamped on every seed, and a closed pane is announced", () => {
+  const pane = { remoteCwd: null as string | null };
+  assert.equal(remoteLaunchedAt(pane), null);
+  const before = Date.now();
+  seedRemoteCwd(pane, { cwd: "/srv" });
+  const first = remoteLaunchedAt(pane);
+  assert.ok(first !== null && first >= before, "a launch stamps the process start");
+  seedRemoteCwd(pane, null); // a Reconnect with no record is still a new process
+  assert.ok((remoteLaunchedAt(pane) ?? 0) >= (first ?? 0));
+  let gone = 0;
+  setRemotePaneGoneListener(() => gone++);
+  try {
+    noteRemotePaneGone();
+    noteRemotePaneGone();
+    assert.equal(gone, 2);
+  } finally {
+    setRemotePaneGoneListener(null);
+  }
+  noteRemotePaneGone(); // no listener: harmless
+  assert.equal(gone, 2);
+});
+
+test("the wiring that lets a machine go: pane close, hidden window and the launcher's field", () => {
+  const code = (f: string) => read(f);
+  // A closed SSH pane tells the remote reads at once (the tick does not run while hidden).
+  const pane = code("pane.ts");
+  const dispose = pane.slice(pane.indexOf("  dispose(killBackend = true): void {"));
+  assert.ok(dispose.indexOf("noteRemotePaneGone()") > 0, "Pane.dispose announces a gone SSH pane");
+  assert.ok(dispose.indexOf("noteRemotePaneGone()") < dispose.indexOf("this.term.dispose()"));
+  const panes = code("remotepanes.ts");
+  assert.match(panes, /setRemotePaneGoneListener\(\(\) => syncHolds\(\)\)/);
+  assert.match(panes, /!p\.exited && !p\.disposed/, "a disposed pane holds nothing");
+  // Discovery measures from the process start (copilot creates its session when it starts),
+  // not from the first keystroke.
+  assert.match(panes, /const startedAt = remoteLaunchedAt\(p\) \?\? p\.firstInputAt;/);
+  // The folder field's hold is tied to its input, so removal with no blur still lets go.
+  assert.match(code("remotefolders.ts"), /acquireProbe\(id, \(\) => this\.input\.isConnected\)/);
+  // The humans' gestures that reset a refused machine.
+  for (const [file, call] of [
+    ["sshreconnect.ts", "resetProbe(profile.id)"],
+    ["machinepower.ts", "resetProbe(p.id)"],
+    ["machinepower.ts", "resetProbe(machine.id)"],
+    ["machinesdialog.ts", "resetProbe(profile.id)"],
+    ["machinesdialog.ts", "resetProbe(built.profile.id)"],
+  ]) {
+    assert.ok(code(file).includes(call), `${file} calls ${call}`);
+  }
 });

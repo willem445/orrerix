@@ -394,9 +394,9 @@ machine must be seen in use again before it can be stopped again.
 A resolve command's result is kept in memory (`resolvedHostOf` in `machinepower.ts`):
 the host and when it was read. It is never written to the profile. A stop of the machine
 and a failed launch drop it, because a stopped machine's address can be reused by
-another. The remote reads of step 4 read it instead of running a cloud CLI again, and
-trust it for 30 minutes (`RESOLVED_HOST_FRESH_MS`). A launch does not read it: each launch
-resolves again.
+another. The remote reads of step 4 read it instead of running a cloud CLI again, with no
+age limit: the stop and the failed launch are what make it wrong, and they drop it. A launch does not
+read it: each launch resolves again.
 
 `machinepower.ts` ticks every minute with one `setInterval`, started by one line in
 `main.ts`. The limit can therefore run up to one minute late.
@@ -477,7 +477,7 @@ A request is one line: `<id> TAB <op> TAB <arg>`. A reply is framed:
 | `now` | none | The far clock in seconds. The skew is measured from it. |
 | `ls-dirs` | a folder | `P<resolved folder>`, then `D<name>` for each visible subfolder (at most 500). `~`, `~/x` and a relative folder are read from the home folder. |
 | `git-branch` | a folder | `B<branch>` (`git symbolic-ref --short -q HEAD`) or `H<short hash>` (`git rev-parse --short HEAD`). Nothing when it is no repository or `git` is missing. |
-| `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB cwd` for each session file at or after `since` (a far-clock second), at most 300. copilot: `~/.copilot/session-state/*/workspace.yaml` (id from the folder name, `cwd:` field). codex: `~/.codex/sessions/**/rollout-*-<uuid>.jsonl` (uuid from the name, `cwd` from the first line's `session_meta`). |
+| `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB start TAB cwd` for each session file whose mtime is at or after `since` (a far-clock second), at most 300. `start` is the session's own start as ISO text (copilot `created_at`, codex first-line `timestamp`) and is empty when the file has none. copilot: `~/.copilot/session-state/*/workspace.yaml` (id from the folder name, `cwd:` field). codex: `~/.codex/sessions/**/rollout-*-<uuid>.jsonl` (uuid from the name, `cwd` from the first line's `session_meta`). |
 
 A missing `git`, store or folder is an **empty answer**, never an error. The app treats "nothing here"
 and "cannot tell" alike and shows nothing. The mtime comes from `stat -c %Y` with `stat -f %m` behind it,
@@ -491,14 +491,25 @@ and the listing from `find -mmin`; both exist on GNU, BSD and busybox systems.
   field while it has focus. The first read after a hold opens the session. When the last holder lets
   go, the session lingers 30 s and closes. A new holder in that time keeps it. A read with no holder
   is refused and opens nothing.
-- **The host.** The frontend builds the arguments from the stored machine, with the resolved host of
-  step 3 (`resolvedHostOf`) when it is under 30 minutes old, and the stored destination otherwise.
-- **A machine that cannot be read goes quiet.** A login that needs a prompt (password only, a locked
-  key), an unknown host key, an unreachable host and a missing ssh client all end the open. The
-  machine is then unavailable for a quiet time: 2 minutes after an ssh exit, 1 minute after a timeout, 5
-  minutes after a missing client or a refusal. Reads answer at once with no connection and no prompt.
-  Every feature degrades to nothing: no chip, no suggestions, no discovery, no message. A Reconnect
-  resets the quiet time. A request that runs out of time ends the session and waits 15 s.
+- **The host** (`probeHostArgs`). The frontend builds the arguments from the stored machine. A machine
+  with a resolve-host command is read **only** at the address its last launch resolved
+  (`resolvedHostOf`, no age limit). With none, it gets **no session**: its stored address is out of date
+  by design, and a recycled cloud address belongs to a stranger, to whom a session could offer keys.
+  A machine without that command uses its stored destination.
+- **A machine that cannot be read goes quiet, and a refusal stays quiet.** A login that needs a prompt
+  (password only, a locked key) or an unknown host key is **never retried on a timer**: a server that
+  bans repeated failed logins (fail2ban's default is five in ten minutes) would otherwise ban the
+  human's own reconnects, and a pane that stays open would retry all day. Only a human action resets it:
+  a Reconnect, a Start, a launch onto the machine, and editing or testing it in the Remote machines
+  dialog (`resetProbe`, `proberesets.ts`). A failure that may pass (a stderr naming a timeout, no route,
+  a refused port or an unresolvable name; a missing ssh client; a refusal of the arguments) backs off: one
+  minute (five for a missing client or refused arguments), doubling, capped at an hour, and a success starts it over. Reads answer
+  at once with no connection and no prompt. Every feature degrades to nothing: no chip, no suggestions, no
+  discovery, no message. A request that runs out of time ends the session and waits 15 s.
+- **A hold can be tied to an element.** The folder field's hold is released on blur, and also by a sweep
+  (every 10 s) when its input is no longer in the document, so a form closed with Enter or "Back to
+  launcher" cannot keep a session open until exit. A pane's hold is let go as soon as the pane is disposed,
+  not at the next tick (the tick does not run in a hidden window).
 - **One open at a time**, shared by the reads that arrive while it opens. A dead session is replaced
   once per read, so a session that keeps dying cannot loop.
 
@@ -529,19 +540,28 @@ screen is skipped.
 
 copilot and codex choose their own id and write it to a file on the machine they run on, so the local
 scan never sees it. For a remote pane with no id, after its first input, `remotepanes.ts` reads the
-machine's clock, resolves the pane's folder to an absolute path, lists the session files since the
-first input, and hands them to the **same matcher** the local reconciler uses (`planSessionAdoption`)
-with two changes:
+machine's clock, resolves the pane's folder to an absolute path, lists the session files whose mtime is
+since the pane's process started, and hands them to the **same matcher** the local reconciler uses
+(`planSessionAdoption`) with two changes:
 
 - **Folders compare as POSIX** (`posixCwdKey`: case kept, `//` and `.` collapsed). The matcher took
   a `normalize` parameter for this. `/srv/App` and `/srv/app` are two folders there.
-- **Times are the machine's.** The pane's first input is on this PC's clock and a file's mtime on the
-  machine's. `clockSkewMs` (from `now`, centred on the truncated second and the round trip) moves the
-  first input onto the machine's clock, rounded down to a whole second. A test pins both directions: a
-  machine that is minutes behind still matches, and one that is minutes ahead does not hand over an
-  older stranger's session.
+- **Times are the machine's, and they are START times.** A file's mtime only says something wrote to it
+  lately, so a session another terminal (tmux, another PC) still uses in that folder would pass for
+  ours. The row carries the session's own start, and a session is a candidate only if it **started at or
+  after the moment this pane's process started** (its launch or its Reconnect, `remoteLaunchedAt`),
+  not the first keystroke: copilot makes its session when it starts, and a password or a long prompt can
+  come well before codex's first prompt. A row with no start (a file with no `created_at`, a time with
+  no zone) is never adopted; if copilot does not write `created_at` on a machine, copilot discovery
+  there adopts nothing and Reconnect starts a new conversation. `clockSkewMs` (from `now`, centred on
+  the truncated second and the round trip) moves the launch time onto the machine's clock, rounded down to
+  a whole second. Tests pin: a machine minutes behind still matches, one minutes ahead does not hand over
+  an older stranger's session, and a still-active older session loses to ours.
 
-The refusal on ambiguity stays: two panes in one folder that match one file adopt nothing. An id already
+The refusal on ambiguity stays: two panes in one folder that both match a session adopt nothing, and
+panes launched apart adopt in turn (the first takes its own, and the second's candidate is then
+uncontested). Two panes launched together with two sessions after both stay refused, since nothing
+tells them apart. An id already
 on another pane is never taken. The id is recorded with `adoptSessionId` and saved like a local
 adoption. A pane stops looking after two hours with no file, and a machine's files are listed at most
 every 20 s.

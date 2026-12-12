@@ -21,7 +21,7 @@ import { admitRoot } from "./fileapi";
 import { voiceController, type VoiceTargetPane, type VoicePhase } from "./voicecontrol";
 import { pathTail, type ShellKind } from "./panesetup";
 import type { SshRemoteLaunch } from "./remoteagent";
-import { reportRemoteCwd } from "./remotecwd";
+import { noteRemotePaneGone, reportRemoteCwd } from "./remotecwd";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
 import { invoke } from "./transport.ts";
 import { createOrderedWriter } from "./ptywrite";
@@ -3202,6 +3202,7 @@ export class Pane implements VoiceTargetPane {
   dispose(killBackend = true): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.isSshPane) noteRemotePaneGone(); // let the machine's probe session go (#3953)
     this.resizeObs.disconnect();
     this.headerObs.disconnect(); // #2191 header-overflow observer
     this.closeOverflowMenu(); // drops its document-level click-away listener

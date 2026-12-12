@@ -15,7 +15,7 @@ import {
 import { decodeSshProfiles } from "./sshprofile";
 import type { SshRemoteLaunch } from "./remoteagent";
 import { prepareMachineForLaunch } from "./machinepower";
-import { resetProbe } from "./remoteprobe";
+import { resetProbe } from "./proberesets";
 import type { Pane } from "./pane";
 
 /** What a reconnect card shows: it worked, or why not. Same shape as main.ts's

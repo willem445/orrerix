@@ -213,6 +213,8 @@ src/
   machinesdialog.ts the Remote machines dialog (#3950): list / add / edit / delete / test over the shared `.agent-dialog` kit, an overlay that never touches a pane. Thin DOM over machinesmodel.ts
   remoteprobemodel.ts remote reads, the pure half (#3953): reply parsing, the POSIX remote path, the folder browser's rules (query, suggestions, debounce, cache, newest-answer-wins) and the branch throttle. See docs/design/remote-agent-panes.md
   remoteprobehub.ts the lifetime of a machine's background ssh session (#3953): reference count with a linger, one open at a time, and the quiet time of a machine that cannot be read. Injected I/O and clock
+  proberesets.ts  a leaf that tells the remote reads a human acted on a machine (#3953), so a refused one is tried again
+  remoteprobehost.ts the ssh host arguments of a machine's background session (#3953): a machine with a resolve-host command is read only at its resolved address
   remoteprobe.ts   the real I/O under the remote reads (#3953): the hub wired to the three `remote_probe_*` commands and the saved machines. Never prompts
   remotesessions.ts session ids on a remote machine (#3953): the clock skew, the adoption plan through the local matcher with a POSIX folder compare, and `sshCanResumeRecordedId` for Reconnect
   remotepanes.ts  the open SSH panes' remote reads (#3953): holds a session per machine, the branch chip, and session-id discovery, on one gated timer

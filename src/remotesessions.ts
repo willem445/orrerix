@@ -10,11 +10,16 @@
 //
 //  - **Folders compare as POSIX.** `/srv/App` and `/srv/app` are two folders, so the
 //    comparison keeps case (`posixCwdKey`).
-//  - **Times are the machine's.** A session file's modification time is on the machine's
-//    clock, and the pane's "first input" is on this PC's. `clockSkewMs` measures the gap
-//    and `eligibleRemoteMs` moves the pane's time onto the machine's clock. Without it a
-//    machine whose clock runs a few minutes behind never matches (the file looks older
-//    than the input), and a machine that runs ahead matches a stranger's file.
+//  - **Times are the machine's, and they are START times.** A session file's modification
+//    time says only that something wrote to it lately, so a session another terminal (tmux,
+//    another PC) is still using in the same folder would pass for ours. The row carries the
+//    session's own START (copilot `created_at`, codex's first-line `timestamp`), and a
+//    session is a candidate only when it started at or after the moment this pane's process
+//    started. A row with no start is never a candidate: with none, the only evidence is the
+//    mtime, and a wrong id is worse than none. `clockSkewMs` measures the gap between the
+//    machine's clock and ours and `eligibleRemoteMs` moves the pane's launch time onto the
+//    machine's clock. Without it a machine that runs minutes behind never matches, and one
+//    that runs ahead matches a stranger's older session.
 //  - **The refusal on ambiguity stays.** Two panes in one folder that both match one file
 //    adopt nothing, as for a local pane. A wrong id would resume somebody else's
 //    conversation, which is worse than none.
@@ -69,15 +74,17 @@ export interface RemotePaneForAdoption {
   cli: RemoteDiscoverable;
   /** The folder the pane runs in, as an ABSOLUTE POSIX path (`~` already resolved). */
   cwd: string;
-  /** When the human first typed into the pane, on THIS PC's clock. */
-  firstInputAt: number;
+  /** When this pane's process STARTED (its launch or its Reconnect), on THIS PC's clock. A
+   *  session that began earlier is somebody else's. */
+  startedAt: number;
 }
 
 /** The earliest `since` (whole far-clock seconds) to ask the machine for: the earliest
- *  pane's eligible time. Zero panes need no read. */
+ *  pane's eligible time. Zero panes need no read. It narrows the listing by file mtime, which
+ *  is never earlier than a session's start, so it drops nothing the start rule would keep. */
 export function sinceSeconds(panes: readonly RemotePaneForAdoption[], skewMs: number): number | null {
   if (panes.length === 0) return null;
-  const earliest = Math.min(...panes.map((p) => p.firstInputAt));
+  const earliest = Math.min(...panes.map((p) => p.startedAt));
   return Math.max(0, Math.floor(eligibleRemoteMs(earliest, skewMs) / 1000));
 }
 
@@ -92,14 +99,17 @@ export function planRemoteAdoptions(
   const records: SessionRecord[] = [];
   for (const cli of REMOTE_DISCOVERABLE) {
     for (const r of rows[cli]) {
-      records.push({ id: r.id, cli, cwd: r.cwd, modifiedMs: r.modifiedMs, title: "", resumeCommand: "" });
+      // The matcher compares `modifiedMs` with the pane's eligible time. Here that field
+      // carries the session's START, so a session that is merely still active does not match.
+      if (r.startMs === null) continue;
+      records.push({ id: r.id, cli, cwd: r.cwd, modifiedMs: r.startMs, title: "", resumeCommand: "" });
     }
   }
   const forPlan: ReconcilePane[] = panes.map((p) => ({
     key: p.key,
     cli: p.cli,
     cwd: p.cwd,
-    eligibleSinceMs: eligibleRemoteMs(p.firstInputAt, skewMs),
+    eligibleSinceMs: eligibleRemoteMs(p.startedAt, skewMs),
   }));
   return planSessionAdoption(forPlan, records, claimed, posixCwdKey);
 }

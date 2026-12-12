@@ -18,13 +18,15 @@ import { planSessionAdoption } from "../src/sessionreconcile.ts";
 
 const ID_A = "11111111-aaaa-bbbb-cccc-222222222222";
 const ID_B = "33333333-4444-5555-6666-777777777777";
-const T0 = 1_700_000_000_000; // the pane's first input, on THIS PC's clock
+const T0 = 1_700_000_000_000; // the pane's process start, on THIS PC's clock
 
 function pane(over: Partial<RemotePaneForAdoption> = {}): RemotePaneForAdoption {
-  return { key: "p1", cli: "copilot", cwd: "/srv/app", firstInputAt: T0, ...over };
+  return { key: "p1", cli: "copilot", cwd: "/srv/app", startedAt: T0, ...over };
 }
-function row(id: string, modifiedMs: number, cwd = "/srv/app"): RemoteSessionRow {
-  return { id, modifiedMs, cwd };
+/** A session row. `startMs` is when the session began; its mtime defaults to that, and a test
+ *  that needs them apart passes it. */
+function row(id: string, startMs: number | null, cwd = "/srv/app", modifiedMs = startMs ?? 0): RemoteSessionRow {
+  return { id, modifiedMs, startMs, cwd };
 }
 const NONE = { copilot: [] as RemoteSessionRow[], codex: [] as RemoteSessionRow[] };
 
@@ -49,10 +51,10 @@ test("a moment on our clock moves onto the machine's clock and rounds down to a 
 
 test("the earliest pane decides what to ask the machine for, and no pane asks for nothing", () => {
   assert.equal(sinceSeconds([], 0), null);
-  const later = pane({ key: "p2", firstInputAt: T0 + 60_000 });
+  const later = pane({ key: "p2", startedAt: T0 + 60_000 });
   assert.equal(sinceSeconds([later, pane()], 0), T0 / 1000);
   assert.equal(sinceSeconds([pane()], 180_400), T0 / 1000 + 180);
-  assert.equal(sinceSeconds([pane({ firstInputAt: 1_000 })], -50_000), 0, "never negative");
+  assert.equal(sinceSeconds([pane({ startedAt: 1_000 })], -50_000), 0, "never negative");
 });
 
 // ---------- adoption ----------
@@ -80,10 +82,58 @@ test("a machine whose clock is AHEAD does not hand a pane a stranger's older ses
   assert.deepEqual(planRemoteAdoptions([pane()], stranger, new Set(), 0), [{ key: "p1", sessionId: ID_B }]);
 });
 
-test("a file written in the very second of the first input is not lost to rounding", () => {
-  // The machine truncates its mtime to a whole second; the input fell 700 ms into it.
-  const rows = { ...NONE, copilot: [row(ID_A, Math.floor((T0 + 700) / 1000) * 1000)] };
-  assert.equal(planRemoteAdoptions([pane({ firstInputAt: T0 + 700 })], rows, new Set(), 0).length, 1);
+test("a session that began in the very second the pane started is not lost to rounding", () => {
+  // The start has milliseconds; the pane's time is rounded down to a whole second on the
+  // machine's clock, so a session begun 700 ms into that second is still after it.
+  const rows = { ...NONE, copilot: [row(ID_A, T0 + 700)] };
+  assert.equal(planRemoteAdoptions([pane({ startedAt: T0 + 400 })], rows, new Set(), 0).length, 1);
+});
+
+test("a session another terminal still writes to is not ours: its start is older than the pane, however fresh its mtime", () => {
+  // Another PC (or tmux) has had a copilot session in this folder for an hour and just wrote to it.
+  const outsider = row(ID_B, T0 - 3_600_000, "/srv/app", T0 + 30_000);
+  assert.deepEqual(planRemoteAdoptions([pane()], { ...NONE, copilot: [outsider] }, new Set(), 0), []);
+  // Control: a matcher fed the file's mtime (the old rule) would have adopted it.
+  const byMtime = { ...outsider, startMs: outsider.modifiedMs };
+  assert.deepEqual(planRemoteAdoptions([pane()], { ...NONE, copilot: [byMtime] }, new Set(), 0), [{ key: "p1", sessionId: ID_B }]);
+  // With ours beside it, ours is the one.
+  const ours = row(ID_A, T0 + 5_000);
+  assert.deepEqual(planRemoteAdoptions([pane()], { ...NONE, copilot: [outsider, ours] }, new Set(), 0), [{ key: "p1", sessionId: ID_A }]);
+});
+
+test("codex: a pane that was typed into long before its rollout exists does not take an older conversation", () => {
+  // The pane started at T0 and the human typed a password at T0+2s; codex wrote its own rollout
+  // only at the first prompt, T0+60s. A rollout begun at T0-10min (another conversation in the
+  // folder, still active) is older than the pane and is refused; only ours matches.
+  const other = row(ID_A, T0 - 600_000, "/srv/app", T0 + 50_000);
+  const mine = row(ID_B, T0 + 60_000);
+  const p = pane({ cli: "codex", startedAt: T0 });
+  assert.deepEqual(planRemoteAdoptions([p], { ...NONE, codex: [other] }, new Set(), 0), [], "alone, the old one is refused");
+  assert.deepEqual(planRemoteAdoptions([p], { ...NONE, codex: [other, mine] }, new Set(), 0), [{ key: "p1", sessionId: ID_B }]);
+});
+
+test("a session with no start time is never adopted, even when everything else matches", () => {
+  const bare = { ...NONE, copilot: [row(ID_A, null, "/srv/app", T0 + 5_000)] };
+  assert.deepEqual(planRemoteAdoptions([pane()], bare, new Set(), 0), []);
+  assert.equal(planRemoteAdoptions([pane()], { ...NONE, copilot: [row(ID_A, T0 + 5_000)] }, new Set(), 0).length, 1, "control: with a start it matches");
+});
+
+test("two panes in one folder: staggered launches adopt in turn, and neither is blocked for good", () => {
+  const a = pane({ key: "a", startedAt: T0 });
+  const b = pane({ key: "b", startedAt: T0 + 60_000 });
+  const sa = row(ID_A, T0 + 5_000);
+  const sb = row(ID_B, T0 + 65_000);
+  // Pass 1: pane a started first and sees both sessions as later than itself; pane b sees
+  // only its own. sb is wanted by both, so it is contested and refused; sa is wanted by a alone.
+  const first = planRemoteAdoptions([a, b], { ...NONE, copilot: [sa, sb] }, new Set(), 0);
+  assert.deepEqual(first, [{ key: "a", sessionId: ID_A }]);
+  // Pass 2: a has its id (claimed), so b has one candidate and nobody to share it with.
+  const second = planRemoteAdoptions([b], { ...NONE, copilot: [sa, sb] }, new Set([ID_A]), 0);
+  assert.deepEqual(second, [{ key: "b", sessionId: ID_B }]);
+  // Two panes launched together with two sessions after both stay refused: nothing tells
+  // them apart, and a wrong id would resume somebody else's conversation.
+  const both = planRemoteAdoptions([pane({ key: "x" }), pane({ key: "y" })], { ...NONE, copilot: [row(ID_A, T0 + 5_000), row(ID_B, T0 + 6_000)] }, new Set(), 0);
+  assert.deepEqual(both, []);
 });
 
 test("folders are compared as POSIX: a folder that differs only in case is another folder", () => {

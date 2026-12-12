@@ -544,29 +544,33 @@ machine.
 | --- | --- |
 | Folders | Suggestions under the **Remote folder** field. They appear when you focus the field and as you type, and a click or **Tab** takes one and goes one level deeper. Hidden folders are not listed. |
 | Branch | The branch (or `(abc1234)` for a detached head) of the pane's remote folder, in the pane header. It updates when the shell reports a new folder, and about every 15 seconds while the pane is on screen, so a `git checkout` shows. A folder that is not a repository, or a machine without `git`, shows no chip. |
-| Session id | After your first input in a Copilot or Codex pane, orrerix looks for the session file that CLI wrote in the pane's folder on the machine, and records its id. Reconnect then resumes it. The machine's clock is read once, so a clock that is minutes off does not hide the file. |
+| Session id | After your first input in a Copilot or Codex pane, orrerix looks for the session that CLI **started** in the pane's folder on the machine after the pane did, and records its id. A session another terminal started earlier is never taken, and if two panes in one folder cannot be told apart, neither is. Reconnect then resumes it. The machine's clock is read, so a clock that is minutes off does not hide the session. |
 
 How it works, and what it will not do:
 
 - **One session per machine.** It opens when the first pane on a machine needs a read, and
   closes 30 seconds after the last one goes. It runs `ssh` with `BatchMode`, so it
   **never prompts**. Close the app and it ends.
-- **It answers four fixed questions.** The remote command is a fixed text that cannot be
-  changed from the form. A folder, a branch name or a file name on the remote machine is
+- **It answers four fixed questions.** The remote command is a fixed text. A machine's extra ssh
+  flags cannot add a command to it: orrerix refuses the session if a word follows the destination.
+  A folder, a branch name or a file name on the remote machine is
   data: it is never run, even if it looks like a command.
 - **A machine that cannot be read stays quiet.** A machine that needs a password, a locked
   key or an unknown host key cannot open the session. The folder list, the chip and the
-  discovery then show nothing, with no message, and orrerix does not try again for two
-  minutes. A **Reconnect** tries at once. Your pane's own ssh connection is not affected:
-  it can still ask you in the pane.
+  discovery then show nothing, with no message. orrerix **does not try again by itself**: a
+  server that bans repeated failed logins would ban you too. It tries again when you act on
+  the machine: **Reconnect**, **Start**, a launch onto it, or editing or testing it in the
+  dialog. A network failure (a timeout, no route) is retried after a minute, then two, and so on
+  up to an hour. Your pane's own ssh connection is not affected: it can still ask you in the pane.
 - **Copilot and Codex only.** OpenCode and Antigravity keep their sessions somewhere
   this does not read, so their panes still start a new conversation on Reconnect.
 - **A remote path never touches this PC's files.** The branch chip is text from the machine.
   The git view, the folder chip and the file tools stay off for an SSH pane.
 
 Where a machine's address changes each time it starts (a cloud machine with a
-[resolve-host command](#start-and-stop-a-machine)), the reads use the address from the last
-launch.
+[resolve-host command](#start-and-stop-a-machine)), the reads use only the address from the last
+launch. With none (the machine was stopped, or never launched from here), there are no reads: a
+saved address of such a machine may belong to somebody else by now.
 
 ## What doesn't work over SSH, and why
 

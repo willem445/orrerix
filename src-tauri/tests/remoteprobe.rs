@@ -15,7 +15,7 @@
 //!   exercised against a scratch home folder.
 
 use loomux_lib::remoteprobe::{
-    check_request, clamp_deadline, encode_request, loop_script, new_nonce, probe_args,
+    check_host_shape, check_request, clamp_deadline, encode_request, loop_script, new_nonce, probe_args,
     read_bounded_line, remote_command, Frame, FrameParser, Outcome, ProbeManager,
     ProbeOpenResult, ProbeReply, ProbeSession, MAX_ARG_BYTES, MAX_LINE_BYTES, MAX_REPLY_BYTES,
     MAX_REQUEST_MS, MIN_REQUEST_MS, OPS, PROBE_OPTIONS,
@@ -189,6 +189,33 @@ fn host_arguments_that_could_end_early_or_carry_a_line_are_refused() {
     assert!(probe_args(&words(&["host\nrm"])).is_err());
     assert!(probe_args(&words(&["ho\0st"])).is_err());
     assert!(probe_args(&words(&["host\r"])).is_err());
+}
+
+#[test]
+fn a_word_after_the_destination_is_refused_because_ssh_would_run_it() {
+    // The shapes the frontend builds: options (some with a value word), then the destination.
+    for ok in [
+        vec!["host"],
+        vec!["-p", "22", "-i", "/k/id", "-J", "ops@b", "-o", "ServerAliveInterval=30", "u@h"],
+        vec!["-oStrictHostKeyChecking=yes", "-4", "-v", "u@h"],
+        vec!["-p22", "u@h"],
+    ] {
+        assert!(check_host_shape(&words(&ok)).is_ok(), "{ok:?}");
+    }
+    // A word after the destination is ssh's remote command: it would run before our own.
+    for bad in [
+        vec!["u@h", "touch", "x"],
+        vec!["-p", "22", "u@h", "id"],
+        vec!["-o", "A=b", "u@h", "-p", "22"],
+        vec!["u@h", "u@h2"],
+    ] {
+        assert!(check_host_shape(&words(&bad)).is_err(), "{bad:?}");
+        assert!(probe_args(&words(&bad)).is_err(), "{bad:?} through probe_args");
+    }
+    // No destination at all, and a value word that is not mistaken for one.
+    assert!(check_host_shape(&words(&["-p", "22"])).is_err());
+    assert!(check_host_shape(&[]).is_err());
+    assert!(check_host_shape(&words(&["-o", "RemoteCommand=x", "h"])).is_ok(), "an option value is not a command word");
 }
 
 #[test]
@@ -756,13 +783,17 @@ mod real_loop {
         let copilot_id = "11111111-aaaa-bbbb-cccc-222222222222";
         let cdir = home.join(".copilot/session-state").join(copilot_id);
         fs::create_dir_all(&cdir).unwrap();
-        fs::write(cdir.join("workspace.yaml"), "id: x\ncwd: /srv/app\n").unwrap();
+        fs::write(
+            cdir.join("workspace.yaml"),
+            "id: x\ncwd: /srv/app\ncreated_at: 2026-12-12T10:00:00.000Z\n",
+        )
+        .unwrap();
         let codex_id = "33333333-4444-5555-6666-777777777777";
         let xdir = home.join(".codex/sessions/2026/12/12");
         fs::create_dir_all(&xdir).unwrap();
         fs::write(
             xdir.join(format!("rollout-2026-12-12T10-00-00-{codex_id}.jsonl")),
-            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"i\",\"cwd\":\"/srv/app\",\"instructions\":\"{\\\"cwd\\\":\\\"/evil\\\"}\"}}\nsecond\n",
+            "{\"timestamp\":\"2026-12-12T10:05:00.500Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"i\",\"cwd\":\"/srv/app\",\"instructions\":\"{\\\"cwd\\\":\\\"/evil\\\"}\"}}\nsecond\n",
         )
         .unwrap();
         // A file whose name has no uuid, and a folder that is not an id, are skipped.
@@ -785,11 +816,13 @@ mod real_loop {
         assert_eq!(copilot[0][0], "S");
         assert_eq!(copilot[0][1], copilot_id);
         assert!(copilot[0][2].parse::<u64>().unwrap() > 1_000_000_000);
-        assert_eq!(copilot[0][3], "/srv/app");
+        assert_eq!(copilot[0][3], "2026-12-12T10:00:00.000Z", "the session's own start, not the file's mtime");
+        assert_eq!(copilot[0][4], "/srv/app");
         let codex = rows("codex", 0);
         assert_eq!(codex.len(), 1, "{codex:?}");
         assert_eq!(codex[0][1], codex_id);
-        assert_eq!(codex[0][3], "/srv/app", "the first cwd, not the one quoted in the text");
+        assert_eq!(codex[0][3], "2026-12-12T10:05:00.500Z", "the first timestamp on the line");
+        assert_eq!(codex[0][4], "/srv/app", "the first cwd, not the one quoted in the text");
         // A `since` in the far future finds nothing. Positive control: the same call with
         // 0 found both rows above.
         let far = std::time::SystemTime::now()
@@ -799,6 +832,14 @@ mod real_loop {
             + 10 * 24 * 3600;
         assert!(rows("copilot", far).is_empty());
         assert!(rows("codex", far).is_empty());
+        // A copilot file with no `created_at` still lists, with an EMPTY start: the app then
+        // refuses to adopt it rather than guess from the file's mtime.
+        let old = home.join(".copilot/session-state/99999999-aaaa-bbbb-cccc-000000000000");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("workspace.yaml"), "cwd: /srv/app\n").unwrap();
+        let after = rows("copilot", 0);
+        let bare = after.iter().find(|r| r[1] == "99999999-aaaa-bbbb-cccc-000000000000").expect("listed");
+        assert_eq!(bare[3], "", "{bare:?}");
         // No store at all is an empty answer.
         let empty = session_in(&scratch("nostore"));
         let frame = ask(&empty, "sessions", "copilot 0");

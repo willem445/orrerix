@@ -10,26 +10,42 @@
 //    `LINGER_MS` and then closes. A new holder inside the linger keeps it.
 //  - **Reads need a holder.** A read with no holder is refused and opens nothing, so a
 //    session cannot outlive the thing that wanted it.
-//  - **A machine that cannot be read goes quiet.** A login that needs a prompt (password
-//    only, a locked key), an unknown host key, an unreachable host and a missing ssh
-//    client all end the open. The machine is then "unavailable" for a cool-down and every
-//    read answers at once, with no new connection and never a prompt. The caller shows
-//    nothing: no chip, no suggestions, no discovery. After the cool-down one read tries
-//    again.
+//  - **A machine that cannot be read goes quiet, and stays quiet.** A login that needs a
+//    prompt (password only, a locked key) or an unknown host key ends the open with an ssh
+//    answer a retry cannot change. That machine is "unavailable" until a HUMAN acts on it
+//    (`reset`: a Reconnect, a Start, a launch, editing or testing it in the dialog). It is
+//    never retried on a timer: a server that bans repeated failed logins (fail2ban's default
+//    is five in ten minutes) would otherwise ban the human's own reconnects too. A failure
+//    that may pass (a timeout, an unreachable network, a missing client) backs off
+//    exponentially, from one minute to a cap of one hour, and a success starts it over. While
+//    quiet, every read answers at once with no new connection and never a prompt. The caller
+//    shows nothing: no chip, no suggestions, no discovery.
+//  - **A hold can be tied to something that may vanish.** `acquire(id, alive)` is released by
+//    a sweep when `alive()` turns false, so a holder removed without a teardown (a form
+//    closed by Enter, a pane that went away) cannot keep a session open until exit.
 //  - **One open at a time per machine.** Reads that arrive while it opens share it.
 //  - **A dead or timed-out session is gone.** The next read opens a new one, once: a read
 //    never loops reopening.
 
-import type { ProbeOp, ProbeOpenResult, ProbeReply } from "./remoteprobemodel.ts";
+import { openFailureIsTransient, type ProbeOp, type ProbeOpenResult, type ProbeReply } from "./remoteprobemodel.ts";
 
 /** How long a session stays open after its last holder lets go. */
 export const LINGER_MS = 30_000;
 
-/** How long a machine stays quiet after its open failed, by cause. A login that needs a
- *  human is not fixed by trying again soon; a timeout may be a passing network. */
-export const COOLDOWN_UNAVAILABLE_MS = 120_000;
-export const COOLDOWN_TIMED_OUT_MS = 60_000;
-export const COOLDOWN_BROKEN_MS = 300_000;
+/** The first quiet time after a failure that may pass (a timeout, an unreachable network),
+ *  and after a missing client or a refusal. Each failure in a row doubles it. */
+export const BACKOFF_BASE_MS = 60_000;
+export const BACKOFF_BROKEN_BASE_MS = 300_000;
+/** The longest quiet time of a failure that may pass: one hour. */
+export const BACKOFF_CAP_MS = 60 * 60_000;
+
+/** The quiet time after the `failures`-th failure in a row (1 is the first). */
+export function backoffMs(failures: number, baseMs: number): number {
+  return Math.min(BACKOFF_CAP_MS, baseMs * 2 ** Math.max(0, failures - 1));
+}
+
+/** How often a hold tied to an element is checked (see `acquire`). */
+export const SWEEP_MS = 10_000;
 /** After a request that ran out of time, the machine is not asked again for this long. */
 export const COOLDOWN_SLOW_MS = 15_000;
 
@@ -59,8 +75,12 @@ export type MachineState = "idle" | "opening" | "ready" | "unavailable";
 interface Entry {
   holders: number;
   state: MachineState;
-  /** Until when an unavailable machine stays quiet. */
+  /** Until when an unavailable machine stays quiet. Infinity: until a human acts. */
   quietUntil: number;
+  /** Failures in a row, for the backoff. A success or a reset sets it to zero. */
+  failures: number;
+  /** Holds tied to something that may vanish, with the release of each. */
+  guards: Map<() => boolean, () => void>;
   opening: Promise<boolean> | null;
   linger: unknown;
 }
@@ -83,7 +103,7 @@ export class ProbeHub {
   private entry(id: string): Entry {
     let e = this.machines.get(id);
     if (!e) {
-      e = { holders: 0, state: "idle", quietUntil: 0, opening: null, linger: null };
+      e = { holders: 0, state: "idle", quietUntil: 0, failures: 0, guards: new Map(), opening: null, linger: null };
       this.machines.set(id, e);
     }
     return e;
@@ -94,8 +114,8 @@ export class ProbeHub {
     return this.machines.get(id)?.holders ?? 0;
   }
 
-  /** What the machine's session is doing. An unavailable machine whose cool-down has
-   *  passed reads as idle. */
+  /** What the machine's session is doing. An unavailable machine whose quiet time has
+   *  passed reads as idle; one that was refused stays unavailable until a reset. */
   state(id: string): MachineState {
     const e = this.machines.get(id);
     if (!e) return "idle";
@@ -103,8 +123,10 @@ export class ProbeHub {
     return e.state;
   }
 
-  /** Take a hold on a machine. Returns the release, which is safe to call twice. */
-  acquire(id: string): () => void {
+  /** Take a hold on a machine. Returns the release, which is safe to call twice. With
+   *  `alive`, the hold is also released by a sweep once `alive()` is false (it is checked
+   *  every `SWEEP_MS`), for a holder that can go away with no teardown call. */
+  acquire(id: string, alive?: () => boolean): () => void {
     const e = this.entry(id);
     e.holders++;
     if (e.linger !== null) {
@@ -112,11 +134,40 @@ export class ProbeHub {
       e.linger = null;
     }
     let released = false;
-    return () => {
+    const release = () => {
       if (released) return;
       released = true;
+      if (alive) e.guards.delete(alive);
       this.release(id);
     };
+    if (alive) {
+      e.guards.set(alive, release);
+      this.armSweep();
+    }
+    return release;
+  }
+
+  private sweepTimer: unknown = null;
+
+  private armSweep(): void {
+    if (this.sweepTimer !== null) return;
+    this.sweepTimer = this.clock.setTimer(() => {
+      this.sweepTimer = null;
+      let guarded = 0;
+      for (const e of [...this.machines.values()]) {
+        for (const [alive, release] of [...e.guards]) {
+          let ok = true;
+          try {
+            ok = alive();
+          } catch {
+            ok = false;
+          }
+          if (ok) guarded++;
+          else release();
+        }
+      }
+      if (guarded > 0) this.armSweep();
+    }, SWEEP_MS);
   }
 
   private release(id: string): void {
@@ -144,9 +195,12 @@ export class ProbeHub {
    *  action that may have fixed it (an edit, a Reconnect, a Start). */
   reset(id: string): void {
     const e = this.machines.get(id);
-    if (e && e.state === "unavailable") {
-      e.state = "idle";
-      e.quietUntil = 0;
+    if (e) {
+      e.failures = 0;
+      if (e.state === "unavailable") {
+        e.state = "idle";
+        e.quietUntil = 0;
+      }
     }
   }
 
@@ -165,6 +219,12 @@ export class ProbeHub {
     e.quietUntil = this.clock.now() + ms;
   }
 
+  /** An open failed. `baseMs` is the first backoff; `permanent` stays quiet until reset. */
+  private failOpen(e: Entry, baseMs: number, permanent: boolean): void {
+    e.failures++;
+    this.quiet(e, permanent ? Infinity : backoffMs(e.failures, baseMs));
+  }
+
   /** Open if needed. Resolves true when a session is ready. */
   private ensureOpen(id: string, e: Entry): Promise<boolean> {
     if (e.state === "ready") return Promise.resolve(true);
@@ -178,8 +238,8 @@ export class ProbeHub {
         hostArgs = null;
       }
       if (hostArgs === null) {
-        // The machine is gone, or its list could not be read. A short quiet time, not a long one.
-        this.quiet(e, COOLDOWN_TIMED_OUT_MS);
+        // The machine is gone, or its list could not be read: back off.
+        this.failOpen(e, BACKOFF_BASE_MS, false);
         return false;
       }
       let result: ProbeOpenResult;
@@ -192,17 +252,18 @@ export class ProbeHub {
         // The last holder may have left while this opened; the linger timer set then
         // found nothing to close. Close now rather than leave a session with no owner.
         e.state = "ready";
+        e.failures = 0;
         if (e.holders === 0 && e.linger === null) void this.shut(id);
         return true;
       }
-      this.quiet(
-        e,
-        result.kind === "unavailable"
-          ? COOLDOWN_UNAVAILABLE_MS
-          : result.kind === "timedOut"
-            ? COOLDOWN_TIMED_OUT_MS
-            : COOLDOWN_BROKEN_MS
-      );
+      if (result.kind === "unavailable") {
+        // ssh ran and refused: a login that needs a prompt, a host key. Only a human changes that.
+        this.failOpen(e, BACKOFF_BASE_MS, !openFailureIsTransient(result.stderrTail));
+      } else if (result.kind === "timedOut") {
+        this.failOpen(e, BACKOFF_BASE_MS, false);
+      } else {
+        this.failOpen(e, BACKOFF_BROKEN_BASE_MS, false);
+      }
       return false;
     };
     e.opening = run().finally(() => {
@@ -244,7 +305,7 @@ export class ProbeHub {
           continue;
       }
     }
-    this.quiet(e, COOLDOWN_TIMED_OUT_MS);
+    this.failOpen(e, BACKOFF_BASE_MS, false);
     return { ok: false, reason: "unavailable" };
   }
 }

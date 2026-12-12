@@ -9,7 +9,9 @@
 //!
 //! ## The channel
 //!
-//! - **The command is a constant.** The backend appends `--` and
+//! - **The command is a constant.** The backend refuses a host-argument list with a word
+//!   after the destination ([`check_host_shape`]; ssh reads such a word as a command), then
+//!   appends `--` and
 //!   [`remote_command`] after the caller's host arguments. The loop is text baked
 //!   into this file, so what runs far away is read here and nowhere else.
 //! - **Requests are data.** One line, `<id> TAB <op> TAB <arg>`. The loop reads
@@ -48,7 +50,7 @@
 //! | `now` | none | the far clock in seconds, for the skew |
 //! | `ls-dirs` | a folder | `P<resolved folder>`, then `D<name>` per visible subfolder (at most 500) |
 //! | `git-branch` | a folder | `B<branch>`, or `H<short hash>` when detached; nothing when it is no repository or `git` is missing |
-//! | `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB cwd` per session file whose far-clock mtime is at or after `since` seconds (copilot, codex; at most 300) |
+//! | `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB start TAB cwd` per session file whose far-clock mtime is at or after `since` seconds (copilot, codex; at most 300). `start` is the session's own start time as ISO text (copilot `created_at`, codex first-line `timestamp`), empty when the file has none |
 //!
 //! A missing `git`, a missing store or a missing folder gives an EMPTY answer,
 //! never an error: the app treats "nothing here" and "cannot tell" alike and
@@ -164,7 +166,10 @@ const LOOP_LINES: &[&str] = &[
     r#"[ "$mt" -ge "$since" ] || continue;"#,
     r#"cwd=$(sed -n "s/^cwd:[ ]*//p" "$f" | head -n 1);"#,
     r#"case $cwd in \"*\") cwd=${cwd#\"}; cwd=${cwd%\"};; esac;"#,
-    r#"printf "S\t%s\t%s\t%s\n" "$id" "$mt" "$cwd"; done; };"#,
+    // The session's START time (ISO text; the app parses it), not the file's mtime: an
+    // old session that is still active has a fresh mtime but an old start.
+    r#"st=$(sed -n "s/^created_at:[ ]*//p" "$f" | head -n 1); case $st in \"*\") st=${st#\"}; st=${st%\"};; esac;"#,
+    r#"printf "S\t%s\t%s\t%s\t%s\n" "$id" "$mt" "$st" "$cwd"; done; };"#,
     // codex: rollout-<time>-<uuid>.jsonl; the first line names the folder.
     r#"sess_codex() { root="$HOME/.codex/sessions"; [ -d "$root" ] || return 0;"#,
     r#"find "$root" -name "rollout-*.jsonl" -mmin "-$mins" 2>/dev/null | head -n 300 | while IFS= read -r f; do"#,
@@ -175,7 +180,9 @@ const LOOP_LINES: &[&str] = &[
     r#"[ "$mt" -ge "$since" ] || continue;"#,
     r#"cwd=$(head -c 65536 "$f" | head -n 1 | grep -o "\"cwd\":\"[^\"]*\"" | head -n 1);"#,
     r#"cwd=${cwd#\"cwd\":\"}; cwd=${cwd%\"};"#,
-    r#"printf "S\t%s\t%s\t%s\n" "$id" "$mt" "$cwd"; done; };"#,
+    r#"st=$(head -c 65536 "$f" | head -n 1 | grep -o "\"timestamp\":\"[^\"]*\"" | head -n 1);"#,
+    r#"st=${st#\"timestamp\":\"}; st=${st%\"};"#,
+    r#"printf "S\t%s\t%s\t%s\t%s\n" "$id" "$mt" "$st" "$cwd"; done; };"#,
     // "<cli> <since>": session files changed since that far-clock second.
     r#"op_sessions() { cli=${1%% *}; since=${1#* };"#,
     r#"case $since in ""|*[!0-9]*) since=0;; esac;"#,
@@ -224,11 +231,41 @@ pub fn probe_args(host_args: &[String]) -> Result<Vec<String>, String> {
             return Err("a control character in the host arguments".to_string());
         }
     }
+    check_host_shape(host_args)?;
     let mut out: Vec<String> = PROBE_OPTIONS.iter().map(|s| (*s).to_string()).collect();
     out.extend(host_args.iter().cloned());
     out.push("--".to_string());
     out.push(remote_command());
     Ok(out)
+}
+
+/// The ssh options that take their value as the NEXT word when written alone (`-p 22`).
+/// `-p22` and `-oX=y` carry the value and are one word.
+const OPTIONS_WITH_VALUE: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+
+/// Refuses host arguments in which a word follows the destination. ssh reads the first
+/// word that is neither an option nor an option's value as the destination, and every
+/// word after it as a REMOTE COMMAND, which would then run before our own. The frontend
+/// builds host arguments only (options, then the destination last), so this holds for it;
+/// the check is what makes "the caller never chooses what runs on the far side" true
+/// instead of a hope. It needs a destination, and it must be the last word.
+pub fn check_host_shape(host_args: &[String]) -> Result<(), String> {
+    let mut i = 0;
+    while i < host_args.len() {
+        let word = host_args[i].as_str();
+        if let Some(flag) = word.strip_prefix('-') {
+            let mut chars = flag.chars();
+            let single = chars.next().filter(|_| chars.next().is_none());
+            i += if single.is_some_and(|c| OPTIONS_WITH_VALUE.contains(c)) { 2 } else { 1 };
+            continue;
+        }
+        return if i + 1 == host_args.len() {
+            Ok(())
+        } else {
+            Err("a word follows the destination".to_string())
+        };
+    }
+    Err("no destination in the host arguments".to_string())
 }
 
 /// Why a request is refused, or `Ok`. Runs before anything is written.
@@ -799,11 +836,12 @@ impl ProbeManager {
 ///
 /// `args` are the host arguments only (port, identity, jump hosts, destination), built
 /// by the frontend with the pane's own builder. The backend adds the options that make
-/// the session unable to prompt, then `--` and the fixed far command, so the caller
-/// never chooses what runs on the far side — but the arguments still reach ssh, so
-/// `-o ProxyCommand=…` runs a local command. The webview is trusted (a profile's
-/// `extraArgs` has the same posture) and the command is disabled on the remote-engine
-/// roster.
+/// the session unable to prompt, then `--` and the fixed far command. It refuses a list
+/// with a word after the destination ([`check_host_shape`]): ssh would read that word as
+/// a remote command, so with the check the caller never chooses what runs on the far
+/// side. The arguments still reach ssh, though, so `-o ProxyCommand=…` runs a LOCAL
+/// command. The webview is trusted (a profile's `extraArgs` has the same posture) and
+/// the command is disabled on the remote-engine roster.
 ///
 /// Off-thread (`crate::blocking::run_blocking`) and **never sync**: it spawns a process
 /// and waits up to [`OPEN_DEADLINE`]. The body is a one-line delegate with nothing before

@@ -29,6 +29,16 @@ export type ProbeReply =
   | { kind: "timedOut" }
   | { kind: "refused"; detail: string };
 
+/** Whether an ssh failure may pass by itself: a network that is down, a host that does not
+ *  resolve or refuses the port. Anything else (an authentication or host-key refusal, an
+ *  unknown reason) is treated as one only a human can change, and is never retried on a
+ *  timer: repeated failed logins can get the human's own address banned. */
+export function openFailureIsTransient(stderrTail: string): boolean {
+  return /timed out|no route to host|connection refused|network is unreachable|could not resolve|name or service not known|temporary failure in name resolution/i.test(
+    stderrTail
+  );
+}
+
 /** The ops the backend allows. */
 export type ProbeOp = "now" | "ls-dirs" | "git-branch" | "sessions";
 
@@ -100,8 +110,12 @@ export function branchChip(read: BranchRead | null): { label: string | null; tip
 /** One session file a machine reports. */
 export interface RemoteSessionRow {
   id: string;
-  /** The file's modification time on the MACHINE'S clock, in ms (whole seconds). */
+  /** The file's modification time on the MACHINE'S clock, in ms (whole seconds). Any session
+   *  still being written has a fresh one, so it says nothing about when the session began. */
   modifiedMs: number;
+  /** When the session STARTED, on the machine's clock, in ms. Null when the file says none or
+   *  not in a form with a time zone. A row with no start is never adopted. */
+  startMs: number | null;
   /** The folder the session ran in, as the CLI recorded it. Empty when unknown. */
   cwd: string;
 }
@@ -110,18 +124,29 @@ export interface RemoteSessionRow {
  *  guards an id on its way back INTO a command line (`remotesessions.ts`). */
 export const REMOTE_ID_RE = /^[0-9a-fA-F][0-9a-fA-F-]{7,63}$/;
 
-/** `S<TAB>id<TAB>mtime<TAB>cwd` rows. A row with a bad id, a bad time or a control
+/** An ISO time with an explicit zone. One without would be read in THIS PC's zone. */
+const ISO_WITH_ZONE = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
+
+/** The start time of a row as ms, or null. */
+export function parseStart(text: string): number | null {
+  const t = text.trim();
+  if (!ISO_WITH_ZONE.test(t)) return null;
+  const ms = Date.parse(t);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** `S<TAB>id<TAB>mtime<TAB>start<TAB>cwd` rows. A row with a bad id, a bad time or a control
  *  character in its folder is dropped. */
 export function parseSessions(lines: readonly string[]): RemoteSessionRow[] {
   const rows: RemoteSessionRow[] = [];
   for (const line of lines) {
     if (!line.startsWith("S\t")) continue;
-    const [, id, mtime, ...rest] = line.split("\t");
+    const [, id, mtime, start, ...rest] = line.split("\t");
     const cwd = rest.join("\t");
     if (id === undefined || !REMOTE_ID_RE.test(id)) continue;
     if (mtime === undefined || !/^\d{9,12}$/.test(mtime)) continue;
     if (CONTROL.test(cwd.replace(/\t/g, " "))) continue;
-    rows.push({ id, modifiedMs: Number(mtime) * 1000, cwd });
+    rows.push({ id, modifiedMs: Number(mtime) * 1000, startMs: parseStart(start ?? ""), cwd });
   }
   return rows;
 }

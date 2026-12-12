@@ -70,7 +70,9 @@ export class RemoteFolderBrowser {
   private onFocus(): void {
     const id = this.machine();
     if (id === null) return;
-    if (!this.release) this.release = acquireProbe(id);
+    // Tied to the input: a form closed by Enter, a pane that went away or "Back to launcher"
+    // removes it with no blur, and the hub's sweep then lets the machine go.
+    if (!this.release) this.release = acquireProbe(id, () => this.input.isConnected);
     this.schedule();
   }
 

@@ -16,6 +16,25 @@ export interface RemoteCwdHolder {
 }
 
 let listener: ((pane: RemoteCwdHolder) => void) | null = null;
+let goneListener: (() => void) | null = null;
+const launchedAt = new WeakMap<object, number>();
+
+/** When this pane's current process was started, on this PC's clock (set by the seed, which
+ *  runs on every launch and every Reconnect), or null. Kept off the pane to spare its file. */
+export function remoteLaunchedAt(pane: object): number | null {
+  return launchedAt.get(pane) ?? null;
+}
+
+/** Be told when an SSH pane is gone (closed), so a machine's session can be let go at once
+ *  rather than at the next tick, which does not run while the window is hidden. */
+export function setRemotePaneGoneListener(fn: (() => void) | null): void {
+  goneListener = fn;
+}
+
+/** Called by `Pane.dispose`. */
+export function noteRemotePaneGone(): void {
+  goneListener?.();
+}
 
 /** Be told when a pane's remote folder is set or changes. One listener: the remote reads. */
 export function setRemoteCwdListener<T extends RemoteCwdHolder>(fn: ((pane: T) => void) | null): void {
@@ -35,6 +54,7 @@ export function reportRemoteCwd(pane: RemoteCwdHolder, payload: string): void {
  *  Null for a launch with no remote record, such as a plain SSH pane: its folder is
  *  unknown until the shell reports one. */
 export function seedRemoteCwd(pane: RemoteCwdHolder, remote: { cwd: string | null } | null | undefined): void {
+  launchedAt.set(pane, Date.now());
   pane.remoteCwd = remote ? remoteCwdSeed(remote.cwd) : null;
   if (pane.remoteCwd !== null) listener?.(pane);
 }

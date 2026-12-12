@@ -192,7 +192,8 @@ export const runMachineCommand = (argv: string[], timeoutMs: number): Promise<Ma
  *
  *  `args` are the HOST arguments only (`sshProbeArgs`): port, identity, jump hosts and the
  *  destination. The backend puts the options that make the session unable to prompt in
- *  front of them and its own fixed far command after them, so the caller never chooses
+ *  front of them and its own fixed far command after them (and refuses a word after the
+ *  destination, which ssh would read as a command), so the caller never chooses
  *  what runs on the machine. The arguments still reach ssh (`-o ProxyCommand=…` runs a
  *  local command), so the same boundary as `sshTestConnection` holds: the webview is
  *  trusted, and the command is disabled on the remote-engine roster. Resolves with the

@@ -4,11 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COOLDOWN_BROKEN_MS,
+  BACKOFF_BASE_MS,
+  BACKOFF_BROKEN_BASE_MS,
+  BACKOFF_CAP_MS,
   COOLDOWN_SLOW_MS,
-  COOLDOWN_TIMED_OUT_MS,
-  COOLDOWN_UNAVAILABLE_MS,
   LINGER_MS,
+  SWEEP_MS,
+  backoffMs,
   ProbeHub,
   type ProbeClock,
   type ProbeIo,
@@ -172,36 +174,106 @@ test("machines are independent", async () => {
   assert.equal(hub.state("m2"), "ready");
 });
 
-test("a machine whose open fails goes quiet: no new connection, no request, until the cool-down passes", async () => {
+const REFUSED = "user@gpu: Permission denied (publickey,password).";
+const HOUR = 60 * 60_000;
+
+test("a machine that refuses the login is never retried on a timer, only after a human acts", async () => {
   const { clock, io, hub } = setup();
   hub.acquire("m1");
-  io.openAnswers.push({ kind: "unavailable", stderrTail: "Permission denied (publickey,password)." });
+  io.openAnswers.push({ kind: "unavailable", stderrTail: REFUSED });
   assert.deepEqual(await hub.read("m1", "git-branch", "/srv"), { ok: false, reason: "unavailable" });
   assert.equal(hub.state("m1"), "unavailable");
-  for (let i = 0; i < 5; i++) {
+  // A pane open for a day: the 15 s and 20 s ticks keep reading, and not one of them connects.
+  for (let hour = 0; hour < 24; hour++) {
+    clock.advance(HOUR);
     assert.deepEqual(await hub.read("m1", "ls-dirs", "~"), { ok: false, reason: "unavailable" });
   }
-  assert.equal(io.opens.length, 1, "five more reads made no connection");
-  assert.equal(io.requests.length, 0, "and sent no request");
-  clock.advance(COOLDOWN_UNAVAILABLE_MS - 1);
-  await hub.read("m1", "now", "");
-  assert.equal(io.opens.length, 1, "still inside the cool-down");
-  clock.advance(1);
-  assert.equal(hub.state("m1"), "idle", "the cool-down has passed");
-  const again = await hub.read("m1", "now", "");
-  assert.equal(io.opens.length, 2, "one read tried again");
-  assert.equal(again.ok, true);
+  assert.equal(io.opens.length, 1, "one failed login in a day, not one every two minutes");
+  assert.equal(io.requests.length, 0);
+  assert.equal(hub.state("m1"), "unavailable");
+  // A human acts (Reconnect, Start, a launch, editing or testing the machine): one read tries.
+  hub.reset("m1");
+  assert.equal((await hub.read("m1", "now", "")).ok, true);
+  assert.equal(io.opens.length, 2);
 });
 
-test("each way an open can fail has its own quiet time", async () => {
+test("a login refusal that is not recognised as a network problem is treated as the human's to fix", async () => {
+  for (const tail of ["", "Host key verification failed.", "Too many authentication failures", "something new"]) {
+    const { clock, io, hub } = setup();
+    hub.acquire("m1");
+    io.openAnswers.push({ kind: "unavailable", stderrTail: tail });
+    await hub.read("m1", "now", "");
+    clock.advance(1000 * HOUR);
+    await hub.read("m1", "now", "");
+    assert.equal(io.opens.length, 1, JSON.stringify(tail));
+  }
+});
+
+test("a failure that may pass backs off: a minute, then double each time, never past an hour", async () => {
+  const { clock, io, hub } = setup();
+  hub.acquire("m1");
+  const waits: number[] = [];
+  for (let n = 1; n <= 9; n++) {
+    io.openAnswers.push({ kind: "unavailable", stderrTail: "ssh: connect to host gpu port 22: Connection timed out" });
+    await hub.read("m1", "now", ""); // fails at once
+    const before = clock.now();
+    // Find the quiet time by stepping a second at a time until a read opens again.
+    let step = 0;
+    while (hub.state("m1") === "unavailable") {
+      clock.advance(1000);
+      step += 1000;
+      if (step > 2 * HOUR) break;
+    }
+    waits.push(clock.now() - before);
+  }
+  assert.deepEqual(waits.slice(0, 4), [60_000, 120_000, 240_000, 480_000]);
+  assert.equal(waits[waits.length - 1], HOUR, "capped at an hour");
+  assert.ok(waits.every((w) => w <= HOUR));
+  // A success starts the sequence over.
+  io.openAnswers.push({ kind: "unavailable", stderrTail: "Connection timed out" });
+  await hub.read("m1", "now", "");
+  assert.equal((await hub.read("m1", "now", "")).ok, false, "still quiet");
+  clock.advance(HOUR);
+  assert.equal((await hub.read("m1", "now", "")).ok, true, "an hour later one read connects");
+  // And now that it connected, the next failure's wait is the FIRST one again.
+  io.opens.length = 0;
+  io.requests.length = 0;
+  io.replies.push({ kind: "dead" });
+  io.openAnswers.push({ kind: "unavailable", stderrTail: "Connection timed out" });
+  await hub.read("m1", "now", "");
+  clock.advance(60_000);
+  assert.equal(hub.state("m1"), "idle", "60 s, not 120 s or an hour");
+});
+
+test("a success, and a human reset, start the backoff over", async () => {
+  const { clock, io, hub } = setup();
+  hub.acquire("m1");
+  const timedOut = { kind: "timedOut" } as const;
+  io.openAnswers.push(timedOut, timedOut, timedOut);
+  await hub.read("m1", "now", ""); // 60 s
+  clock.advance(60_000);
+  await hub.read("m1", "now", ""); // 120 s
+  clock.advance(120_000);
+  await hub.read("m1", "now", ""); // 240 s
+  assert.equal(hub.state("m1"), "unavailable");
+  clock.advance(239_999);
+  assert.equal(hub.state("m1"), "unavailable");
+  hub.reset("m1");
+  io.openAnswers.push(timedOut);
+  await hub.read("m1", "now", "");
+  clock.advance(60_000);
+  assert.equal(hub.state("m1"), "idle", "after a reset the next wait is the first one again");
+});
+
+test("each kind of failed open has a first quiet time of its own, and none lasts forever but a refusal", async () => {
   const cases: Array<[ProbeOpenResult, number]> = [
-    [{ kind: "unavailable", stderrTail: "" }, COOLDOWN_UNAVAILABLE_MS],
-    [{ kind: "timedOut" }, COOLDOWN_TIMED_OUT_MS],
-    [{ kind: "noSsh" }, COOLDOWN_BROKEN_MS],
-    [{ kind: "failed", detail: "x" }, COOLDOWN_BROKEN_MS],
-    [{ kind: "refused", detail: "x" }, COOLDOWN_BROKEN_MS],
+    [{ kind: "unavailable", stderrTail: "Connection refused" }, BACKOFF_BASE_MS],
+    [{ kind: "timedOut" }, BACKOFF_BASE_MS],
+    [{ kind: "noSsh" }, BACKOFF_BROKEN_BASE_MS],
+    [{ kind: "failed", detail: "x" }, BACKOFF_BROKEN_BASE_MS],
+    [{ kind: "refused", detail: "x" }, BACKOFF_BROKEN_BASE_MS],
   ];
-  assert.equal(new Set(cases.map((c) => c[1])).size, 3, "the specimens cover three distinct times");
+  assert.equal(new Set(cases.map((c) => c[1])).size, 2, "the specimens cover both first times");
   for (const [answer, quiet] of cases) {
     const { clock, io, hub } = setup();
     hub.acquire("m1");
@@ -212,6 +284,57 @@ test("each way an open can fail has its own quiet time", async () => {
     clock.advance(1);
     assert.equal(hub.state("m1"), "idle", `${answer.kind} at the end`);
   }
+});
+
+test("the backoff arithmetic: doubles, and is capped at an hour", () => {
+  assert.equal(backoffMs(1, BACKOFF_BASE_MS), 60_000);
+  assert.equal(backoffMs(2, BACKOFF_BASE_MS), 120_000);
+  assert.equal(backoffMs(7, BACKOFF_BASE_MS), HOUR, "64 minutes would be next: the cap holds");
+  assert.equal(backoffMs(50, BACKOFF_BASE_MS), BACKOFF_CAP_MS);
+  assert.equal(BACKOFF_CAP_MS, HOUR);
+  assert.equal(backoffMs(1, BACKOFF_BROKEN_BASE_MS), 300_000);
+});
+
+test("a hold tied to an element is released by the sweep once the element is gone", async () => {
+  const { clock, io, hub } = setup();
+  let connected = true;
+  const release = hub.acquire("m1", () => connected);
+  await hub.read("m1", "now", "");
+  clock.advance(SWEEP_MS * 3);
+  assert.equal(hub.holders("m1"), 1, "still connected: still held");
+  connected = false; // the form was removed with no blur
+  clock.advance(SWEEP_MS);
+  assert.equal(hub.holders("m1"), 0, "the sweep let go");
+  clock.advance(LINGER_MS);
+  await Promise.resolve();
+  assert.deepEqual(io.closes, ["m1"], "and the session closed after the linger");
+  release(); // a late call to the real release is harmless
+  assert.equal(hub.holders("m1"), 0);
+});
+
+test("a swept hold leaves other holders alone, and a hold with no guard is never swept", async () => {
+  const { clock, hub } = setup();
+  const plain = hub.acquire("m1");
+  let alive = true;
+  hub.acquire("m1", () => alive);
+  alive = false;
+  clock.advance(SWEEP_MS);
+  assert.equal(hub.holders("m1"), 1);
+  clock.advance(SWEEP_MS * 10);
+  assert.equal(hub.holders("m1"), 1, "the unguarded hold stays");
+  plain();
+  assert.equal(hub.holders("m1"), 0);
+});
+
+test("the sweep stops ticking when no guarded hold is left", () => {
+  const { clock, hub } = setup();
+  const release = hub.acquire("m1", () => true);
+  assert.equal(clock.timers.size, 1, "one sweep timer");
+  release();
+  clock.advance(SWEEP_MS);
+  assert.equal(clock.timers.size, 1, "only the linger timer remains");
+  clock.advance(LINGER_MS);
+  assert.equal(clock.timers.size, 0, "nothing left running");
 });
 
 test("a machine that is gone, or whose list cannot be read, is quiet and opens nothing", async () => {

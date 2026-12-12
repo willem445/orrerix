@@ -15,6 +15,7 @@ import {
 import { decodeSshProfiles } from "./sshprofile";
 import type { SshRemoteLaunch } from "./remoteagent";
 import { prepareMachineForLaunch } from "./machinepower";
+import { resetProbe } from "./remoteprobe";
 import type { Pane } from "./pane";
 
 /** What a reconnect card shows: it worked, or why not. Same shape as main.ts's
@@ -126,6 +127,7 @@ async function reconnectSshPaneOnce(
   const ready = await prepareMachineForLaunch(profile);
   if (!ready.ok) return { ok: false, message: ready.message };
   profile = ready.machine;
+  resetProbe(profile.id); // a human acted: a machine that was unreadable may be readable now (#3953)
   let plan;
   try {
     // Web Crypto — the webview's, never a getrandom crate (constraint 2 governs
@@ -154,13 +156,14 @@ async function reconnectSshPaneOnce(
   // A reconnect into a new conversation is the one outcome the human would
   // otherwise misread: the pane comes back looking exactly like a resume, on a
   // conversation the far host has never seen. It happens for every CLI whose
-  // session identity loomux cannot carry (`sshMintsSessionId`), recorded id or not
-  // (a Run on copilot pane never records one), so say so rather than let them
-  // discover it by asking the agent about work it has no memory of.
+  // session identity loomux has no id for: not one it mints (`sshMintsSessionId`) and
+  // not one the probe session found (`sshCanResumeRecordedId`, copilot and codex).
+  // Say so rather than let them discover it by asking the agent about work it has no
+  // memory of.
   if (plan.newConversation) {
     showToast(
-      `${profile.name}: reconnected with a NEW remote session — this CLI ` +
-        `has no session id orrerix can resume, so the earlier conversation is not the one on screen.`,
+      `${profile.name}: reconnected with a NEW remote session — orrerix has no session id ` +
+        `to resume for this pane, so the earlier conversation is not the one on screen.`,
       "info"
     );
   }

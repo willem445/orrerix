@@ -308,6 +308,15 @@ export function sshTestArgv(program: string, params: SshCommandParams): string[]
   return [argv[0], ...SSH_TEST_OPTIONS, ...argv.slice(1), "--", "exit 0"];
 }
 
+/** The ssh arguments that reach a machine and nothing more, for the background session of
+ *  the remote reads (#3953): `buildSshArgv` with no remote command and no folder, the
+ *  program word dropped. The backend puts the options that make the session unable to
+ *  prompt in front, and `--` plus its own fixed command after, so this list holds no
+ *  `-t`, no `--` and no command. `remoteShell` does not matter here: nothing is quoted. */
+export function sshProbeArgs(params: SshCommandParams): string[] {
+  return buildSshArgv("ssh", { ...params, remoteCwd: undefined, remoteCommand: undefined }).slice(1);
+}
+
 /** Whether a remote command line is being freshly minted or resumed —
  *  the loomux-minted session id is the same either way, only the flag
  *  changes (mirrors the local pre-mint mechanism launcher.ts already uses:

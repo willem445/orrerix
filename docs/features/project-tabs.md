@@ -41,12 +41,17 @@ repaints a terminal (the same no-resize promise as maximize).
   `Ctrl+Alt+Shift+]` move the active tab one slot left/right without a mouse.
   The new order is saved with everything else a tab carries — it survives a
   restart.
-- **Close** — `Ctrl+Shift+K`, or the tab's **✕**. There's always at least one
-  tab; closing the last one is refused.
+- **Close** — `Ctrl+Shift+K`, or click the tab's **✕** twice. There's always at
+  least one tab; closing the last one is refused.
 
-Closing a tab that runs an **orchestration project** (it owns live agents) asks
-for a two-step confirm first — the ✕ turns into **✕?**; click again to end the
-project's agents. Plain terminal tabs close immediately.
+The tab's ✕ always takes two clicks: the first turns it into **✕?**, and a
+second click closes the tab. The second click must come after a short pause, so
+a fast accidental double-click does not close anything. The ✕ disarms after
+four seconds.
+
+`Ctrl+Shift+K` closes a plain terminal tab at once. A tab that runs an
+**orchestration project** (it owns live agents) or holds unsaved edits asks for
+the same two-step confirm from the shortcut too.
 
 ## Background tabs keep running
 

@@ -329,6 +329,14 @@ you spending a pane.
 so the smallest pane gains the most. Close one of five equal panes and the other
 four are four equal panes again.
 
+**Every ✕ on a pane or a tab takes two clicks.** The first click arms it: the
+button turns red and shows **✕?**. A second click closes. The second click must
+come after a short pause (0.4 seconds), so a fast accidental
+double-click does nothing — the button stays armed and the next click closes.
+If you do not click again within four seconds, the ✕ disarms. The keyboard
+shortcuts (`Ctrl+Shift+W`, `Ctrl+Shift+K`) still close at once, except where
+the close ends live agents.
+
 ### Autosize
 
 Layouts drift, and after all of the above there are three reasons rather than
@@ -391,7 +399,7 @@ be rearranged in place:
   pane joins the grid underneath without dropping you out of fullscreen.
 - **Minimize** (`Alt+M` or the — button) parks a pane in the **dock** strip at
   the bottom of the grid — it keeps running. Click its chip to bring it back, or
-  the chip's ✕ to close it for good.
+  click the chip's ✕ twice to close it for good.
 - **Fold a whole group** — an orchestrator pane has a fold toggle (the collapsing
   chevrons) that minimizes *every* worker/reviewer pane in its group to the
   dock at once, leaving just the orchestrator. Click again to restore them all.
@@ -445,7 +453,7 @@ tabs swaps the entire workspace in and out, so you can keep several projects sid
 by side without their panes competing for space.
 
 - **New tab** `Ctrl+Shift+T` (or the **+** in the tab strip); **close** it with
-  `Ctrl+Shift+K` (or its ✕); page between tabs with `Ctrl+Shift+[` / `Ctrl+Shift+]`.
+  `Ctrl+Shift+K` (or click its ✕ twice); page between tabs with `Ctrl+Shift+[` / `Ctrl+Shift+]`.
 - A background tab is **hidden, not torn down** — its terminals keep running and
   its scrollback stays intact, and switching never repaints a terminal (the same
   no-resize promise as maximize).
@@ -535,9 +543,9 @@ this table mirrors it.
 | --- | --- |
 | Split right | `Ctrl+Shift+E` (or ◫ in a pane header) |
 | Split down | `Ctrl+Shift+O` (or ⬓) |
-| Close pane | `Ctrl+Shift+W` (or ✕) |
+| Close pane | `Ctrl+Shift+W` (or click ✕ twice) |
 | New project tab | `Ctrl+Shift+T` (or **+** in the tab strip) |
-| Close project tab | `Ctrl+Shift+K` (or the tab's ✕) |
+| Close project tab | `Ctrl+Shift+K` (or click the tab's ✕ twice) |
 | Prev / next tab | `Ctrl+Shift+[` / `Ctrl+Shift+]` (or click a tab) |
 | Reorder tabs | `Ctrl+Alt+Shift+[` / `Ctrl+Alt+Shift+]` (or drag a tab) |
 | Rename pane | `F2`, or double-click its title |

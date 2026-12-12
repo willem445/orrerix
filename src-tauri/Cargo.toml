@@ -252,6 +252,10 @@ windows = { version = "0.57", features = [
     # an app launched with CREATE_NEW_PROCESS_GROUP (`npx orrerix`) starts with,
     # before a pane child inherits it. See `pty::allow_ctrl_c_in_children`.
     "Win32_System_Console",
+    # Pane tree teardown (#3947): a Toolhelp snapshot gives every process's
+    # parent PID, so a closed pane's descendants are found and terminated even
+    # when they are not in its Job Object. See `treekill.rs`.
+    "Win32_System_Diagnostics_ToolHelp",
 ] }
 
 # Voice-prompt prototype (#58): native mic capture via WASAPI. Windows-scoped on
@@ -269,6 +273,15 @@ windows = { version = "0.57", features = [
 # (see src/voice.rs) rather than linking whisper-rs, which WOULD pull a
 # cmake/MSVC C++ build into `cargo check`. This is a prototype (issue #58).
 cpal = "0.15"
+
+# Pane tree teardown on Unix (#3947): `killpg` and `kill` for the pane's
+# process group and descendants. NO NEW PACKAGE: libc 0.2.186 is already in
+# Cargo.lock (portable-pty, sysinfo and tokio all depend on it), so this line
+# only adds an edge to a crate the shipped binary already links. It is
+# Unix-scoped, so it can never reach the Windows binary's imports, and libc
+# itself has no getrandom dependency.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # default-features = false drops tempfile's getrandom feature — see the

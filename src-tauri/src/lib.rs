@@ -40,6 +40,7 @@ pub mod ptyout; // pub: the #712 output-coalescing integration test drives `pty_
 pub mod rootreg; // pub: the #1042 declared-root integration tests link its admit helpers
 pub mod sshagent; // pub: the #2368 integration test drives `drive_ssh_add` against a fake ssh-add
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
+pub mod treekill; // pub: the #3947 tree-teardown integration tests drive it on real process trees
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
 pub mod usage; // pub: exercised by orchestration integration tests
 pub mod voice; // voice-prompt prototype (#58); pub: pure helpers are unit-tested

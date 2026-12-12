@@ -132,6 +132,23 @@ test("a holder that arrives during the linger keeps the session", async () => {
   assert.equal(clock.timers.size, 1, "and letting go starts the linger again");
 });
 
+test("a holder that comes and goes inside the linger restarts the full linger, not the old one's remainder", async () => {
+  const { clock, io, hub } = setup();
+  const a = hub.acquire("m1");
+  await hub.read("m1", "now", "");
+  a();
+  clock.advance(LINGER_MS - 1_000); // the first linger has 1 s left
+  hub.acquire("m1")(); // a second holder arrives and leaves at once
+  clock.advance(1_500); // the FIRST linger's end passes
+  await Promise.resolve();
+  assert.deepEqual(io.closes, [], "the old timer did not close the session");
+  clock.advance(LINGER_MS - 1_501);
+  assert.deepEqual(io.closes, [], "a full linger from the second release");
+  clock.advance(1);
+  await Promise.resolve();
+  assert.deepEqual(io.closes, ["m1"]);
+});
+
 test("a release is safe to call twice", async () => {
   const { clock, hub } = setup();
   const a = hub.acquire("m1");

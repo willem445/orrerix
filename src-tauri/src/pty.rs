@@ -1583,7 +1583,7 @@ fn ssh_candidates_from(system_root: Option<&Path>) -> Vec<PathBuf> {
 /// `None` means no ssh client was found: the launcher then refuses the launch
 /// with that reason instead of spawning a pane that dies on its first line.
 #[cfg(target_os = "windows")]
-fn find_ssh() -> Option<PathBuf> {
+pub(crate) fn find_ssh() -> Option<PathBuf> {
     if let Some(ssh) = which_path("ssh.exe") {
         return Some(ssh);
     }

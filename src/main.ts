@@ -144,6 +144,7 @@ import { SingleFlight } from "./singleflight";
 import { openNotes } from "./notesdialog";
 import { bindMachinesButton } from "./machinesdialog";
 import { startMachinePower } from "./machinepower";
+import { startRemotePanes } from "./remotepanes";
 import { noteTargetFor } from "./notesmodel";
 import { loadSessionLog, saveSessionLog } from "./pty";
 
@@ -1704,7 +1705,7 @@ async function openActionPane(
         pendingLabel: "Connecting…",
         errorTitle: "Couldn't reconnect",
         title: a.name,
-        body: "SSH connection — dormant. Reconnect opens it again. Claude Code and pi resume their session; another agent starts a new conversation.",
+        body: "SSH connection — dormant. Reconnect opens it again. Claude Code and pi resume their session, and so do Copilot and Codex once their session id is known; another agent starts a new conversation.",
         // A profile-less record can never reconnect, and it can say so at MOUNT
         // time rather than making the human click to find out — the same
         // already-know-it-has-nothing case the dormant-agent card uses `initial`
@@ -2983,7 +2984,7 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
     pendingLabel: "Connecting…",
     errorTitle: "Couldn't reconnect",
     title: pane.name,
-    body: "The SSH connection closed. Reconnect opens it again. Claude Code and pi resume their session; another agent starts a new conversation.",
+    body: "The SSH connection closed. Reconnect opens it again. Claude Code and pi resume their session, and so do Copilot and Codex once their session id is known; another agent starts a new conversation.",
     initial: initialError ? errorRestoreCardState(initialError) : undefined,
     onClick: () => attempt(true),
     secondary: sshFreshEscape(profileId, recordedSessionId, () => attempt(false)),
@@ -3805,6 +3806,7 @@ document.getElementById("btn-autosize")!.addEventListener("click", () => activeG
 document.getElementById("btn-sidedock")!.addEventListener("click", () => sideDock?.toggle());
 bindMachinesButton(document.getElementById("btn-machines")!, () => activeGrid().activePane?.focus());
 startMachinePower(everyPane); // the idle-stop watch and the dialog's open-pane count (#3952)
+startRemotePanes({ panes: everyPane, persist: persistTabs, claimed: claimedSessionIds }); // the branch chip and session ids of remote panes (#3953)
 
 // Keep the browser from hijacking terminal-relevant defaults (Ctrl+F etc.
 // stays inside the shell; F5/F7 reach TUI apps instead of the webview).

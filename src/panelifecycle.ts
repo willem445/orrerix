@@ -42,6 +42,7 @@ import { planWebglRetry } from "./webglretry";
 import { seedMailUnread } from "./orchestration";
 import { type PersistedPane, type PersistedPaneKind } from "./tabstore";
 import { adoptableSessionId } from "./panerestore";
+import { seedRemoteCwd } from "./remotecwd";
 import type { PaneOptions, Pane } from "./pane";
 
 export class PaneLifecycle {
@@ -106,6 +107,7 @@ export class PaneLifecycle {
     this.pane.sshProfileId = opts.ssh?.profileId ?? null;
     this.pane.sshDefaultCli = opts.ssh?.defaultCli ?? null;
     this.pane.sshRemote = opts.ssh?.remote ?? null;
+    seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
     this.pane.setName(opts.name ?? "shell");
     this.pane.launchedCommand = !!opts.command?.trim();
     // Retain the launch inputs for a later capture() into the persisted layout
@@ -558,6 +560,7 @@ export class PaneLifecycle {
       this.pane.sshProfileId = opts.ssh.profileId;
       this.pane.sshDefaultCli = opts.ssh.defaultCli ?? null;
       this.pane.sshRemote = opts.ssh.remote ?? null;
+      seedRemoteCwd(this.pane, opts.ssh.remote);
     }
     // #887 S4: this pane is coming back to life, so any floating Reconnect card
     // is stale by definition — dropped here rather than at the (several) call

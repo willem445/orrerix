@@ -7,6 +7,7 @@
 // turns the launch into an SSH pane: see launchssh.ts.
 
 import { manageMachinesButton } from "./machinesdialog";
+import { RemoteFolderBrowser } from "./remotefolders";
 import type { SshProfile } from "./sshprofile";
 import { sshProfilesStore } from "./sshstore";
 
@@ -32,6 +33,7 @@ export class RunOnSection {
   private readonly folderInput: HTMLInputElement;
   private readonly folderField: HTMLElement;
   private readonly hint: HTMLElement;
+  private readonly browser: RemoteFolderBrowser;
   /** A DISPLAY snapshot: it paints the picker and seeds the folder. A launch never
    *  reads a machine from here — it asks the store (`launchRemoteAgent`). */
   private machines: SshProfile[] = [];
@@ -44,6 +46,7 @@ export class RunOnSection {
     this.sel.addEventListener("change", () => {
       // The folder is the machine's own default until the human types another.
       this.folderInput.value = this.machines.find((m) => m.id === this.sel.value)?.remoteCwd ?? "";
+      this.browser.reset();
       this.onChange();
     });
     const manage = manageMachinesButton(() => void this.refresh());
@@ -65,8 +68,9 @@ export class RunOnSection {
     this.folderInput = el("input", "dlg-input");
     this.folderInput.placeholder = "folder on the remote machine — blank for where ssh lands";
     this.folderInput.spellcheck = false;
+    this.browser = new RemoteFolderBrowser(this.folderInput, () => this.machineId);
     this.folderField = el("div", "dlg-field");
-    this.folderField.append(el("div", "dlg-label", "Remote folder"), this.folderInput);
+    this.folderField.append(el("div", "dlg-label", "Remote folder"), this.folderInput, this.browser.list);
     this.folderField.hidden = true;
 
     this.el = el("div", "runon-section");
@@ -117,6 +121,7 @@ export class RunOnSection {
     if (this.sel.value === before) return;
     // The picked machine was deleted: back to "This PC", with its folder cleared.
     this.folderInput.value = "";
+    this.browser.reset();
     this.onChange();
   }
 

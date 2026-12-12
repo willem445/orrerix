@@ -20,6 +20,7 @@ import type { SessionSource } from "./sessionsource.ts";
 import type { SshAddOutcome } from "./sshagent";
 import type { SshTestResult } from "./machinesmodel";
 import type { MachineCommandResult } from "./machinepowermodel";
+import type { ProbeOp, ProbeOpenResult, ProbeReply } from "./remoteprobemodel";
 import { PtyRouter, type RouteOwner } from "./ptyroute.ts";
 
 export interface SpawnOptions {
@@ -185,6 +186,28 @@ export const sshTestConnection = (args: string[]): Promise<SshTestResult> =>
  *  command itself could not run. */
 export const runMachineCommand = (argv: string[], timeoutMs: number): Promise<MachineCommandResult> =>
   invoke<MachineCommandResult>("run_machine_command", { argv, timeoutMs });
+
+/** Open a machine's background ssh session for remote reads (#3953) — the single invoke
+ *  site for `remote_probe_open`, per CLAUDE.md constraint 5.
+ *
+ *  `args` are the HOST arguments only (`sshProbeArgs`): port, identity, jump hosts and the
+ *  destination. The backend puts the options that make the session unable to prompt in
+ *  front of them and its own fixed far command after them, so the caller never chooses
+ *  what runs on the machine. The arguments still reach ssh (`-o ProxyCommand=…` runs a
+ *  local command), so the same boundary as `sshTestConnection` holds: the webview is
+ *  trusted, and the command is disabled on the remote-engine roster. Resolves with the
+ *  outcome as data; `remoteprobehub.ts` decides what each one means. */
+export const remoteProbeOpen = (machine: string, args: string[]): Promise<ProbeOpenResult> =>
+  invoke<ProbeOpenResult>("remote_probe_open", { machine, args });
+
+/** One read on a machine's open session (#3953): `op` is one of four, `arg` is data. A
+ *  tab, a line break or a control character in `arg` is refused by the backend before it
+ *  is written. */
+export const remoteProbeRequest = (machine: string, op: ProbeOp, arg: string, timeoutMs: number): Promise<ProbeReply> =>
+  invoke<ProbeReply>("remote_probe_request", { machine, op, arg, timeoutMs });
+
+/** End a machine's background session (#3953). Idempotent. */
+export const remoteProbeClose = (machine: string): Promise<void> => invoke<void>("remote_probe_close", { machine });
 
 /** The model knobs loomux can actually set on an agent CLI (#687) — the CLI's
  *  `CLI_CAPS` row, reported verbatim by the backend so the launcher, the workflow

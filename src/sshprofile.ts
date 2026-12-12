@@ -149,7 +149,33 @@ export interface SshProfile {
    *  (not through a shell), and a filter would be security theatre over a
    *  trusted local file while breaking legitimate flags. Empty when unset. */
   extraArgs: string[];
+  /** Power commands (#3952): each an argv, one word per element, run on THIS PC by
+   *  the machine runner (`run_machine_command`) — never on the machine. Optional and
+   *  OMITTED when empty, so a profile written before this field existed, and a file
+   *  an older build reads, carry nothing new. The runner knows no cloud: the words
+   *  are what the human typed, or what a preset filled in and the human could edit
+   *  (`machinepresets.ts`). Bounded by `powerArgvOrNull`. */
+  powerStart?: string[];
+  powerStop?: string[];
+  /** Prints the machine's state. `machinepowermodel.ts` turns its output into one of
+   *  running, stopped, starting, stopping or unknown. */
+  powerStatus?: string[];
+  /** Prints the machine's current host, for a machine whose address changes when it
+   *  starts. The output replaces the HOST part of the destination for one launch and
+   *  is never written back here. */
+  resolveHost?: string[];
+  /** The preset the commands were filled from (`aws`, `azure`, …). Display only: no
+   *  code branches on it for behaviour except picking the status keyword table. */
+  powerPreset?: string;
+  /** Stop the machine this many minutes after its last pane closes. Absent = never. */
+  idleStopMinutes?: number;
 }
+
+/** The power fields alone (#3952), each one optional. */
+export type SshPowerFields = Pick<
+  SshProfile,
+  "powerStart" | "powerStop" | "powerStatus" | "resolveHost" | "powerPreset" | "idleStopMinutes"
+>;
 
 export interface SshProfileStore {
   /** The version the file itself declares. An unversioned file decodes as v1,
@@ -181,6 +207,80 @@ function trimmedOrNull(v: unknown): string | null {
 function boundedInt(v: unknown, min: number, max: number): number | null {
   if (typeof v !== "number" || !Number.isInteger(v)) return null;
   return v >= min && v <= max ? v : null;
+}
+
+/** Bounds on a power command (#3952). The runner enforces its own, wider ones; these are
+ *  the ones a hand-edited file is held to. */
+export const MAX_POWER_WORDS = 32;
+export const MAX_POWER_WORD_LENGTH = 1024;
+/** Inclusive bound on `idleStopMinutes`. Five minutes is the shortest limit that is not
+ *  a typo for "stop it now" (the Stop button does that); a day is the longest. */
+export const MIN_IDLE_STOP_MINUTES = 5;
+export const MAX_IDLE_STOP_MINUTES = 1440;
+
+/** The power fields a profile may carry, by name. The one list that decode, encode,
+ *  the launcher's carry-over and the dialog all read. */
+export const POWER_ARGV_FIELDS = ["powerStart", "powerStop", "powerStatus", "resolveHost"] as const;
+
+/** A power command as stored: 1 to `MAX_POWER_WORDS` words, the first one not blank,
+ *  every word a string of at most `MAX_POWER_WORD_LENGTH` characters with no NUL and
+ *  no line break. All-or-nothing, like a jump list: a command with one word dropped
+ *  would run something the human did not write. Null when absent or refused. */
+export function powerArgvOrNull(v: unknown): string[] | null {
+  if (!Array.isArray(v) || v.length === 0 || v.length > MAX_POWER_WORDS) return null;
+  for (const w of v) {
+    if (typeof w !== "string" || w.length > MAX_POWER_WORD_LENGTH || /[\0\r\n]/.test(w)) return null;
+  }
+  if (!(v[0] as string).trim()) return null;
+  return [...(v as string[])];
+}
+
+/** A preset id: a short lowercase word. Display only, so the guard is about shape. */
+function powerPresetOrNull(v: unknown): string | null {
+  return typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? v : null;
+}
+
+/** The power fields of `r` that survive their guards, and ONLY those: an absent field
+ *  is an absent key (not `undefined`), so a profile with no power config deep-equals
+ *  one decoded before these fields existed. */
+function powerFieldsOf(r: Record<string, unknown>): SshPowerFields {
+  const out: SshPowerFields = {};
+  for (const key of POWER_ARGV_FIELDS) {
+    const argv = powerArgvOrNull(r[key]);
+    if (argv) out[key] = argv;
+  }
+  const preset = powerPresetOrNull(r.powerPreset);
+  if (preset) out.powerPreset = preset;
+  const idle = boundedInt(r.idleStopMinutes, MIN_IDLE_STOP_MINUTES, MAX_IDLE_STOP_MINUTES);
+  if (idle !== null) out.idleStopMinutes = idle;
+  return out;
+}
+
+/** Just the power fields of a profile, copied. For a caller that rebuilds a profile
+ *  from other text (the launcher form) and must not drop them. */
+export function sshPowerFields(p: SshProfile | undefined | null): SshPowerFields {
+  return p ? powerFieldsOf(p as unknown as Record<string, unknown>) : {};
+}
+
+/** A deep copy: the arrays are copied too, so one holder's edit never lands in
+ *  another's. */
+export function cloneSshProfile(p: SshProfile): SshProfile {
+  return { ...p, extraArgs: [...p.extraArgs], ...sshPowerFields(p) };
+}
+
+/** `p` with its power fields replaced by those of `source` (or removed when there is
+ *  none). A launch from the form saves what the human typed in the SSH fields; the form
+ *  has no power fields, so they come from the machine as it is stored NOW and a stale
+ *  snapshot cannot revert an edit made in the Remote machines dialog. */
+export function withPowerFrom(p: SshProfile, source: SshProfile | undefined | null): SshProfile {
+  const rest: Record<string, unknown> = { ...p, extraArgs: [...p.extraArgs] };
+  for (const key of [...POWER_ARGV_FIELDS, "powerPreset", "idleStopMinutes"]) delete rest[key];
+  return { ...(rest as unknown as SshProfile), ...sshPowerFields(source) };
+}
+
+/** Whether the machine has any power command or an idle limit. */
+export function hasPowerConfig(p: SshProfile): boolean {
+  return POWER_ARGV_FIELDS.some((k) => (p[k]?.length ?? 0) > 0) || p.idleStopMinutes !== undefined;
 }
 
 /** The `identityFile` guard — see guard 2 of the invariant. What it actually
@@ -325,6 +425,7 @@ export function normalizeSshProfile(v: unknown): SshProfile | null {
     extraArgs: Array.isArray(r.extraArgs)
       ? r.extraArgs.filter((a): a is string => typeof a === "string")
       : [],
+    ...powerFieldsOf(r),
   };
 }
 
@@ -351,6 +452,7 @@ function profileToWire(p: SshProfile): Record<string, unknown> {
     ...(p.defaultCli !== null ? { defaultCli: p.defaultCli } : {}),
     ...(p.keepaliveSeconds !== null ? { keepaliveSeconds: p.keepaliveSeconds } : {}),
     ...(p.extraArgs.length ? { extraArgs: p.extraArgs } : {}),
+    ...powerFieldsOf(p as unknown as Record<string, unknown>),
   };
 }
 
@@ -589,7 +691,7 @@ export class SshProfilesStore {
     if (!(await this.ensureLoaded())) return null;
     return {
       schemaVersion: this.store.schemaVersion,
-      profiles: this.store.profiles.map((p) => ({ ...p, extraArgs: [...p.extraArgs] })),
+      profiles: this.store.profiles.map(cloneSshProfile),
     };
   }
 
@@ -683,7 +785,7 @@ export class SshProfilesStore {
     // store outlives the call, so keeping the caller's object would let an edit
     // made after this returns ride into the NEXT write's blob without ever
     // being handed over. Symmetric, so neither direction is the weak one.
-    const taken: SshProfile = { ...profile, extraArgs: [...profile.extraArgs] };
+    const taken: SshProfile = cloneSshProfile(profile);
     const existing = this.store.profiles.some((p) => p.id === taken.id);
     this.store = {
       // The FILE's version, off the record just re-read — never the caller's.

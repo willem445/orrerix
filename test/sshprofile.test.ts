@@ -15,6 +15,13 @@ import {
   DEFAULT_REMOTE_SHELL,
   MAX_KEEPALIVE_SECONDS,
   SshProfilesStore,
+  MAX_POWER_WORDS,
+  MAX_POWER_WORD_LENGTH,
+  MIN_IDLE_STOP_MINUTES,
+  MAX_IDLE_STOP_MINUTES,
+  powerArgvOrNull,
+  withPowerFrom,
+  hasPowerConfig,
   type SshProfile,
   type SshProfileIo,
   type SshProfileStore,
@@ -1090,4 +1097,119 @@ test("an unreadable file is never read as a deletion", () => {
 test("typed spacing the store would normalise away is not an edit", () => {
   const seen = { ...MACHINE, proxyJump: "a,b" };
   assert.equal(shouldPersistProfile({ ...seen, proxyJump: " a , b " }, seen, [seen]), false);
+});
+
+// ---------------------------------------------------------------------------
+// Power fields (#3952)
+// ---------------------------------------------------------------------------
+
+const POWERED = {
+  powerStart: ["aws", "ec2", "start-instances", "--instance-ids", "i-1"],
+  powerStop: ["aws", "ec2", "stop-instances", "--instance-ids", "i-1"],
+  powerStatus: ["aws", "ec2", "describe-instances"],
+  resolveHost: ["aws", "ec2", "describe-instances", "--query", "x"],
+  powerPreset: "aws",
+  idleStopMinutes: 30,
+};
+
+test("power fields round-trip through encode and decode, word for word", () => {
+  const p = fullProfile(POWERED);
+  const back = decodeSshProfiles(encodeSshProfiles({ schemaVersion: 1, profiles: [p] }))!.profiles[0];
+  assert.deepEqual(back, p);
+});
+
+test("a profile with no power config is byte-identical to one written before the fields existed", () => {
+  const plain = fullProfile();
+  const written = JSON.parse(encodeSshProfiles({ schemaVersion: 1, profiles: [plain] })).profiles[0];
+  for (const key of ["powerStart", "powerStop", "powerStatus", "resolveHost", "powerPreset", "idleStopMinutes"]) {
+    assert.equal(key in written, false, `${key} is omitted when unset`);
+  }
+  const back = decodeSshProfiles(encodeSshProfiles({ schemaVersion: 1, profiles: [plain] }))!.profiles[0];
+  assert.deepEqual(back, plain, "no undefined-valued keys appear on decode");
+  // Positive control: the same profile WITH a field does write it.
+  const withIdle = JSON.parse(encodeSshProfiles({ schemaVersion: 1, profiles: [fullProfile({ idleStopMinutes: 10 })] }));
+  assert.equal(withIdle.profiles[0].idleStopMinutes, 10);
+});
+
+test("a malformed power field is dropped alone, and the rest of the profile survives", () => {
+  const bad = {
+    ...fullProfile(),
+    powerStart: [],
+    powerStop: ["ok", 7],
+    powerStatus: "aws ec2",
+    resolveHost: ["   "],
+    powerPreset: "Has Spaces",
+    idleStopMinutes: 4,
+  };
+  const kept = normalizeSshProfile(bad)!;
+  assert.equal(kept.destination, "dev@build.example.net");
+  for (const key of ["powerStart", "powerStop", "powerStatus", "resolveHost", "powerPreset", "idleStopMinutes"]) {
+    assert.equal(key in kept, false, `${key} must be refused`);
+  }
+});
+
+test("power commands are bounded in words, word length, and characters", () => {
+  const tooMany = Array.from({ length: MAX_POWER_WORDS + 1 }, (_, i) => `w${i}`);
+  assert.equal(powerArgvOrNull(tooMany), null);
+  assert.deepEqual(powerArgvOrNull(tooMany.slice(0, MAX_POWER_WORDS)), tooMany.slice(0, MAX_POWER_WORDS));
+  assert.equal(powerArgvOrNull(["p", "x".repeat(MAX_POWER_WORD_LENGTH + 1)]), null);
+  assert.notEqual(powerArgvOrNull(["p", "x".repeat(MAX_POWER_WORD_LENGTH)]), null);
+  assert.equal(powerArgvOrNull(["p", "a\nb"]), null);
+  assert.equal(powerArgvOrNull(["p", "a\0b"]), null);
+  assert.equal(powerArgvOrNull([" ", "x"]), null, "the program word must not be blank");
+});
+
+test("the idle limit is held to its bounds", () => {
+  for (const [minutes, kept] of [
+    [MIN_IDLE_STOP_MINUTES - 1, false],
+    [MIN_IDLE_STOP_MINUTES, true],
+    [MAX_IDLE_STOP_MINUTES, true],
+    [MAX_IDLE_STOP_MINUTES + 1, false],
+    [30.5, false],
+  ] as const) {
+    assert.equal(normalizeSshProfile({ ...fullProfile(), idleStopMinutes: minutes })!.idleStopMinutes !== undefined, kept, String(minutes));
+  }
+  assert.equal(normalizeSshProfile({ ...fullProfile(), idleStopMinutes: "30" })!.idleStopMinutes, undefined);
+});
+
+test("an unknown field next to the power fields is still dropped", () => {
+  const kept = normalizeSshProfile({ ...fullProfile(POWERED), password: "hunter2", powerPassword: "x", cloudToken: "t" })!;
+  assert.equal("password" in kept, false);
+  assert.equal("powerPassword" in kept, false);
+  assert.equal("cloudToken" in kept, false);
+  const written = encodeSshProfiles({ schemaVersion: 1, profiles: [{ ...fullProfile(POWERED), token: "t" } as unknown as SshProfile] });
+  assert.equal(written.includes("token"), false);
+  assert.equal(written.includes("start-instances"), true, "positive control: the power fields were written");
+});
+
+test("a store read and a write keep power commands apart from the caller's arrays", async () => {
+  const io = fakeIo(() => Promise.resolve(JSON.stringify(store(fullProfile(POWERED)))));
+  const s = new SshProfilesStore(io);
+  const first = (await s.read())!.profiles[0];
+  first.powerStart!.push("--tampered");
+  assert.deepEqual((await s.read())!.profiles[0].powerStart, POWERED.powerStart, "a read hands out a copy");
+  const mine = fullProfile(structuredClone(POWERED));
+  await s.write(mine);
+  mine.powerStop!.push("--tampered");
+  assert.deepEqual((await s.read())!.profiles[0].powerStop, POWERED.powerStop, "a write keeps a copy");
+});
+
+test("withPowerFrom takes the stored machine's power fields, not the stale snapshot's", () => {
+  const snapshot = fullProfile({ ...POWERED, idleStopMinutes: 30 });
+  const stored = fullProfile({ powerStop: ["new", "stop"], idleStopMinutes: 60 });
+  const merged = withPowerFrom({ ...snapshot, port: 2200 }, stored);
+  assert.equal(merged.port, 2200, "what the form typed stays");
+  assert.deepEqual(merged.powerStop, ["new", "stop"]);
+  assert.equal(merged.idleStopMinutes, 60);
+  assert.equal("powerStart" in merged, false, "a field the stored copy dropped is not revived from the snapshot");
+  assert.equal("powerPreset" in merged, false);
+  assert.equal("powerStart" in withPowerFrom(snapshot, undefined), false);
+});
+
+test("hasPowerConfig sees every power field", () => {
+  assert.equal(hasPowerConfig(fullProfile()), false);
+  assert.equal(hasPowerConfig(fullProfile({ idleStopMinutes: 10 })), true);
+  for (const key of ["powerStart", "powerStop", "powerStatus", "resolveHost"] as const) {
+    assert.equal(hasPowerConfig(fullProfile({ [key]: ["x"] })), true, key);
+  }
 });

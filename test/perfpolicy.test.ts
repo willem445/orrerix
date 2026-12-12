@@ -777,6 +777,21 @@ const TIMERS: TimerRow[] = [
     debt: null,
     overlapGate: null,
   },
+  {
+    key: "src/machinepower.ts@IDLE_TICK_MS",
+    cadenceMs: 60_000,
+    policy: "argued",
+    reason:
+      "The idle-stop watch (#3952), one timer for the life of the window. It is deliberately NOT " +
+      "visibility-gated: a minimized or hidden window is the common case of a machine going idle, " +
+      "and a gate would stop the one tick whose job is to stop it. The cost while hidden is one " +
+      "read of the in-memory profile list and one pass over the open panes per minute, with no IPC " +
+      "and no paint; a process runs only when a limit lapses, which is the work asked for. A tick " +
+      "that is still running when the next one fires returns at once (a boolean in the file), so " +
+      "two never overlap.",
+    debt: null,
+    overlapGate: null,
+  },
 ];
 
 // ---------- the scanner ----------

@@ -187,6 +187,82 @@ answer a prompt. The answer is one of:
 The test does not start an agent and does not open a pane. It needs the Windows
 OpenSSH client like a pane does (see [What you need](#what-you-need)).
 
+### Start and stop a machine
+
+A cloud machine is often switched off when you want it. Give the machine **power
+commands** and orrerix switches it on for you when you launch on it, and can switch
+it off again. Open **Edit** on a machine and expand **Power — start, stop and idle
+timeout**. The commands run on **this PC**, with your own cloud CLI, which keeps
+its own sign-in. Orrerix stores no cloud password, key or token.
+
+A machine can carry these:
+
+| Field | What it is for |
+| --- | --- |
+| **Start command** | Switches the machine on. Runs on a launch or **Reconnect** when the machine is stopped, and when you click **Start**. |
+| **Stop command** | Switches it off. Runs when you click **Stop**, and on the idle timeout. |
+| **Status command** | Prints the state. Its last line must say running, stopped, starting or stopping, in the CLI's own words. |
+| **Resolve-host command** | Prints the machine's current address, for a machine that gets a new one each time it starts. |
+| **Stop after idle (minutes)** | Stops the machine this long after its last pane closes. Blank means only when you click **Stop**. From 5 to 1440. |
+
+A command is a program and its words, as one line of text. Put a word that holds
+spaces in single or double quotes (`'my vm'`). Inside double quotes, `\"` is a quote and
+`\\` is a backslash. Nothing else is expanded: no variable, no pipe, no `&&`.
+
+**Presets** fill the four commands for you. Pick one, type the values it asks for
+and click **Fill the commands**. You can edit the result before you save. Orrerix
+keeps the final commands and not the preset's values.
+
+| Preset | You need | Start | Stop | Host |
+| --- | --- | --- | --- | --- |
+| **AWS EC2** | AWS CLI, signed in. Instance id and region. | `aws ec2 start-instances` | `aws ec2 stop-instances` | The instance's public DNS name |
+| **Azure VM** | Azure CLI, signed in. Resource group and VM name. | `az vm start` | `az vm deallocate`, so billing stops | The VM's public IP |
+| **Google Cloud VM** | gcloud CLI, signed in, with a default project. VM name and zone. | `gcloud compute instances start` | `gcloud compute instances stop` | The external IP |
+| **Hyper-V** | Hyper-V rights on this PC. VM name. | `Start-VM` in PowerShell | `Stop-VM` in PowerShell, a graceful shutdown | The guest's IPv4 address |
+| **Custom** | Any program. | You type it | You type it | You type it |
+
+The presets follow each CLI's documented commands and are not tested against your
+account. Click **Test connection**, then **Start** and **Stop** once, before you
+rely on them. Wake-on-LAN is not built in. Point **Start** at a script that sends
+the packet instead.
+
+**The Remote machines list** shows a status chip on a machine that has a power
+command, and a **Start** or **Stop** button. Click the chip to read the status
+again. **Stop** asks first, in the dialog, when panes are open on the machine, and
+says how many.
+
+**A launch or Reconnect on a machine with a status command:**
+
+1. orrerix reads the status. If the machine is running, it goes on to step 3.
+2. If it is stopped, orrerix runs the start command and checks the status again and
+   again, waiting longer each time, for up to five minutes. A machine that is still
+   stopping is waited out first.
+3. orrerix tries to connect with ssh until the machine answers, for up to five
+   minutes. If there is a resolve-host command, it runs it on each try and connects
+   to the address it prints, because the saved address is out of date after a
+   start. A login problem or an unknown host key counts as "answers": the pane then
+   asks you, as it always does.
+4. The pane opens. The address from the resolve-host command is used for this one
+   launch. It is never saved.
+
+A toast shows the step, with **Cancel**. Cancel before the start command runs and
+nothing is started. A start command that is already running cannot be taken back.
+If the status command fails, orrerix does not guess: it tries ssh once, opens the pane if
+the machine answers, and otherwise tells you what the status command said. A machine
+with no power commands launches exactly as before.
+
+**Stop after idle.** A machine is in use while any pane, in any tab, is connected to
+it. When the last pane closes, the clock starts. At the limit, a toast says the
+machine will stop in 60 seconds, with **Keep running**. Open a pane on it, or click
+**Keep running**, and nothing stops. Two rules keep it safe: only a machine with a
+limit is ever stopped, and only after this run of orrerix has seen it in use. Opening
+orrerix never stops a machine you are using from somewhere else.
+
+> **The trust boundary.** The power commands are programs on this PC, and anyone who
+> can write `sshprofiles.json` can make orrerix run them. That is the same trust as
+> **Extra ssh flags**: it is your own AppData. The commands, and the text they print,
+> are never written to a log.
+
 ### The connections file
 
 Saved connections live in **`%APPDATA%\orrerix\sshprofiles.json`** (or
@@ -194,7 +270,7 @@ Saved connections live in **`%APPDATA%\orrerix\sshprofiles.json`** (or
 and has not been moved yet), a plain, hand-editable JSON file next to `tabs.json`
 and `settings.json`. It holds
 hostnames, ports, the *path* of an identity file, jump hosts, a remote folder, a
-CLI name and your extra flags. **orrerix never writes a password or a passphrase into it** —
+CLI name and your extra flags, and the [power commands](#start-and-stop-a-machine) you typed for a machine. **orrerix never writes a password or a passphrase into it** —
 including the one you type into **Key passphrase**, which is used and dropped
 without the file being touched. Two structural guards keep that true rather than
 merely stated:
@@ -274,6 +350,9 @@ Pick a machine and the form changes:
 The pane is an SSH pane. Everything under
 [What doesn't work over SSH](#what-doesnt-work-over-ssh-and-why) applies to it,
 including the [orchestration boundary](#the-orchestration-boundary).
+
+A machine with [power commands](#start-and-stop-a-machine) is started first when it is
+stopped.
 
 Four things to know:
 
@@ -414,6 +493,8 @@ command line:
   and Reconnect runs **that** line again. Claude resumes with `--resume <id>` and pi
   with `--session-id <id>`. The host, port, key and jump host are still read from
   the machine as it is now.
+- a machine with [power commands](#start-and-stop-a-machine) is started first when it
+  is stopped, and its address is resolved again.
 
 If a recorded session could not be resumed — because you switched that connection
 to a CLI whose session identity orrerix cannot carry — the pane says so rather than

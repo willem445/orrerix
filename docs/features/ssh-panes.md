@@ -231,7 +231,7 @@ command, and a **Start** or **Stop** button. Click the chip to read the status
 again. **Stop** asks first, in the dialog, when panes are open on the machine, and
 says how many.
 
-**A launch or Reconnect on a machine with a status command:**
+**A launch (Run on, or the SSH kind with a saved machine) or Reconnect on a machine with power commands:**
 
 1. orrerix reads the status. If the machine is running, it goes on to step 3.
 2. If it is stopped, orrerix runs the start command and checks the status again and
@@ -252,9 +252,11 @@ the machine answers, and otherwise tells you what the status command said. A mac
 with no power commands launches exactly as before.
 
 **Stop after idle.** A machine is in use while any pane, in any tab, is connected to
-it. When the last pane closes, the clock starts. At the limit, a toast says the
-machine will stop in 60 seconds, with **Keep running**. Open a pane on it, or click
-**Keep running**, and nothing stops. Two rules keep it safe: only a machine with a
+it, or while a launch or Reconnect to it is under way. When the last pane closes, the
+clock starts. At the limit, a toast says the machine will stop in 60 seconds, with
+**Keep running**. Open a pane on it, start a launch, or click **Keep running**, and
+nothing stops. If another notice covers the warning, or you dismiss it, orrerix warns
+again and waits one more minute instead of stopping. Two rules keep it safe: only a machine with a
 limit is ever stopped, and only after this run of orrerix has seen it in use. Opening
 orrerix never stops a machine you are using from somewhere else.
 

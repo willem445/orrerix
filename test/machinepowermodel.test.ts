@@ -8,6 +8,7 @@ import {
   GENERIC_STATUS_WORDS,
   IDLE_GRACE_MS,
   IdleTracker,
+  runIdleStop,
   argvToText,
   backoffMs,
   describeCommandFailure,
@@ -23,6 +24,8 @@ import {
   statusChipText,
   textToArgv,
   type IdleMachine,
+  type IdleStopDeps,
+  type MachineStatus,
   type MachineCommandResult,
   type PrepareDeps,
   type PrepareStage,
@@ -244,7 +247,7 @@ test("a machine with no power config comes back untouched, with nothing run", as
   const h = harness({});
   const plain = machine({ powerStart: undefined, powerStop: undefined, powerStatus: undefined });
   const r = await prepareMachine(plain, h.deps);
-  assert.deepEqual(r, { ok: true, machine: plain, started: false });
+  assert.deepEqual(r, { ok: true, machine: plain, started: false, host: null });
   assert.deepEqual(h.calls, []);
 });
 
@@ -252,6 +255,7 @@ test("a running machine is not started, and ssh is checked once", async () => {
   const h = harness({ status: [out("running")], ssh: [OK] });
   const r = await prepareMachine(machine(), h.deps);
   assert.ok(r.ok && !r.started);
+  assert.equal(r.ok && r.host, null, "no resolve command, no host");
   assert.deepEqual(h.calls, ["st", "ssh"]);
   assert.equal(r.ok && r.machine.destination, "dev@old.example.net");
   assert.equal(h.stages.at(-1)?.kind, "ready");
@@ -394,6 +398,7 @@ test("a resolve command gives this launch's host, and the saved destination is n
   const r = await prepareMachine(saved, h.deps);
   assert.ok(r.ok);
   assert.equal(r.ok && r.machine.destination, "dev@new.example.net", "the user part is kept");
+  assert.equal(r.ok && r.host, "new.example.net", "the bare host is handed back for the caller to remember");
   assert.deepEqual(h.sshDestinations, ["dev@new.example.net"], "the stale address was never tested");
   assert.equal(JSON.stringify(saved), before, "the saved machine is untouched");
   assert.ok(h.calls.indexOf("rh") > h.calls.lastIndexOf("st"), "it resolves after the machine reads running");
@@ -546,4 +551,101 @@ test("each machine keeps its own clock", () => {
   tracker.tick(MIN, ms, (id) => open.get(id) ?? 0);
   const actions = tracker.tick(7 * MIN, ms, (id) => open.get(id) ?? 0);
   assert.deepEqual(actions.map((a) => a.id), ["a"], "b still has a pane");
+});
+
+// ---------------------------------------------------------------------------
+// The idle stop, and what can make it stand down
+// ---------------------------------------------------------------------------
+
+/** An idle stop whose world the test moves between the steps. `inUse` is the machine's
+ *  panes plus its launches in flight, as machinepower.ts counts them. */
+function stopFixture(all: Partial<Omit<IdleStopDeps, "status">> & { status?: MachineStatus } = {}) {
+  const { status: shown, ...over } = all;
+  const log: string[] = [];
+  let inUse = 0;
+  const deps: IdleStopDeps = {
+    inUse: () => inUse,
+    hasStatus: true,
+    status: async () => {
+      log.push("status");
+      return shown ?? "running";
+    },
+    stop: async () => {
+      log.push("stop");
+      return { ok: true, message: "" };
+    },
+    ...over,
+  };
+  return { deps, log, setInUse: (n: number) => void (inUse = n) };
+}
+
+test("an idle machine with a readable running status is stopped", async () => {
+  const f = stopFixture();
+  assert.deepEqual(await runIdleStop(f.deps), { kind: "stopped" });
+  assert.deepEqual(f.log, ["status", "stop"]);
+});
+
+test("a launch in flight blocks the stop before anything runs", async () => {
+  const f = stopFixture();
+  f.setInUse(1); // a Reconnect is resolving its host: no pane yet, but in use
+  assert.deepEqual(await runIdleStop(f.deps), { kind: "in-use" });
+  assert.deepEqual(f.log, [], "neither the status read nor the stop ran");
+});
+
+test("a pane or launch that appears during the status read blocks the stop", async () => {
+  const f = stopFixture();
+  const slow = f.deps.status;
+  f.deps.status = async () => {
+    const s = await slow(); // the read takes a while...
+    f.setInUse(1); // ...and a launch begins meanwhile
+    return s;
+  };
+  assert.deepEqual(await runIdleStop(f.deps), { kind: "in-use" });
+  assert.deepEqual(f.log, ["status"], "the stop command never ran");
+  // Positive control: the same fixture, with nothing appearing, does stop.
+  const control = stopFixture();
+  assert.deepEqual(await runIdleStop(control.deps), { kind: "stopped" });
+});
+
+test("a machine that is already stopped or stopping is left alone, and an unreadable status does not hold the stop back", async () => {
+  for (const status of ["stopped", "stopping"] as const) {
+    const f = stopFixture({ status });
+    assert.deepEqual(await runIdleStop(f.deps), { kind: "already-stopped" });
+    assert.equal(f.log.includes("stop"), false);
+  }
+  const unreadable = stopFixture({ status: "unknown" });
+  assert.deepEqual(await runIdleStop(unreadable.deps), { kind: "stopped" });
+  const noStatus = stopFixture({ hasStatus: false });
+  assert.deepEqual(await runIdleStop(noStatus.deps), { kind: "stopped" });
+  assert.deepEqual(noStatus.log, ["stop"], "no status command, no status read");
+});
+
+test("a failed stop is reported with its message", async () => {
+  const f = stopFixture({ stop: async () => ({ ok: false, message: "The stop command failed." }) });
+  assert.deepEqual(await runIdleStop(f.deps), { kind: "failed", message: "The stop command failed." });
+});
+
+test("a lost warning is given again, and the machine then gets one more full grace", () => {
+  const f = idleFixture(10);
+  f.panes.set("m1", 1);
+  f.tick(0);
+  f.panes.set("m1", 0);
+  f.tick(MIN);
+  assert.equal(f.tick(11 * MIN)[0]?.kind, "warn");
+  const stopAt = 11 * MIN + IDLE_GRACE_MS;
+  assert.deepEqual(f.tick(stopAt), [{ kind: "stop", id: "m1" }]);
+  // The runtime found the warning gone and re-warns instead of stopping.
+  f.tracker.rewarn("m1", stopAt);
+  assert.equal(f.tracker.isWarned("m1"), true);
+  assert.deepEqual(f.tick(stopAt + IDLE_GRACE_MS - 1), [], "a full grace is given again");
+  assert.deepEqual(f.tick(stopAt + IDLE_GRACE_MS), [{ kind: "stop", id: "m1" }]);
+  // Positive control: without the re-warn the machine is forgotten, and nothing follows.
+  const g = idleFixture(10);
+  g.panes.set("m1", 1);
+  g.tick(0);
+  g.panes.set("m1", 0);
+  g.tick(MIN);
+  g.tick(11 * MIN);
+  g.tick(11 * MIN + IDLE_GRACE_MS);
+  assert.deepEqual(g.tick(11 * MIN + 2 * IDLE_GRACE_MS), []);
 });

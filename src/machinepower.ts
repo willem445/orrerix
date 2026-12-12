@@ -21,8 +21,10 @@
 import { machineTestArgs } from "./machinesmodel";
 import {
   DEFAULT_PREPARE_LIMITS,
+  IDLE_GRACE_MS,
   IdleTracker,
   commandSucceeded,
+  runIdleStop,
   describeCommandFailure,
   normalizeStatus,
   prepareMachine,
@@ -36,7 +38,7 @@ import { statusWordsFor } from "./machinepresets";
 import { runMachineCommand, sshTestConnection } from "./pty";
 import type { SshProfile } from "./sshprofile";
 import { sshProfilesStore } from "./sshstore";
-import { hideToast, showToast } from "./toast";
+import { hideToast, showToast, toastShowing } from "./toast";
 
 /** How often the idle watch looks. The rule counts from the first look that sees the
  *  machine empty, so a limit can run up to one interval late. */
@@ -63,6 +65,30 @@ let allPanes: () => readonly PaneOnMachine[] = () => [];
 /** How many live panes are open on a machine, across every tab. */
 export function livePanesOnMachine(machineId: string): number {
   return allPanes().filter((p) => p.sshProfile === machineId && !p.isDormant && !p.exited && p.ptyId !== null).length;
+}
+
+/** Launches and Reconnects in flight per machine. They have no pane yet while they start
+ *  the machine and resolve its host, and the idle rule must count them as use. */
+const preparing = new Map<string, number>();
+
+/** What keeps a machine from being stopped for idleness: a live pane or a launch in flight. */
+export function machineInUse(machineId: string): number {
+  return livePanesOnMachine(machineId) + (preparing.get(machineId) ?? 0);
+}
+
+// The host each machine's resolve command last gave, in memory only. A later step's probes
+// may read it instead of running a cloud CLI again. It is never written to the profile, and
+// a stop or a failed launch drops it, because a stopped machine's address can be recycled.
+const resolvedHosts = new Map<string, { host: string; resolvedAt: number }>();
+
+/** The last resolved host of a machine, or null once it has been stopped or a launch to it
+ *  failed. `resolvedAt` is a `Date.now()` value, so the caller decides how fresh is fresh. */
+export function resolvedHostOf(machineId: string): { host: string; resolvedAt: number } | null {
+  return resolvedHosts.get(machineId) ?? null;
+}
+
+export function invalidateResolvedHost(machineId: string): void {
+  resolvedHosts.delete(machineId);
 }
 
 // ---------------------------------------------------------------------------
@@ -131,6 +157,7 @@ export function stopMachine(p: SshProfile): Promise<PowerOutcome> {
   return exclusive(
     p.id,
     async () => {
+      invalidateResolvedHost(p.id);
       const r = await run(command, STOP_TIMEOUT_MS);
       return commandSucceeded(r)
         ? { ok: true, message: `Stop sent to ${p.name}.` }
@@ -166,6 +193,17 @@ export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi
   let cancelled = false;
   let shown = false;
   const isCancelled = (): boolean => cancelled;
+  const owner = `prepare:${machine.id}`;
+  // From now on the machine is in use, and a pending idle stop is called off.
+  preparing.set(machine.id, (preparing.get(machine.id) ?? 0) + 1);
+  tracker.keepRunning(machine.id, Date.now());
+  dropWarned(machine.id);
+  // The start command shares the stop command's exclusivity: they never overlap.
+  const exclusiveRun = async (argv: string[], timeoutMs: number, role?: "start"): Promise<MachineCommandResult> => {
+    if (role !== "start") return run(argv, timeoutMs);
+    while (busy.has(machine.id)) await new Promise((resolve) => setTimeout(resolve, 500));
+    return exclusive(machine.id, () => run(argv, timeoutMs), { kind: "failed", detail: POWER_BUSY } as MachineCommandResult);
+  };
   const progress = (stage: PrepareStage): void => {
     if (cancelled || stage.kind === "ready") return;
     const text = stageText(stage, machine.name);
@@ -173,13 +211,13 @@ export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi
     ui.onProgress?.(text);
     // A start can take minutes, so the toast outlives the default five seconds. It is
     // replaced by the next stage, and cleared below.
-    showToast(text, "info", { label: "Cancel", run: () => (cancelled = true) }, { durationMs: 600_000 });
+    showToast(text, "info", { label: "Cancel", run: () => (cancelled = true) }, { durationMs: 600_000, owner });
   };
   try {
-    return await prepareMachine(machine, {
+    const result = await prepareMachine(machine, {
       now: () => Date.now(),
       sleep: (ms) => cancellableSleep(ms, isCancelled),
-      run: (argv, timeoutMs) => run(argv, timeoutMs),
+      run: exclusiveRun,
       testSsh: async (p) => {
         try {
           return await sshTestConnection(machineTestArgs(p));
@@ -190,8 +228,16 @@ export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi
       progress,
       isCancelled,
     });
+    if (result.ok && result.host) resolvedHosts.set(machine.id, { host: result.host, resolvedAt: Date.now() });
+    if (!result.ok) invalidateResolvedHost(machine.id);
+    return result;
   } finally {
-    if (shown) hideToast();
+    if (shown) hideToast(owner);
+    const left = (preparing.get(machine.id) ?? 1) - 1;
+    if (left > 0) preparing.set(machine.id, left);
+    else preparing.delete(machine.id);
+    // A pane that opens from this launch counts from now on; the clock restarts either way.
+    tracker.keepRunning(machine.id, Date.now());
   }
 }
 
@@ -203,6 +249,38 @@ const tracker = new IdleTracker();
 let watching = false;
 let ticking = false;
 
+/** The one owner of the idle warning toast. */
+const WARN_OWNER = "idle-warning";
+
+/** Machines whose warning is on screen, by id. ONE toast lists them all: the toast is a
+ *  single slot, so a toast per machine would replace its neighbour. */
+const warned = new Map<string, { name: string; minutes: number }>();
+
+function dropWarned(id: string): void {
+  if (warned.delete(id) && warned.size === 0) hideToast(WARN_OWNER);
+}
+
+function showWarning(graceMs: number): void {
+  if (warned.size === 0) return;
+  const list = [...warned.values()].map((w) => `${w.name} (${w.minutes} min)`).join(", ");
+  showToast(
+    `No open panes on ${list}. Stopping in ${Math.round(graceMs / 1000)} seconds.`,
+    "info",
+    {
+      label: "Keep running",
+      run: () => {
+        for (const id of warned.keys()) tracker.keepRunning(id, Date.now());
+        warned.clear();
+      },
+    },
+    // Longer than the grace by a margin, so the stop tick one grace later still finds it up.
+    { durationMs: graceMs + WARN_MARGIN_MS, wrap: true, owner: WARN_OWNER }
+  );
+}
+
+/** The slack between the grace and the toast's end. A tick is up to a few seconds late. */
+const WARN_MARGIN_MS = 20_000;
+
 async function idleTick(): Promise<void> {
   if (ticking) return;
   ticking = true;
@@ -210,31 +288,54 @@ async function idleTick(): Promise<void> {
     const store = await sshProfilesStore.read();
     if (!store) return;
     const machines = store.profiles.map((p) => ({ id: p.id, idleStopMinutes: p.idleStopMinutes, canStop: !!p.powerStop }));
-    for (const action of tracker.tick(Date.now(), machines, livePanesOnMachine)) {
+    const actions = tracker.tick(Date.now(), machines, machineInUse);
+    // A machine whose warning the tracker has since called off (a pane opened) is no longer listed.
+    const stopping = new Set(actions.filter((a) => a.kind === "stop").map((a) => a.id));
+    const before = warned.size;
+    for (const id of [...warned.keys()]) if (!tracker.isWarned(id) && !stopping.has(id)) warned.delete(id);
+    if (warned.size < before) {
+      if (warned.size === 0) hideToast(WARN_OWNER);
+      else showWarning(IDLE_GRACE_MS);
+    }
+    let graceMs = 0;
+    for (const action of actions) {
       const p = store.profiles.find((m) => m.id === action.id);
       if (!p) continue;
       if (action.kind === "warn") {
-        showToast(
-          `${p.name} has had no open panes for ${action.minutes} minutes. It will be stopped in ${Math.round(action.graceMs / 1000)} seconds.`,
-          "info",
-          { label: "Keep running", run: () => tracker.keepRunning(p.id, Date.now()) },
-          { durationMs: action.graceMs, wrap: true }
-        );
+        warned.set(p.id, { name: p.name, minutes: action.minutes });
+        graceMs = action.graceMs;
+      }
+    }
+    if (graceMs > 0) showWarning(graceMs);
+    // Read once, before any stop: a stop's own result toast would replace the warning for the next machine.
+    const warningUp = toastShowing(WARN_OWNER);
+    for (const action of actions) {
+      if (action.kind !== "stop") continue;
+      const p = store.profiles.find((m) => m.id === action.id);
+      if (!p) continue;
+      // The human may never have seen the warning: another toast replaced it, or they
+      // dismissed it. Warn again and give one more grace instead of stopping.
+      if (!warningUp) {
+        tracker.rewarn(p.id, Date.now());
+        warned.set(p.id, { name: p.name, minutes: p.idleStopMinutes ?? 0 });
+        showWarning(IDLE_GRACE_MS);
         continue;
       }
-      // A machine that already stopped needs no second stop. A status that cannot be read
-      // does not hold a stop back: the limit was the human's own setting.
-      if (p.powerStatus) {
-        const status = await readMachineStatus(p);
-        if (status === "stopped" || status === "stopping") continue;
+      dropWarned(p.id);
+      const result = await runIdleStop({
+        inUse: () => machineInUse(p.id),
+        hasStatus: !!p.powerStatus,
+        status: () => readMachineStatus(p),
+        stop: () => stopMachine(p),
+      });
+      if (result.kind === "stopped" || result.kind === "failed") {
+        showToast(
+          result.kind === "stopped" ? `${p.name} was stopped: no panes for ${p.idleStopMinutes ?? "?"} minutes.` : result.message,
+          result.kind === "stopped" ? "info" : "error",
+          undefined,
+          { durationMs: 8000, wrap: true }
+        );
       }
-      const outcome = await stopMachine(p);
-      showToast(
-        outcome.ok ? `${p.name} was stopped: no panes for ${p.idleStopMinutes ?? "?"} minutes.` : outcome.message,
-        outcome.ok ? "info" : "error",
-        undefined,
-        { durationMs: 8000, wrap: true }
-      );
     }
   } finally {
     ticking = false;

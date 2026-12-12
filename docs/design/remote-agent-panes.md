@@ -370,16 +370,32 @@ machine at a time.
 
 `IdleTracker` (`machinepowermodel.ts`) holds the rule, with the clock passed in. A
 machine is in use while any pane that is connected (not a dormant card, not exited)
-has its id. Only a machine with `idleStopMinutes` and a stop command is looked at. It
+has its id, or while a launch or Reconnect to it is in flight. A launch has no pane yet
+while it starts the machine and resolves its host, and it must still count. Only a machine with `idleStopMinutes` and a stop command is looked at. It
 is looked at only after this run of the app has seen it in use, so starting orrerix
 never stops a machine used from elsewhere.
 
 When the last pane closes, the clock starts at the next tick. At the limit the tracker
 asks for a warning, and the runtime shows a toast with **Keep running** for 60 seconds.
-A pane that opens in that time, or **Keep running**, cancels the stop. After 60 seconds
-the runtime reads the status when there is a status command, skips a machine that is
-already stopped, and runs the stop command. After a stop the machine must be seen in use
-again before it can be stopped again.
+A pane or a launch that starts in that time, or **Keep running**, cancels the stop. All
+machines due in one tick share one toast, and the toast has an owner, so a progress toast
+for a launch never hides it. After 60 seconds the runtime checks that the warning is
+still on screen. If another toast replaced it, or the human dismissed it, the runtime
+warns again and waits one more 60 seconds instead of stopping. Then `runIdleStop`
+reads the status when there is a status command, skips a machine that is already
+stopped, and checks the machine's use again **after** that read and immediately before
+the stop command, because the read can take a minute. The stop command and a launch's
+start command share one per-machine exclusivity, so they never overlap. After a stop the
+machine must be seen in use again before it can be stopped again.
+
+### The resolved host is remembered, in memory only
+
+A resolve command's result is kept in memory (`resolvedHostOf` in `machinepower.ts`):
+the host and when it was read. It is never written to the profile. A stop of the machine
+and a failed launch drop it, because a stopped machine's address can be reused by
+another. A later step's probes may read it instead of running a cloud CLI again, and
+decide for themselves how fresh is fresh. A launch does not read it: each launch
+resolves again.
 
 `machinepower.ts` ticks every minute with one `setInterval`, started by one line in
 `main.ts`. The limit can therefore run up to one minute late.
@@ -387,8 +403,11 @@ again before it can be stopped again.
 ### What step 3 leaves out
 
 - No Wake-on-LAN.
-- No power control for a plain SSH launch from the SSH kind of the form. The form edits
-  one connection and has no power fields. Run on and Reconnect are the two paths.
+- The SSH kind of the form has no power fields of its own: it edits one connection, and
+  the stored machine's power fields are kept on save (`withPowerFrom`). A launch from it
+  runs the same prepare step as Run on and Reconnect, so a machine with a resolve-host
+  command never connects to a saved address that may be out of date. The step runs after
+  the passphrase is handled, so a refused passphrase never starts a machine.
 - No status polling in the background. The chip reads when the dialog opens and when it
   is clicked.
 - No test against a real cloud in CI. The tests use stand-in programs (`cmd.exe /C echo`,

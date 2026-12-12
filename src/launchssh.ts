@@ -58,6 +58,10 @@ export interface SshLaunchHost {
   /** Read the Key passphrase field and clear it in the same step. */
   takePassphrase(): string;
   addIdentity(program: string, identityFile: string, passphrase: string): Promise<SshAddOutcome>;
+  /** Start the machine, wait for ssh and resolve its host, when it has power commands
+   *  (#3952). Absent or a machine with none = the machine as it is. The result's
+   *  machine may carry a different destination, for THIS launch only. */
+  prepareMachine?(machine: SshProfile): Promise<PrepareResult>;
 }
 
 /** Launch one SSH pane from a planned connection (#887 S3). Order matters:
@@ -119,6 +123,17 @@ export async function launchSshPane(
       return null;
     }
   }
+  // A saved connection that has power commands is started and resolved like a Run on launch,
+  // so a recycled address is never the one connected to. Last, so a refused passphrase above
+  // never starts a machine. The connection saved above keeps its own destination.
+  const ready = host.prepareMachine ? await host.prepareMachine(plan.profile) : null;
+  if (ready && !ready.ok) {
+    host.refuse(ready.message);
+    return null;
+  }
+  if (ready && ready.machine.destination !== plan.profile.destination) {
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null);
+  }
   return {
     kind: "ssh",
     name: plan.name,
@@ -138,10 +153,6 @@ export interface RemoteAgentHost extends SshLaunchHost {
   /** The autopilot words for `program` (`agent_autopilot_flags` with `argv`), or
    *  null when the backend could not answer. */
   autopilotArgv(program: string): Promise<string[] | null>;
-  /** Start the machine, wait for ssh and resolve its host, when it has power commands
-   *  (#3952). Absent or a machine with none = the machine as it is. The result's
-   *  machine may carry a different destination, for THIS launch only. */
-  prepareMachine?(machine: SshProfile): Promise<PrepareResult>;
 }
 
 /** What the form hands a Run on launch. */

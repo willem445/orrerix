@@ -197,7 +197,7 @@ export interface PrepareDeps {
   /** Wait `ms`. A fake advances its clock. */
   sleep(ms: number): Promise<void>;
   /** Run one command through the backend runner. */
-  run(argv: string[], timeoutMs: number): Promise<MachineCommandResult>;
+  run(argv: string[], timeoutMs: number, role?: "start"): Promise<MachineCommandResult>;
   /** One non-interactive ssh test against `profile` (its destination may be rewritten). */
   testSsh(profile: SshProfile): Promise<SshTestResult>;
   progress(stage: PrepareStage): void;
@@ -223,7 +223,7 @@ export const DEFAULT_PREPARE_LIMITS: PrepareLimits = {
 };
 
 export type PrepareResult =
-  | { ok: true; machine: SshProfile; started: boolean }
+  | { ok: true; machine: SshProfile; started: boolean; host?: string | null }
   | { ok: false; cancelled: boolean; message: string };
 
 /** The wait between two polls: 2 s, growing by half each time, never over 10 s. */
@@ -277,11 +277,13 @@ export async function prepareMachine(
 ): Promise<PrepareResult> {
   const statusCmd = profile.powerStatus;
   const resolveCmd = profile.resolveHost;
-  if (!statusCmd && !resolveCmd) return { ok: true, machine: profile, started: false };
+  if (!statusCmd && !resolveCmd) return { ok: true, machine: profile, started: false, host: null };
 
   const words = statusWordsFor(profile.powerPreset);
   let machine = profile;
   let started = false;
+  /** The host a resolve command gave this launch, for the caller to remember in memory. */
+  let resolvedHost: string | null = null;
   /** Why the status could not be read, when it could not. */
   let statusProblem: string | null = null;
 
@@ -301,6 +303,7 @@ export async function prepareMachine(
     const dest = rewriteDestination(profile.destination, host);
     if (dest === null) return { host: null, why: "The resolve-host command printed an address ssh cannot use." };
     machine = { ...profile, destination: dest };
+    resolvedHost = host;
     return { host, why: "" };
   };
 
@@ -332,7 +335,7 @@ export async function prepareMachine(
           return failure("This machine is stopped, and it has no start command. Add one in Remote machines, or start it yourself.");
         }
         deps.progress({ kind: "starting" });
-        const s = await deps.run([...profile.powerStart], limits.startTimeoutMs);
+        const s = await deps.run([...profile.powerStart], limits.startTimeoutMs, "start");
         if (deps.isCancelled()) return cancelledResult();
         if (!commandSucceeded(s)) return failure(describeCommandFailure("start", s));
         started = true;
@@ -360,7 +363,7 @@ export async function prepareMachine(
     // the machine is coming up, so a miss is a refusal.
     const once = await resolveOnce();
     if (deps.isCancelled()) return cancelledResult();
-    return once.host === null ? failure(`${once.why} The launch did not go ahead.`) : { ok: true, machine, started };
+    return once.host === null ? failure(`${once.why} The launch did not go ahead.`) : { ok: true, machine, started, host: resolvedHost };
   }
   const sshStart = deps.now();
   let attempt = 0;
@@ -376,7 +379,7 @@ export async function prepareMachine(
       if (verdict.kind === "no-ssh") return failure(verdict.message);
       if (sshAnswered(test)) {
         deps.progress({ kind: "ready" });
-        return { ok: true, machine, started };
+        return { ok: true, machine, started, host: resolvedHost };
       }
       lastWhy = verdict.message;
     }
@@ -469,6 +472,15 @@ export class IdleTracker {
     return actions;
   }
 
+  /** The warning was lost before its grace ran out (another toast replaced it, or it was
+   *  dismissed), so the human may not have seen it: warn again and wait one more grace. The
+   *  tick that asked for the stop had already forgotten the machine, so this restores it. */
+  rewarn(id: string, now: number): void {
+    this.seen.add(id);
+    this.emptySince.set(id, now);
+    this.warnedAt.set(id, now);
+  }
+
   /** The human chose "Keep running": cancel the warning and start the clock again. */
   keepRunning(id: string, now: number): void {
     this.warnedAt.delete(id);
@@ -485,4 +497,42 @@ export class IdleTracker {
   isWarned(id: string): boolean {
     return this.warnedAt.has(id);
   }
+}
+
+// ---------------------------------------------------------------------------
+// The stop itself
+// ---------------------------------------------------------------------------
+
+/** What the idle stop needs, injected so a test can move the world between the steps. */
+export interface IdleStopDeps {
+  /** Live panes plus launches in flight on the machine. Read again after every await. */
+  inUse(): number;
+  /** Whether the machine has a status command worth reading first. */
+  hasStatus: boolean;
+  status(): Promise<MachineStatus>;
+  stop(): Promise<{ ok: boolean; message: string }>;
+}
+
+export type IdleStopResult =
+  | { kind: "in-use" }
+  | { kind: "already-stopped" }
+  | { kind: "stopped" }
+  | { kind: "failed"; message: string };
+
+/** Stop an idle machine, unless it stopped being idle.
+ *
+ *  The decision to stop was made a grace ago, and the status read can take a minute, so a
+ *  pane or a launch that appeared since must win. `inUse` is read before the status read AND
+ *  again immediately before the stop command: a Reconnect clicked during the warning has no
+ *  pane yet while it resolves a host, and it still counts. A status that cannot be read does
+ *  not hold the stop back; the limit was the human's own setting. */
+export async function runIdleStop(deps: IdleStopDeps): Promise<IdleStopResult> {
+  if (deps.inUse() > 0) return { kind: "in-use" };
+  if (deps.hasStatus) {
+    const status = await deps.status();
+    if (status === "stopped" || status === "stopping") return { kind: "already-stopped" };
+    if (deps.inUse() > 0) return { kind: "in-use" };
+  }
+  const outcome = await deps.stop();
+  return outcome.ok ? { kind: "stopped" } : { kind: "failed", message: outcome.message };
 }

@@ -1210,15 +1210,18 @@ export class Grid {
 
       const close = document.createElement("span");
       close.className = "dock-chip-close";
-      close.textContent = "✕";
-      close.title = `Close ${pane.name}`;
+      // The same two-click close as the header ✕ (closearm.ts). The pane owns
+      // the armed state and re-renders the dock when it changes.
+      close.classList.toggle("confirm", pane.closeArmed);
+      close.textContent = pane.closeArmed ? "✕?" : "✕";
+      close.title = pane.closeArmed ? pane.closeConfirmTitle() : `Close ${pane.name}`;
       close.addEventListener("click", (e) => {
         e.stopPropagation();
         // Through the pane's close REQUEST, not straight to closePane: this is a
         // human-initiated single-pane close, identical in meaning to the header ✕,
         // so it must hit the same unsaved-edits guard. Closing it directly here
         // silently discarded a docked file explorer's dirty buffer (rev-100).
-        pane.requestClose();
+        pane.requestClose({ fromButton: true });
       });
 
       chip.append(name, close);

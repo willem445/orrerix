@@ -571,8 +571,8 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; }
   background: transparent; color: var(--ink-dim); font-size: 10px; cursor: pointer;
 }
 .tab-close:hover { background: var(--surface-1); color: var(--state-danger); }
-/* Armed for the two-step confirm on a destructive (group-owning) tab close —
-   the "✕?" affordance, matching the group view's armed End button. */
+/* Armed for the two-click close (closearm.ts) — the "✕?" affordance, matching
+   the group view's armed End button. */
 .tab-close.confirm {
   width: auto; padding: 0 5px; background: var(--state-danger); color: var(--surface-0); font-weight: 700;
 }
@@ -705,6 +705,10 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   color: var(--ink-dim); font-size: 10px;
 }
 .dock-chip-close:hover { background: var(--surface-1); color: var(--state-danger); }
+/* The armed two-click close (closearm.ts), the same look as `.tab-close.confirm`. */
+.dock-chip-close.confirm {
+  width: auto; padding: 0 4px; background: var(--state-danger); color: var(--surface-0); font-weight: 700;
+}
 
 /* Attention routing (#6) on a docked pane: a leading dot (always visible, so
    reduced-motion users still get the signal) plus a pulse. Amber by default,
@@ -1203,6 +1207,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    above, which is the same gesture on the tab strip — the human meets one
    affordance, not two that look different for no reason. */
 .pane-btn.close.confirm {
+  opacity: 1;
   width: auto; padding: 0 5px; background: var(--state-danger); color: var(--surface-0); font-weight: 700;
 }
 /* #2116: a pane whose session already carries notes. The whole header button

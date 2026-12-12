@@ -10,6 +10,7 @@
 import { dropTargetIndex, type TabManager, type ManagedWorkspace } from "./tabs";
 import { safeStyleDeclarations, compositeScale, type PreviewNode, type PreviewFit } from "./tabroute";
 import { makeRenameCommit } from "./panerename";
+import { CLOSE_ARM_WINDOW_MS, closeClickStep } from "./closearm";
 import { swapEditor } from "./domutil";
 import { attentionPresentation } from "./attention";
 import { pauseGroup, resumeGroup, stripView, type StripViewPayload } from "./orchestration";
@@ -103,11 +104,12 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
    *  every group in one pass: when it is behind, it is behind on all of them,
    *  and a per-tab badge would claim a distinction that does not exist. */
   private stripStale: StaleState = { stale: false, label: "", detail: "" };
-  /** The tab whose close is armed for a two-step confirm (destructive close of a
-   *  group-owning tab), and its auto-disarm timer. Mirrors the group view's
-   *  "End orchestration" arm/confirm (groupview.ts) so ending a project's agents
-   *  takes a deliberate second action. */
+  /** The tab whose close is armed for a two-step confirm, when it was armed,
+   *  and its auto-disarm timer. Every ✕ click arms first (closearm.ts), and so
+   *  does a destructive close from any route. Mirrors the group view's "End
+   *  orchestration" arm/confirm (groupview.ts). */
   private closeArmedId: string | null = null;
+  private closeArmedAt: number | null = null;
   private closeArmTimer: number | null = null;
   /** The tab id mid-drag (#379), or null. Held on the strip rather than
    *  per-tab DOM state so `render()` (and any other tab's own hit-testing,
@@ -222,28 +224,36 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
    *     asks the way this bar already asks about something irreversible: arm, then
    *     confirm. Cheap, sync, and it reuses the affordance the human has already met.
    *
-   *  An ordinary tab still closes immediately: its panes are shells, on par with
-   *  close-pane (itself unconfirmed), so a confirm there would be heavier than closing
-   *  the same panes directly. Both the ✕ button and Ctrl+Shift+K route here (main.ts). */
-  requestClose(id: string): void {
+   *  The ✕ button ALWAYS arms first, so a stray click cannot close a tab, and a
+   *  fast accidental double-click is ignored (closearm.ts). An ordinary tab
+   *  closed from Ctrl+Shift+K or the context menu still closes immediately: those
+   *  are deliberate gestures, and its panes are only shells. Both the ✕ button and
+   *  Ctrl+Shift+K route here (main.ts). */
+  requestClose(id: string, opts: { fromButton?: boolean } = {}): void {
     const ws = this.tabs.get(id);
     if (!ws || this.tabs.count <= 1) return; // never-zero-tabs floor
-    if (!this.destructiveClose(id)) {
-      this.tabs.closeTab(id); // non-destructive — no confirm
+    if (!opts.fromButton && !this.destructiveClose(id)) {
+      this.tabs.closeTab(id); // deliberate, non-destructive — no confirm
       return;
     }
-    if (this.closeArmedId === id) {
+    const armedAt = this.closeArmedId === id ? this.closeArmedAt : null;
+    const step = closeClickStep(armedAt, Date.now());
+    if (step === "ignore") return; // too soon after the arm — stay armed
+    if (step === "close") {
       this.disarmClose();
       this.tabs.closeTab(id); // second action within the window — do it
       return;
     }
-    // Arm this tab; a 4s window (matching groupview's End) then auto-disarms.
+    // Arm this tab; the window (matching groupview's End) then auto-disarms.
     this.disarmClose();
     this.closeArmedId = id;
+    this.closeArmedAt = Date.now();
     this.closeArmTimer = window.setTimeout(() => {
       this.closeArmedId = null;
+      this.closeArmedAt = null;
+      this.closeArmTimer = null;
       this.render();
-    }, 4000);
+    }, CLOSE_ARM_WINDOW_MS);
     this.render();
   }
 
@@ -263,6 +273,7 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
       this.closeArmTimer = null;
     }
     this.closeArmedId = null;
+    this.closeArmedAt = null;
   }
 
   private render(): void {
@@ -419,14 +430,16 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
       close.classList.toggle("confirm", armed);
       close.textContent = armed ? "✕?" : "✕";
       close.title = armed
-        ? `Click again to close "${ws.name}" — this will ${stake}`
+        ? stake
+          ? `Click again to close "${ws.name}" — this will ${stake}`
+          : `Click again to close "${ws.name}"`
         : stake
-          ? `Close tab — will ${stake} (confirm, Ctrl+Shift+K)`
-          : "Close tab (Ctrl+Shift+K)";
+          ? `Close tab — will ${stake} (click twice, Ctrl+Shift+K)`
+          : "Close tab (click twice, Ctrl+Shift+K)";
       close.hidden = this.tabs.count <= 1; // never zero tabs
       close.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.requestClose(ws.id);
+        this.requestClose(ws.id, { fromButton: true });
       });
       tab.appendChild(close);
 

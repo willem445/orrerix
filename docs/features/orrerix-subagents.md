@@ -104,9 +104,11 @@ edits** in its own file editor — its agent is ended like every other, but the
 pane stays open so the edits are not thrown away, and a toast says how many
 stayed.
 
-Because ending a group is not what closing a pane means anywhere else, the ✕
-**asks first**: the first click arms it (the button turns red and says how many
-helpers it is about to end), and a second click within four seconds does it. The
+Every pane's ✕ takes two clicks, and a lead pane's ✕ also says what is at
+stake: the first click arms it (the button turns red and its tooltip says how
+many helpers it is about to end), and a second click within four seconds does
+it. A second click that comes too soon after the first (a fast double-click) is
+ignored. On a lead pane, `Ctrl+Shift+W` arms in the same way. The
 arming lapses on its own after four seconds; clicking elsewhere does not cancel
 it, so if you change your mind, simply wait.
 

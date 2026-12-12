@@ -2,6 +2,7 @@
 // with a slim header for naming, splitting, and closing.
 
 import { Terminal } from "@xterm/xterm";
+import { CLOSE_ARM_WINDOW_MS, closeClickStep } from "./closearm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -916,13 +917,13 @@ export class Pane implements VoiceTargetPane {
     const closeBtn = document.createElement("button");
     closeBtn.className = "pane-btn close";
     closeBtn.textContent = "✕";
-    closeBtn.title = "Close pane";
+    closeBtn.title = "Close pane (click twice)";
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.requestClose();
+      this.requestClose({ fromButton: true });
     });
-    // Retained for the lead-pane close confirm (#2519), which repaints this
-    // button rather than opening a modal — see `requestClose`.
+    // Retained for the two-click close confirm (#2519, closearm.ts), which
+    // repaints this button rather than opening a modal — see `requestClose`.
     this.closeBtn = closeBtn;
     header.appendChild(closeBtn);
     this.el.appendChild(header);
@@ -1797,8 +1798,13 @@ export class Pane implements VoiceTargetPane {
    *  NOT come here — they are bulk operations with their own semantics, not "the human
    *  closed this pane". The tab-close path asks its own question (see
    *  `hasUnsavedWork` / tabbar's arm-and-confirm). */
-  requestClose(): void {
+  requestClose(opts: { fromButton?: boolean } = {}): void {
     if (this.closing || this.disposed) return;
+    // Every ✕ click (the header button and the dock chip) asks twice: the first
+    // click arms, and a second click after a short delay closes. A fast
+    // accidental double-click is ignored (closearm.ts). The keyboard shortcut
+    // and the command palette are deliberate gestures and close at once, except
+    // on a lead pane, which always arms (below).
     // A LEAD pane (#2519) asks first, and asks the way this app already asks
     // about something irreversible: ARM, then confirm. Closing one ends its
     // whole group — every child pane it spawned, their agents killed — and that
@@ -1811,11 +1817,15 @@ export class Pane implements VoiceTargetPane {
     // modal still runs underneath — `confirmClose` is asked below either way,
     // so a lead pane holding a dirty Alt+F buffer asks both questions, in the
     // order the human meets them (the cheap one first).
-    if (this.isLead && this.leadCloseArmedAt === null) {
-      this.armLeadClose();
-      return;
+    if (this.isLead || opts.fromButton) {
+      const step = closeClickStep(this.closeArmedAt, Date.now());
+      if (step === "arm") {
+        this.armClose();
+        return;
+      }
+      if (step === "ignore") return;
     }
-    this.disarmLeadClose();
+    this.disarmClose();
     this.closing = true;
     void this.confirmClose().then(
       (ok) => {
@@ -1836,17 +1846,26 @@ export class Pane implements VoiceTargetPane {
   /** True while a close request is waiting on the human's answer. */
   private closing = false;
 
-  /** The pane's own — button, retained so the lead close confirm (#2519) can
+  /** The pane's own ✕ button, retained so the close confirm (#2519) can
    *  repaint it into its armed state. */
   private closeBtn: HTMLButtonElement | null = null;
-  /** When the lead close was armed, or null when it is not armed. A timestamp
-   *  rather than a boolean because the disarm TIMER is not the only thing that
-   *  can end the window, and a boolean would need a second field to say so. */
-  private leadCloseArmedAt: number | null = null;
-  private leadCloseTimer: number | null = null;
+  /** When the close was armed, or null when it is not armed. A timestamp
+   *  rather than a boolean because `closeClickStep` reads the time since the
+   *  arm: a click too soon after it is ignored, not taken as a confirm. */
+  private closeArmedAt: number | null = null;
+  private closeArmTimer: number | null = null;
 
-  /** Arm the lead-pane close: repaint the — button as a confirm and start the
-   *  4 s auto-disarm, the same window `tabbar.ts` and `groupview.ts` use.
+  /** True while the close is armed, so the dock chip can paint its own ✕ to
+   *  match the header button. */
+  get closeArmed(): boolean {
+    return this.closeArmedAt !== null;
+  }
+
+  /** Arm the close: repaint the ✕ button as a confirm and start the
+   *  auto-disarm (`CLOSE_ARM_WINDOW_MS`, the window `tabbar.ts` and
+   *  `groupview.ts` use).
+   *
+   *  On a LEAD pane the tooltip says what the confirm ends.
    *
    *  The COUNT is read at arm time and named in the tooltip, because "end 3
    *  subagents" is the fact the human is actually deciding about and a bare
@@ -1854,37 +1873,44 @@ export class Pane implements VoiceTargetPane {
    *  spawns during the 4 s window is not re-counted, and the confirm still ends
    *  the whole group — the tooltip is what the human was told, and `endGroup`
    *  is what happens. */
-  private armLeadClose(): void {
-    this.disarmLeadClose();
-    this.leadCloseArmedAt = Date.now();
-    const n = this.events.leadChildCount?.(this) ?? null;
+  private armClose(): void {
+    this.disarmClose();
+    this.closeArmedAt = Date.now();
     if (this.closeBtn) {
       this.closeBtn.classList.add("confirm");
       this.closeBtn.textContent = "✕?";
-      this.closeBtn.title =
-        n === null || n === 0
-          ? "Click again to close this lead pane and end its group"
-          : n === 1
-            ? "Click again — this ends 1 subagent"
-            : `Click again — this ends ${n} subagents`;
+      this.closeBtn.title = this.closeConfirmTitle();
     }
-    this.leadCloseTimer = window.setTimeout(() => this.disarmLeadClose(), 4000);
+    this.closeArmTimer = window.setTimeout(() => this.disarmClose(), CLOSE_ARM_WINDOW_MS);
+    this.dockSyncListener?.();
   }
 
-  /** Put the — button back. Safe to call when nothing is armed (the ordinary
+  /** The armed ✕'s tooltip. Read at arm time; the dock chip reads it too. */
+  closeConfirmTitle(): string {
+    if (!this.isLead) return "Click again to close this pane";
+    const n = this.events.leadChildCount?.(this) ?? null;
+    return n === null || n === 0
+      ? "Click again to close this lead pane and end its group"
+      : n === 1
+        ? "Click again — this ends 1 subagent"
+        : `Click again — this ends ${n} subagents`;
+  }
+
+  /** Put the ✕ button back. Safe to call when nothing is armed (the ordinary
    *  close path calls it unconditionally) and on a disposed pane. */
-  private disarmLeadClose(): void {
-    if (this.leadCloseTimer !== null) {
-      clearTimeout(this.leadCloseTimer);
-      this.leadCloseTimer = null;
+  private disarmClose(): void {
+    if (this.closeArmTimer !== null) {
+      clearTimeout(this.closeArmTimer);
+      this.closeArmTimer = null;
     }
-    if (this.leadCloseArmedAt === null) return;
-    this.leadCloseArmedAt = null;
+    if (this.closeArmedAt === null) return;
+    this.closeArmedAt = null;
     if (this.closeBtn) {
       this.closeBtn.classList.remove("confirm");
       this.closeBtn.textContent = "✕";
-      this.closeBtn.title = "Close pane";
+      this.closeBtn.title = "Close pane (click twice)";
     }
+    this.dockSyncListener?.();
   }
 
   /** End the group this lead owns, which is what closes its panes — this one
@@ -3148,6 +3174,7 @@ export class Pane implements VoiceTargetPane {
     this.compose.cancelCostFrame(); // #3831: a pending cost-line redraw
     clearTimeout(this.lifecycle.flushTimer); // #720 output throttle
     clearTimeout(this.dirRefreshTimer); // #743 repo-signal throttle
+    if (this.closeArmTimer !== null) clearTimeout(this.closeArmTimer); // two-click close
     clearTimeout(this.lifecycle.webglRetryTimer); // #720 WebGL re-acquire
     // Abort any in-flight voice capture aimed at this pane (releases the mic).
     voiceController.notifyPaneDisposed(this);

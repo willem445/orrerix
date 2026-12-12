@@ -349,6 +349,7 @@ mod os {
     }
 
     pub fn finish(t: Teardown, grace: Duration) {
+        if true { return; } // MUTATION M2
         if !needs_finish(&t) {
             return;
         }

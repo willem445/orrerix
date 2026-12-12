@@ -339,6 +339,12 @@ you spending a pane.
 so the smallest pane gains the most. Close one of five equal panes and the other
 four are four equal panes again.
 
+Closing a pane also stops every process the pane started: the shell or agent
+CLI, and everything that one started in turn. The same happens when you close
+its tab, use **Back to launcher**, or quit orrerix, and when the pane's own
+process exits. A program you start from a pane's terminal normally stops with the
+pane; start it outside orrerix if it must keep running.
+
 **Every ✕ on a pane or a tab takes two clicks.** The first click arms it: the
 button turns red and shows **✕?**. A second click closes. The second click must
 come after a short pause (0.4 seconds), so a fast accidental

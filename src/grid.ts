@@ -331,18 +331,63 @@ export class Grid {
    *  the top-bar buttons, a pane header's ◫/⬓), so those pass `halve` (#885).
    *  It also serves restore fail-softs (a pane whose folder is gone comes back
    *  as a welcome form), which keep the `share` default: a replayed layout is
-   *  programmatic placement, not a gesture. */
+   *  programmatic placement, not a gesture.
+   *
+   *  `replace` is "Back to launcher": the form takes `relativeTo`'s own slot
+   *  and `relativeTo` is ended (`replaceWithWelcome`). */
   openWelcomePane(
     events: PaneEvents,
     formEl: HTMLElement,
     dir: Dir = "row",
     relativeTo?: Pane,
-    policy: SplitPolicy = "share"
+    policy: SplitPolicy | "replace" = "share"
   ): Pane {
+    if (policy === "replace") return this.replaceWithWelcome(relativeTo, events, formEl);
     const pane = new Pane(events);
     const takeFocus = this.placeLeaf(pane, false, dir, relativeTo, policy);
     pane.startWelcome(formEl);
     if (takeFocus) pane.focusWelcome();
+    return pane;
+  }
+
+  /** Put the launcher (the welcome form, `formEl`) in `old`'s place and end
+   *  `old`: "Back to launcher" on the pane menu. The new pane takes the SAME
+   *  slot — same split, same flex weight — so the rest of the layout does not
+   *  move. `old` is disposed exactly as `closePane` disposes it (its PTY is
+   *  killed), so whatever closing a pane cleans up is cleaned up here too.
+   *
+   *  Constraint 1: no PTY is resized. The launcher pane has no PTY, and `old`'s
+   *  PTY is killed rather than re-fitted. A docked `old` is not brought back
+   *  first (that would fit its live PTY); the launcher lands beside the active
+   *  pane instead, the way a dock restore does.
+   *
+   *  An `old` that is not in this grid (or none) is left alone, and the
+   *  launcher is placed the ordinary way beside the active pane. */
+  private replaceWithWelcome(old: Pane | undefined, events: PaneEvents, formEl: HTMLElement): Pane {
+    const minIdx = old ? this.minimizedPanes.indexOf(old) : -1;
+    const leaf = old ? this.leaves.get(old) : undefined;
+    if (!old || !leaf) {
+      if (old && minIdx >= 0) {
+        this.minimizedPanes.splice(minIdx, 1);
+        old.setDockSyncListener(null);
+        old.dispose(true);
+        this.renderDock();
+      }
+      // placeLeaf takes focus and notifies onChange for an ordinary placement.
+      return this.openWelcomePane(events, formEl, "row", undefined, "share");
+    }
+    if (this.maximized) this.exitMaximize(); // re-seat a lifted pane first
+    const pane = new Pane(events);
+    pane.el.style.flex = old.el.style.flex || "1 1 0";
+    old.el.replaceWith(pane.el);
+    leaf.pane = pane;
+    this.leaves.delete(old);
+    this.leaves.set(pane, leaf);
+    pane.startWelcome(formEl);
+    this.setActive(pane); // before the dispose: `old` hears it lost focus while alive
+    old.dispose(true);
+    pane.focusWelcome();
+    this.onChange();
     return pane;
   }
 

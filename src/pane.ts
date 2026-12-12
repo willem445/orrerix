@@ -27,6 +27,7 @@ import { recordedForkOf } from "./forklineage.ts";
 import { createHumanOriginLatch } from "./humanorigin";
 import { decideRefresh, REPO_SIGNAL_WINDOW_MS } from "./refreshthrottle";
 import { showToast } from "./toast";
+import { BACK_TO_LAUNCHER_GROUP_REASON } from "./panemenu";
 import { endGroup, notifyPaneDisposed, registerStructuredPane } from "./orchestration";
 import { type CacheAgeLookup } from "./cacheage";
 import { type PromptCostReading } from "./promptcost";
@@ -389,6 +390,11 @@ export interface PaneEvents {
   onFocus: (pane: Pane) => void;
   onCloseRequest: (pane: Pane) => void;
   onSplit: (pane: Pane, dir: "row" | "column") => void;
+  /** Show the launcher in this pane's slot and end this pane ("Back to
+   *  launcher"). Asked of the host for `onSplit`'s reason: the launcher form
+   *  and its submit handler are the host's. Optional, so a host without it
+   *  (the grid's test doubles) makes the gesture a no-op. */
+  onBackToLauncher?: (pane: Pane) => void;
   /** Park this pane in the dock (out of the grid, still running). */
   onMinimize: (pane: Pane) => void;
   /** Toggle this pane to/from fullscreen over the grid. */
@@ -1841,6 +1847,30 @@ export class Pane implements VoiceTargetPane {
         this.closing = false; // a failed dialog must not wedge the pane shut
       }
     );
+  }
+
+  /** "Back to launcher" (pane menu): end what runs here and show the launcher
+   *  in this pane's slot, so the human can pick a different CLI (or kind) in the
+   *  same place without closing the pane and splitting a new one. The ending is
+   *  the one closing does (the PTY is killed), and the unsaved-edits guard runs
+   *  first, as it does for the ✕.
+   *
+   *  An orchestration member is refused: its group still counts on the agent in
+   *  it. `backToLauncherItem` disables the menu item for the same reason; this
+   *  is the check the menu cannot be relied on for. */
+  async backToLauncher(): Promise<void> {
+    if (this.isWelcome || this.closing || this.disposed) return;
+    if (this.orchGroup !== null || this.isLead) {
+      showToast(BACK_TO_LAUNCHER_GROUP_REASON, "error");
+      return;
+    }
+    this.closing = true;
+    try {
+      if (!(await this.confirmClose()) || this.disposed) return;
+    } finally {
+      this.closing = false;
+    }
+    this.events.onBackToLauncher?.(this);
   }
 
   /** True while a close request is waiting on the human's answer. */

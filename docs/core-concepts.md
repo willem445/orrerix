@@ -73,6 +73,16 @@ PTY — just the surface, in a pane. They split, dock,
 drag, maximize and restore exactly like a terminal pane, and they never count
 toward a tab's agent badge, because a viewer is not an agent.
 
+**Change what a pane runs without closing it.** Right-click the pane's header
+→ **Back to launcher**. Orrerix ends what runs in the pane — the same as closing
+it — and shows the welcome screen in the same place, with its folder set to the
+pane's folder. Pick a different CLI (or any other kind) and it opens there. The
+rest of the layout does not move. If the pane holds unsaved edits, it asks first.
+Panes that belong to an orchestration group (an orchestrator, a worker, a lead
+and so on) cannot do this, because their group still counts on them: close the
+pane, or end the group, instead. Standalone agent panes, shells and content
+panes all can.
+
 **Not every CLI in the Agent list runs everywhere.** The picker offers what
 orrerix can launch; availability is the CLI's own. **Ante** is the one standing
 exception worth knowing before you pick it: Antigma documents it as macOS- and

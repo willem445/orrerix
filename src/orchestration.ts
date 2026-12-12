@@ -1232,15 +1232,15 @@ function paneConnectState(pane: Pane): PaneConnectState {
     canSend,
     watched: pane.watched,
     terminal: !pane.isContent, // #3894: a content pane's xterm is never shown, so nothing to reset
+    welcome: pane.isWelcome, // a launcher pane has nothing to go back from
     quick: quickMenuFor(pane.orchGroupId),
     senderId: badge?.senderId ?? null,
     senderName: badge?.senderName ?? null,
     // #407: the promote gesture's inputs, read straight off the pane. Not
     // channel state — these decide a DIFFERENT item on the same menu.
-    // `pane.isAgentPane` is deliberately NOT among them: a recognized
-    // `agentCli` already implies a launched command (both derive from
-    // `spawnCommand`), so carrying it would be a second, weaker copy of the
-    // same fact — see `promoteItem`.
+    // `pane.isAgentPane` is deliberately NOT among them: a recognized `agentCli`
+    // already implies a launched command (both derive from `spawnCommand`), so
+    // carrying it would be a weaker copy of the same fact — see `promoteItem`.
     agentCli: pane.agentCli,
     sessionId: pane.sessionId,
     workdir: pane.workdir,
@@ -1350,8 +1350,7 @@ export function cancelPendingConnect(): void {
 
 async function handlePaneMenuAction(action: PaneMenuAction, pane: Pane): Promise<void> {
   // #3319, BEFORE `reduceConnect`: a watch is a purely local mark on one pane
-  // — no backend call, no channel state, nothing an agent can observe — so it
-  // has no business passing through the connect reducer at all. Early-returning
+  // — no backend call, no channel state, nothing an agent can observe. Leaving
   // here rather than adding a no-op arm there keeps `reduceConnect` a total
   // function over the actions that really are about connecting.
   if (action.kind === "toggle-watch") {
@@ -1359,8 +1358,9 @@ async function handlePaneMenuAction(action: PaneMenuAction, pane: Pane): Promise
     showToast(now ? `Watching "${pane.name}".` : `No longer watching "${pane.name}".`, "info");
     return;
   }
-  // #3894: a terminal-mode reset is local to this pane's xterm, so it leaves here for the watch's reason.
+  // #3894's terminal-mode reset and "Back to launcher" act on this pane alone, so they leave here too.
   if (action.kind === "reset-terminal-modes") return showToast(pane.resetTerminalModes(), "info");
+  if (action.kind === "back-to-launcher") return pane.backToLauncher();
   // #3679: a quick run's controls are not connect actions either — they act on
   // a group, not on a channel — so they leave before the reducer for the same
   // reason the watch does.

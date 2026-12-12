@@ -35,7 +35,8 @@ Two things it is *not*, and both are load-bearing:
 
 You could always type `ssh host` into a Terminal pane, and that still works. What
 this pane kind adds is saved connections, a first-class launch of a remote agent
-CLI (with a resumable Claude Code session), restore across app restarts, and
+CLI (with a resumable session for Claude Code, pi, Copilot and Codex), a folder
+browser and a branch chip read from the remote machine, restore across app restarts, and
 honest degradation of every orrerix feature that needs a *local* filesystem.
 
 ## What you need
@@ -344,7 +345,7 @@ Pick a machine and the form changes:
 | What | With a machine picked |
 | --- | --- |
 | **Agent** | Any listed agent except *Custom*. A custom command line is a local one you own. |
-| **Remote folder** | Replaces **Repository**. It starts as the machine's default folder. Blank means wherever ssh lands. |
+| **Remote folder** | Replaces **Repository**. It starts as the machine's default folder. Blank means wherever ssh lands. It suggests folders from the remote machine as you type: click one, or press **Tab** to take it. See [Remote reads](#remote-reads-folders-branch-and-session-ids). |
 | **Autopilot, Model, Thinking level** | Stay. The flags go on the remote command line, the same ones a local pane would get. |
 | **Panes** | Fixed at 1. |
 | **Worktree, Channel tools, orrerix subagents** | Hidden. They need this PC: worktrees are local git, and the channel and subagent tools reach a server on this PC. |
@@ -368,9 +369,11 @@ Four things to know:
 - **Copilot with Autopilot** shows its consent dialog in the remote pane. You answer
   it there. On this PC orrerix answers it for you; it cannot do that over ssh.
 
-Claude Code and pi get a session id from orrerix, so Reconnect can resume them.
-Every other agent starts a new conversation on Reconnect. The Reconnect card says so, and a notice
-appears each time it happens.
+Claude Code and pi get a session id from orrerix, so Reconnect can resume them. Copilot and
+Codex choose their own id, which orrerix [reads from the remote machine](#remote-reads-folders-branch-and-session-ids)
+after your first input, so Reconnect resumes them once it has found it. Every other agent
+starts a new conversation on Reconnect, and so does a Copilot or Codex pane whose id was not found.
+The Reconnect card says so, and a notice appears each time it happens.
 
 ### Which shell that runs in, and why it matters
 
@@ -427,13 +430,15 @@ This applies to the **POSIX** scheme only. **cmd.exe** has no login/non-login
 distinction and no per-user rc file that sshd's invocation skips, so its remote
 command is unchanged.
 
-**Claude Code is the only remote CLI that gets a session id**, and for a
-structural reason rather than a preference: Claude's session identity is a value
+**Claude Code and pi are the only remote CLIs that get a session id from orrerix**, and for a
+structural reason rather than a preference: their session identity is a value
 orrerix puts *on the command line*, which travels through ssh untouched. Every
 other CLI's session id is *discovered* by reading a store on the machine the CLI
-runs on — a mechanism that reaches your machine, not the far host. So a remote
-Copilot or OpenCode pane runs fine and records **no** session id, which is what
-makes its reconnect honest instead of a `--resume` of an id nobody can look up.
+runs on. The local scan reaches your machine, not the far host, so it never sees a remote
+session. orrerix reads the far host's stores itself for **Copilot** and **Codex** (see
+[Remote reads](#remote-reads-folders-branch-and-session-ids)). A remote OpenCode or
+Antigravity pane runs fine and records **no** session id, which is what makes its
+reconnect honest instead of a resume of an id nobody can look up.
 
 **No autopilot flags and no MCP/channel tools are applied to a remote CLI.** The
 Autopilot and Channel-tools toggles belong to the Agent kind and are hidden here:
@@ -490,7 +495,8 @@ command line:
 - the connection is **re-read from `sshprofiles.json`**, so an edit you made
   between boots (a new port, a different remote folder) applies to the reconnect;
 - a recorded Claude session is **resumed** (`claude --resume <id>`) when the
-  connection still names Claude Code; otherwise it is a plain fresh connect;
+  connection still names Claude Code; otherwise it is a plain fresh connect. A recorded
+  Copilot or Codex id is resumed in that CLI's own form (`--resume=<id>`, `resume <id>`);
 - a pane started from **Run on** also records the agent, its flags and its folder,
   and Reconnect runs **that** line again. Claude resumes with `--resume <id>` and pi
   with `--session-id <id>`. The host, port, key and jump host are still read from
@@ -499,7 +505,7 @@ command line:
   is stopped, and its address is resolved again.
 
 If a recorded session could not be resumed — because you switched that connection
-to a CLI whose session identity orrerix cannot carry — the pane says so rather than
+to a CLI whose session id orrerix cannot find — the pane says so rather than
 letting you discover it by asking an agent about work it has no memory of.
 
 **Reconnect fresh** is offered beside it when there *is* a recorded session: it
@@ -527,6 +533,41 @@ when the pane closes; what the far host does with the session at that point is
 the far host's business — which is precisely why a resumable Claude session is
 worth having.
 
+## Remote reads: folders, branch and session ids
+
+Three things need a look at the **remote** machine's disk: the folders of the **Remote folder**
+field, the git branch of a pane's folder, and the session id of Copilot and Codex. orrerix reads
+them through **one background ssh session per machine**. Nothing is installed on the remote
+machine.
+
+| Read | What you see |
+| --- | --- |
+| Folders | Suggestions under the **Remote folder** field. They appear when you focus the field and as you type, and a click or **Tab** takes one and goes one level deeper. Hidden folders are not listed. |
+| Branch | The branch (or `(abc1234)` for a detached head) of the pane's remote folder, in the pane header. It updates when the shell reports a new folder, and about every 15 seconds while the pane is on screen, so a `git checkout` shows. A folder that is not a repository, or a machine without `git`, shows no chip. |
+| Session id | After your first input in a Copilot or Codex pane, orrerix looks for the session file that CLI wrote in the pane's folder on the machine, and records its id. Reconnect then resumes it. The machine's clock is read once, so a clock that is minutes off does not hide the file. |
+
+How it works, and what it will not do:
+
+- **One session per machine.** It opens when the first pane on a machine needs a read, and
+  closes 30 seconds after the last one goes. It runs `ssh` with `BatchMode`, so it
+  **never prompts**. Close the app and it ends.
+- **It answers four fixed questions.** The remote command is a fixed text that cannot be
+  changed from the form. A folder, a branch name or a file name on the remote machine is
+  data: it is never run, even if it looks like a command.
+- **A machine that cannot be read stays quiet.** A machine that needs a password, a locked
+  key or an unknown host key cannot open the session. The folder list, the chip and the
+  discovery then show nothing, with no message, and orrerix does not try again for two
+  minutes. A **Reconnect** tries at once. Your pane's own ssh connection is not affected:
+  it can still ask you in the pane.
+- **Copilot and Codex only.** OpenCode and Antigravity keep their sessions somewhere
+  this does not read, so their panes still start a new conversation on Reconnect.
+- **A remote path never touches this PC's files.** The branch chip is text from the machine.
+  The git view, the folder chip and the file tools stay off for an SSH pane.
+
+Where a machine's address changes each time it starts (a cloud machine with a
+[resolve-host command](#start-and-stop-a-machine)), the reads use the address from the last
+launch.
+
 ## What doesn't work over SSH, and why
 
 Everything below is a *local-filesystem* assumption, wired off deliberately
@@ -535,10 +576,10 @@ rather than left to produce a wrong answer:
 | Feature | On an SSH pane |
 | --- | --- |
 | **Folder chip / folder picker** | Hidden. The pane's local working directory is home, and the directory the remote shell reports names a filesystem this machine cannot see. A picker would choose a *local* path and `cd` a shell on another machine into it. |
-| **Branch chip** | Never populates — same reason. |
+| **Branch chip** | Shows the branch of the **remote** folder, as text, when the machine can be read. It is not clickable: it is not a local repository. When the machine cannot be read, it is hidden. See [Remote reads](#remote-reads-folders-branch-and-session-ids). |
 | **Git view** (`Alt+G`) | Opens, and never shows a repository. It has no local folder to read, so it sits on its placeholder — *"Waiting for the shell to report its folder…"* — which on an SSH pane is a wait that never ends, since the folder the remote shell reports is deliberately ignored. Misleading wording, but the alternative (pointing it at whatever local path happened to match a remote one) would be worse than showing nothing. |
 | **External git watching** | Never registered. A watch here would either resolve to nothing or report an unrelated *local* repo's changes as though they were the remote one's. |
-| **Session browser, usage meter, transcripts** | A remote session never appears. All three read stores on the machine the CLI ran on, and that machine isn't this one. |
+| **Session browser, usage meter, transcripts** | A remote session never appears. All three read stores on the machine the CLI ran on, and that machine isn't this one. Only Reconnect reads the far host's session files, for the one id it needs. |
 | **The tab's agent counter** | An SSH pane counts for nothing. The CLI on the far end may well be an agent — but not one this orrerix spawned, supervises, or can account for. |
 | **Orchestration membership** | Refused outright. See below. |
 

@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: steps 1, 2 and 3 of 4 (#3950, #3951, #3952). Step 4 is described below and is not built.
+Status: all four steps (#3950, #3951, #3952, #3953).
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -233,9 +233,10 @@ reads as absent, and Reconnect then uses the profile's default CLI, as it did be
 
 Reconnect (`sshReconnectArgv`) takes the CLI, flags and folder from the record and
 everything about the host from the machine as it is now. It resumes claude with
-`--resume <id>` and pi with `--session-id <id>` (pi opens or creates). Any other
-CLI starts a new conversation. A notice says so on every such reconnect, whether or not an id was recorded
-(`newConversation`), and the Reconnect card text says it before the click. The folder in the record wins
+`--resume <id>` and pi with `--session-id <id>` (pi opens or creates). Step 4 adds copilot and
+codex when a discovered id is recorded. Any other CLI starts a new conversation, and so does
+copilot or codex with no id. A notice says so on every such reconnect (`newConversation`), and
+the Reconnect card text says it before the click. The folder in the record wins
 over the machine's default, so a reconnect runs where the first launch ran.
 
 The pane's mark and Agents-tab harness come from the CLI actually launched
@@ -393,8 +394,8 @@ machine must be seen in use again before it can be stopped again.
 A resolve command's result is kept in memory (`resolvedHostOf` in `machinepower.ts`):
 the host and when it was read. It is never written to the profile. A stop of the machine
 and a failed launch drop it, because a stopped machine's address can be reused by
-another. A later step's probes may read it instead of running a cloud CLI again, and
-decide for themselves how fresh is fresh. A launch does not read it: each launch
+another. The remote reads of step 4 read it instead of running a cloud CLI again, and
+trust it for 30 minutes (`RESOLVED_HOST_FRESH_MS`). A launch does not read it: each launch
 resolves again.
 
 `machinepower.ts` ticks every minute with one `setInterval`, started by one line in
@@ -412,6 +413,156 @@ resolves again.
   is clicked.
 - No test against a real cloud in CI. The tests use stand-in programs (`cmd.exe /C echo`,
   a batch file the test writes), and the preset words are checked for shape.
+
+## Step 4: remote reads (#3953)
+
+Three things need the remote machine's disk: the folders of the Run on form's Remote folder field,
+the git branch of a pane's folder, and the session id of a CLI that stores it in a file. One
+background ssh session per machine answers all three. Nothing is installed on the remote machine.
+
+### Transport
+
+`remoteprobe.rs` holds a `ProbeManager` (managed state, like `PtyManager`): one non-PTY `ssh`
+child per machine id. The command line is
+
+`ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3
+<host arguments> -- exec sh -c '<loop>'`
+
+The backend adds the options and the far command. The frontend sends the host arguments only
+(`sshProbeArgs`: the pane's own builder with no command and no folder). The options come first, so a
+machine's own flags cannot switch them off (ssh keeps the first value of an option). The far command is
+a constant, built from `LOOP_LINES` in the source. It is one line with no single quote, so any login
+shell carries it as one word. It runs under `sh` (a POSIX remote is the target, as in decision 1).
+
+The child has piped stdin and stdout, a bounded stderr tail, and no console window. It runs in a
+kill-on-close job object (the helpers of `sshtest.rs`), so a jump host's `ssh` dies with it. `kill_all`
+runs where `PtyManager::kill_all` runs, and a session's `Drop` kills the child.
+
+### Protocol
+
+A request is one line: `<id> TAB <op> TAB <arg>`. A reply is framed:
+
+```text
+@@B <nonce> <id>
+...lines...
+@@E <nonce> <id> <exit code>
+```
+
+- **The nonce** is 128 bits from std's `RandomState` (constraint 2). It goes to the loop as the first
+  stdin line, never as an argument, so another user on the machine cannot read it from `ps`. A file name
+  that looks like a marker cannot forge one, because it does not know the nonce. A marker with another
+  nonce or id is plain text. Lines before the begin marker are dropped, which is also how a stale reply
+  to an earlier request is skipped.
+- **The argument is data.** The loop reads the line with `read -r`, chooses the op with a fixed `case`
+  and passes the argument to a function as `"$1"`. Nothing is spliced into code and nothing reaches
+  `eval`. Each op runs in a command substitution with stdin from `/dev/null`, so a `cd` does not
+  leak and a command cannot swallow the next request. The backend refuses, before a byte is written, an
+  op outside the list, an argument with a tab, a line break, a NUL or any control character, one over
+  1,024 bytes, and a malformed `sessions` argument.
+- **Bounds.** A reply keeps at most 256 KiB and a line at most 8 KiB, and says `truncated` when it
+  dropped more. Each op also caps its own output on the far side. Every request has a deadline (200 ms to
+  60 s, 15 s by default). **At the deadline the whole session ends**: a half-read reply would leave the
+  two sides out of step, so the next read opens a new session. The open has its own 25 s deadline.
+- **The trust boundary.** The far command is fixed, but the host arguments reach ssh, so
+  `-o ProxyCommand=…` runs a local command. That is the posture of `ssh_test_connection` and of a
+  profile's `extraArgs`: the webview is trusted. The three commands (`remote_probe_open`,
+  `remote_probe_request`, `remote_probe_close`) are **disabled on the remote-engine roster**
+  (`remote-engine-protocol.md` §5.4). They are `async`, delegate their whole body to the blocking pool,
+  have no panic path and take every lock with `lock_safe`. Nothing is logged but a variant name.
+
+### The ops
+
+| Op | Argument | Answer |
+| --- | --- | --- |
+| `now` | none | The far clock in seconds. The skew is measured from it. |
+| `ls-dirs` | a folder | `P<resolved folder>`, then `D<name>` for each visible subfolder (at most 500). `~`, `~/x` and a relative folder are read from the home folder. |
+| `git-branch` | a folder | `B<branch>` (`git symbolic-ref --short -q HEAD`) or `H<short hash>` (`git rev-parse --short HEAD`). Nothing when it is no repository or `git` is missing. |
+| `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB cwd` for each session file at or after `since` (a far-clock second), at most 300. copilot: `~/.copilot/session-state/*/workspace.yaml` (id from the folder name, `cwd:` field). codex: `~/.codex/sessions/**/rollout-*-<uuid>.jsonl` (uuid from the name, `cwd` from the first line's `session_meta`). |
+
+A missing `git`, store or folder is an **empty answer**, never an error. The app treats "nothing here"
+and "cannot tell" alike and shows nothing. The mtime comes from `stat -c %Y` with `stat -f %m` behind it,
+and the listing from `find -mmin`; both exist on GNU, BSD and busybox systems.
+
+### Lifetime
+
+`remoteprobehub.ts` holds the rules, with injected I/O and clock.
+
+- **Reference counted per machine.** A holder is an open SSH pane (`remotepanes.ts`) or the folder
+  field while it has focus. The first read after a hold opens the session. When the last holder lets
+  go, the session lingers 30 s and closes. A new holder in that time keeps it. A read with no holder
+  is refused and opens nothing.
+- **The host.** The frontend builds the arguments from the stored machine, with the resolved host of
+  step 3 (`resolvedHostOf`) when it is under 30 minutes old, and the stored destination otherwise.
+- **A machine that cannot be read goes quiet.** A login that needs a prompt (password only, a locked
+  key), an unknown host key, an unreachable host and a missing ssh client all end the open. The
+  machine is then unavailable for a quiet time: 2 minutes after an ssh exit, 1 minute after a timeout, 5
+  minutes after a missing client or a refusal. Reads answer at once with no connection and no prompt.
+  Every feature degrades to nothing: no chip, no suggestions, no discovery, no message. A Reconnect
+  resets the quiet time. A request that runs out of time ends the session and waits 15 s.
+- **One open at a time**, shared by the reads that arrive while it opens. A dead session is replaced
+  once per read, so a session that keeps dying cannot loop.
+
+### The folder browser
+
+The Remote folder field (`launcherrunon.ts`, `remotefolders.ts`) asks `ls-dirs` for the folder that
+holds what is typed, after 250 ms without a keystroke. A listing is reused for 20 s, so typing within
+one folder asks once. Only the newest answer repaints. A suggestion ends with `/`, so accepting it asks
+for the next level. The list is part of the field's column and not a floating layer, so the dialog
+grows and nothing is clipped. Click, **Tab** (the first or the highlighted one), `Enter` on a
+highlighted one, arrows and `Escape` work.
+
+### The branch chip
+
+An SSH pane still ignores OSC 7 for everything local. It now keeps the remote path in its own field,
+`Pane.remoteCwd` (`remotecwd.ts`): a POSIX path from `posixOscCwd` (never `normalizeOscPath`, which
+knows Windows drives), seeded from the launch folder (blank means `~`). **No remote path reaches
+`cwdRaw`, `refreshDir`, `dirInfo`, `setGitWatch` or a file API**; a test scans the new modules for those
+names and checks that the pane's handler returns before it sets its local folder. The chip shows the
+branch as text and is not clickable. The folder chip stays hidden.
+
+`remotepanes.ts` reads `git-branch` when the folder changes (at most once per 2 s per pane) and about
+every 15 s while the pane is on screen. It is one `setInterval` through `PollGate`, so a hidden window
+stops it, and a tick that is still running makes the next one return at once. A pane that is not on
+screen is skipped.
+
+### Session ids
+
+copilot and codex choose their own id and write it to a file on the machine they run on, so the local
+scan never sees it. For a remote pane with no id, after its first input, `remotepanes.ts` reads the
+machine's clock, resolves the pane's folder to an absolute path, lists the session files since the
+first input, and hands them to the **same matcher** the local reconciler uses (`planSessionAdoption`)
+with two changes:
+
+- **Folders compare as POSIX** (`posixCwdKey`: case kept, `//` and `.` collapsed). The matcher took
+  a `normalize` parameter for this. `/srv/App` and `/srv/app` are two folders there.
+- **Times are the machine's.** The pane's first input is on this PC's clock and a file's mtime on the
+  machine's. `clockSkewMs` (from `now`, centred on the truncated second and the round trip) moves the
+  first input onto the machine's clock, rounded down to a whole second. A test pins both directions: a
+  machine that is minutes behind still matches, and one that is minutes ahead does not hand over an
+  older stranger's session.
+
+The refusal on ambiguity stays: two panes in one folder that match one file adopt nothing. An id already
+on another pane is never taken. The id is recorded with `adoptSessionId` and saved like a local
+adoption. A pane stops looking after two hours with no file, and a machine's files are listed at most
+every 20 s.
+
+Reconnect resumes it. `sshCanResumeRecordedId(cli, id)` is true for copilot and codex and for an id of the
+shape the loop emits (hex and dashes, so a value that came back from a machine cannot carry an option
+or a quote into a command line). It is a different question from `sshMintsSessionId` (claude and pi,
+ids orrerix mints). The resume words come from `agentResumeCommand`, the local restore function, so
+copilot gets `--resume=<id>` and codex gets `resume <id>`. The new-conversation notice now fires only
+when no id could be resumed. **Reconnect fresh** is offered beside a recorded id, as before.
+
+### What step 4 leaves out
+
+- **opencode** keeps its sessions in SQLite and **agy** has its own records. A remote pane of either
+  still starts a new conversation on Reconnect. A follow-up can add a read op for each.
+- **No automatic reconnect** on restore or on a drop. A follow-up can offer an opt-in.
+- No hidden folders in the browser, and no `~user` form.
+- No local fallback when a machine cannot be read, by design.
+- No test against a real host in CI. The Rust tests run the frame parser, the bounds, the deadline and
+  `kill_all` against this test binary acting as the far side (on every platform), and the real far loop
+  under a local `sh` on unix.
 
 ## What step 1 leaves out
 

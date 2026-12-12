@@ -409,7 +409,7 @@ fn spawn_pane_writer(
 /// on Unix): the second layer, for anything the walk could not reach. Last,
 /// on Unix, `SIGKILL` for what is still alive after `grace`.
 fn tear_down_pane(id: u32, mut h: PtyHandle, grace: std::time::Duration) {
-    let teardown = h.root.map(crate::treekill::Teardown::begin);
+    let teardown: Option<crate::treekill::Teardown> = None; // MUTATION M1
     let _ = h.killer.kill();
     if let Some(t) = &teardown {
         if t.found() > 0 {

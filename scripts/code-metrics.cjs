@@ -983,7 +983,7 @@ const FILE_BUDGETS = [
   },
   {
     path: "src/launcher.ts",
-    ceiling: 2973,
+    ceiling: 2970,
     blob: "27d3b4777674483d12e76035bcb6538feb7c4e9b"
   },
   {

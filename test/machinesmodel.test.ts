@@ -303,6 +303,8 @@ test("a timeout, a missing client and a spawn failure each say so", () => {
   const timeout = classifySshTest({ kind: "timedOut" });
   assert.equal(timeout.kind, "timeout");
   assert.equal(timeout.ok, false);
+  // A bastion that waits at a prompt the test cannot answer looks like silence.
+  assert.match(timeout.message, /jump host/i);
   const none = classifySshTest({ kind: "noSsh" });
   assert.equal(none.kind, "no-ssh");
   assert.equal(none.message, SSH_NO_CLIENT);

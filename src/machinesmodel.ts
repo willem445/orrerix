@@ -313,8 +313,10 @@ export function classifySshTest(result: SshTestResult): SshTestVerdict {
         kind: "timeout",
         ok: false,
         message:
-          "No answer in time. The host may be down, a firewall may be dropping the connection, " +
-          "or a jump host may be stuck. Check the address, the port and the jump host.",
+          "No answer in time. The host may be down, or a firewall may be dropping the connection. " +
+          "If this machine has a jump host, that host may be unreachable or unknown to ssh " +
+          "(a prompt there cannot be answered): connect to it once in a terminal. Check the " +
+          "address, the port and the jump host.",
       };
     case "failed":
       return {
@@ -345,7 +347,7 @@ export function classifySshTest(result: SshTestResult): SshTestVerdict {
       kind: "host-key-unknown",
       ok: false,
       message:
-        "ssh does not know this host yet, and the test never asks. Connect once in a terminal " +
+        "ssh does not know this host yet, and the test cannot answer the question. Connect once in a terminal " +
         "(ssh <destination>), check the fingerprint, and accept it. Then test again.",
     };
   }
@@ -356,7 +358,7 @@ export function classifySshTest(result: SshTestResult): SshTestVerdict {
       message:
         "The machine answered, but no login method was accepted. Check the user name and the " +
         "identity file. If the key has a passphrase, load it into your ssh-agent with ssh-add: " +
-        "the test never prompts for a password or a passphrase.",
+        "the test cannot type a password or a passphrase.",
     };
   }
   if (/Could not resolve hostname|Name or service not known|nodename nor servname|Temporary failure in name resolution/i.test(text)) {

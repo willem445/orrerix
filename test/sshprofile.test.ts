@@ -9,6 +9,7 @@ import {
   decodeSshProfiles,
   normalizeSshProfile,
   sshJumpListOrNull,
+  shouldPersistProfile,
   emptySshProfileStore,
   SSH_PROFILES_SCHEMA_VERSION,
   DEFAULT_REMOTE_SHELL,
@@ -1031,4 +1032,62 @@ test("a remove queued behind a write waits for it to land", async () => {
   inFlight[1]();
   assert.equal(await removing, "saved");
   assert.deepEqual(publishedIds(applied[1]), ["p-b", "p-c"], "the remove saw the write's result");
+});
+
+// ---------------------------------------------------------------------------
+// shouldPersistProfile (#3950) — a stale launcher form must not undo the dialog.
+// ---------------------------------------------------------------------------
+
+/** What the launcher's persist step does, end to end, against a real store. */
+async function launchFrom(
+  io: ReturnType<typeof fakeIo>,
+  form: SshProfile,
+  seen: SshProfile | undefined
+): Promise<void> {
+  const profiles = new SshProfilesStore(io);
+  const stored = (await profiles.read())?.profiles ?? null;
+  if (shouldPersistProfile(form, seen, stored)) await profiles.write(form);
+}
+
+const MACHINE = fullProfile({ id: "p-x", name: "box", destination: "dev@box" });
+
+test("a launch from a form whose machine was deleted does not re-create it", async () => {
+  // The form saw MACHINE; the dialog then deleted it; the stale form launches.
+  const io = fakeIo(() => Promise.resolve(JSON.stringify(store(fullProfile({ id: "p-keep" })))));
+  await launchFrom(io, MACHINE, MACHINE);
+  assert.deepEqual(io.saved, [], "nothing was published, so the delete stands");
+  // Positive control: the same launch with the machine still stored DOES write
+  // when the human changed something, so "nothing published" is not a dead path.
+  const stillThere = fakeIo(() => Promise.resolve(JSON.stringify(store(MACHINE))));
+  await launchFrom(stillThere, { ...MACHINE, port: 2200 }, MACHINE);
+  assert.equal(stillThere.saved.length, 1);
+  assert.equal(JSON.parse(stillThere.saved[0]).profiles[0].port, 2200);
+});
+
+test("an untouched stale form does not revert an edit made in the dialog", async () => {
+  const edited = { ...MACHINE, name: "renamed in the dialog" };
+  const io = fakeIo(() => Promise.resolve(JSON.stringify(store(edited))));
+  await launchFrom(io, MACHINE, MACHINE); // the form still shows the old name, untouched
+  assert.deepEqual(io.saved, [], "the snapshot is not published over the newer copy");
+  // …and the file still holds the edit: read it back through a store.
+  assert.equal((await new SshProfilesStore(io).read())?.profiles[0].name, "renamed in the dialog");
+});
+
+test("what the human typed is saved, and a connection the form created is saved", () => {
+  const stored = [MACHINE];
+  assert.equal(shouldPersistProfile({ ...MACHINE, destination: "dev@other" }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile({ ...MACHINE, extraArgs: ["-v"] }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile({ ...MACHINE, proxyJump: "bastion" }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile(MACHINE, undefined, []), true, "a new connection");
+  assert.equal(shouldPersistProfile(MACHINE, MACHINE, stored), false, "untouched");
+});
+
+test("an unreadable file is never read as a deletion", () => {
+  // null is "I could not look". The store then declines the write itself.
+  assert.equal(shouldPersistProfile(MACHINE, MACHINE, null), true);
+});
+
+test("typed spacing the store would normalise away is not an edit", () => {
+  const seen = { ...MACHINE, proxyJump: "a,b" };
+  assert.equal(shouldPersistProfile({ ...seen, proxyJump: " a , b " }, seen, [seen]), false);
 });

@@ -152,6 +152,7 @@ fn a_program_that_cannot_start_is_failed_not_a_panic() {
 #[cfg(target_os = "windows")]
 mod runner {
     use super::*;
+    use loomux_lib::sshtest::READER_GRACE;
     use std::path::Path;
 
     fn args(list: &[&str]) -> Vec<String> {
@@ -184,6 +185,31 @@ mod runner {
         assert!(
             matches!(result, SshTestResult::Exited { code: Some(0), .. }),
             "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_process_the_child_left_behind_does_not_hold_the_verdict_back() {
+        // The jump-host shape: the child exits, a process it started stays alive
+        // and may still hold the stderr pipe. The kill-on-close job ends it, so
+        // the reader finishes at once. Without the job the reader would wait for
+        // the lingering process (60 s here), which only `READER_GRACE` bounds.
+        // This is an elapsed-time witness: it reads the same on a machine where
+        // the lingering process does not inherit the pipe.
+        let started = std::time::Instant::now();
+        let result = run_ssh_test(
+            Path::new("cmd.exe"),
+            &args(&["/C", "start /B ping -n 60 127.0.0.1 & exit 0"]),
+            Duration::from_secs(20),
+        );
+        assert!(
+            matches!(result, SshTestResult::Exited { code: Some(0), .. }),
+            "got {result:?}"
+        );
+        assert!(
+            started.elapsed() < READER_GRACE.mul_f32(0.6),
+            "the verdict waited {:?} for a process the child left behind",
+            started.elapsed()
         );
     }
 

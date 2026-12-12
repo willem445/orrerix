@@ -455,6 +455,40 @@ export interface SshProfileIo {
   save: (contents: string) => Promise<void>;
 }
 
+/** Whether a launch from the form should save its connection back (#3950).
+ *
+ *  A launch used to write the whole profile every time. The form's picker is a
+ *  snapshot, and the Remote machines dialog (opened from the top bar, or from
+ *  another welcome form) can edit or delete the same machine under it — so a
+ *  later launch from the stale form would revert the edit, or re-create a machine
+ *  the human deleted. The rule keeps the human's own typing and refuses the rest:
+ *
+ *  - `stored === null`: the file could not be read. Say `"write"` and let the
+ *    store decline it (`declined-unread`); "I could not look" is not "it is gone".
+ *  - `seen` unset: a connection this form created. Write it.
+ *  - the id is no longer stored: it was deleted elsewhere. Never re-create it.
+ *  - the form says what `seen` says: nothing was typed, so nothing is saved, and a
+ *    newer stored copy is not overwritten with the snapshot.
+ *  - otherwise the human edited it: write their version.
+ *
+ *  `seen` is the profile as this form last read or wrote it. Compared through the
+ *  store's own normalizer and encoder, so the comparison and the file agree on
+ *  what a field is. */
+export function shouldPersistProfile(
+  form: SshProfile,
+  seen: SshProfile | undefined,
+  stored: readonly SshProfile[] | null
+): boolean {
+  if (stored === null || !seen) return true;
+  if (!stored.some((p) => p.id === form.id)) return false;
+  const wire = (p: SshProfile): string | null => {
+    const kept = normalizeSshProfile(p);
+    return kept ? encodeSshProfiles({ schemaVersion: SSH_PROFILES_SCHEMA_VERSION, profiles: [kept] }) : null;
+  };
+  const typed = wire(form);
+  return typed === null || typed !== wire(seen);
+}
+
 /** What a `write` did. `declined-unread` is the interesting one: the store
  *  refused to publish because it has never successfully read the file, so it
  *  does not know what it would be overwriting. */

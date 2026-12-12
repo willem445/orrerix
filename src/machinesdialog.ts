@@ -19,7 +19,7 @@
 //
 // NOTHING SECRET. A machine holds no password, passphrase or key (see
 // `sshprofile.ts`), and the connection test runs ssh with `BatchMode=yes`, so it
-// never asks for one either. Nothing here is written to a log.
+// cannot answer a prompt for one either. Nothing here is written to a log.
 
 import { AGENTS } from "./agents";
 import {

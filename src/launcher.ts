@@ -73,6 +73,7 @@ import {
   MAX_SSH_PORT,
   MIN_KEEPALIVE_SECONDS,
   MIN_SSH_PORT,
+  shouldPersistProfile,
   type RemoteShell,
   type SshProfile,
 } from "./sshprofile";
@@ -2300,20 +2301,16 @@ export class WelcomeForm {
    *  can no longer reach the profile LIST, so it can no longer publish an empty
    *  one over the human's saved connections. */
   private async persistSshProfile(profile: SshProfile): Promise<void> {
+    // This form's picker is a snapshot; the Remote machines dialog may have edited
+    // or deleted the machine since (#3950). Save only what the human typed.
+    const stored = (await this.sshProfiles.read())?.profiles ?? null;
+    if (!shouldPersistProfile(profile, this.sshKnown.find((p) => p.id === profile.id), stored)) return;
     const outcome = await this.sshProfiles.write(profile);
     if (outcome !== "saved") return;
     // Keep the display snapshot in step, so a form left open after a launch
-    // offers the connection it just saved. `reopenAfterLaunchFailure` is the
-    // path that reaches this: the human saves a connection, the downstream
-    // launch throws, and the still-mounted form comes back — with the new
-    // connection in the picker, which is what makes this sentence true rather
-    // than merely intended (#1358 review N1). The repaint is required for that:
-    // the `sshLoad` memo has long since resolved, so nothing else rebuilds the
-    // element.
-    //
-    // Copied in, like the store does — `sshKnown` is display-only and provably
-    // cannot reach disk, but keeping one side holding the caller's object is
-    // how the two drift apart.
+    // offers the connection it just saved (`reopenAfterLaunchFailure`, #1358 N1);
+    // the repaint is needed because the `sshLoad` memo has long since resolved.
+    // Copied in, like the store does, so one side never holds the caller's object.
     const taken: SshProfile = { ...profile, extraArgs: [...profile.extraArgs] };
     const existing = this.sshKnown.some((p) => p.id === taken.id);
     this.sshKnown = existing

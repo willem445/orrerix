@@ -285,9 +285,11 @@ export function buildSshArgv(program: string, params: SshCommandParams): string[
   return argv;
 }
 
-/** The options that make a connection test unable to hang or ask: `-T` (no tty),
- *  `BatchMode=yes` (never prompt for a password, passphrase or host-key answer —
- *  an unknown key fails instead), and a ten-second `ConnectTimeout`. They go
+/** The options that make a connection test unable to hang or ask on the TARGET: `-T`
+ *  (no tty), `BatchMode=yes` (no prompt for a password, passphrase or host-key answer —
+ *  an unknown key fails instead), and a ten-second `ConnectTimeout`. A `-J` hop
+ *  does not inherit command-line `-o` options, so a jump host can still wait at a
+ *  prompt; the backend deadline covers that. They go
  *  FIRST, ahead of every profile option, because ssh keeps the first value it
  *  reads for an option: a profile's own `extraArgs` cannot switch them off. */
 export const SSH_TEST_OPTIONS: readonly string[] = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];

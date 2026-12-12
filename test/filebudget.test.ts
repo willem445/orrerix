@@ -16,7 +16,7 @@ export const BUDGETS = [
   { path: "src/fileexplorer.ts", ceiling: 1672, blob: "001857b329959245e4b918873c5d9920f32a6282" },
   { path: "src/gitview.ts", ceiling: 1608, blob: "31f7da297c8210c880d8389b8442bb272040ed94" },
   { path: "src/groupview.ts", ceiling: 2187, blob: "d702f2bdb5178d59efe6e056028b29e8d2916b30" },
-  { path: "src/launcher.ts", ceiling: 2973, blob: "27d3b4777674483d12e76035bcb6538feb7c4e9b" },
+  { path: "src/launcher.ts", ceiling: 2970, blob: "27d3b4777674483d12e76035bcb6538feb7c4e9b" },
   { path: "src/main.ts", ceiling: 4160, blob: "3972d22c2bd528cd4845a08d780cc50d3e90d871" },
   { path: "src/orchestration.ts", ceiling: 3152, blob: "69b46587dccbf973b88c6a3766d8ec207aca8cfb" },
   { path: "src/pane.ts", ceiling: 3270, blob: "24b8ef21c7b48fcc4411457a7850e2d87b71a359" },

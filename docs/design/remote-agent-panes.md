@@ -14,8 +14,12 @@ panes on it as easily as they open a local pane.
 An SSH pane already runs your own `ssh` client against a remote host
 ([`ssh-panes.md`](ssh-panes.md)). The epic does not replace that. It adds the
 missing pieces around it: a place to manage machines, a way to find out whether
-a machine works, a way to start and stop one, and agents that run there under
-orchestration.
+a machine works, a "Run on" choice in the Agent launcher, a way to start and stop
+a machine, and reads of the remote machine's folders and branches.
+
+Remote **orchestration** is not part of the epic. An SSH pane is still a solo
+pane, and the refusal that keeps it out of an orchestration group does not
+change. That work is deferred to the engine extraction (#888).
 
 ## The three human decisions
 
@@ -24,7 +28,7 @@ These are settled. Do not reopen them in a step.
 1. **Linux remotes first.** The remote shell is POSIX. A Windows remote
    (`cmd.exe`) keeps working as an SSH pane, but no step designs for it.
 2. **A machine stops when the human clicks stop.** An optional maximum idle
-   timeout may stop it earlier (step 3). Nothing stops a machine on its own
+   timeout may stop it earlier (step 3, #3952). Nothing stops a machine on its own
    without that setting.
 3. **No tunnelled MCP server.** A remote agent does not reach an MCP server on the
    desk machine through the SSH connection. That work belongs to the engine
@@ -35,11 +39,11 @@ These are settled. Do not reopen them in a step.
 | Step | Issue | What it adds |
 | --- | --- | --- |
 | 1 | #3950 | The Remote machines dialog: add, edit, delete and test machines. Jump host support. |
-| 2 | to be filed | Prepare a machine: check what the remote has, and install what an agent pane needs. |
-| 3 | to be filed | Start and stop a machine, and the optional maximum idle timeout. |
-| 4 | to be filed | Agents on a remote machine under orchestration. |
+| 2 | #3951 | A "Run on" selector in the Agent launcher. A remote agent gets the same flags as a local one (CLI, model, permission and autopilot, session id), built as one quoted remote command. Restore and resume work. |
+| 3 | #3952 | Machine power: start, stop and status commands with presets (EC2, Azure, GCP, Hyper-V, Wake-on-LAN), auto-start on launch, a Stop button, and an optional maximum idle timeout. |
+| 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
 
-Step 1 changes no pane behavior. It gives the later steps a store they can rely
+None of the four steps changes the SSH orchestration refusal. Step 1 changes no pane behavior. It gives the later steps a store they can rely
 on and a dialog they can extend.
 
 ## Decision: a machine IS an SSH profile
@@ -87,6 +91,12 @@ So `src/sshstore.ts` creates the one `SshProfilesStore` for the window, and both
 use it. Every write awaits the read first. A read that failed declines the write
 (`declined-unread`). The dialog shows that outcome in words and keeps the typed
 text.
+
+A launch from a launcher form also checks the file before it saves back
+(`shouldPersistProfile`). The form's picker is a snapshot, and the dialog can
+edit or delete the same machine under it. So a launch saves only what the human
+typed, never re-creates a machine that was deleted, and never writes an untouched
+snapshot over a newer copy.
 
 The store gained `remove(id)` for the dialog. It follows the same rules as
 `write`: it joins the same write queue, it awaits the read, and it declines when
@@ -140,17 +150,29 @@ The **Test** button runs the local `ssh` once and reports one sentence.
 - The backend command `ssh_test_connection` takes only the arguments. It
   resolves the ssh client itself, and it puts the non-interactive options first
   again. It does not trust the caller to have asked for them.
-- The process has no console window, no stdin and a hard 20-second deadline. At
-  the deadline the child is killed.
+- The process has no console window, no stdin and a hard 20-second deadline. It
+  runs in a kill-on-close job object. At the deadline the whole process tree dies,
+  the jump host's `ssh` included, and the stderr reader ends with it.
 - The reply is the exit code and the last 2 KB of stderr. A TypeScript classifier
   turns that into one of: ok, authentication failed, host key unknown, host key
   changed, unreachable, timed out, no ssh client, or another error.
-- The test never prompts. An unknown host key or a passphrase-protected key fails
-  with advice (connect once in a terminal, or load the key with `ssh-add`).
+- The test does not answer prompts. An unknown host key or a passphrase-protected
+  key on the machine fails with advice (connect once in a terminal, or load the
+  key with `ssh-add`). The options on the command line do not reach the `ssh`
+  that OpenSSH starts for a jump host. If a bastion's host key is unknown there,
+  or it asks for a password, that hop waits on the hidden console until the
+  deadline, and the answer is "no answer in time". The timed-out message names
+  the jump host as a likely cause.
 - Nothing is logged except the outcome's variant name. A profile holds no secret.
 
 The command is on the remote-engine roster as **disabled**. It spawns a process
 from caller-chosen arguments, like `ssh_add_identity`.
+
+**The trust boundary.** The command takes no program name, but the arguments are
+not harmless. They reach `ssh`, so `-o ProxyCommand=…`, `-o LocalCommand=…`
+with `PermitLocalCommand=yes`, and `-F <file>` run local commands. The webview
+is trusted, which is the same posture as a profile's `extraArgs`. The roster entry
+keeps a remote peer from reaching the command at all.
 
 ## What step 1 leaves out
 

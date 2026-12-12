@@ -172,8 +172,8 @@ middle of an edit.
 
 **Test** (on each machine, and **Test connection** in the form, which tests what
 you typed before you save it) connects once with your own `ssh`, runs
-`exit 0` and reports what happened. It uses `BatchMode`, so it never asks for
-anything. The answer is one of:
+`exit 0` and reports what happened. It uses `BatchMode`, so it cannot
+answer a prompt. The answer is one of:
 
 | Answer | What it means and what to do |
 | --- | --- |
@@ -182,7 +182,7 @@ anything. The answer is one of:
 | **Host key unknown** | ssh has not met this host. Connect once in a terminal, check the fingerprint and accept it. |
 | **Host key changed** | The machine's key is not the one you saved. Stop unless you know why — it can mean someone is intercepting the connection. |
 | **Cannot reach it** | The name does not resolve, or the connection was refused or timed out. Check the address, the port and the jump host. |
-| **No answer in time** | Nothing came back in 20 seconds and ssh was stopped. |
+| **No answer in time** | Nothing came back in 20 seconds and ssh was stopped. With a **Jump host**, a likely cause is that the jump host is unreachable or ssh does not know it yet (it may be waiting at a prompt the test cannot answer): connect to it once in a terminal. |
 
 The test does not start an agent and does not open a pane. It needs the Windows
 OpenSSH client like a pane does (see [What you need](#what-you-need)).

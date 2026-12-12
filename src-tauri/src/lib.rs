@@ -39,6 +39,7 @@ pub mod pty; // pub: Job-Object integration test links `assign_kill_on_close_job
 pub mod ptyout; // pub: the #712 output-coalescing integration test drives `pty_output_pump`
 pub mod rootreg; // pub: the #1042 declared-root integration tests link its admit helpers
 pub mod sshagent; // pub: the #2368 integration test drives `drive_ssh_add` against a fake ssh-add
+pub mod machinecmd; // pub: the #3952 integration test drives `run_launch`/`plan_launch` against a stand-in program
 pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` against a stand-in program
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
@@ -213,6 +214,7 @@ pub fn run() {
             pty::discover_ssh,
             sshagent::ssh_add_identity,
             sshtest::ssh_test_connection,
+            machinecmd::run_machine_command,
             sessions::list_sessions,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,

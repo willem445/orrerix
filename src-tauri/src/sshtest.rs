@@ -126,7 +126,7 @@ pub fn tail(text: &str, max: usize) -> String {
 }
 
 /// Windows: no console window for a process the human never asked to see.
-fn no_console(cmd: &mut Command) {
+pub(crate) fn no_console(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt as _;
@@ -145,35 +145,36 @@ fn no_console(cmd: &mut Command) {
 pub const READER_GRACE: Duration = Duration::from_secs(5);
 
 /// The poll step of the wait loop.
-const POLL_STEP: Duration = Duration::from_millis(25);
+pub(crate) const POLL_STEP: Duration = Duration::from_millis(25);
 
 /// The kill-on-close job. Off Windows there is none: the SSH pane kind is
 /// Windows-only, and `resolve_ssh` finds no client there.
 #[cfg(target_os = "windows")]
-type Job = crate::pty::JobHandle;
+pub(crate) type Job = crate::pty::JobHandle;
 #[cfg(not(target_os = "windows"))]
-type Job = ();
+pub(crate) type Job = ();
 
 /// Drop the job, which kills the whole process tree. Takes it by value so the
 /// kill is one named step at each call site.
-fn release(_job: Option<Job>) {}
+pub(crate) fn release(_job: Option<Job>) {}
 
 /// Put the child in a kill-on-close job, so dropping the returned value kills it
 /// and everything it started. Fail-soft: `None` means the parent alone is
 /// killed at the deadline, and the reader grace above bounds the rest.
 #[cfg(target_os = "windows")]
-fn enrol(child: &Child) -> Option<Job> {
+pub(crate) fn enrol(child: &Child) -> Option<Job> {
     crate::pty::assign_kill_on_close_job(child.id())
 }
 
 #[cfg(not(target_os = "windows"))]
-fn enrol(_child: &Child) -> Option<Job> {
+pub(crate) fn enrol(_child: &Child) -> Option<Job> {
     None
 }
 
-/// Read stderr to its end, keeping only the last `STDERR_TAIL_BYTES` (and never
-/// more than twice that in memory), then send it.
-fn drain_tail(mut pipe: impl std::io::Read, done: mpsc::Sender<String>) {
+/// Read a pipe to its end, keeping only the last `bound` bytes (and never more
+/// than twice that in memory), then send them. Shared with `machinecmd`, which
+/// drains stdout and stderr with it.
+pub(crate) fn drain_tail(mut pipe: impl std::io::Read, bound: usize, done: mpsc::Sender<String>) {
     let mut kept: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -181,8 +182,8 @@ fn drain_tail(mut pipe: impl std::io::Read, done: mpsc::Sender<String>) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 kept.extend_from_slice(&chunk[..n]);
-                if kept.len() > 2 * STDERR_TAIL_BYTES {
-                    let excess = kept.len() - STDERR_TAIL_BYTES;
+                if kept.len() > 2 * bound {
+                    let excess = kept.len() - bound;
                     kept.drain(..excess);
                 }
             }
@@ -223,7 +224,7 @@ pub fn run_ssh_test(program: &Path, args: &[String], timeout: Duration) -> SshTe
         };
     };
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || drain_tail(stderr, tx));
+    std::thread::spawn(move || drain_tail(stderr, STDERR_TAIL_BYTES, tx));
 
     let deadline = Instant::now() + timeout;
     let status = loop {

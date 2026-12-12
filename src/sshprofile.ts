@@ -119,6 +119,13 @@ export interface SshProfile {
   /** `-i` identity file — a PATH to a private key, never the key itself. See the
    *  invariant at the top of this file. */
   identityFile: string | null;
+  /** `-J` jump hosts: a comma-separated list of hops (`bastion`, `user@bastion:2222`,
+   *  `ssh://user@bastion`), or null for a direct connection. A first-class field
+   *  because a remote machine behind a bastion is the common case, and the
+   *  `extraArgs` escape hatch is a poor home for something the machines dialog
+   *  shows and edits. Every hop passes the same guards as `destination` — see
+   *  `sshJumpListOrNull`. */
+  proxyJump: string | null;
   /** Directory to `cd` into on the REMOTE host before launching the CLI. Null =
    *  the remote login directory. A remote path, so it is never normalized or
    *  validated against the local filesystem here; S2 quotes it for the declared
@@ -135,7 +142,7 @@ export interface SshProfile {
   /** `ServerAliveInterval`, or null to emit nothing at all so the user's own
    *  ssh_config keepalive settings win untouched. */
   keepaliveSeconds: number | null;
-  /** Extra ssh flags, as argv words (`["-J", "jump.example.net"]`). The user's
+  /** Extra ssh flags, as argv words (`["-o", "StrictHostKeyChecking=ask"]`). The user's
    *  escape hatch for anything this schema doesn't model. Deliberately NOT
    *  filtered against a list of "dangerous" options: these are the same flags
    *  the user can already put in their own ssh_config, they reach ssh as argv
@@ -257,6 +264,28 @@ export function sshDestinationOrNull(v: unknown): string | null {
   return dest;
 }
 
+/** The `proxyJump` guard: a comma-separated list of hops, each one a destination.
+ *  `ssh -J` takes the list as ONE argv word and splits it itself, so the whole list
+ *  is checked here with the one rule a single destination gets
+ *  (`sshDestinationOrNull`): no leading `-`, no whitespace inside a hop, no empty
+ *  user or host, and no dashed host after the last `@`.
+ *
+ *  Spaces AROUND a comma are tidied (`a, b` reads as `a,b`) because a human types
+ *  them. Any bad hop fails the WHOLE list to null rather than being dropped: a
+ *  list with one hop missing would route the connection through a different path
+ *  than the one written down, which is worse than no jump host at all — and the
+ *  launch seam refuses that difference out loud (`sshDiscardedFieldError`).
+ *
+ *  EXPORTED for the machines dialog, so its form and the store cannot disagree
+ *  about what a jump list is. */
+export function sshJumpListOrNull(v: unknown): string | null {
+  const list = trimmedOrNull(v);
+  if (list === null) return null;
+  const hops = list.split(",").map((hop) => sshDestinationOrNull(hop));
+  if (hops.some((hop) => hop === null)) return null;
+  return hops.join(",");
+}
+
 function isRemoteShell(v: unknown): v is RemoteShell {
   return typeof v === "string" && (REMOTE_SHELLS as readonly string[]).includes(v);
 }
@@ -288,6 +317,7 @@ export function normalizeSshProfile(v: unknown): SshProfile | null {
     destination,
     port: boundedInt(r.port, MIN_SSH_PORT, MAX_SSH_PORT),
     identityFile: identityPathOrNull(r.identityFile),
+    proxyJump: sshJumpListOrNull(r.proxyJump),
     remoteCwd: trimmedOrNull(r.remoteCwd),
     defaultCli: trimmedOrNull(r.defaultCli),
     remoteShell: isRemoteShell(r.remoteShell) ? r.remoteShell : DEFAULT_REMOTE_SHELL,
@@ -316,6 +346,7 @@ function profileToWire(p: SshProfile): Record<string, unknown> {
     remoteShell: p.remoteShell,
     ...(p.port !== null ? { port: p.port } : {}),
     ...(p.identityFile !== null ? { identityFile: p.identityFile } : {}),
+    ...(p.proxyJump !== null ? { proxyJump: p.proxyJump } : {}),
     ...(p.remoteCwd !== null ? { remoteCwd: p.remoteCwd } : {}),
     ...(p.defaultCli !== null ? { defaultCli: p.defaultCli } : {}),
     ...(p.keepaliveSeconds !== null ? { keepaliveSeconds: p.keepaliveSeconds } : {}),
@@ -556,16 +587,58 @@ export class SshProfilesStore {
    *  Keeps position on an edit and appends on a create — a picker that reorders
    *  itself under the human every time they launch is its own small bug. */
   write(profile: SshProfile): Promise<SshProfileWrite> {
-    // The chain's tail never rejects: `publish` resolves a `SshProfileWrite` on
-    // every path, and the handlers below discharge anything a future edit might
-    // throw, so one failure cannot wedge every later write behind a rejected
-    // promise.
-    const mine = this.writing.then(() => this.publish(profile));
+    return this.enqueue(() => this.publish(profile));
+  }
+
+  /** Delete one connection by id and publish the whole file.
+   *
+   *  The same rules as `write`, because it is the same hazard: it shares the
+   *  write queue, so a remove cannot land before an earlier write has, and it
+   *  awaits the read first, so a store nobody has read declines
+   *  (`declined-unread`) instead of publishing a list it never saw.
+   *
+   *  Takes an id and nothing else — no list, no version — for the reason `write`
+   *  takes one profile: a caller that cannot name a list cannot name an empty one.
+   *
+   *  An id the file does not hold is a SUCCESS that publishes nothing: the end
+   *  state the caller asked for already holds, and rewriting an unchanged file
+   *  would only make a second writer's lost-update window wider. A pane that
+   *  persisted this id keeps it; its Reconnect card reports the connection gone,
+   *  which is the honest reading of a deleted machine. */
+  remove(id: string): Promise<SshProfileWrite> {
+    return this.enqueue(() => this.unpublish(id));
+  }
+
+  /** Append one read-modify-publish step to the write queue.
+   *
+   *  The chain's tail never rejects: every step resolves a `SshProfileWrite` on
+   *  every path, and the handlers below discharge anything a future edit might
+   *  throw, so one failure cannot wedge every later write behind a rejected
+   *  promise. */
+  private enqueue(step: () => Promise<SshProfileWrite>): Promise<SshProfileWrite> {
+    const mine = this.writing.then(step);
     this.writing = mine.then(
       () => undefined,
       () => undefined
     );
     return mine;
+  }
+
+  /** One remove's read-modify-publish. Never called directly — `remove` owns
+   *  the queueing. */
+  private async unpublish(id: string): Promise<SshProfileWrite> {
+    if (!(await this.ensureLoaded())) return "declined-unread";
+    if (!this.store.profiles.some((p) => p.id === id)) return "saved";
+    this.store = {
+      schemaVersion: this.store.schemaVersion,
+      profiles: this.store.profiles.filter((p) => p.id !== id),
+    };
+    try {
+      await this.io.save(encodeSshProfiles(this.store));
+      return "saved";
+    } catch {
+      return "failed";
+    }
   }
 
   /** One write's read-modify-publish. Never called directly — `write` owns the

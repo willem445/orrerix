@@ -518,6 +518,12 @@ export function sshDiscardedFieldError(raw: SshProfile, kept: SshProfile): strin
       "stores key material, so a pasted key is refused rather than written to sshprofiles.json."
     );
   }
+  if (raw.proxyJump !== null && kept.proxyJump === null) {
+    return (
+      "The jump host must be a comma-separated list of hosts (`bastion`, `user@bastion:2222`) — " +
+      "no spaces inside one, and none may start with a dash. Leave it blank for a direct connection."
+    );
+  }
   return "";
 }
 
@@ -599,6 +605,7 @@ export function sshLaunchParams(profile: SshProfile, sessionId: string | null): 
     // absent, so the two vocabularies meet here and nowhere else.
     port: profile.port ?? undefined,
     identityFile: profile.identityFile ?? undefined,
+    proxyJump: profile.proxyJump ?? undefined,
     keepaliveSeconds: profile.keepaliveSeconds ?? undefined,
     extraArgs: profile.extraArgs.length ? profile.extraArgs : undefined,
     remoteShell: profile.remoteShell,

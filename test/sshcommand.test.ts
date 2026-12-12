@@ -17,6 +17,8 @@ import {
   claudeSessionArgs,
   rewriteClaudeCommandForResume,
   sshResumeArgv,
+  sshTestArgv,
+  SSH_TEST_OPTIONS,
   type SshCommandParams,
 } from "../src/sshcommand.ts";
 
@@ -972,4 +974,99 @@ test("sshResumeArgv: fresh vs resume produce different command-string shapes for
 test("sshResumeArgv: throws when there is no remote command to rewrite (login-shell panes never resume)", () => {
   const params: SshCommandParams = { destination: "user@host", remoteShell: "posix" };
   assert.throws(() => sshResumeArgv(FAKE_SSH, params, "sess-1"));
+});
+
+// ---------- proxyJump (#3950) ----------
+
+test("proxyJump emits -J before the extra flags and the destination", () => {
+  const argv = buildSshArgv(FAKE_SSH, {
+    destination: "h",
+    identityFile: "/k",
+    proxyJump: "ops@bastion:2222,second",
+    extraArgs: ["-v"],
+    remoteShell: "posix",
+  });
+  assert.deepEqual(argv, [FAKE_SSH, "-i", "/k", "-J", "ops@bastion:2222,second", "-v", "h"]);
+});
+
+test("proxyJump unset or empty emits no -J at all", () => {
+  assert.ok(!buildSshArgv(FAKE_SSH, { destination: "h", remoteShell: "posix" }).includes("-J"));
+  assert.ok(!buildSshArgv(FAKE_SSH, { destination: "h", proxyJump: "", remoteShell: "posix" }).includes("-J"));
+});
+
+test("proxyJump goes ahead of the remote command, so ssh reads it as an option", () => {
+  const argv = buildSshArgv(FAKE_SSH, {
+    destination: "h",
+    proxyJump: "bastion",
+    remoteShell: "posix",
+    remoteCommand: ["claude"],
+  });
+  assert.ok(argv.indexOf("-J") !== -1 && argv.indexOf("-J") < argv.indexOf("h"));
+  assert.ok(argv.indexOf("h") < argv.indexOf("--"));
+});
+
+test("a jump hop starting with a dash is refused by the builder's own backstop", () => {
+  for (const proxyJump of ["-oProxyCommand=calc.exe", "ok,-oProxyCommand=calc.exe"]) {
+    assert.throws(
+      () => buildSshArgv(FAKE_SSH, { destination: "h", proxyJump, remoteShell: "posix" }),
+      /jump host/,
+      proxyJump
+    );
+  }
+  // Positive control: the same builder accepts a clean list.
+  assert.doesNotThrow(() => buildSshArgv(FAKE_SSH, { destination: "h", proxyJump: "a,b", remoteShell: "posix" }));
+});
+
+// ---------- the connection test's argv (#3950) ----------
+
+test("a connection test argv carries the pane's host options plus the non-interactive ones and exit 0", () => {
+  const argv = sshTestArgv(FAKE_SSH, {
+    destination: "dev@h",
+    port: 2222,
+    identityFile: "/k",
+    proxyJump: "bastion",
+    keepaliveSeconds: 30,
+    extraArgs: ["-v"],
+    remoteShell: "posix",
+    // A pane would launch this; a test must not.
+    remoteCommand: ["claude"],
+    remoteCwd: "/srv/app",
+  });
+  assert.deepEqual(argv, [
+    FAKE_SSH,
+    ...SSH_TEST_OPTIONS,
+    "-p",
+    "2222",
+    "-i",
+    "/k",
+    "-J",
+    "bastion",
+    "-o",
+    "ServerAliveInterval=30",
+    "-v",
+    "dev@h",
+    "--",
+    "exit 0",
+  ]);
+  assert.ok(!argv.includes("-t"), "no forced tty");
+  assert.ok(!argv.join(" ").includes("claude"), "the agent CLI is never started");
+  assert.ok(!argv.join(" ").includes("/srv/app"), "no cd into the remote folder");
+});
+
+test("the non-interactive options come FIRST, because ssh keeps the first value it reads", () => {
+  const argv = sshTestArgv(FAKE_SSH, {
+    destination: "h",
+    extraArgs: ["-o", "BatchMode=no", "-t"],
+    remoteShell: "posix",
+  });
+  const ours = argv.indexOf("BatchMode=yes");
+  const theirs = argv.indexOf("BatchMode=no");
+  assert.ok(ours !== -1 && theirs !== -1, "both are present — the control for the order check");
+  assert.ok(ours < theirs, "a machine's own BatchMode=no cannot override ours");
+  assert.ok(argv.includes("-T"));
+  assert.ok(argv.includes("ConnectTimeout=10"));
+});
+
+test("a connection test still refuses a dashed destination", () => {
+  assert.throws(() => sshTestArgv(FAKE_SSH, { destination: "-oProxyCommand=x", remoteShell: "posix" }), /refusing/);
 });

@@ -32,6 +32,9 @@ export interface SshCommandParams {
   port?: number;
   /** Path to a private key, passed as `-i` (a path, never key material). */
   identityFile?: string;
+  /** Jump hosts, one comma-separated list, passed as `-J <list>`. Each hop is
+   *  checked the way `destination` is (see the backstop in `buildSshArgv`). */
+  proxyJump?: string;
   /** Emits `ServerAliveInterval=<n>` only when set. Unset means nothing is
    *  passed, so the user's own ssh config always wins — same posture as the
    *  rest of the profile (no credential handling, no silent overriding). */
@@ -246,6 +249,19 @@ export function buildSshArgv(program: string, params: SshCommandParams): string[
     );
   }
 
+  // The same backstop for every jump hop: `-J` takes the list as ONE word and
+  // splits it itself, and a hop that starts with `-` is option surface again.
+  if (params.proxyJump !== undefined) {
+    for (const hop of params.proxyJump.split(",")) {
+      if (hop.trim().startsWith("-")) {
+        throw new Error(
+          `buildSshArgv: refusing a jump host starting with '-' (${JSON.stringify(hop)}) — ` +
+            `ssh would parse it as an option, not a target`,
+        );
+      }
+    }
+  }
+
   const hasRemoteCommand = !!params.remoteCommand && params.remoteCommand.length > 0;
   const argv: string[] = [program];
 
@@ -253,6 +269,7 @@ export function buildSshArgv(program: string, params: SshCommandParams): string[
 
   if (params.port !== undefined) argv.push("-p", String(params.port));
   if (params.identityFile) argv.push("-i", params.identityFile);
+  if (params.proxyJump) argv.push("-J", params.proxyJump);
   if (params.keepaliveSeconds !== undefined) {
     argv.push("-o", `ServerAliveInterval=${params.keepaliveSeconds}`);
   }
@@ -266,6 +283,27 @@ export function buildSshArgv(program: string, params: SshCommandParams): string[
   }
 
   return argv;
+}
+
+/** The options that make a connection test unable to hang or ask: `-T` (no tty),
+ *  `BatchMode=yes` (never prompt for a password, passphrase or host-key answer —
+ *  an unknown key fails instead), and a ten-second `ConnectTimeout`. They go
+ *  FIRST, ahead of every profile option, because ssh keeps the first value it
+ *  reads for an option: a profile's own `extraArgs` cannot switch them off. */
+export const SSH_TEST_OPTIONS: readonly string[] = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
+
+/** The ssh argv of a connection test (`program` first, like every builder here):
+ *  the same host options a pane would use — port, identity, jump hosts,
+ *  keepalive, extra flags, destination — plus `SSH_TEST_OPTIONS`, and the remote
+ *  command `exit 0`.
+ *
+ *  `exit 0` is one word that both a POSIX shell and cmd.exe run the same way, so
+ *  the test needs no `remoteShell` quoting, and it never starts the agent CLI or
+ *  a login shell: it proves the network path, the host key and the login, and
+ *  nothing else. `remoteCwd` and `remoteCommand` are ignored for that reason. */
+export function sshTestArgv(program: string, params: SshCommandParams): string[] {
+  const argv = buildSshArgv(program, { ...params, remoteCwd: undefined, remoteCommand: undefined });
+  return [argv[0], ...SSH_TEST_OPTIONS, ...argv.slice(1), "--", "exit 0"];
 }
 
 /** Whether a claude remote command line is being freshly minted or resumed —

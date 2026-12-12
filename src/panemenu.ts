@@ -85,6 +85,11 @@ export type PaneMenuAction =
    *  and it acts on the TERMINAL only — written into xterm.js locally, never
    *  to the PTY, and never a resize (see termmodes.ts). */
   | { kind: "reset-terminal-modes" }
+  /** End what runs in this pane and show the launcher in its place, so the
+   *  human can pick a different CLI (or kind) without closing the pane and
+   *  opening a new one. Like `toggle-watch` it names no pane: it always acts
+   *  on the menu's own. See `backToLauncherItem` for who is offered it. */
+  | { kind: "back-to-launcher" }
   | { kind: "disconnect"; pane: PaneIdentity }
   /** Human-only sender swap (B5) — "Make this pane the sender" on a
    *  token-holding receiver of an already-live channel. */
@@ -218,10 +223,40 @@ export interface PaneConnectState {
    *  same reason `PaneIdentity` carries a whole identity. */
   command: string | null;
   argv: string[] | null;
+  /** Whether this pane shows the launcher (the welcome form) right now. Such a
+   *  pane has nothing to go back FROM, so it gets no "Back to launcher" item.
+   *  Optional: absent reads as false. */
+  welcome?: boolean;
 }
 
 /** #3894 — named here so the docs and the tests quote one spelling. */
 export const RESET_TERMINAL_MODES_LABEL = "Reset terminal modes";
+
+/** Named here so the docs and the tests quote one spelling. */
+export const BACK_TO_LAUNCHER_LABEL = "Back to launcher";
+/** Why an orchestration member's pane cannot go back to the launcher. */
+export const BACK_TO_LAUNCHER_GROUP_REASON =
+  "This pane belongs to an orchestration group, which still counts on it. Close the pane, or end the group, instead.";
+
+/** The "Back to launcher" item, or null when the gesture is not about this pane.
+ *
+ *  - **null** for a pane that already shows the launcher.
+ *  - **disabled + reason** for an orchestration member (orchestrator, worker,
+ *    reviewer, planner, manager, lead, a quick run's step). Its group keeps a
+ *    record of the agent in this pane, and swapping the CLI under it would leave
+ *    that record pointing at nothing. Closing the pane, or ending the group, is
+ *    the route that tells the group.
+ *  - **enabled** for every other pane: a Solo agent pane (role "solo"), a plain
+ *    shell, a content pane, and an agent pane with no channel identity. Ending
+ *    one of these is what closing it does already; the launcher then takes the
+ *    same slot. */
+export function backToLauncherItem(p: PaneConnectState): PaneMenuItem | null {
+  if (p.welcome) return null;
+  if (p.role !== null && p.role !== "solo") {
+    return { label: BACK_TO_LAUNCHER_LABEL, disabled: true, reason: BACK_TO_LAUNCHER_GROUP_REASON };
+  }
+  return { label: BACK_TO_LAUNCHER_LABEL, action: { kind: "back-to-launcher" } };
+}
 
 const NOT_CAPABLE_REASON =
   "This pane has no connectable agent — only orchestrator, worker, reviewer, and standalone agent panes can join a channel.";
@@ -488,6 +523,14 @@ export function buildPaneMenu(pane: PaneConnectState, pending: PendingConnect | 
   // every TERMINAL pane, with nothing stuck or something stuck alike — the
   // menu cannot see the modes (they live in the xterm instance, not in this
   // state), and resetting a pane with nothing on is harmless.
+  // "Back to launcher" in its own section above the reset, composed here for
+  // the watch's reason: a plain shell and a files pane are offered it too, and
+  // every connect branch short-circuits on them.
+  const back = backToLauncherItem(pane);
+  if (back) {
+    if (items.length) items.push({ label: "", separator: true });
+    items.push(back);
+  }
   if (pane.terminal) {
     if (items.length) items.push({ label: "", separator: true });
     items.push({ label: RESET_TERMINAL_MODES_LABEL, action: { kind: "reset-terminal-modes" } });

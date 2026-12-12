@@ -34,7 +34,8 @@ export type ConnectEffect =
 /** The pane-menu actions this reducer is about — every one EXCEPT the watch
  *  toggle (#3319), which is a local mark on one pane with no channel meaning
  *  at all, the quick-run controls (#3679), and the terminal-mode reset
- *  (#3894), which acts on one pane's xterm instance and nothing else.
+ *  (#3894), which acts on one pane's xterm instance and nothing else, and
+ *  "Back to launcher", which replaces one pane in its own tab.
  *
  *  Subtracted from `PaneMenuAction` rather than listed, so a NEW connect action
  *  is covered here the moment it is declared and only a deliberate second
@@ -44,7 +45,7 @@ export type ConnectEffect =
  *  the exclusion was found rather than assumed. */
 export type ConnectAction = Exclude<
   PaneMenuAction,
-  { kind: "toggle-watch" } | { kind: "quick-control" } | { kind: "reset-terminal-modes" }
+  { kind: "toggle-watch" } | { kind: "quick-control" } | { kind: "reset-terminal-modes" } | { kind: "back-to-launcher" }
 >;
 
 export function reduceConnect(

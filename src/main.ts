@@ -629,6 +629,7 @@ function eventsFor(ws: Workspace): PaneEvents {
     // A pane header's ◫/⬓ — a human split gesture, so the pane being split is
     // the one that pays for the new one (#885 `halve`).
     onSplit: (pane, dir) => openWelcomeIn(ws, dir, pane, "halve"),
+    onBackToLauncher: (pane) => openWelcomeIn(ws, "row", pane, "replace"),
     // The file browser's "Open in file editor pane" (#217): an editor pane beside the
     // browser, in the browser's own tab. Same call the welcome flow makes.
     onOpenEditorPane: (pane, opts) => {
@@ -2554,20 +2555,19 @@ function tryResumeFallback(pane: Pane, exit: PtyExit): boolean {
 /** Open a welcome / pane-setup pane in `ws`, wiring its submit to spawn the
  *  chosen kind. Returns the setup pane (already placed; PTY-less until submit).
  *
- *  The form's folder field is seeded from the pane we're splitting FROM (or the
- *  tab's active pane): its shell cwd, agent worktree, or files root. That's the
- *  "current pane cwd context" a new pane almost always wants — most sharply for a
- *  file explorer (#214), which should open on the project you're looking at, not
- *  the last repo you happened to launch app-wide. Falls back to the recent-repo
- *  default when there's no context (an empty tab, a welcome pane). */
+ *  The form's folder field is seeded from `relativeTo` (the pane split FROM, or
+ *  the one replaced) or else the tab's active pane: its shell cwd, agent worktree
+ *  or files root. A new pane almost always wants that context — most sharply a file
+ *  explorer (#214), which should open on the project you are looking at, not the
+ *  last repo launched app-wide. With no context it falls back to the recent repo. */
 function openWelcomeIn(
   ws: Workspace,
   dir: "row" | "column" = "row",
   relativeTo?: Pane,
-  // `share` by default because this function also serves restore fail-softs (a
-  // pane whose folder/repo is gone comes back as a welcome form) — programmatic
-  // placement. The human split gestures pass `halve` explicitly (#885).
-  policy: SplitPolicy = "share"
+  // `share` by default: restore fail-softs (a pane whose folder is gone comes
+  // back as a welcome form) are programmatic placement. Human split gestures pass
+  // `halve` (#885); "Back to launcher" passes `replace` (relativeTo's own slot).
+  policy: SplitPolicy | "replace" = "share"
 ): Pane {
   const context = relativeTo ?? ws.grid.activePane;
   // #2519: one tab owns at most one orchestration group, and a lead pane mints

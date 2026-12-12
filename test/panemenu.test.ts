@@ -20,6 +20,9 @@ import {
   forkActionFor,
   forkClickRefusal,
   RESET_TERMINAL_MODES_LABEL,
+  BACK_TO_LAUNCHER_LABEL,
+  BACK_TO_LAUNCHER_GROUP_REASON,
+  backToLauncherItem,
   type PaneConnectState,
   type PaneMenuItem,
   type PendingConnect,
@@ -79,10 +82,12 @@ const pendingFrom = (overrides: Partial<PendingConnect> = {}): PendingConnect =>
  *  connect expectation. Its own block at the bottom pins it.
  *
  *  #3894's `reset-terminal-modes` is dropped for the watch's reason: it is
- *  on every terminal pane, and its own block at the bottom pins it. */
+ *  on every terminal pane, and its own block at the bottom pins it. So is
+ *  "Back to launcher", matched by LABEL because its disabled row (on every
+ *  orchestration member, which most fixtures here are) carries no action. */
 const kinds = (items: ReturnType<typeof buildPaneMenu>) =>
   items
-    .filter((i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes")
+    .filter((i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL)
     .map((i) => i.action?.kind);
 
 /** Everything the menu offers, watch item included — for the assertions that
@@ -95,7 +100,7 @@ const allKinds = (items: ReturnType<typeof buildPaneMenu>) =>
  *  not about the menu's length. */
 const connectItemsOf = (items: ReturnType<typeof buildPaneMenu>): PaneMenuItem[] =>
   items.filter(
-    (i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes"
+    (i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL
   );
 
 test("a free, MCP-capable pane with no pending arm offers only Connect (arm)", () => {
@@ -160,7 +165,7 @@ test("a fresh two-party connect (neither side has a channel yet) offers BOTH dir
     assert.deepEqual(a.from, pending);
     assert.deepEqual(a.to, { group: "g1", agentId: "w-1", name: "w-1", canSend: true, senderId: null, senderName: null, channelId: null });
   }
-  assert.ok(items.every((i) => !i.disabled), "both sides can send — neither item should be disabled");
+  assert.ok(connectItemsOf(items).every((i) => !i.disabled), "both sides can send — neither item should be disabled");
 });
 
 test("a delivery-only side of a fresh connect is disabled as sender, with a reason, but still offered as the OTHER direction", () => {
@@ -760,4 +765,56 @@ test("#3939: no role, workflow or lead picker offers a pane-only CLI", () => {
     assert.ok(!(SOLO_MCP_CLIS as readonly string[]).includes(cli), `${cli} gets no "Channel tools" toggle`);
     assert.equal(paneOnly, true);
   }
+});
+
+// ---------- Back to launcher ----------
+//
+// End what runs in a pane and show the launcher in its slot, so the human can
+// pick a different CLI there. Offered on every pane outside an orchestration
+// group; disabled, with a reason, on a member, whose group still counts on it.
+
+const backOf = (items: PaneMenuItem[]) => items.find((i) => i.label === BACK_TO_LAUNCHER_LABEL);
+
+test("Back to launcher: a Solo agent, a bare agent, a shell and a content pane are all offered it, enabled", () => {
+  const cases: [string, PaneConnectState][] = [
+    ["a solo pane", soloPane()],
+    ["an agent pane with no channel identity", free({ group: null, agentId: null, role: null })],
+    ["a codex solo pane", soloPane({ agentCli: "codex" })],
+    ["a shell", free({ group: null, agentId: null, role: null, agentCli: null })],
+    ["a content pane", free({ group: null, agentId: null, role: null, agentCli: null, terminal: false })],
+  ];
+  for (const [what, pane] of cases) {
+    const back = backOf(buildPaneMenu(pane, null));
+    assert.ok(back, `${what} offers no Back to launcher item`);
+    assert.equal(back.disabled, undefined, `${what}'s item is disabled`);
+    assert.deepEqual(back.action, { kind: "back-to-launcher" });
+  }
+});
+
+test("Back to launcher: every orchestration role gets the item DISABLED, naming why", () => {
+  for (const role of ["orchestrator", "worker", "reviewer", "planner", "manager", "lead"]) {
+    const back = backOf(buildPaneMenu(free({ role }), null));
+    assert.ok(back, `a ${role} pane has no item at all — the human would not learn why`);
+    assert.equal(back.disabled, true, `a ${role} pane's item is live`);
+    assert.equal(back.reason, BACK_TO_LAUNCHER_GROUP_REASON);
+    assert.equal(back.action, undefined);
+  }
+  // Control: the same fixture as a Solo pane is enabled, so the refusal is the role's.
+  assert.equal(backToLauncherItem(free({ role: "solo" }))?.disabled, undefined);
+});
+
+test("Back to launcher: a pane that already shows the launcher has no item", () => {
+  const shell = free({ group: null, agentId: null, role: null, agentCli: null });
+  assert.equal(backOf(buildPaneMenu({ ...shell, welcome: true }, null)), undefined);
+  // Control: the same pane off the launcher IS offered it.
+  assert.ok(backOf(buildPaneMenu({ ...shell, welcome: false }, null)));
+});
+
+test("Back to launcher sits in its own section, above the reset and the watch", () => {
+  const items = buildPaneMenu(soloPane(), null);
+  const i = items.findIndex((x) => x.label === BACK_TO_LAUNCHER_LABEL);
+  assert.ok(i > 0);
+  assert.equal(items[i - 1].separator, true);
+  assert.equal(items[i + 1].separator, true);
+  assert.equal(items[i + 2].action?.kind, "reset-terminal-modes");
 });

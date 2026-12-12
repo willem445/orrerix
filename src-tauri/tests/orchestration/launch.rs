@@ -4425,3 +4425,44 @@ fn spawn_ex_rerender_carries_the_full_var_list_no_placeholder_survives() {
          {{{{PLACEHOLDER}}}} (#1187 N4): {orch_after}"
     );
 }
+
+// ── Single-pane autopilot as an argv (#3951) ───────────────────────────────
+
+#[test]
+fn single_pane_autopilot_argv_is_the_flag_string_one_word_per_element() {
+    use loomux_lib::orchestration::{single_pane_autopilot_argv, split_flag_words};
+
+    // claude carries the one quoted pair in the table: each quoted run is ONE
+    // word, with the quotes gone, so a caller that quotes per word does not
+    // double-quote it.
+    assert_eq!(
+        single_pane_autopilot_argv("claude"),
+        vec!["--permission-mode", "auto", "--allowedTools", "Bash(git *)", "Bash(gh *)"],
+    );
+    // Same atoms as the string form: no CLI may disagree with it.
+    for cli in ["claude", "copilot", "hermes", "ante", "gemini", "opencode", "pi", "codex", "agy", "custom", ""] {
+        assert_eq!(
+            single_pane_autopilot_argv(cli),
+            split_flag_words(&single_pane_autopilot_flags(cli)),
+            "{cli:?}: the argv form is the string form split, nothing else"
+        );
+        assert!(
+            single_pane_autopilot_argv(cli).iter().all(|w| !w.contains('"')),
+            "{cli:?}: no word keeps a shell quote"
+        );
+    }
+    // Positive control for the loop above: it must have met a non-empty row,
+    // and an empty one.
+    assert!(!single_pane_autopilot_argv("copilot").is_empty());
+    assert!(single_pane_autopilot_argv("pi").is_empty());
+    assert!(single_pane_autopilot_argv("codex").is_empty());
+}
+
+#[test]
+fn split_flag_words_handles_quotes_and_runs_of_space() {
+    use loomux_lib::orchestration::split_flag_words;
+    assert_eq!(split_flag_words(""), Vec::<String>::new());
+    assert_eq!(split_flag_words("  --a   b  "), vec!["--a", "b"]);
+    assert_eq!(split_flag_words("--x \"p q\" r"), vec!["--x", "p q", "r"]);
+    assert_eq!(split_flag_words("a \"\" b"), vec!["a", "", "b"], "a quoted empty string is a word");
+}

@@ -166,11 +166,13 @@ export type RestoreAction =
       type: "dormant-ssh";
       name: string;
       profileId: string | null;
-      /** The remote session id recorded at launch (claude only — see
+      /** The remote session id recorded at launch (claude and pi — see
        *  `sshMintsSessionId`), so Reconnect can resume it instead of starting a
        *  second conversation on the far host. Null for every other remote CLI
        *  and for a plain login shell. */
       sessionId: string | null;
+      /** What a Run on launch ran there (#3951), or null for a pane without one. */
+      remote: NonNullable<PersistedPane["sshRemote"]> | null;
     }
   | {
       // A file-explorer pane (#214), back at its recorded root. Nothing to spawn
@@ -271,18 +273,17 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
         embeds: pane.embeds,
       };
     case "ssh":
-      // Dormant, human-triggered Reconnect only (#887 S4) — the remote-credit and
-      // dead-host arguments are at the top of this file. Note what is NOT read
-      // off the record here: `role`, `groupId` and `command`/`argv` are all
-      // dropped on the floor. The first two are the #887/#888 boundary (a
-      // hand-edited tabs.json naming an ssh leaf with `role: "worker"` restores
-      // as an ordinary dormant SSH card, never as a group member); the last two
-      // are the profile-not-argv contract on `PersistedPane.sshProfileId`.
+      // Dormant, human-triggered Reconnect only (#887 S4); the arguments are at
+      // the top of this file. `role`, `groupId` and `command`/`argv` are NOT read:
+      // the first two are the #887/#888 boundary (a hand-edited ssh leaf with
+      // `role: "worker"` restores as a plain dormant card), the last two are the
+      // profile-not-argv contract on `PersistedPane.sshProfileId`.
       return {
         type: "dormant-ssh",
         name: pane.name,
         profileId: pane.sshProfileId,
         sessionId: pane.sessionId,
+        remote: pane.sshRemote ?? null,
       };
     case "files":
       // Pure content: no process, no credits, no session — it just comes back at

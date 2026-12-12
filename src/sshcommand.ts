@@ -308,17 +308,41 @@ export function sshTestArgv(program: string, params: SshCommandParams): string[]
   return [argv[0], ...SSH_TEST_OPTIONS, ...argv.slice(1), "--", "exit 0"];
 }
 
-/** Whether a claude remote command line is being freshly minted or resumed —
+/** Whether a remote command line is being freshly minted or resumed —
  *  the loomux-minted session id is the same either way, only the flag
  *  changes (mirrors the local pre-mint mechanism launcher.ts already uses:
  *  `--session-id <id>` to create, `--resume <id>` to reattach). */
 export type ClaudeSessionMode = "fresh" | "resume";
 
+/** The CLIs whose session id is a value orrerix puts ON THE COMMAND LINE, and the
+ *  flag each one uses to create and to reattach. The set is the answer to "does
+ *  orrerix mint a session id for a CLI it launches on a remote machine": a CLI
+ *  whose id is only discovered afterwards, in a store on the machine orrerix runs
+ *  on, is not here, because that store is not on the remote host.
+ *
+ *  pi reattaches with the same flag it creates with: `--session-id <id>` opens
+ *  the named session, or creates it with that id. */
+const SESSION_FLAGS: Readonly<Record<string, Readonly<Record<ClaudeSessionMode, string>>>> = {
+  claude: { fresh: "--session-id", resume: "--resume" },
+  pi: { fresh: "--session-id", resume: "--session-id" },
+};
+
+/** Whether `cli` takes a session id on its command line (see `SESSION_FLAGS`). */
+export function remoteCliTakesSessionId(cli: string | null): boolean {
+  return cli !== null && Object.prototype.hasOwnProperty.call(SESSION_FLAGS, cli);
+}
+
+/** The session flag and id for `cli` in `mode`, or `[]` for a CLI with no
+ *  command-line session id. */
+export function remoteSessionArgs(cli: string, sessionId: string, mode: ClaudeSessionMode): string[] {
+  return remoteCliTakesSessionId(cli) ? [SESSION_FLAGS[cli][mode], sessionId] : [];
+}
+
 /** The claude session-identity flag pair for `mode`, space form (matches
  *  the flag shape claude itself documents; loomux's local launch path uses
  *  the same space-form convention). */
 export function claudeSessionArgs(sessionId: string, mode: ClaudeSessionMode): string[] {
-  return mode === "resume" ? ["--resume", sessionId] : ["--session-id", sessionId];
+  return remoteSessionArgs("claude", sessionId, mode);
 }
 
 /** Rewrites a claude remote command's argv from its fresh shape to its
@@ -335,6 +359,14 @@ export function claudeSessionArgs(sessionId: string, mode: ClaudeSessionMode): s
  *  works whether the original command was minted fresh moments ago or
  *  restored from a persisted pane. */
 export function rewriteClaudeCommandForResume(remoteCommand: string[], sessionId: string): string[] {
+  return rewriteCommandForResume(remoteCommand, sessionId, "claude");
+}
+
+/** The same rewrite for any CLI in `SESSION_FLAGS`: the session flag pair is
+ *  stripped, and the CLI's own resume pair goes right after the program name. For
+ *  a CLI with no command-line session id the pair is empty, so the command comes
+ *  back with its session flags removed and nothing added. */
+export function rewriteCommandForResume(remoteCommand: string[], sessionId: string, cli: string): string[] {
   const kept: string[] = [];
   for (let i = 0; i < remoteCommand.length; i++) {
     const token = remoteCommand[i];
@@ -345,7 +377,7 @@ export function rewriteClaudeCommandForResume(remoteCommand: string[], sessionId
     kept.push(token);
   }
   const [program, ...rest] = kept;
-  return program === undefined ? kept : [program, "--resume", sessionId, ...rest];
+  return program === undefined ? kept : [program, ...remoteSessionArgs(cli, sessionId, "resume"), ...rest];
 }
 
 /** The reconnect-time rewrite: rebuilds a full ssh argv in resume form from
@@ -355,12 +387,17 @@ export function rewriteClaudeCommandForResume(remoteCommand: string[], sessionId
  *  express it as a plain `buildSshArgv` at that call site, and the
  *  once-implemented rewrite gets the same adversarial quoting coverage as
  *  the fresh builder. */
-export function sshResumeArgv(program: string, params: SshCommandParams, sessionId: string): string[] {
+export function sshResumeArgv(
+  program: string,
+  params: SshCommandParams,
+  sessionId: string,
+  cli: string = "claude"
+): string[] {
   if (!params.remoteCommand || params.remoteCommand.length === 0) {
     throw new Error("sshResumeArgv requires a remoteCommand to rewrite into resume form");
   }
   return buildSshArgv(program, {
     ...params,
-    remoteCommand: rewriteClaudeCommandForResume(params.remoteCommand, sessionId),
+    remoteCommand: rewriteCommandForResume(params.remoteCommand, sessionId, cli),
   });
 }

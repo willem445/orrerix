@@ -105,6 +105,7 @@ export class PaneLifecycle {
     this.refuseSshOrchestration(opts);
     this.pane.sshProfileId = opts.ssh?.profileId ?? null;
     this.pane.sshDefaultCli = opts.ssh?.defaultCli ?? null;
+    this.pane.sshRemote = opts.ssh?.remote ?? null;
     this.pane.setName(opts.name ?? "shell");
     this.pane.launchedCommand = !!opts.command?.trim();
     // Retain the launch inputs for a later capture() into the persisted layout
@@ -556,6 +557,7 @@ export class PaneLifecycle {
     if (opts.ssh) {
       this.pane.sshProfileId = opts.ssh.profileId;
       this.pane.sshDefaultCli = opts.ssh.defaultCli ?? null;
+      this.pane.sshRemote = opts.ssh.remote ?? null;
     }
     // #887 S4: this pane is coming back to life, so any floating Reconnect card
     // is stale by definition — dropped here rather than at the (several) call

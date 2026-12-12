@@ -20,6 +20,7 @@ import {
 import { admitRoot } from "./fileapi";
 import { voiceController, type VoiceTargetPane, type VoicePhase } from "./voicecontrol";
 import { pathTail, type ShellKind } from "./panesetup";
+import type { SshRemoteLaunch } from "./remoteagent";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
 import { invoke } from "./transport.ts";
 import { createOrderedWriter } from "./ptywrite";
@@ -308,7 +309,7 @@ export interface PaneOptions {
    *  is async and the header mark is drawn synchronously. Optional and nullable: a
    *  profile with no default CLI is a plain remote shell, and a caller that cannot cheaply
    *  supply it degrades to the neutral badge rather than to a wrong one (#992 review B1). */
-  ssh?: { profileId: string; defaultCli?: string | null };
+  ssh?: { profileId: string; defaultCli?: string | null; remote?: SshRemoteLaunch | null };
   /** Recorded resumable agent session id (#194): so a restored Agent pane can
    *  `--resume <id>` back into its prior context (resuming into an idle TUI
    *  costs nothing until a prompt is sent). Set by the launcher for
@@ -549,6 +550,8 @@ export class Pane implements VoiceTargetPane {
    *  real agent, which `spawnArgv` (the local ssh client) cannot report. Only the header
    *  mark reads it (#992). */
   sshDefaultCli: string | null = null;
+  /** What a Run on launch ran on the far host (#3951), kept for the saved record. */
+  sshRemote: SshRemoteLaunch | null = null;
   /** Standalone pane's channel-scoped identity (#271 W3 addendum) — a carrier
    *  DELIBERATELY separate from orchGroup/orchAgent/orchRoleName (those gate
    *  the full orchestration chrome; a plain standalone pane must never show

@@ -140,6 +140,8 @@ export function capturePane(pane: Pane): PersistedPane | null {
     // see `PersistedPane.sshProfileId` for why the profile is what gets
     // re-derived and a captured argv would be actively wrong to replay.
     sshProfileId: kind === "ssh" ? pane.sshProfileId : null,
+    // #3951: what a Run on launch ran there, so Reconnect rebuilds the same line.
+    ...(kind === "ssh" && pane.sshRemote ? { sshRemote: pane.sshRemote } : {}),
     // #2519. Recorded on the AGENT record this lead persists as (see
     // `liveKind`), and the ONE thing restore needs beyond the command line:
     // the group this pane owned is not coming back, a fresh one is minted for

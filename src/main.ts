@@ -25,8 +25,6 @@ import {
   guardAppClose,
   recordCopilotLaunchPosture,
   recordClaudeLaunchPosture,
-  discoverSsh,
-  loadSshProfiles,
   type PtyExit,
   type SessionInfo,
 } from "./pty";
@@ -42,14 +40,8 @@ import {
   type QuickStatus,
 } from "./quickchip.ts";
 import { QuickRuns } from "./quickruns.ts";
-import {
-  SubmitLatch,
-  withSubmitLatch,
-  sshReconnectArgv,
-  SSH_NO_CLIENT,
-  SSH_PROFILE_GONE,
-} from "./panesetup";
-import { decodeSshProfiles } from "./sshprofile";
+import { SubmitLatch, SSH_PROFILE_GONE } from "./panesetup";
+import { reconnectSshPane } from "./sshreconnect";
 import {
   dirtyBuffers,
   dirtyBufferLines,
@@ -1668,6 +1660,7 @@ async function openActionPane(
         groupId: null,
         file: null,
         sshProfileId: a.profileId,
+        ...(a.remote ? { sshRemote: a.remote } : {}),
         embeds: [],
       };
       let pane: Pane;
@@ -1679,13 +1672,14 @@ async function openActionPane(
           pane,
           a.profileId,
           useRecordedSession ? a.sessionId : null,
-          async (argv, sessionId, profileId, defaultCli) => {
+          a.remote,
+          async (argv, sessionId, ssh) => {
             try {
               await pane.startFromDormant({
                 name: a.name,
                 argv,
                 sessionId: sessionId ?? undefined,
-                ssh: { profileId, defaultCli },
+                ssh,
               });
             } catch (err) {
               // Review NB4, the dormant half: `startFromDormant` has already
@@ -2083,135 +2077,6 @@ function addDormantCardAction(
   btn.title = tooltip;
   btn.addEventListener("click", () => onClick(btn));
   card.appendChild(btn);
-}
-
-/** Shown to a second reconnect click that arrives while one is already in
- *  flight. Phrased as a state of the world rather than a refusal: the human's
- *  click DID something (the connection they asked for is being made), it just
- *  isn't a second connection. */
-const SSH_RECONNECT_IN_FLIGHT =
-  "Already reconnecting — one attempt is in flight. Wait for it to finish (or fail) before starting another.";
-
-/** One reconnect at a time, PER PANE (PR #926 review round 2 B1).
- *
- *  Per pane rather than global because two different SSH panes reconnecting at
- *  once is fine and normal; two attempts against the SAME pane is the defect —
- *  the pane can bind only one pty, so the other ssh client and the remote agent
- *  CLI behind it are orphaned: unrouted output, an unclaimed exit, and no way to
- *  kill it, since a kill goes through the pane's own `ptyId`.
- *
- *  A WeakMap rather than a field on `Pane`: this is main.ts's restore wiring, not
- *  a property of a terminal pane, and a WeakMap keyed on the pane cannot outlive
- *  it or leak one. Created on first use, so a pane that never reconnects never
- *  gets one. */
-const sshReconnectLatches = new WeakMap<Pane, SubmitLatch>();
-function sshReconnectLatch(pane: Pane): SubmitLatch {
-  let latch = sshReconnectLatches.get(pane);
-  if (!latch) {
-    latch = new SubmitLatch();
-    sshReconnectLatches.set(pane, latch);
-  }
-  return latch;
-}
-
-/** Reconnect one SSH pane — the shared body of BOTH reconnect affordances (#887
- *  S4): the dormant card a restored pane mounts, and the card that floats over a
- *  pane whose connection dropped mid-session. One implementation, because the
- *  two must not be able to reconnect differently; the caller supplies only how
- *  the pane itself is (re)started, which is the one thing that genuinely differs
- *  (a dormant placeholder has no terminal yet; a disconnected pane has one, full
- *  of the output explaining why it is here).
- *
- *  Everything is resolved AT CLICK TIME, deliberately:
- *   - the local ssh client is re-probed, so a machine that has gained (or lost)
- *     one since boot is answered honestly rather than from a stale capture;
- *   - the PROFILE is re-read from `sshprofiles.json`, so an edited connection
- *     reconnects with the edit and a deleted one reconnects with nothing. That
- *     is the contract `SshProfile.id` states: a pane records the connection, not
- *     its contents.
- *
- *  Every failure returns a card-renderable message rather than throwing, so a
- *  reconnect that cannot happen says which of the three reasons it is — no
- *  client, no such connection, or a value the argv builder refuses — instead of
- *  landing on a spinner or a bare stack string. */
-async function reconnectSshPane(
-  pane: Pane,
-  profileId: string | null,
-  recordedSessionId: string | null,
-  launch: (
-    argv: string[],
-    sessionId: string | null,
-    profileId: string,
-    defaultCli: string | null
-  ) => Promise<void>
-): Promise<RestoreCardResult> {
-  return withSubmitLatch(
-    sshReconnectLatch(pane),
-    () => ({ ok: false as const, message: SSH_RECONNECT_IN_FLIGHT }),
-    () => reconnectSshPaneOnce(profileId, recordedSessionId, launch)
-  );
-}
-
-/** One reconnect attempt, already known to be the only one in flight. Split from
- *  the gate above so the gate is impossible to skip: every caller reaches this
- *  through `reconnectSshPane`, and nothing else calls it. */
-async function reconnectSshPaneOnce(
-  profileId: string | null,
-  recordedSessionId: string | null,
-  launch: (
-    argv: string[],
-    sessionId: string | null,
-    profileId: string,
-    defaultCli: string | null
-  ) => Promise<void>
-): Promise<RestoreCardResult> {
-  if (!profileId) return { ok: false, message: SSH_PROFILE_GONE };
-  const program = await discoverSsh().catch(() => null);
-  if (!program) return { ok: false, message: SSH_NO_CLIENT };
-  let profile;
-  try {
-    profile = decodeSshProfiles(await loadSshProfiles())?.profiles.find((p) => p.id === profileId);
-  } catch (err) {
-    // A store we could not READ is not a store that says the connection is gone
-    // — it is a different failure and it names itself, so the human can tell a
-    // deleted profile from an unreadable file.
-    return { ok: false, message: `Could not read your saved SSH connections: ${String(err)}` };
-  }
-  if (!profile) return { ok: false, message: SSH_PROFILE_GONE };
-  let plan;
-  try {
-    // Web Crypto — the webview's, never a getrandom crate (constraint 2 governs
-    // the Rust graph); the same mint the launch form makes for a fresh connect.
-    plan = sshReconnectArgv(program, profile, recordedSessionId, () => crypto.randomUUID());
-  } catch (err) {
-    // The one refusal the builder raises: a remote-command token cmd.exe cannot
-    // be handed safely (a newline, a trailing backslash). A fixable data problem
-    // in the saved connection, so it is shown as one.
-    return { ok: false, message: String(err instanceof Error ? err.message : err) };
-  }
-  try {
-    // The profile is in hand right here and nowhere downstream — the pane only records a
-    // profile ID, and resolving it back costs an async store read the header mark cannot
-    // wait for. So the far-end CLI travels with the argv (#992 review B1).
-    await launch(plan.argv, plan.sessionId, profile.id, profile.defaultCli);
-  } catch (err) {
-    return { ok: false, message: String(err) };
-  }
-  // A reconnect that HAD a session to resume and started a new one anyway is the
-  // one outcome the human would otherwise misread: the pane comes back looking
-  // exactly like a resume, on a conversation the far host has never seen. It
-  // happens when the connection has been edited to a CLI whose session identity
-  // loomux cannot carry (`sshMintsSessionId`), so say so rather than let them
-  // discover it by asking the agent about work it has no memory of. A fresh
-  // connect with nothing recorded needs no such notice — nothing was lost.
-  if (recordedSessionId && plan.mode === "fresh") {
-    showToast(
-      `${profile.name}: reconnected with a NEW remote session — this connection's CLI ` +
-        `has no session id orrerix can resume, so the earlier conversation is not the one on screen.`,
-      "info"
-    );
-  }
-  return { ok: true };
 }
 
 /** Groups with a resume in flight (#194 P4). A restored group tab renders one
@@ -2651,7 +2516,7 @@ async function handleWelcomeSubmit(
       sessionId: result.sessionId,
       // `defaultCli` rides along so the pane's header mark can name the agent running on
       // the far end rather than the ssh client carrying it (#992 review B1).
-      ssh: { profileId: result.profileId, defaultCli: result.defaultCli },
+      ssh: { profileId: result.profileId, defaultCli: result.defaultCli, remote: result.remote ?? null },
     });
     reapIfExited(ws, pane);
     // Converted in place — no grid open/close fired, so notify explicitly, same
@@ -3085,7 +2950,7 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
   /** One reconnect attempt, in place. `sessionId` null forces the fresh path —
    *  that is the whole of the "Reconnect fresh" escape below. */
   const attempt = (useRecordedSession: boolean): Promise<RestoreCardResult> =>
-    reconnectSshPane(pane, profileId, useRecordedSession ? recordedSessionId : null, async (argv, sessionId, profileId, defaultCli) => {
+    reconnectSshPane(pane, profileId, useRecordedSession ? recordedSessionId : null, pane.sshRemote, async (argv, sessionId, ssh) => {
       try {
         // In place, in the same pane: `respawnFresh` wipes the dead session's
         // output, clears this very card, and starts the new ssh client on the
@@ -3094,7 +2959,7 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
           name: pane.name,
           argv,
           sessionId: sessionId ?? undefined,
-          ssh: { profileId, defaultCli },
+          ssh,
         });
       } catch (err) {
         // NB4: the card this click came from is already detached. Put a fresh

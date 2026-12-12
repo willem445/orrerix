@@ -54,10 +54,12 @@ import {
 } from "./sshprofile.ts";
 import {
   buildSshArgv,
-  claudeSessionArgs,
+  remoteCliTakesSessionId,
+  remoteSessionArgs,
   sshResumeArgv,
   type SshCommandParams,
 } from "./sshcommand.ts";
+import { remoteFlagsRefusal, type SshRemoteLaunch } from "./remoteagent.ts";
 
 export type PaneKind =
   | "agent"
@@ -468,9 +470,10 @@ export function sshDestinationError(destination: string): string {
 
 /** Whether loomux mints a session id for a CLI launched on the REMOTE host.
  *
- *  Claude only, and for a structural reason rather than a preference: claude's
- *  session identity is a value loomux puts ON THE COMMAND LINE (`--session-id`),
- *  which survives the trip through ssh untouched. Every other CLI's id is
+ *  Claude and pi only (`remoteCliTakesSessionId`), and for a structural reason
+ *  rather than a preference: their session identity is a value loomux puts ON THE
+ *  COMMAND LINE (`--session-id`), which survives the trip through ssh untouched.
+ *  Every other CLI's id is
  *  DISCOVERED by reading a local store afterwards (copilot's session-state dir,
  *  opencode's SQLite) — mechanisms that reach the machine loomux runs on, not
  *  the host the agent is running on. So a remote copilot/opencode pane gets no
@@ -479,7 +482,7 @@ export function sshDestinationError(destination: string): string {
  *  by both the launcher (deciding whether to mint) and the composer below
  *  (deciding whether to emit the flag), so those two can never disagree. */
 export function sshMintsSessionId(remoteCli: string | null): boolean {
-  return remoteCli === "claude";
+  return remoteCliTakesSessionId(remoteCli);
 }
 
 /** The refusal for a value the human typed that the profile store would DISCARD
@@ -579,10 +582,17 @@ export function sshRemoteCliWarning(remoteCli: string | null, known: readonly st
  *  takes. This is the S1→S2 seam: the profile is the user's declaration, the
  *  params are what one launch of it means.
  *
- *  `sessionId` is the loomux-minted claude session id (the launcher mints it
- *  with the webview's Web Crypto), or null. It is emitted only when the remote
- *  CLI is one loomux mints for — a `--session-id` handed to copilot would be an
- *  unknown flag, and the pane would die on its first line of output.
+ *  `sessionId` is the loomux-minted session id (the launcher mints it with the
+ *  webview's Web Crypto), or null. It is emitted only when the remote CLI is one
+ *  loomux mints for — a `--session-id` handed to copilot would be an unknown
+ *  flag, and the pane would die on its first line of output.
+ *
+ *  `remote` is a launch from the Run on selector (#3951): its CLI, flag words and
+ *  folder replace the profile's `defaultCli` and `remoteCwd`, and the host
+ *  fields still come from the profile. A `remote` with no folder means no `cd`;
+ *  it does not fall back to the profile's folder, so a reconnect runs where the
+ *  first launch ran. The flag words go before the session flags. A remote shell
+ *  that cannot carry them throws (`remoteFlagsRefusal`).
  *
  *  Deliberately does NOT re-check the destination. It is checked exactly once
  *  on the way in, at the launch seam (`planPaneSetup` above, which bounces it
@@ -590,12 +600,16 @@ export function sshRemoteCliWarning(remoteCli: string | null, known: readonly st
  *  backstop for callers that never planned. A third copy here would be a guard
  *  no input can reach — the shape of dead code that reads as a live protection
  *  (#907 review NF1's lesson, applied forward). */
-export function sshLaunchParams(profile: SshProfile, sessionId: string | null): SshCommandParams {
-  const remoteCli = profile.defaultCli;
+export function sshLaunchParams(
+  profile: SshProfile,
+  sessionId: string | null,
+  remote?: SshRemoteLaunch | null
+): SshCommandParams {
+  const remoteCli = remote?.cli ?? profile.defaultCli;
+  const refusal = remote ? remoteFlagsRefusal(profile.remoteShell, remote.flags) : null;
+  if (refusal) throw new Error(refusal);
   const remoteCommand = remoteCli
-    ? sessionId && sshMintsSessionId(remoteCli)
-      ? [remoteCli, ...claudeSessionArgs(sessionId, "fresh")]
-      : [remoteCli]
+    ? [remoteCli, ...(remote?.flags ?? []), ...(sessionId ? remoteSessionArgs(remoteCli, sessionId, "fresh") : [])]
     : undefined;
   return {
     destination: profile.destination,
@@ -614,7 +628,7 @@ export function sshLaunchParams(profile: SshProfile, sessionId: string | null): 
     // the same shape — this makes it explicit rather than emergent). The value is
     // not lost, and the human is not left guessing: it stays on the saved
     // connection, and `sshRemoteCwdWarning` says so while the form is still open.
-    remoteCwd: remoteCommand ? profile.remoteCwd ?? undefined : undefined,
+    remoteCwd: remoteCommand ? (remote ? remote.cwd : profile.remoteCwd) ?? undefined : undefined,
     remoteCommand,
   };
 }
@@ -627,8 +641,13 @@ export function sshLaunchParams(profile: SshProfile, sessionId: string | null): 
  *  cannot be given safely (a newline, a trailing backslash). The launcher
  *  catches that and surfaces it inline, because it is a fixable data problem
  *  (the remote folder, usually), not a bug. */
-export function sshLaunchArgv(program: string, profile: SshProfile, sessionId: string | null): string[] {
-  return buildSshArgv(program, sshLaunchParams(profile, sessionId));
+export function sshLaunchArgv(
+  program: string,
+  profile: SshProfile,
+  sessionId: string | null,
+  remote?: SshRemoteLaunch | null
+): string[] {
+  return buildSshArgv(program, sshLaunchParams(profile, sessionId, remote));
 }
 
 /** Shown (and refused with) when no OpenSSH client can be found. Names the two
@@ -677,19 +696,24 @@ export interface SshReconnect {
  *  folder) reconnects with the edit, exactly as S1's `SshProfile.id` contract
  *  promises. Nothing here replays a captured command line.
  *
- *  Resume vs fresh is decided by the profile as it is NOW, not by the record:
+ *  `remote` is the launch the pane recorded when it started from the Run on
+ *  selector (#3951): the CLI, its flag words and its folder. With it, the CLI
+ *  comes from the record and not from the profile's default. Without it (a pane
+ *  from before that field, or a plain SSH pane) the profile's default CLI applies.
  *
- *   - The recorded id is resumed only when this profile still launches a CLI
- *     loomux mints ids for (`sshMintsSessionId`, i.e. claude). A profile switched
- *     to copilot since, or to a plain login shell, must NOT be handed a claude
- *     session id — copilot would reject the unknown flag and a login shell has
- *     nowhere to put it, and in both cases the id names a conversation on the far
- *     host that the new CLI cannot read anyway.
+ *  Resume vs fresh is decided by the CLI as it is NOW, not by the record:
+ *
+ *   - The recorded id is resumed only when the CLI still is one loomux mints ids
+ *     for (`sshMintsSessionId`: claude and pi). A profile switched to copilot
+ *     since, or to a plain login shell, must NOT be handed a session id — copilot
+ *     would reject the unknown flag and a login shell has nowhere to put it, and
+ *     in both cases the id names a conversation on the far host that the new CLI
+ *     cannot read anyway.
  *   - With no recorded id (a remote copilot/opencode pane, a login shell, or a
  *     claude pane whose id was never captured) it is a plain fresh connect. For a
- *     claude profile that means minting a NEW id — so the reconnected session is
- *     itself resumable next boot, the same way `agentFreshCommand` keeps a local
- *     restore resumable.
+ *     CLI that takes an id that means minting a NEW id — so the reconnected
+ *     session is itself resumable next boot, the same way `agentFreshCommand`
+ *     keeps a local restore resumable.
  *
  *  `mintSessionId` is injected rather than called from here: minting is Web Crypto
  *  (`crypto.randomUUID`, the webview's — never a getrandom crate; CLAUDE.md
@@ -703,22 +727,25 @@ export function sshReconnectArgv(
   program: string,
   profile: SshProfile,
   recordedSessionId: string | null,
-  mintSessionId: () => string
+  mintSessionId: () => string,
+  remote?: SshRemoteLaunch | null
 ): SshReconnect {
-  const mints = sshMintsSessionId(profile.defaultCli);
-  if (mints && recordedSessionId) {
+  const cli = remote?.cli ?? profile.defaultCli;
+  const mints = cli !== null && sshMintsSessionId(cli);
+  if (cli !== null && mints && recordedSessionId) {
     // `sshLaunchParams` composes the FRESH shape (`--session-id <id>`) and
     // `sshResumeArgv` rewrites that one remote command into its resume shape
-    // (`--resume <id>`) — S2's own once-implemented rewrite, rather than a second
-    // "compose it in resume form" path here that would need its own coverage.
+    // (`--resume <id>` for claude, the same `--session-id <id>` for pi) — S2's
+    // own once-implemented rewrite, rather than a second "compose it in resume
+    // form" path here that would need its own coverage.
     return {
-      argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId), recordedSessionId),
+      argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId, remote), recordedSessionId, cli),
       sessionId: recordedSessionId,
       mode: "resume",
     };
   }
   const sessionId = mints ? mintSessionId() : null;
-  return { argv: sshLaunchArgv(program, profile, sessionId), sessionId, mode: "fresh" };
+  return { argv: sshLaunchArgv(program, profile, sessionId, remote), sessionId, mode: "fresh" };
 }
 
 /** One side's view of what a pane is about to be: the options a spawn was handed,

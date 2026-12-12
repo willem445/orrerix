@@ -31,6 +31,7 @@
 
 import type { ShellKind } from "./panesetup";
 import { isPlainHookKey } from "./agyhook.ts";
+import { decodeSshRemote, type SshRemoteLaunch } from "./remoteagent.ts";
 
 /** Bump when the persisted shape changes in a way decode must branch on. v1 was
  *  the pre-#194 {tabs,activeIndex} blob; v2 adds layout + restorePref. */
@@ -260,6 +261,13 @@ export interface PersistedPane {
    *  and for every snapshot written before #3930. It is a plain name, and a key
    *  that is not one reads as absent. */
   agyHookKey?: string;
+  /** What a Run on launch ran on the remote machine (#3951): the CLI, its flag
+   *  words and the folder — enough to rebuild the same launch line on Reconnect,
+   *  beside `sshProfileId`. Never a host field, and never the session id (that is
+   *  `sessionId`). Absent for every pane that did not start from Run on and for
+   *  every snapshot written before #3951; a value that is not a launch reads as
+   *  absent (`decodeSshRemote`), and Reconnect then uses the profile's own CLI. */
+  sshRemote?: SshRemoteLaunch;
 }
 
 /** The views a pane's embed preference can name (#361) — a subset of
@@ -531,6 +539,12 @@ function decodeEmbeds(v: unknown, legacyEmbed: unknown, legacyTaskEmbed: unknown
   return [];
 }
 
+/** The `sshRemote` key of a leaf, or nothing: only an ssh leaf has one. */
+function sshRemoteField(kind: PersistedPaneKind, v: unknown): { sshRemote?: SshRemoteLaunch } {
+  const remote = kind === "ssh" ? decodeSshRemote(v) : null;
+  return remote ? { sshRemote: remote } : {};
+}
+
 /** Validate one persisted pane leaf, returning null on any malformation so its
  *  whole layout tree degrades (see decodeLayout). */
 function decodePane(v: unknown): PersistedPane | null {
@@ -581,6 +595,8 @@ function decodePane(v: unknown): PersistedPane | null {
     // #3930: absent or not one plain name -> no key. The key names a file, so
     // it is checked here as well as on read.
     ...(typeof r.agyHookKey === "string" && isPlainHookKey(r.agyHookKey) ? { agyHookKey: r.agyHookKey } : {}),
+    // #3951: only an ssh leaf carries one, and only an allowlisted launch survives.
+    ...sshRemoteField(kind as PersistedPaneKind, r.sshRemote),
   };
 }
 

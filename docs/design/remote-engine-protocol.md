@@ -558,6 +558,7 @@ are where the 64-vs-66 drift above lives).
 | **sshagent** (1) | 1 | **disabled** | — | `ssh_add_identity` loads a passphrase-protected key into the ssh-agent of the machine that opens the SSH panes, by running `ssh-add` beside a caller-supplied `ssh` path. Remotely that is a credential loaded into the daemon user's agent, which every later pane and agent then inherits (H9), through a binary directory the peer chose. Off the roster in v1 and advertised as absent, like `admit_root`; it re-enters as an owner command once the server resolves the path itself |
 | **sshtest** (1) | 1 | **disabled** | — | `ssh_test_connection` runs the local `ssh` once, with no prompt, against arguments the caller chose, to report whether a machine answers (#3950). Remotely that is a process spawned on the daemon from a peer's arguments — an `-o ProxyCommand=…` among them — so it stays off the roster and advertised as absent, like `ssh_add_identity`. The Remote machines dialog's test would re-enter as an operator command once the server builds the argv from a stored machine itself |
 | **machinecmd** (1) | 1 | **disabled** | — | `run_machine_command` runs one program the caller names, with arguments the caller chose, to start, stop or query a remote machine (#3952). The program and arguments are the human's own text in a machine profile, which the trusted local webview sends. Remotely that is an arbitrary process spawned on the daemon from a peer's words, so it stays off the roster and advertised as absent, like `ssh_add_identity` and `ssh_test_connection`. Power commands would re-enter as operator commands once the server reads them from a stored machine itself |
+| **remoteprobe** (3) | 3 | **disabled** | — | `remote_probe_open`, `remote_probe_request` and `remote_probe_close` keep one background `ssh` child per machine and read a machine's folders, git branch and session ids through a fixed request loop (#3953). The far command is a constant the backend appends after the caller's host arguments, and every request is an op from a fixed list with a data-only argument. But the host arguments reach `ssh`, so `-o ProxyCommand=…` runs a local command, the trusted-webview posture of `ssh_test_connection`. Remotely that is a process the daemon spawns from a peer's arguments, so the three stay off the roster and advertised as absent. They would re-enter as operator reads once the server builds the argv from a stored machine itself |
 | **sessions** (3) | 3 | wire | viewer / operator | agent-CLI store scans are server-side; `record_*_launch_posture` is operator |
 | **git** (22) | 6 | wire | viewer | the reads: `git_repo_root`, `git_log`, `git_status`, `git_diff`, `git_branches`, `git_worktree_list` |
 | | 16 | wire | operator | every write: stage/unstage/commit/commit_files/checkout/discard/worktree_add/fetch/push/pull/tag/branch_create/cherry_pick/revert/merge/rebase. `repo` is root-scoped (#1042). #925 routed exactly two arms through `safe_resolve` — `git_discard(untracked)` and `git_diff(untracked)`; `git_stage`/`git_unstage` `paths` still reach the git CLI directly and are contained by git own outside-repository refusal, not by #925. Note H9: these push as whoever the daemon is |
@@ -587,10 +588,11 @@ are where the 64-vs-66 drift above lives).
 Totals, **counted by `scripts/command-roster.cjs`, which parses this table and
 `APP_COMMANDS` and compares them** (#3679): **162 wire**, **15 client-local**
 (`take_startup_notice`, `liveness_stamp`, the ten `uistate` UI-state commands,
-the three `voice_*`), **10 disabled** (`open_in_editor`, `fm_open`,
+the three `voice_*`), **13 disabled** (`open_in_editor`, `fm_open`,
 `fm_open_with`, `fm_reveal`, `admit_root`, `ssh_add_identity`, `ssh_test_connection`, `run_machine_command`,
+`remote_probe_open`, `remote_probe_request`, `remote_probe_close`,
 `agy_plugin_status`, `agy_hook_read`), **1 retargeted**
-(`orch_open_ref`) = **188**, the total `app_commands_len_is_<N>` pins.
+(`orch_open_ref`) = **191**, the total `app_commands_len_is_<N>` pins.
 
 **That script is the count-level half of what this section said nothing
 enforced.** `test/commandroster.test.ts` runs it: a family whose manifest

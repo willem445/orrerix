@@ -34,6 +34,10 @@ pub const APP_COMMANDS: &[&str] = &[
     "ssh_test_connection",
     // machinecmd (1)
     "run_machine_command",
+    // remoteprobe (3)
+    "remote_probe_open",
+    "remote_probe_request",
+    "remote_probe_close",
     // sessions (3)
     "list_sessions",
     "record_copilot_launch_posture",

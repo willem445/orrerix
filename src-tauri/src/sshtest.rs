@@ -261,12 +261,12 @@ pub fn run_ssh_test(program: &Path, args: &[String], timeout: Duration) -> SshTe
 /// The local ssh client, by the lookup `discover_ssh` answers. Windows-only like
 /// the SSH pane kind itself: off Windows there is none.
 #[cfg(target_os = "windows")]
-fn resolve_ssh() -> Option<PathBuf> {
+pub(crate) fn resolve_ssh() -> Option<PathBuf> {
     crate::pty::find_ssh()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn resolve_ssh() -> Option<PathBuf> {
+pub(crate) fn resolve_ssh() -> Option<PathBuf> {
     None
 }
 

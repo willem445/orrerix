@@ -56,6 +56,7 @@ stub_commands!(
     ssh_add_identity,
     ssh_test_connection,
     run_machine_command,
+    remote_probe_open, remote_probe_request, remote_probe_close,
     list_sessions, record_copilot_launch_posture, record_claude_launch_posture,
     git_repo_root, git_log, git_status, git_diff, git_commit_files, git_stage, git_unstage, git_commit,
     git_checkout, git_discard, git_worktree_add, git_worktree_list, git_fetch, git_push, git_pull, git_tag,
@@ -177,11 +178,11 @@ fn generate_handler_matches_app_commands() {
 }
 
 #[test]
-fn app_commands_len_is_188() {
+fn app_commands_len_is_191() {
     assert_eq!(
         loomux_lib::command_manifest::APP_COMMANDS.len(),
-        188,
-        "APP_COMMANDS drifted from the expected count of 188 (120 per the #363 plan's audited \
+        191,
+        "APP_COMMANDS drifted from the expected count of 191 (120 per the #363 plan's audited \
          count, +1 for orch_confirm_solo_copilot_autopilot added in #364, +2 for \
          orch_set_advanced_orchestrator/orch_workflow_status added in #316/#355, +3 for \
          orch_set_compact_nudge_minutes/orch_set_compact_nudge_roles/ \
@@ -255,13 +256,14 @@ fn app_commands_len_is_188() {
          added in #3898 — \
          +2 for agy_plugin_status/agy_hook_read — the install line and the hook record reader of the Antigravity hook plugin, added in #3919, \
          +1 for ssh_test_connection — the Remote machines dialog's non-interactive connection test, added in #3950, \
-         +1 for run_machine_command — the runner of a machine's start, stop, status and resolve-host commands, added in #3952 — \
+         +1 for run_machine_command — the runner of a machine's start, stop, status and resolve-host commands, added in #3952, \
+         +3 for remote_probe_open/remote_probe_request/remote_probe_close — the open, read and close of a machine's background ssh session behind the folder browser, the branch chip and session-id discovery, added in #3953 — \
          if this is an intentional addition/removal, update this tripwire's count too"
     );
 }
 
 #[test]
-fn main_has_all_188_and_zero_permission_denies_dangerous_spread() {
+fn main_has_all_191_and_zero_permission_denies_dangerous_spread() {
     // Catches drift in *this test file* before it can mask a real gap: the
     // stub list above must match APP_COMMANDS exactly.
     let mut stub_names: Vec<&str> = STUB_COMMAND_NAMES.to_vec();

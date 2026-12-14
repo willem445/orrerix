@@ -655,9 +655,10 @@ keepalive. A destination with `:` or `/` is refused: `sftp` would read it as `ho
    release) and drops it before any other character, then `get` and `put` glob their first path,
    which reads `\x` as the character `x`, and `undo_glob_escape` strips the backslash from the
    second path, from `lcd` and from `mkdir`. So one form returns the path exactly, for a source, a
-   target and a folder. Double quotes would not do: inside them the parser keeps `* ? [` active for
-   the glob step, and doubles an escape. `src-tauri/tests/remotexfer.rs` has a model of that parser,
-   run over awkward paths on both versions. Windows paths go to `sftp` with forward slashes.
+   target and a folder. Double quotes read the same way by the source (inside them the parser escapes a
+   plain `* ? [` for the glob step), so they would also carry a path; the unquoted backslash form is
+   the one in use, and the one `src-tauri/tests/remotexfer.rs` models and runs over awkward paths on
+   both versions. Windows paths go to `sftp` with forward slashes.
 3. **Every path of `get`, `put` and `mkdir` is absolute, or `./name`.** `get` and `put` read a word
    that starts with `-` as a flag, so a file named `-a.txt` cannot be sent bare. Before OpenSSH 9.0
    `get` joins the working folder, unescaped, to a relative path and globs the result, so a `cd`

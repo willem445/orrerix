@@ -312,8 +312,9 @@ fn a_path_in_a_batch_line_is_escaped_and_cannot_start_another_line() {
 // that ran the real client would need a server; this one checks that what the app writes comes
 // back, through the parser, as exactly the path it meant.
 
-/// `makeargv` of sftp.c. `master` is the current release, which also keeps the backslash before
-/// `{` and `}`; 8.1p1 does not.
+/// `makeargv` of sftp.c. `master` is the current release, which also treats `{` and `}` as
+/// wildcards; 8.1p1 does not. Inside quotes a plain wildcard gets a backslash (the "escape quoted
+/// glob(3) wildcards" branch), so a quoted `[` is a literal.
 fn makeargv(line: &str, master: bool) -> Vec<String> {
     #[derive(PartialEq, Clone, Copy)]
     enum St {
@@ -387,6 +388,10 @@ fn makeargv(line: &str, master: bool) -> Vec<String> {
         } else {
             if st == St::Start {
                 st = St::Unquoted;
+            }
+            // Special case of sftp: escape quoted glob(3) wildcards.
+            if (st == St::Single || st == St::Double) && special(c) {
+                cur.push('\\');
             }
             cur.push(c);
         }
@@ -486,16 +491,23 @@ fn every_path_comes_back_from_the_sftp_parser_as_the_path_it_meant() {
 
 #[test]
 fn the_parser_check_can_fail_so_it_proves_something() {
-    // Control: a path in plain double quotes, the form a first reading would pick, is a pattern
-    // as soon as it holds a bracket, and a plain word breaks at a space. Without this the
-    // round trip above could pass over a parser model that accepts anything.
+    // Control: a path written BARE, with none of our escapes, goes wrong in the three ways the
+    // escapes exist for. Without this the round trip above could pass over a parser model that
+    // accepts anything.
+    // An unescaped bracket in a bare word is a pattern, not a literal.
+    let bracket = makeargv("get /srv/a[1]/f.txt x", false);
+    assert_eq!(bracket.len(), 3);
+    assert_eq!(glob_literal(&bracket[1]), None, "a bare bracket is a pattern");
+    // A bare space splits the word in two.
+    assert_ne!(makeargv("get /srv/in box/a.txt x", false).len(), 3);
+    // A bare `#` ends the line: the rest of it is gone.
+    assert_eq!(makeargv("get /srv/#hash x", false).len(), 2);
+    // And the model reads the quoted-wildcard branch of the source: inside double quotes a plain
+    // bracket is a literal. Double quotes would therefore also carry a path; the unquoted
+    // backslash form above is the one the app writes and the one this model runs over.
     let quoted = makeargv("get \"/srv/a [1]/f.txt\" x", false);
     assert_eq!(quoted.len(), 3);
-    assert_eq!(glob_literal(&quoted[1]), None, "an unescaped bracket is a pattern");
-    let bare = makeargv("get /srv/in box/a.txt x", false);
-    assert_ne!(bare.len(), 3);
-    // And a `#` unescaped is the start of a comment: the rest of the line is gone.
-    assert_eq!(makeargv("get /srv/#hash x", false).len(), 2);
+    assert_eq!(glob_literal(&quoted[1]).as_deref(), Some("/srv/a [1]/f.txt"));
 }
 
 #[test]

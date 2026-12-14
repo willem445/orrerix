@@ -158,14 +158,16 @@ const LOOP_LINES: &[&str] = &[
     // The files and folders of one folder: `P<folder>`, then `E TAB type TAB size TAB mtime TAB
     // name` per entry (type f, d, l or o; mtime in seconds, maybe with a fraction). GNU find
     // prints the rows in one process. A find without -printf (BSD, busybox) takes the loop, which
-    // asks stat once per entry. Hidden entries are listed: the app decides what to show. At most
+    // asks stat once per entry. Hidden entries are listed: the app decides what to show. A name
+    // with a control character (a line break or a tab would forge a row) is left out. At most
     // one more row than LS_MAX_ENTRIES leaves the loop.
     r#"op_files() { p=$(rp "$1"); cd -- "$p" || return 0;"#,
     r#"printf "P%s\n" "$(pwd -P)";"#,
     r#"if find . -maxdepth 0 -printf "" >/dev/null 2>&1; then"#,
-    r#"find . -mindepth 1 -maxdepth 1 -printf "E\t%y\t%s\t%T@\t%f\n" 2>/dev/null;"#,
+    r#"find . -mindepth 1 -maxdepth 1 ! -name "*[[:cntrl:]]*" -printf "E\t%y\t%s\t%T@\t%f\n" 2>/dev/null;"#,
     r#"else for f in ./* ./.[!.]* ./..?*; do"#,
     r#"[ -e "$f" ] || [ -L "$f" ] || continue;"#,
+    r#"case $f in *[[:cntrl:]]*) continue;; esac;"#,
     r#"if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; elif [ -f "$f" ]; then t=f; else t=o; fi;"#,
     r#"sm=$(stat -c "%s %Y" "$f" 2>/dev/null || stat -f "%z %m" "$f" 2>/dev/null) || sm="0 0";"#,
     r#"printf "E\t%s\t%s\t%s\t%s\n" "$t" "${sm% *}" "${sm#* }" "${f#./}"; done; fi | head -n 1001;"#,

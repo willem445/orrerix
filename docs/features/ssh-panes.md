@@ -621,8 +621,15 @@ How it works, and what it will not do:
 - **Links, special files and some names are left out, and the row says how many.** A link or a
   junction is not followed and not copied. A remote name that Windows cannot store (a `:`, a
   trailing dot, `CON`, `NUL`, and so on) is not downloaded, because it could point outside the
-  folder you chose. A file name with `*`, `?`, `[`, `]`, `{`, `}` or `~` in it is not copied in
-  either direction: `sftp` would read it as a pattern and could pick another file.
+  folder you chose. A download takes only what you selected: anything else the machine lists is
+  dropped. A link or a junction in the way of a download on this PC stops it. A file you **upload**
+  with `*`, `?`, `[`, `]`, `{` or `}` in its name is not copied: `sftp` could read the name as a
+  pattern and pick another file. A folder with those characters in its name is fine. A file of that
+  name on the machine is downloaded; that case has not been run against a real Windows client, so
+  if a download of such a name stops with *not found*, report it.
+- **A bar can lag on Windows.** The Windows runtime may hold back what `sftp` prints until it ends.
+  A download shows its progress from the files it writes, so it moves. An upload may show a still bar
+  and the count at the end; the result and the name of a failed file are exact.
 - **One copy is at most 5,000 files and folders, and 24 levels deep.** Select less, or copy in parts.
 - **A copy does not resume.** A cancelled or failed copy leaves what it already copied. Start it again
   and answer the question about names that exist.

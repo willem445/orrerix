@@ -795,6 +795,41 @@ mod real_loop {
     }
 
     #[test]
+    fn ls_leaves_out_a_name_with_a_control_character_so_it_cannot_forge_a_row() {
+        let home = scratch("lsforge");
+        let dir = home.join("d");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("good.txt"), "12").unwrap();
+        // A name that holds a line break and then a whole row of its own: unless it is left out,
+        // the listing would show an entry "forged" that is not there.
+        fs::write(dir.join("a\nE\tf\t1\t1\tforged"), "").unwrap();
+        fs::write(dir.join("tab\there"), "").unwrap();
+        fs::write(dir.join("esc\u{1b}[31m"), "").unwrap();
+        let fast = session_in(&home);
+        let slow_text = loop_script().replace("find . -maxdepth 0 -printf \"\"", "false");
+        assert_ne!(slow_text, loop_script(), "the probe of find was not swapped out");
+        let slow = ProbeSession::spawn_with(
+            Path::new("sh"),
+            &["-c".to_string(), slow_text],
+            &[("HOME".to_string(), home.display().to_string())],
+        )
+        .expect("sh starts");
+        for (label, session) in [("find -printf", &fast), ("the loop", &slow)] {
+            let frame = ask(session, "ls", "~/d");
+            let (folder, rows) = ls_rows(&frame);
+            assert!(folder.is_some(), "{label}");
+            // Positive control: the plain name is listed, so "nothing forged" is not "nothing read".
+            let names: Vec<&str> = rows.iter().map(|r| r.3.as_str()).collect();
+            assert_eq!(names, vec!["good.txt"], "{label}: {:?}", frame.lines);
+            assert!(
+                !frame.lines.iter().any(|l| l.contains("forged")),
+                "{label}: a name forged a row: {:?}",
+                frame.lines
+            );
+        }
+    }
+
+    #[test]
     fn ls_stops_one_row_past_the_cap_and_the_slow_path_lists_the_same_rows() {
         let home = scratch("lscap");
         let dir = home.join("big");

@@ -606,18 +606,25 @@ when it was cut. The probe stays read-only: making a folder is a transfer job, n
 ### sftp in batch mode, not `-r`
 
 `remotexfer.rs` runs `sftp.exe` (beside the resolved `ssh.exe`) with `-b -` and writes the batch to
-its stdin. The app builds the batch itself, one command per line: `lcd`, `cd`, then one `put` or
-`get` per file, and `mkdir` for each folder. It never sends `put -r` or `get -r`. Three reasons:
+its stdin. The app builds the batch itself, one command per line: one `put` or `get` per file, an
+`lcd` before the uploads of a folder, and `mkdir` for each remote folder. It never sends `put -r` or
+`get -r`, and never a `cd`. Three reasons:
 
 - **The app has checked every name before it is a path.** A recursive `get` lets the far side choose
   the names of the local files. With single commands the app has seen each name and can refuse it.
 - **A failure names its file.** `sftp` stops at the first command that fails in batch mode, and it
-  echoes each command to stdout (`sftp> get "a.txt"`) before it runs it when its input is not a
-  terminal. The echo count says which command runs now, so the files before it are finished and the
-  failure names the one that was running. The error is that command's label and the end of stderr,
-  as one paragraph.
-- **Progress per file, exact.** A download also polls the size of the local file that is being
-  written. An upload shows per-file progress only. Finer progress is not needed.
+  echoes each command to stdout (`sftp> get /srv/a.txt /home/me/a.txt`) before it runs it when its
+  input is not a terminal. The echo count says which command runs now, so the files before it are
+  finished and the failure names the one that was running. The error is that command's label and the
+  end of stderr, as one paragraph. The count is read to the end of the pipe after `sftp` exits, so
+  it is exact even when the echo arrives late.
+- **Progress comes from two places.** On the Windows C runtime a pipe gets full buffering, so the
+  echo may reach the app only when `sftp` ends. A download therefore does not wait for it: it
+  watches the planned local files in order on the disk (`DownloadWatch`), and a file that already
+  existed counts only once it differs from what it was when the job started. An upload has only the
+  echo for live progress, so on that runtime its bar may stay still until the end. The end, the
+  count of files and the name of a failed file are exact either way. Nothing here asks `sftp` for
+  finer progress.
 
 An existing folder is not an error for an upload: its `mkdir` has a leading `-`, which tells `sftp`
 to go on. The New folder button is a plain `mkdir`, which fails if the name exists.
@@ -640,20 +647,43 @@ keepalive. A destination with `:` or `/` is refused: `sftp` would read it as `ho
    trailing dot or space, no Windows device name even with an extension) and then asserts that the
    result is the chosen folder plus exactly those segments, each a plain name. A name Windows would
    store as the same file as another (a case difference) is left out as the second.
-2. **A path in a command is quoted in one function.** `quote_sftp_arg` wraps it in double quotes and
-   refuses a control character, a `"` and a `\`. So no path can start a new command line or end its
-   own quote. It refuses these characters and does not escape them: whether `sftp` keeps a backslash
-   inside double quotes depends on its argument parser, and a path with one is rare enough that a
-   clear refusal is better than a guess. Windows paths go to `sftp` with forward slashes.
-3. **A file name is a bare name.** `sftp` reads the first path of `put` and `get` as a glob pattern,
-   so a name with `* ? [ ] { } ~` could match another file. The app does `lcd` and `cd` to the folder
-   (their arguments are not globbed) and sends only the bare file name, and `check_file_leaf` refuses
-   those names: the file is skipped and counted, never sent to the wrong target. The skip is a
-   limit, stated on the user page.
+2. **A path in a command is escaped in one function.** `sftp_arg` writes a path in the unquoted form
+   of the word parser of `sftp.c` (`makeargv`): a backslash before a space, `"`, `'`, `#`, `\` and
+   `* ? [ { }`, and a refusal of a control character, so no path can start a new command line. This was
+   read in the sources of OpenSSH 8.1p1 (the `sftp` of Windows 10) and of the current release: in
+   the unquoted state the parser keeps the backslash before `* ? [ \` (and `{ }` in the current
+   release) and drops it before any other character, then `get` and `put` glob their first path,
+   which reads `\x` as the character `x`, and `undo_glob_escape` strips the backslash from the
+   second path, from `lcd` and from `mkdir`. So one form returns the path exactly, for a source, a
+   target and a folder. Double quotes would not do: inside them the parser keeps `* ? [` active for
+   the glob step, and doubles an escape. `src-tauri/tests/remotexfer.rs` has a model of that parser,
+   run over awkward paths on both versions. Windows paths go to `sftp` with forward slashes.
+3. **Every path of `get`, `put` and `mkdir` is absolute, or `./name`.** `get` and `put` read a word
+   that starts with `-` as a flag, so a file named `-a.txt` cannot be sent bare. Before OpenSSH 9.0
+   `get` joins the working folder, unescaped, to a relative path and globs the result, so a `cd`
+   into a folder with `[` in its name made a bare `get "f"` miss. So a download is
+   `get <absolute remote> <absolute local>`, an upload is `put ./name <absolute remote>` after an
+   `lcd` to its folder, and no `cd` is sent. `lcd` is not globbed, so a local folder with a bracket
+   in its name is safe.
+4. **One residual: the source of an upload.** The first path of `put` is globbed by the `glob` of
+   this PC, and the Windows port of that could not be read here, so the escape of a pattern
+   character in it is not relied on. `check_upload_leaf` refuses a file name with `* ? [ ] { }`: the
+   file is skipped and counted, never sent to the wrong target. A download has no such limit, and
+   there it does rely on the escape of step 2: its first path is globbed too, and a literal bracket
+   can be written no other way. That was read in the sources of 8.1p1 and the current release, and
+   the Windows port's own glob code was not. If it differs, the likely result is a "not found" that
+   stops the batch and names the file; a file of another name is the worse result, and no test or
+   source reading here rules it out.
 
-Local folders of a download are made by the backend from the checked segments with `create_dir`, one
-level at a time. A link or a file in the way is an error. The walk of an upload does not follow a
-link or a junction, and is bounded (5,000 entries, 24 levels): a larger selection is refused, not cut.
+The listing of the machine is trusted for names and for nothing else. A row whose first segment is
+not exactly one of the names the human selected is dropped. The local folders of a download are the
+folders above each planned file, from the file's own segments (the machine's folder rows add
+only empty folders, after the same checks). Every one of them is checked, shallowest first, before
+`sftp` runs: a link or a junction on the way, a file where a folder goes, or a link or a folder where a
+file goes fails the job. The walk of an upload does not follow a link or a junction, and is bounded
+(5,000 entries, 24 levels): a larger selection is refused, not cut. The question before a copy
+names top-level names only; a folder of the same name is merged, and its files of the same name are
+replaced.
 
 ### The listing of a download
 
@@ -702,7 +732,7 @@ transport member, `onFileDrop`, and the view hit-tests the point against the mac
 - **A shortcut key.** Every free `Alt` letter would need a check against the reference of each agent
   CLI (the `shortcuts.ts` convention), and none was done. The header button opens the view.
 - **Resume of a half-copied file, a speed limit and a parallel copy.** One job is one `sftp` child.
-- **File names with `* ? [ ] { } ~`.** See the third check above.
+- **Upload sources with `* ? [ ] { }` in the file name.** See the fourth check above.
 - **No test against a real host in CI.** The Rust tests use this test binary as a stand-in `sftp` and
   `ssh` (progress, a failure at one command, cancel, the batch that arrives on stdin), and run the real
   listing scripts under a local `sh` on unix. The DOM glue is validated by hand.

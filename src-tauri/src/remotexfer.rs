@@ -7,12 +7,12 @@
 //!
 //! ## Why a batch of single commands, never `put -r` or `get -r`
 //!
-//! The app builds the command list itself, one command per line: `lcd`, `cd`, then one `put` or
-//! `get` per file, with `mkdir` for each folder. A recursive command would let the far side pick
-//! the names that become local paths. With single commands the app has seen and checked every
-//! name before it becomes a path ([`check_remote_name`]), and a failure names the file it stopped
-//! on. `sftp` in batch mode stops at the first command that fails, so the reported file is
-//! exact.
+//! The app builds the command list itself, one command per line: one `put` or `get` per file,
+//! with an `lcd` before the uploads of a folder and a `mkdir` for each remote folder. A recursive
+//! command would let the far side pick the names that become local paths. With single commands the
+//! app has seen and checked every name before it becomes a path ([`check_remote_name`]), and a
+//! failure names the file it stopped on. `sftp` in batch mode stops at the first command that
+//! fails, so the reported file is exact.
 //!
 //! ## Names, quoting and containment
 //!
@@ -20,12 +20,24 @@
 //!   segment (no `/`, `\`, `:`, `.`, `..`, no control character, no trailing dot or space, no
 //!   Windows device name) and then asserts that the result is the chosen folder plus exactly
 //!   those segments. A hostile machine cannot choose a name that leaves the chosen folder.
-//! - **A path in a command is double-quoted by [`quote_sftp_arg`].** A path with a control
-//!   character, a `"` or a `\` is refused, so no path can start a new command line or end its
-//!   own quote. The paths of `lcd` and `cd` are folders, which `sftp` does not read as patterns.
-//! - **A file name goes to `put` and `get` as a bare name** after `lcd` and `cd`. `sftp` reads
-//!   the first path of those two commands as a pattern, so [`check_file_leaf`] refuses names
-//!   with `* ? [ ] { } ~`. Such a file is skipped and counted, never sent to the wrong target.
+//! - **A listed row is trusted for nothing but its name.** A row whose first segment is not one
+//!   of the names the human selected is dropped ([`plan_download`]). The local folders of a
+//!   download come from each file's own segments, not from the machine's folder rows, and every
+//!   one of them is checked ([`prepare_download_targets`]): a link or a junction anywhere on the
+//!   way, or a link or folder where a file goes, fails the job.
+//! - **A path in a command is escaped by [`sftp_arg`]**, in the unquoted form of the `sftp` word
+//!   parser: a backslash before a space, a quote, a `#`, a backslash and `* ? [ { }`. A control
+//!   character is refused, so no path can start a new command line. The OpenSSH sources read for
+//!   this (8.1p1, the `sftp` of Windows 10, and the current one) keep that backslash form for the
+//!   glob step of `get` and `put` and strip it for the other paths. Every path of `get`, `put`
+//!   and `mkdir` is absolute (or `./name` for an upload source) so it never starts with `-`,
+//!   which the option parser of `get` and `put` would read as a flag, and `sftp` never joins it
+//!   to a working folder.
+//! - **An upload source is a bare `./name`** after an `lcd` to its folder: `lcd` is not read as a
+//!   pattern, but the first path of `put` is, by the `glob` of this PC, and the source for that
+//!   (the Windows port of it) could not be read. So [`check_upload_leaf`] refuses names with
+//!   `* ? [ ] { }`: such a file is skipped and counted, never sent to the wrong target. The folders
+//!   above it may hold any of those characters.
 //! - **Local folders are made by this module**, not by `sftp`, from the checked segments, and
 //!   never through a link.
 //!
@@ -39,9 +51,11 @@
 //! ## Progress
 //!
 //! `sftp` echoes each command to stdout before it runs it (`sftp> put ...`) when its input is
-//! not a terminal. The echo count says which command runs now, so the finished files are exact.
-//! A download also polls the size of the local file that is being written. An upload shows
-//! per-file progress only.
+//! not a terminal. The echo count says which command runs now. On the Windows C runtime a pipe
+//! gets full buffering, so the echo may arrive late: **an upload's live progress is only as
+//! early as the echo**, and it is exact once the process ends, which is what the name of a failed
+//! file is read from. A download does not wait for the echo: it polls the planned local files in
+//! order ([`DownloadWatch`]).
 //!
 //! ## What this does not do
 //!
@@ -61,7 +75,7 @@ use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{Emitter, Manager};
 
 /// The event every job streams on. The payload is [`XferEvent`].
@@ -333,8 +347,8 @@ pub fn check_remote_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether `text` may sit inside double quotes in a batch line: not empty, not too long, and
-/// free of every control character, `"` and `\`.
+/// Whether `text` may go in a batch line: not empty, not too long, and free of every control
+/// character (a line break would start a new command).
 fn check_path_text(text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Err("an empty path".to_string());
@@ -342,25 +356,38 @@ fn check_path_text(text: &str) -> Result<(), String> {
     if text.len() > MAX_PATH_BYTES {
         return Err("a path that is too long".to_string());
     }
-    if let Some(c) = text.chars().find(|c| c.is_control() || *c == '"' || *c == '\\') {
+    if let Some(c) = text.chars().find(|c| c.is_control()) {
         return Err(format!("a path with {c:?} cannot go in a transfer command"));
     }
     Ok(())
 }
 
-/// A path for one batch line, in double quotes. Refuses what could end the quote or start a new
-/// line ([`check_path_text`]). No path reaches a command in any other way.
-pub fn quote_sftp_arg(text: &str) -> Result<String, String> {
+/// A path for one batch line, in the UNQUOTED form of the `sftp` word parser (`makeargv`):
+/// a backslash goes before a space, `"`, `'`, `#` (which would start a comment), `\` and
+/// `* ? [ { }`. The parser keeps the backslash before `* ? [ { } \` (the glob step of `get` and
+/// `put` then reads the escaped character as itself, and the paths that are not globbed have it
+/// stripped by `undo_glob_escape`) and drops it before any other character. So the one form
+/// gives back exactly `text` for a source, a target and a folder, and a `"` or a `\` in a name
+/// needs no refusal. A control character is refused: no path can start a new line.
+pub fn sftp_arg(text: &str) -> Result<String, String> {
     check_path_text(text)?;
-    Ok(format!("\"{text}\""))
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        if matches!(c, ' ' | '"' | '\'' | '#' | '\\' | '*' | '?' | '[' | '{' | '}') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    Ok(out)
 }
 
-/// Whether `name` may be the bare file name of a `put` or `get`. `sftp` reads that argument as
-/// a pattern, so a name with `* ? [ ] { } ~` could match another file. Such a file is skipped.
-pub fn check_file_leaf(name: &str) -> Result<(), String> {
+/// Whether `name` may be the bare source name of a `put`. The first path of `put` is read as a
+/// pattern by the `glob` of this PC, and the Windows port of that could not be read, so a name
+/// with `* ? [ ] { }` is left out instead of trusted to an escape: it is skipped and counted.
+pub fn check_upload_leaf(name: &str) -> Result<(), String> {
     check_path_text(name)?;
-    if let Some(c) = name.chars().find(|c| "*?[]{}~".contains(*c)) {
-        return Err(format!("sftp reads {c:?} in a file name as a pattern"));
+    if let Some(c) = name.chars().find(|c| "*?[]{}".contains(*c)) {
+        return Err(format!("sftp could read {c:?} in a file name as a pattern"));
     }
     Ok(())
 }
@@ -388,6 +415,10 @@ fn local_arg(base: &Path, rel: &str) -> Result<String, String> {
             out.push('/');
         }
         out.push_str(rel);
+    }
+    // `put`, `get` and `lcd` read a word that starts with `-` as a flag.
+    if out.starts_with('-') {
+        return Err("a local folder whose path starts with a dash".to_string());
     }
     Ok(out)
 }
@@ -494,27 +525,21 @@ fn split_rel(rel: &str) -> (&str, &str) {
     }
 }
 
-/// Add the `lcd` and `cd` that move both sides into `parent`, once per folder.
-fn enter_folder(
+/// Add the `lcd` that moves this PC's side into `parent`, once per folder. Only an upload needs
+/// it: `lcd` is not read as a pattern, and the source of the `put` is then a bare `./name`.
+fn enter_local_folder(
     plan: &mut Plan,
     cwd: &mut Option<String>,
     parent: &str,
     local_dir: &Path,
-    remote_dir: &str,
 ) -> Result<(), String> {
     if cwd.as_deref() == Some(parent) {
         return Ok(());
     }
-    let local = quote_sftp_arg(&local_arg(local_dir, parent)?)?;
-    let remote = quote_sftp_arg(&remote_join(remote_dir, parent))?;
-    let shown = if parent.is_empty() { "the target folder".to_string() } else { parent.to_string() };
+    let local = sftp_arg(&local_arg(local_dir, parent)?)?;
+    let shown = if parent.is_empty() { "the source folder".to_string() } else { parent.to_string() };
     plan.commands.push(Cmd {
         text: format!("lcd {local}"),
-        file: None,
-        label: shown.clone(),
-    });
-    plan.commands.push(Cmd {
-        text: format!("cd {remote}"),
         file: None,
         label: shown,
     });
@@ -524,7 +549,8 @@ fn enter_folder(
 
 /// The batch of an upload. `entries` list each folder before what it holds. An entry whose
 /// name cannot go in a command is left out and named in `skipped`, together with everything
-/// below it.
+/// below it. Each file is `put ./name <absolute remote path>` after an `lcd` to its folder, so
+/// the remote path is never joined to a working folder by `sftp`.
 pub fn plan_upload(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) -> Result<Plan, String> {
     check_remote_dir(remote_dir)?;
     let mut plan = Plan::default();
@@ -532,18 +558,18 @@ pub fn plan_upload(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) ->
     for e in entries {
         let (parent, leaf) = split_rel(&e.rel);
         let segments_ok = e.rel.split('/').all(|s| check_path_text(s).is_ok());
-        let leaf_ok = e.is_dir || check_file_leaf(leaf).is_ok();
+        let leaf_ok = e.is_dir || check_upload_leaf(leaf).is_ok();
         if !segments_ok || !leaf_ok {
             plan.skipped.push(e.rel.clone());
             continue;
         }
+        let Ok(target) = sftp_arg(&remote_join(remote_dir, &e.rel)) else {
+            plan.skipped.push(e.rel.clone());
+            continue;
+        };
         if e.is_dir {
-            let Ok(target) = quote_sftp_arg(&remote_join(remote_dir, &e.rel)) else {
-                plan.skipped.push(e.rel.clone());
-                continue;
-            };
             // A leading `-` lets the batch go on when the folder exists already. A folder that
-            // cannot be made fails the `cd` below, with its own message.
+            // cannot be made fails the `put` into it, with its own message.
             plan.commands.push(Cmd {
                 text: format!("-mkdir {target}"),
                 file: None,
@@ -551,7 +577,11 @@ pub fn plan_upload(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) ->
             });
             continue;
         }
-        if enter_folder(&mut plan, &mut cwd, parent, local_dir, remote_dir).is_err() {
+        let Ok(source) = sftp_arg(&format!("./{leaf}")) else {
+            plan.skipped.push(e.rel.clone());
+            continue;
+        };
+        if enter_local_folder(&mut plan, &mut cwd, parent, local_dir).is_err() {
             plan.skipped.push(e.rel.clone());
             continue;
         }
@@ -560,7 +590,7 @@ pub fn plan_upload(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) ->
             local.push(seg);
         }
         plan.commands.push(Cmd {
-            text: format!("put {}", quote_sftp_arg(leaf)?),
+            text: format!("put {source} {target}"),
             file: Some(plan.files.len()),
             label: e.rel.clone(),
         });
@@ -574,39 +604,65 @@ pub fn plan_upload(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) ->
     Ok(plan)
 }
 
-/// The batch of a download, from the listing of the machine. A name that cannot become a local
-/// path ([`check_remote_name`]), a file name `sftp` would read as a pattern, and a second name
-/// that Windows would store as the same file are left out and named in `skipped`.
-pub fn plan_download(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) -> Result<Plan, String> {
+/// The batch of a download, from the listing of the machine, which is trusted for nothing but
+/// names. `selected` are the names the human chose; a row whose first segment is not exactly one
+/// of them is left out, so the machine cannot add files elsewhere under the chosen folder. A name
+/// that cannot become a local path ([`check_remote_name`]) and a second name that Windows would
+/// store as the same file are left out too. Every left-out path is named in `skipped`.
+///
+/// The local folders (`make_dirs`, shallowest first) come from each file's own segments and from
+/// the folder rows that passed the same checks, never from the folder rows alone. Each file is
+/// `get <absolute remote path> <absolute local path>`: both sides are absolute, so `sftp` joins
+/// nothing to a working folder and no word starts with `-`.
+pub fn plan_download(
+    local_dir: &Path,
+    remote_dir: &str,
+    selected: &[String],
+    entries: &[TreeEntry],
+) -> Result<Plan, String> {
     check_remote_dir(remote_dir)?;
     let mut plan = Plan::default();
-    let mut cwd: Option<String> = None;
     let mut seen: HashSet<String> = HashSet::new();
+    let mut dirs: Vec<String> = Vec::new();
+    let mut dir_seen: HashSet<String> = HashSet::new();
+    let mut want_dir = |rel: &str, dirs: &mut Vec<String>| {
+        if dir_seen.insert(rel.to_lowercase()) {
+            dirs.push(rel.to_string());
+        }
+    };
     for e in entries {
-        let (parent, leaf) = split_rel(&e.rel);
+        let first = e.rel.split('/').next().unwrap_or("");
         let local = match local_destination(local_dir, &e.rel) {
-            Ok(p) => p,
-            Err(_) => {
+            Ok(p) if selected.iter().any(|n| n == first) => p,
+            _ => {
                 plan.skipped.push(e.rel.clone());
                 continue;
             }
         };
-        let name_ok = e.is_dir || check_file_leaf(leaf).is_ok();
-        let path_ok = check_path_text(&e.rel).is_ok();
-        if !name_ok || !path_ok || !seen.insert(e.rel.to_lowercase()) {
+        if !seen.insert(e.rel.to_lowercase()) {
             plan.skipped.push(e.rel.clone());
             continue;
         }
         if e.is_dir {
-            plan.make_dirs.push(local);
+            want_dir(&e.rel, &mut dirs);
             continue;
         }
-        if enter_folder(&mut plan, &mut cwd, parent, local_dir, remote_dir).is_err() {
+        let (Ok(source), Ok(target)) = (
+            sftp_arg(&remote_join(remote_dir, &e.rel)),
+            local_arg(local_dir, &e.rel).and_then(|t| sftp_arg(&t)),
+        ) else {
             plan.skipped.push(e.rel.clone());
             continue;
+        };
+        // Every folder above the file, from the file's own segments.
+        let mut at = 0;
+        while let Some(i) = e.rel[at..].find('/') {
+            at += i;
+            want_dir(&e.rel[..at], &mut dirs);
+            at += 1;
         }
         plan.commands.push(Cmd {
-            text: format!("get {}", quote_sftp_arg(leaf)?),
+            text: format!("get {source} {target}"),
             file: Some(plan.files.len()),
             label: e.rel.clone(),
         });
@@ -617,7 +673,35 @@ pub fn plan_download(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) 
             local,
         });
     }
+    dirs.sort_by_key(|d| (d.matches('/').count(), d.clone()));
+    for d in &dirs {
+        plan.make_dirs.push(local_destination(local_dir, d)?);
+    }
     Ok(plan)
+}
+
+/// Make the local folders of a download and check what the files will be written through. Every
+/// folder in `make_dirs` (shallowest first, so every folder between the chosen one and a file is
+/// covered) must be a real folder or not exist: a link or a junction fails the job, and so does a
+/// file in the way. A file's own place must hold nothing or a plain file: a link or a folder
+/// there fails the job. The listing of the machine chooses these paths, so none of it is taken
+/// on trust.
+pub fn prepare_download_targets(plan: &Plan) -> Result<(), String> {
+    for dir in &plan.make_dirs {
+        ensure_local_dir(dir)?;
+    }
+    for file in &plan.files {
+        match std::fs::symlink_metadata(&file.local) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!("a link is in the way of {}", file.rel));
+            }
+            Ok(m) if m.is_dir() => return Err(format!("a folder is in the way of {}", file.rel)),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", file.rel)),
+        }
+    }
+    Ok(())
 }
 
 /// The batch that makes one folder inside `remote_dir`. Not a probe op: the probe stays
@@ -625,7 +709,7 @@ pub fn plan_download(local_dir: &Path, remote_dir: &str, entries: &[TreeEntry]) 
 pub fn plan_mkdir(remote_dir: &str, name: &str) -> Result<Plan, String> {
     check_remote_dir(remote_dir)?;
     check_local_name(name)?;
-    let target = quote_sftp_arg(&remote_join(remote_dir, name))?;
+    let target = sftp_arg(&remote_join(remote_dir, name))?;
     Ok(Plan {
         commands: vec![Cmd {
             text: format!("mkdir {target}"),
@@ -999,8 +1083,77 @@ pub enum BatchEnd {
     Failed(String),
 }
 
-fn local_len(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+/// What the watch of a download saw of one planned local file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileMark {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn mark_of(path: &Path) -> Option<FileMark> {
+    std::fs::metadata(path).ok().map(|m| FileMark {
+        len: m.len(),
+        modified: m.modified().ok(),
+    })
+}
+
+/// The progress of a download, read from the disk and not from the echo of `sftp`. On the Windows
+/// C runtime a pipe gets full buffering, so the echo of a command may reach the app only when
+/// `sftp` ends. The planned files are written one after the other, so the watch keeps a cursor
+/// at the first file that is not finished and looks at that one (and the next) on each tick.
+///
+/// A file counts as written only once it differs from what it was before the job started (its
+/// length or its time): a file the human is replacing holds its OLD bytes until `sftp` opens it,
+/// and those must not read as progress. A file is finished when it was written and holds its
+/// listed size, or when the next file has been started.
+#[derive(Debug)]
+pub struct DownloadWatch {
+    baseline: Vec<Option<FileMark>>,
+    cursor: usize,
+    bytes_before: u64,
+}
+
+impl DownloadWatch {
+    /// Take the baseline. Call it before the job starts.
+    pub fn new(plan: &Plan) -> DownloadWatch {
+        DownloadWatch {
+            baseline: plan.files.iter().map(|f| mark_of(&f.local)).collect(),
+            cursor: 0,
+            bytes_before: 0,
+        }
+    }
+
+    fn written(&self, plan: &Plan, i: usize) -> Option<FileMark> {
+        let now = mark_of(&plan.files[i].local)?;
+        match self.baseline[i] {
+            Some(before) if before == now => None,
+            _ => Some(now),
+        }
+    }
+
+    /// One look at the disk. `current` is the file being written; the bytes include its part.
+    pub fn look(&mut self, plan: &Plan) -> Progress {
+        let n = plan.files.len();
+        let mut in_file = 0u64;
+        while self.cursor < n {
+            let size = plan.files[self.cursor].size;
+            let mine = self.written(plan, self.cursor);
+            let finished = mine.is_some_and(|m| m.len >= size);
+            let next_started = self.cursor + 1 < n && self.written(plan, self.cursor + 1).is_some();
+            if finished || next_started {
+                self.bytes_before += size;
+                self.cursor += 1;
+                continue;
+            }
+            in_file = mine.map_or(0, |m| m.len.min(size));
+            break;
+        }
+        Progress {
+            files_done: self.cursor,
+            bytes_done: self.bytes_before + in_file,
+            current: if self.cursor < n { Some(self.cursor) } else { None },
+        }
+    }
 }
 
 fn spawn_echo_reader(stdout: ChildStdout, echoed: Arc<AtomicUsize>) -> mpsc::Receiver<()> {
@@ -1017,21 +1170,11 @@ fn spawn_echo_reader(stdout: ChildStdout, echoed: Arc<AtomicUsize>) -> mpsc::Rec
     rx
 }
 
-fn progress_event(id: u64, plan: &Plan, echoed: usize, poll_local: bool) -> XferEvent {
-    let p = progress_at(plan, echoed);
-    let now_file = match p.current {
-        Some(i) if poll_local => local_len(&plan.files[i].local).min(plan.files[i].size),
-        _ => 0,
-    };
-    let label = echoed
-        .checked_sub(1)
-        .and_then(|i| plan.commands.get(i))
-        .map(|c| c.label.clone())
-        .unwrap_or_default();
+fn progress_event(id: u64, plan: &Plan, p: Progress, label: String) -> XferEvent {
     XferEvent {
         id,
         file: label,
-        bytes_done: p.bytes_done + now_file,
+        bytes_done: p.bytes_done,
         bytes_total: plan.total_bytes,
         files_done: p.files_done,
         files_total: plan.files.len(),
@@ -1042,8 +1185,18 @@ fn progress_event(id: u64, plan: &Plan, echoed: usize, poll_local: bool) -> Xfer
     }
 }
 
+/// The label of the command the echo count says is running, or none.
+fn echo_label(plan: &Plan, echoed: usize) -> String {
+    echoed
+        .checked_sub(1)
+        .and_then(|i| plan.commands.get(i))
+        .map(|c| c.label.clone())
+        .unwrap_or_default()
+}
+
 /// Run `program args…` with the batch of `plan` on its stdin and report progress until it ends.
-/// `poll_local` adds the size of the local file being written (a download). The child runs in a
+/// `poll_local` (a download) reads the progress off the disk with a [`DownloadWatch`] and does
+/// not wait for the echo; an upload reads it from the echo count. The child runs in a
 /// kill-on-close job, so closing the app or cancelling never leaves it running.
 pub fn run_batch(
     id: u64,
@@ -1055,6 +1208,8 @@ pub fn run_batch(
     cancel: &AtomicBool,
     emit: &mut dyn FnMut(XferEvent),
 ) -> BatchEnd {
+    // The baseline of the watch is taken before the child can touch a file.
+    let mut watch = if poll_local { Some(DownloadWatch::new(plan)) } else { None };
     let mut cmd = Command::new(program);
     cmd.args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -1107,7 +1262,17 @@ pub fn run_batch(
         }
         let due = last_at.map_or(true, |t| t.elapsed() >= EMIT_GAP);
         if due {
-            let ev = progress_event(id, plan, echoed.load(Ordering::SeqCst), poll_local);
+            let ev = match watch.as_mut() {
+                Some(w) => {
+                    let p = w.look(plan);
+                    let label = p.current.map(|i| plan.files[i].rel.clone()).unwrap_or_default();
+                    progress_event(id, plan, p, label)
+                }
+                None => {
+                    let n = echoed.load(Ordering::SeqCst);
+                    progress_event(id, plan, progress_at(plan, n), echo_label(plan, n))
+                }
+            };
             if last_sent.as_ref() != Some(&ev) {
                 emit(ev.clone());
                 last_sent = Some(ev);
@@ -1209,10 +1374,8 @@ fn run_job_inner(
                 cancel,
                 ENUM_DEADLINE,
             )?;
-            let plan = plan_download(&local, &req.remote_dir, &rows)?;
-            for dir in &plan.make_dirs {
-                ensure_local_dir(dir)?;
-            }
+            let plan = plan_download(&local, &req.remote_dir, &req.names, &rows)?;
+            prepare_download_targets(&plan)?;
             (plan, 0, true)
         }
     };

@@ -13,11 +13,12 @@
 //! - **The real listing script under a local `sh`**, on unix only.
 
 use loomux_lib::remotexfer::{
-    check_file_leaf, check_remote_name, enum_args, enum_command, enum_script, enumerate_with,
+    check_remote_name, check_upload_leaf, enum_args, enum_command, enum_script, enumerate_with,
     failure_text, local_destination, one_paragraph, parse_enum_line, plan_download, plan_mkdir,
-    plan_upload, progress_at, quote_sftp_arg, remote_join, run_batch, sftp_beside, sftp_host_args,
-    skip_note, walk_local, BatchEnd, Plan, TreeEntry, XferEvent, XferKind, XferRegistry,
-    XferRequest, CANCELLED, MAX_DEPTH, MAX_FILES, MAX_NAME_BYTES, NO_SFTP, SFTP_OPTIONS,
+    plan_upload, prepare_download_targets, progress_at, remote_join, run_batch, sftp_arg,
+    sftp_beside, sftp_host_args, skip_note, walk_local, BatchEnd, DownloadWatch, Plan, TreeEntry,
+    XferEvent, XferKind, XferRegistry, XferRequest, CANCELLED, MAX_DEPTH, MAX_FILES,
+    MAX_NAME_BYTES, NO_SFTP, SFTP_OPTIONS,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,8 +57,9 @@ fn texts(plan: &Plan) -> Vec<&str> {
 // ---------------------------------------------------------------------------
 
 /// The fake child's body. A normal run returns at once (the variable is unset). Modes:
-/// `ok` echoes every line and ends; `slow` pauses after each line; `failN` fails the N-th
-/// command with a message on stderr; `hang` echoes one line and never ends; `enum` answers the
+/// `ok` echoes every line and ends; `slow` pauses after each line; `quiet` echoes nothing and
+/// ends 1.5 s after its input; `failN` fails the N-th command with a message on stderr; `hang`
+/// echoes one line and never ends; `enum` answers the
 /// listing protocol; `enum4` ends with code 4; `enumhang` never answers; `enummany` prints more
 /// rows than a job may keep. `LOOMUX_FAKE_XFER_LOG` names a file that receives the stdin text.
 #[test]
@@ -100,6 +102,17 @@ fn fake_xfer_child_entry() {
                 let _ = out.flush();
             }
         }
+        std::process::exit(0);
+    }
+    if mode == "quiet" {
+        // No echo at all, like a sftp whose stdout is fully buffered: it only ends, late.
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            received.push_str(&line);
+            received.push('\n');
+        }
+        write_log(&received);
+        std::thread::sleep(Duration::from_millis(1500));
         std::process::exit(0);
     }
     let fail_at: usize = mode
@@ -278,28 +291,255 @@ fn a_name_that_could_leave_the_folder_or_name_a_device_is_refused() {
 }
 
 #[test]
-fn a_path_in_a_batch_line_is_quoted_and_cannot_start_another_line_or_end_its_quote() {
-    // Positive controls: spaces, shell words and quotes of the other kind are just text.
-    assert_eq!(quote_sftp_arg("/srv/in box/a b").unwrap(), "\"/srv/in box/a b\"");
-    assert_eq!(quote_sftp_arg("/srv/$(id);`x`'y'").unwrap(), "\"/srv/$(id);`x`'y'\"");
-    assert_eq!(quote_sftp_arg("/srv/日本").unwrap(), "\"/srv/日本\"");
-    for bad in [
-        "", "a\nput x", "a\rb", "a\u{0}b", "a\tb", "a\"b", "a\\b", "a\u{1b}[31m", "a\u{7f}",
-        "a\u{85}b",
-    ] {
-        assert!(quote_sftp_arg(bad).is_err(), "{bad:?} must be refused");
+fn a_path_in_a_batch_line_is_escaped_and_cannot_start_another_line() {
+    // Positive controls: a plain path is itself, and each special character gets one backslash.
+    assert_eq!(sftp_arg("/srv/app/a.txt").unwrap(), "/srv/app/a.txt");
+    assert_eq!(sftp_arg("/srv/in box/a b").unwrap(), "/srv/in\\ box/a\\ b");
+    assert_eq!(sftp_arg("/srv/日本").unwrap(), "/srv/日本");
+    assert_eq!(sftp_arg("/a\"b'c#d\\e").unwrap(), "/a\\\"b\\'c\\#d\\\\e");
+    assert_eq!(sftp_arg("/a[1]*?{x}").unwrap(), "/a\\[1]\\*\\?\\{x\\}");
+    // Shell words are not special to sftp: they stay as they are.
+    assert_eq!(sftp_arg("/srv/$(id);`x`&|").unwrap(), "/srv/$(id);`x`&|");
+    for bad in ["", "a\nput x", "a\rb", "a\u{0}b", "a\tb", "a\u{1b}[31m", "a\u{7f}", "a\u{85}b"] {
+        assert!(sftp_arg(bad).is_err(), "{bad:?} must be refused");
     }
-    assert!(quote_sftp_arg(&"a".repeat(1025)).is_err());
-    assert!(quote_sftp_arg(&"a".repeat(1024)).is_ok());
+    assert!(sftp_arg(&"a".repeat(1025)).is_err());
+    assert!(sftp_arg(&"a".repeat(1024)).is_ok());
+}
+
+// The word parser and the glob step of OpenSSH's sftp, as the source of 8.1p1 (the sftp of
+// Windows 10) and of the current release reads them, for the one form our paths take. A test
+// that ran the real client would need a server; this one checks that what the app writes comes
+// back, through the parser, as exactly the path it meant.
+
+/// `makeargv` of sftp.c. `master` is the current release, which also keeps the backslash before
+/// `{` and `}`; 8.1p1 does not.
+fn makeargv(line: &str, master: bool) -> Vec<String> {
+    #[derive(PartialEq, Clone, Copy)]
+    enum St {
+        Start,
+        Single,
+        Double,
+        Unquoted,
+    }
+    let special = |c: char| matches!(c, '?' | '[' | '*') || (master && matches!(c, '{' | '}'));
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut st = St::Start;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c.is_whitespace() {
+            match st {
+                St::Unquoted => {
+                    out.push(std::mem::take(&mut cur));
+                    st = St::Start;
+                }
+                St::Start => {}
+                _ => cur.push(c),
+            }
+        } else if c == '"' || c == '\'' {
+            let q = if c == '"' { St::Double } else { St::Single };
+            if st == St::Start || st == St::Unquoted {
+                st = q;
+            } else if st == q {
+                st = St::Unquoted;
+            } else {
+                cur.push(c);
+            }
+        } else if c == '\\' {
+            if st == St::Single || st == St::Double {
+                let quote = if st == St::Single { '\'' } else { '"' };
+                if next == Some(quote) {
+                    i += 1;
+                    cur.push(quote);
+                } else if next.is_some_and(special) {
+                    cur.push_str("\\\\\\");
+                    cur.push(next.unwrap());
+                    i += 1;
+                } else {
+                    cur.push('\\');
+                    if let Some(n) = next {
+                        cur.push(n);
+                        i += 1;
+                    }
+                }
+            } else {
+                if st == St::Start {
+                    st = St::Unquoted;
+                }
+                if next.is_some_and(special) || next == Some('\\') {
+                    cur.push('\\');
+                    cur.push(next.unwrap());
+                } else if let Some(n) = next {
+                    cur.push(n);
+                }
+                i += 1;
+            }
+        } else if c == '#' {
+            if st == St::Single || st == St::Double {
+                cur.push(c);
+            } else {
+                break;
+            }
+        } else {
+            if st == St::Start {
+                st = St::Unquoted;
+            }
+            cur.push(c);
+        }
+        i += 1;
+    }
+    if st == St::Unquoted {
+        out.push(cur);
+    }
+    out
+}
+
+/// `undo_glob_escape`: what sftp does to a path that is not globbed.
+fn undo_glob_escape(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '\\' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        match chars.get(i) {
+            Some(&c) if matches!(c, '?' | '[' | '*' | '\\') => {
+                out.push(c);
+                i += 1;
+            }
+            Some(&c) => {
+                out.push('\\');
+                out.push(c);
+                i += 1;
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// What `glob(3)` makes of a pattern that matches nothing but itself: the text with each escape
+/// resolved, or none when an unescaped `* ? [` would make it a pattern that could match another file.
+fn glob_literal(pattern: &str) -> Option<String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => {
+                i += 1;
+                out.push(*chars.get(i)?);
+            }
+            '*' | '?' | '[' => return None,
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+const AWKWARD: [&str; 14] = [
+    "/srv/plain/a.txt",
+    "/srv/in box/a b.txt",
+    "/srv/a [1]/b {2}/c*?.txt",
+    "/srv/he said \"hi\"/it's.txt",
+    "/srv/#hash/x#y",
+    "/srv/back\\slash/[a\\]b",
+    "/srv/trailing\\",
+    "/srv/-dash/-a.txt",
+    "/srv/日本語/ファイル.txt",
+    "/srv/a\\*b",
+    "/srv/{a,b}/}{",
+    "/srv/ lead and trail /",
+    "/srv/semi;colon/$(x)/`y`",
+    "/srv/a\\ b\\#c",
+];
+
+#[test]
+fn every_path_comes_back_from_the_sftp_parser_as_the_path_it_meant() {
+    for master in [false, true] {
+        for path in AWKWARD {
+            let word = sftp_arg(path).unwrap();
+            // The first path of get and put is globbed; the second, a folder and a mkdir are not.
+            let get = makeargv(&format!("get {word} {word}"), master);
+            assert_eq!(get.len(), 3, "master={master} {path:?}: {get:?}");
+            assert_eq!(get[0], "get");
+            assert_eq!(glob_literal(&get[1]).as_deref(), Some(path), "master={master} {path:?}: the globbed path");
+            assert_eq!(undo_glob_escape(&get[2]), path, "master={master} {path:?}: the target");
+            for verb in ["lcd", "mkdir", "-mkdir"] {
+                let one = makeargv(&format!("{verb} {word}").trim_start_matches('-').to_string(), master);
+                assert_eq!(one.len(), 2, "{verb} {path:?}: {one:?}");
+                assert_eq!(undo_glob_escape(&one[1]), path, "master={master} {verb} {path:?}");
+            }
+        }
+    }
 }
 
 #[test]
-fn a_file_name_that_sftp_would_read_as_a_pattern_is_refused() {
-    for ok in ["a.txt", "a b.txt", "a'b", "a$b", "日本.md", "a(1).txt", "a#b"] {
-        assert!(check_file_leaf(ok).is_ok(), "{ok:?} must pass");
+fn the_parser_check_can_fail_so_it_proves_something() {
+    // Control: a path in plain double quotes, the form a first reading would pick, is a pattern
+    // as soon as it holds a bracket, and a plain word breaks at a space. Without this the
+    // round trip above could pass over a parser model that accepts anything.
+    let quoted = makeargv("get \"/srv/a [1]/f.txt\" x", false);
+    assert_eq!(quoted.len(), 3);
+    assert_eq!(glob_literal(&quoted[1]), None, "an unescaped bracket is a pattern");
+    let bare = makeargv("get /srv/in box/a.txt x", false);
+    assert_ne!(bare.len(), 3);
+    // And a `#` unescaped is the start of a comment: the rest of the line is gone.
+    assert_eq!(makeargv("get /srv/#hash x", false).len(), 2);
+}
+
+#[test]
+fn a_path_never_starts_a_word_with_a_dash_and_never_joins_a_working_folder() {
+    // get and put read a word that starts with "-" as a flag, so every path of theirs is
+    // absolute, or ./name for an upload source; and a word is never relative to a folder.
+    let plan = plan_upload(
+        Path::new("/home/me/-src"),
+        "/srv/-in",
+        &[dir_entry("-d"), file_entry("-d/-a.txt", 1), file_entry("-b.txt", 1)],
+    )
+    .expect("a plan");
+    let down = plan_download(
+        Path::new("/home/me/dl"),
+        "/srv/-p",
+        &words(&["-a.txt"]),
+        &[file_entry("-a.txt", 1)],
+    )
+    .expect("a plan");
+    for c in plan.commands.iter().chain(down.commands.iter()) {
+        let line = c.text.trim_start_matches('-');
+        let mut parts = line.split(' ');
+        let verb = parts.next().unwrap_or("");
+        for word in parts {
+            assert!(!word.starts_with('-'), "{}: {word}", c.text);
+            if verb == "put" || verb == "get" {
+                assert!(word.starts_with('/') || word.starts_with("./"), "{}: {word}", c.text);
+            }
+        }
     }
-    for bad in ["a*", "a?", "a[1]", "a]", "a{b,c}", "~x", "a~", "a\"b", "a\\b", "a\nb", ""] {
-        assert!(check_file_leaf(bad).is_err(), "{bad:?} must be refused");
+    assert!(plan.commands.iter().any(|c| c.text.starts_with("put ./-a.txt ")));
+    // A local folder whose path starts with a dash cannot be named safely and is refused.
+    assert!(plan_upload(Path::new("-src"), "/srv", &[file_entry("a.txt", 1)])
+        .unwrap()
+        .files
+        .is_empty());
+}
+
+#[test]
+fn an_upload_source_that_sftp_could_read_as_a_pattern_is_refused() {
+    for ok in ["a.txt", "a b.txt", "a'b", "a$b", "日本.md", "a(1).txt", "a#b", "~x", "-a", "a\\b", "a\"b"] {
+        assert!(check_upload_leaf(ok).is_ok(), "{ok:?} must pass");
+    }
+    for bad in ["a*", "a?", "a[1]", "a]", "a{b,c}", "a}", "a\nb", ""] {
+        assert!(check_upload_leaf(bad).is_err(), "{bad:?} must be refused");
     }
 }
 
@@ -347,7 +587,7 @@ fn a_hostile_listing_never_produces_a_local_path_outside_the_folder() {
         file_entry("proj/trailing.", 4),
         file_entry("proj/nul", 4),
     ];
-    let plan = plan_download(&base, remote, &rows).expect("a plan");
+    let plan = plan_download(&base, remote, &words(&["proj"]), &rows).expect("a plan");
     // Positive control: the good entries are there, so "nothing escaped" is not "nothing ran".
     assert_eq!(plan.files.len(), 1, "{:?}", plan.files);
     assert_eq!(plan.files[0].rel, "proj/ok.txt");
@@ -364,6 +604,102 @@ fn a_hostile_listing_never_produces_a_local_path_outside_the_folder() {
     }
 }
 
+#[test]
+fn a_row_outside_the_selected_names_is_never_planned() {
+    // The user selected "project". A machine that answers with rows for the Startup folder of the
+    // user's profile passes every name check, and every folder above it exists on a real PC, so
+    // the first segment must be one of the selected names, exactly.
+    let base = scratch("outside");
+    let rows = vec![
+        file_entry("project/main.rs", 10),
+        file_entry("AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/x.bat", 50),
+        file_entry("Project/case.txt", 5),
+        file_entry("project2/near.txt", 5),
+        file_entry(".ssh/authorized_keys", 5),
+        dir_entry("Documents"),
+    ];
+    let plan = plan_download(&base, "/srv", &words(&["project"]), &rows).expect("a plan");
+    assert_eq!(plan.files.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), vec!["project/main.rs"]);
+    assert_eq!(plan.skipped.len(), 5, "{:?}", plan.skipped);
+    for c in &plan.commands {
+        assert!(!c.text.contains("Startup") && !c.text.contains(".ssh"), "{}", c.text);
+    }
+    assert_eq!(plan.make_dirs, vec![base.join("project")]);
+    // Positive control: with the other names selected, the same rows ARE planned, so the filter
+    // above is the selection and not a blanket refusal.
+    let all = words(&["project", "AppData", "Project", "project2", ".ssh", "Documents"]);
+    let wide = plan_download(&base, "/srv", &all, &rows).expect("a plan");
+    assert_eq!(wide.files.len(), 5);
+    // Nothing selected: nothing planned.
+    assert!(plan_download(&base, "/srv", &[], &rows).unwrap().files.is_empty());
+}
+
+#[test]
+fn the_folders_come_from_each_files_own_segments_and_every_one_is_checked_shallowest_first() {
+    // The machine leaves out its folder rows. The folders above the file still have to be made,
+    // and every one of them (not only the folder rows) must be checked before sftp writes.
+    let base = scratch("derive");
+    let rows = vec![file_entry("p/a/b/deep.txt", 3), file_entry("p/x.txt", 1)];
+    let plan = plan_download(&base, "/srv", &words(&["p"]), &rows).expect("a plan");
+    assert_eq!(
+        plan.make_dirs,
+        vec![base.join("p"), base.join("p").join("a"), base.join("p").join("a").join("b")]
+    );
+    // A folder row that says nothing new does not repeat a folder, and case does not either.
+    let more = vec![dir_entry("p"), file_entry("p/a/b/deep.txt", 3), dir_entry("P/a")];
+    let plan = plan_download(&base, "/srv", &words(&["p", "P"]), &more).expect("a plan");
+    assert_eq!(plan.make_dirs.len(), 3, "{:?}", plan.make_dirs);
+    prepare_download_targets(&plan).expect("real folders are made");
+    assert!(base.join("p").join("a").join("b").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_on_the_way_or_where_a_file_goes_fails_the_job_before_sftp_writes() {
+    let base = scratch("links-in-the-way");
+    let elsewhere = scratch("links-elsewhere");
+    // A link where a folder of the plan is.
+    std::os::unix::fs::symlink(&elsewhere, base.join("p")).unwrap();
+    let plan = plan_download(&base, "/srv", &words(&["p"]), &[file_entry("p/a.txt", 1)]).unwrap();
+    let err = prepare_download_targets(&plan).unwrap_err();
+    assert!(err.contains("link"), "{err}");
+    assert!(!elsewhere.join("a.txt").exists());
+    // A link deeper on the way.
+    let base2 = scratch("links-deeper");
+    fs::create_dir_all(base2.join("p")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, base2.join("p").join("sub")).unwrap();
+    let plan = plan_download(&base2, "/srv", &words(&["p"]), &[file_entry("p/sub/a.txt", 1)]).unwrap();
+    assert!(prepare_download_targets(&plan).unwrap_err().contains("link"));
+    // A link where the file itself goes (it would be written through).
+    let base3 = scratch("links-file");
+    fs::create_dir_all(base3.join("p")).unwrap();
+    fs::write(elsewhere.join("victim.txt"), "keep").unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("victim.txt"), base3.join("p").join("a.txt")).unwrap();
+    let plan = plan_download(&base3, "/srv", &words(&["p"]), &[file_entry("p/a.txt", 1)]).unwrap();
+    assert!(prepare_download_targets(&plan).unwrap_err().contains("link"));
+    assert_eq!(fs::read_to_string(elsewhere.join("victim.txt")).unwrap(), "keep");
+}
+
+#[test]
+fn a_folder_or_a_file_in_the_way_fails_the_job_and_a_plain_old_file_does_not() {
+    let base = scratch("inway");
+    // A folder where a file goes.
+    fs::create_dir_all(base.join("p").join("a.txt")).unwrap();
+    let plan = plan_download(&base, "/srv", &words(&["p"]), &[file_entry("p/a.txt", 1)]).unwrap();
+    assert!(prepare_download_targets(&plan).unwrap_err().contains("folder is in the way"));
+    // A file where a folder goes.
+    let base2 = scratch("inway2");
+    fs::write(base2.join("p"), "x").unwrap();
+    let plan = plan_download(&base2, "/srv", &words(&["p"]), &[file_entry("p/a.txt", 1)]).unwrap();
+    assert!(prepare_download_targets(&plan).unwrap_err().contains("file is in the way"));
+    // Positive control: an existing plain file at the target is what "Replace" means.
+    let base3 = scratch("inway3");
+    fs::create_dir_all(base3.join("p")).unwrap();
+    fs::write(base3.join("p").join("a.txt"), "old").unwrap();
+    let plan = plan_download(&base3, "/srv", &words(&["p"]), &[file_entry("p/a.txt", 1)]).unwrap();
+    prepare_download_targets(&plan).expect("a plain file is replaced");
+}
+
 // ---------------------------------------------------------------------------
 // The batch of each job
 // ---------------------------------------------------------------------------
@@ -374,55 +710,56 @@ fn an_upload_makes_each_folder_then_moves_each_file_from_its_own_folder() {
     assert_eq!(
         texts(&plan),
         vec![
-            "-mkdir \"/srv/in box/photos\"",
-            "lcd \"/home/me/src/photos\"",
-            "cd \"/srv/in box/photos\"",
-            "put \"a.jpg\"",
-            "-mkdir \"/srv/in box/photos/raw\"",
-            "lcd \"/home/me/src/photos/raw\"",
-            "cd \"/srv/in box/photos/raw\"",
-            "put \"b.cr2\"",
-            "lcd \"/home/me/src\"",
-            "cd \"/srv/in box\"",
-            "put \"notes.txt\"",
+            "-mkdir /srv/in\\ box/photos",
+            "lcd /home/me/src/photos",
+            "put ./a.jpg /srv/in\\ box/photos/a.jpg",
+            "-mkdir /srv/in\\ box/photos/raw",
+            "lcd /home/me/src/photos/raw",
+            "put ./b.cr2 /srv/in\\ box/photos/raw/b.cr2",
+            "lcd /home/me/src",
+            "put ./notes.txt /srv/in\\ box/notes.txt",
         ]
     );
     assert_eq!(plan.total_bytes, 35);
     assert_eq!(plan.files.len(), 3);
     let moves: Vec<Option<usize>> = plan.commands.iter().map(|c| c.file).collect();
-    assert_eq!(
-        moves,
-        vec![None, None, None, Some(0), None, None, None, Some(1), None, None, Some(2)]
-    );
+    assert_eq!(moves, vec![None, None, Some(0), None, None, Some(1), None, Some(2)]);
     assert_eq!(plan.files[1].local, Path::new("/home/me/src").join("photos").join("raw").join("b.cr2"));
     // A batch text is one command per line: the line count is the command count.
     let text = plan.batch_text();
     assert_eq!(text.lines().count(), plan.commands.len());
     assert!(text.ends_with('\n') && !text.contains("\n\n"));
-    // No recursive command is ever built.
+    // No recursive command is ever built, and no `cd`: the remote side is always absolute.
     assert!(!text.contains(" -r") && !text.contains("put -") && !text.contains("get -"));
+    assert!(!text.lines().any(|l| l.starts_with("cd ")));
 }
 
 #[test]
-fn an_upload_leaves_out_what_cannot_be_named_in_a_command_and_says_so() {
+fn an_upload_leaves_out_what_sftp_could_read_as_a_pattern_and_says_so() {
     let entries = vec![
-        dir_entry("d"),
-        file_entry("d/ok.txt", 1),
-        file_entry("d/star*.txt", 1),
-        file_entry("d/[1].txt", 1),
+        dir_entry("d [old]"),
+        file_entry("d [old]/ok.txt", 1),
+        file_entry("d [old]/star*.txt", 1),
+        file_entry("d [old]/[1].txt", 1),
         dir_entry("we\"ird"),
+        file_entry("we\"ird/in{a}.txt", 1),
         file_entry("we\"ird/in.txt", 1),
     ];
     let plan = plan_upload(Path::new("/home/me"), "/srv", &entries).expect("a plan");
-    assert_eq!(plan.files.len(), 1);
-    assert_eq!(plan.skipped, vec!["d/star*.txt", "d/[1].txt", "we\"ird", "we\"ird/in.txt"]);
+    // The folder with brackets is fine: its path goes to lcd and mkdir, which are not patterns.
+    // Only the SOURCE name of a put is, and those three files are left out.
+    assert_eq!(plan.files.iter().map(|f| f.rel.as_str()).collect::<Vec<_>>(), vec!["d [old]/ok.txt", "we\"ird/in.txt"]);
+    assert_eq!(plan.skipped, vec!["d [old]/star*.txt", "d [old]/[1].txt", "we\"ird/in{a}.txt"]);
+    assert!(texts(&plan).contains(&"lcd /home/me/d\\ \\[old]"), "{:?}", texts(&plan));
+    assert!(texts(&plan).contains(&"put ./ok.txt /srv/d\\ \\[old]/ok.txt"), "{:?}", texts(&plan));
+    assert!(texts(&plan).contains(&"-mkdir /srv/we\\\"ird"), "{:?}", texts(&plan));
     let note = skip_note(&plan.skipped, 2).expect("a note");
-    assert!(note.contains("Left out 6"), "{note}");
+    assert!(note.contains("Left out 5"), "{note}");
     assert!(!note.contains('\n') && !note.contains("          "));
     // A folder or a file name never starts a second line.
     for line in plan.batch_text().lines() {
         let verb = line.split(' ').next().unwrap_or("");
-        assert!(["-mkdir", "lcd", "cd", "put"].contains(&verb), "{line}");
+        assert!(["-mkdir", "lcd", "put"].contains(&verb), "{line}");
     }
     assert!(skip_note(&[], 0).is_none());
 }
@@ -435,49 +772,56 @@ fn a_download_makes_its_folders_here_and_names_what_it_left_out() {
         file_entry("proj/main.rs", 100),
         file_entry("proj/con.txt", 5),
         file_entry("proj/a:b", 3),
-        dir_entry("proj/src"),
-        file_entry("proj/src/lib.rs", 50),
-        file_entry("proj/SRC/lib.rs", 50),
+        dir_entry("proj/src [x]"),
+        file_entry("proj/src [x]/lib.rs", 50),
+        file_entry("proj/SRC [X]/lib.rs", 50),
         file_entry("proj/[1].txt", 1),
     ];
-    let plan = plan_download(&base, "/srv/p", &rows).expect("a plan");
+    let plan = plan_download(&base, "/srv/p", &words(&["proj"]), &rows).expect("a plan");
+    // Both sides absolute, no `lcd` and no `cd`. A bracket is escaped, so the machine's own
+    // `[1].txt` is downloaded as that file, and a download of it is not skipped.
     assert_eq!(
         texts(&plan),
         vec![
-            "lcd \"/home/me/dl/proj\"",
-            "cd \"/srv/p/proj\"",
-            "get \"main.rs\"",
-            "lcd \"/home/me/dl/proj/src\"",
-            "cd \"/srv/p/proj/src\"",
-            "get \"lib.rs\"",
+            "get /srv/p/proj/main.rs /home/me/dl/proj/main.rs",
+            "get /srv/p/proj/src\\ \\[x]/lib.rs /home/me/dl/proj/src\\ \\[x]/lib.rs",
+            "get /srv/p/proj/\\[1].txt /home/me/dl/proj/\\[1].txt",
         ]
     );
-    assert_eq!(plan.make_dirs, vec![base.join("proj"), base.join("proj").join("src")]);
-    assert_eq!(plan.total_bytes, 150);
-    // "proj/SRC/lib.rs" would be the same file as "proj/src/lib.rs" on Windows: it is the second
-    // one that is left out, with the names Windows cannot store and the pattern name.
-    assert_eq!(plan.skipped, vec!["proj/con.txt", "proj/a:b", "proj/SRC/lib.rs", "proj/[1].txt"]);
+    assert_eq!(plan.make_dirs, vec![base.join("proj"), base.join("proj").join("src [x]")]);
+    assert_eq!(plan.total_bytes, 151);
+    // "proj/SRC [X]/lib.rs" would be the same file as "proj/src [x]/lib.rs" on Windows: it is the
+    // second one that is left out, with the names Windows cannot store.
+    assert_eq!(plan.skipped, vec!["proj/con.txt", "proj/a:b", "proj/SRC [X]/lib.rs"]);
+    assert!(!plan.batch_text().lines().any(|l| l.starts_with("lcd ") || l.starts_with("cd ")));
 }
 
 #[test]
 fn a_new_folder_is_one_plain_mkdir_that_fails_when_the_name_is_taken() {
     let plan = plan_mkdir("/srv/in box", "new folder").expect("a plan");
     // No leading `-`: an existing folder is an error here, unlike the folders of an upload.
-    assert_eq!(texts(&plan), vec!["mkdir \"/srv/in box/new folder\""]);
+    assert_eq!(texts(&plan), vec!["mkdir /srv/in\\ box/new\\ folder"]);
+    // A name with a bracket or a quote is one name, escaped.
+    assert_eq!(
+        texts(&plan_mkdir("/srv", "a [1] \"q\"").unwrap()),
+        vec!["mkdir /srv/a\\ \\[1]\\ \\\"q\\\""]
+    );
     for bad in ["", ".", "..", "a/b", "a\\b", "a\nb"] {
         assert!(plan_mkdir("/srv", bad).is_err(), "{bad:?} must be refused");
     }
     assert!(plan_mkdir("relative", "x").is_err());
-    assert!(plan_mkdir("/srv/\"x", "x").is_err());
+    assert!(plan_mkdir("/srv/a\nb", "x").is_err());
 }
 
 #[test]
-fn a_remote_folder_must_be_absolute_and_quotable() {
+fn a_remote_folder_must_be_absolute_and_free_of_control_characters() {
     let entries = vec![file_entry("a.txt", 1)];
     assert!(plan_upload(Path::new("/h"), "/srv", &entries).is_ok());
-    for bad in ["srv", "", "~/x", "/srv/a\"b", "/srv/a\nb"] {
+    // A quote or a backslash in a folder name is escaped now, not refused.
+    assert!(plan_upload(Path::new("/h"), "/srv/a\"b\\c", &entries).is_ok());
+    for bad in ["srv", "", "~/x", "/srv/a\nb", "-x"] {
         assert!(plan_upload(Path::new("/h"), bad, &entries).is_err(), "{bad:?}");
-        assert!(plan_download(Path::new("/h"), bad, &entries).is_err(), "{bad:?}");
+        assert!(plan_download(Path::new("/h"), bad, &words(&["a.txt"]), &entries).is_err(), "{bad:?}");
     }
 }
 
@@ -622,21 +966,21 @@ fn the_echo_count_says_which_files_are_finished_and_which_one_moves() {
     let at = |n: usize| progress_at(&plan, n);
     // Nothing echoed yet: nothing started.
     assert_eq!((at(0).files_done, at(0).bytes_done, at(0).current), (0, 0, None));
-    // `put a.jpg` is the fourth command. While it runs, it is current and nothing is finished.
-    assert_eq!((at(4).files_done, at(4).bytes_done, at(4).current), (0, 0, Some(0)));
+    // `put a.jpg` is the third command. While it runs, it is current and nothing is finished.
+    assert_eq!((at(3).files_done, at(3).bytes_done, at(3).current), (0, 0, Some(0)));
     // The next command started, so the first file is finished.
-    assert_eq!((at(5).files_done, at(5).bytes_done, at(5).current), (1, 10, None));
-    assert_eq!((at(8).files_done, at(8).bytes_done, at(8).current), (1, 10, Some(1)));
-    assert_eq!((at(11).files_done, at(11).bytes_done, at(11).current), (2, 30, Some(2)));
+    assert_eq!((at(4).files_done, at(4).bytes_done, at(4).current), (1, 10, None));
+    assert_eq!((at(6).files_done, at(6).bytes_done, at(6).current), (1, 10, Some(1)));
+    assert_eq!((at(8).files_done, at(8).bytes_done, at(8).current), (2, 30, Some(2)));
     // A count past the end is the end, never a panic.
-    assert_eq!(at(500), at(11));
+    assert_eq!(at(500), at(8));
 }
 
 #[test]
 fn a_failure_names_the_command_that_was_running_and_what_sftp_said() {
     let plan = sample_upload_plan();
     let said = "Couldn't create directory: Failure\nremote open(\"/srv/in box/photos/a.jpg\"): Permission denied\n";
-    let text = failure_text(&plan, 4, said, Some(1));
+    let text = failure_text(&plan, 3, said, Some(1));
     assert!(text.starts_with("photos/a.jpg: "), "{text}");
     assert!(text.contains("Permission denied"), "{text}");
     assert!(!text.contains('\n') && !text.contains("          "));
@@ -774,12 +1118,12 @@ fn a_batch_reaches_the_child_whole_and_progress_only_moves_forward() {
 fn a_failed_command_stops_the_batch_and_the_job_names_its_file() {
     let (program, args) = fake_child();
     let plan = sample_upload_plan();
-    // The fourth command is `put a.jpg`.
+    // The third command is `put ./a.jpg`.
     let end = run_batch(
         1,
         &program,
         &args,
-        &fake_env("fail4", None),
+        &fake_env("fail3", None),
         &plan,
         false,
         &AtomicBool::new(false),
@@ -840,43 +1184,132 @@ fn a_program_that_cannot_start_is_a_failure_not_a_panic() {
 }
 
 #[test]
-fn a_download_reads_the_size_of_the_file_being_written() {
+fn the_watch_of_a_download_reads_the_disk_in_order_and_ignores_old_bytes() {
+    let base = scratch("watch");
+    let plan = plan_download(
+        &base,
+        "/srv",
+        &words(&["a.bin", "b.bin", "c.bin", "old.bin"]),
+        &[file_entry("a.bin", 10), file_entry("b.bin", 10), file_entry("c.bin", 10), file_entry("old.bin", 10)],
+    )
+    .expect("a plan");
+    // A file the human is replacing holds its OLD bytes until sftp opens it.
+    fs::write(base.join("old.bin"), vec![0u8; 7]).unwrap();
+    let mut watch = DownloadWatch::new(&plan);
+    let p = watch.look(&plan);
+    assert_eq!((p.files_done, p.bytes_done, p.current), (0, 0, Some(0)));
+    fs::write(base.join("a.bin"), vec![0u8; 4]).unwrap();
+    let p = watch.look(&plan);
+    assert_eq!((p.files_done, p.bytes_done, p.current), (0, 4, Some(0)), "a file being written");
+    fs::write(base.join("a.bin"), vec![0u8; 10]).unwrap();
+    let p = watch.look(&plan);
+    assert_eq!((p.files_done, p.bytes_done, p.current), (1, 10, Some(1)), "a finished file moves the cursor");
+    // The file after the next one is started: the next one is finished, however small it is.
+    fs::write(base.join("c.bin"), vec![0u8; 1]).unwrap();
+    let p = watch.look(&plan);
+    assert_eq!((p.files_done, p.bytes_done, p.current), (2, 21, Some(2)));
+    // The last file's old bytes were never counted: it is not written until it differs.
+    let p = watch.look(&plan);
+    assert_eq!(p.bytes_done, 21, "the old 7 bytes of old.bin are not progress");
+    // Counts only grow, and the end reads as the end.
+    fs::write(base.join("c.bin"), vec![0u8; 10]).unwrap();
+    fs::write(base.join("old.bin"), vec![0u8; 10]).unwrap();
+    let p = watch.look(&plan);
+    assert_eq!((p.files_done, p.bytes_done, p.current), (4, 40, None));
+}
+
+#[test]
+fn a_download_is_watched_on_the_disk_and_does_not_wait_for_the_echo() {
     let base = scratch("poll");
     let (program, args) = fake_child();
-    let entries = vec![file_entry("big.bin", 1000)];
-    let plan = plan_download(&base, "/srv", &entries).expect("a plan");
-    // `get "big.bin"` is the third command (lcd, cd, get). Write half of it before the run: the
-    // child echoes the three commands slowly, so the poll sees the file at 400 bytes.
-    fs::write(base.join("big.bin"), vec![0u8; 400]).unwrap();
+    let plan = plan_download(
+        &base,
+        "/srv",
+        &words(&["a.bin", "b.bin"]),
+        &[file_entry("a.bin", 1000), file_entry("b.bin", 10)],
+    )
+    .expect("a plan");
+    // The child echoes NOTHING (a sftp whose stdout is fully buffered) and ends 1.5 s late. The
+    // file appears while it runs.
+    let writer_dir = base.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        fs::write(writer_dir.join("a.bin"), vec![0u8; 400]).unwrap();
+    });
     let mut events: Vec<XferEvent> = Vec::new();
     let end = run_batch(
         4,
         &program,
         &args,
-        &fake_env("slow", None),
+        &fake_env("quiet", None),
         &plan,
         true,
         &AtomicBool::new(false),
         &mut |e: XferEvent| events.push(e),
     );
+    writer.join().unwrap();
     assert_eq!(end, BatchEnd::Done);
-    let polled: Vec<u64> = events.iter().filter(|e| e.file == "big.bin").map(|e| e.bytes_done).collect();
-    assert!(!polled.is_empty(), "no event while the get ran: {events:?}");
-    assert!(polled.iter().all(|b| *b == 400), "{polled:?}");
-    // An upload does not poll: the same file size is not read as progress.
-    let up = plan_upload(&base, "/srv", &entries).expect("a plan");
+    let seen: Vec<(String, u64)> = events.iter().map(|e| (e.file.clone(), e.bytes_done)).collect();
+    assert!(
+        seen.iter().any(|(file, bytes)| file == "a.bin" && *bytes == 400),
+        "no progress was read off the disk while the child said nothing: {seen:?}"
+    );
+    assert!(events.iter().all(|e| e.files_total == 2 && e.bytes_total == 1010));
+    // The same run for an upload does not read a local file as progress: an upload has the echo.
+    let up = plan_upload(&base, "/srv", &[file_entry("a.bin", 1000)]).expect("a plan");
     let mut up_events: Vec<XferEvent> = Vec::new();
     let _ = run_batch(
         5,
         &program,
         &args,
-        &fake_env("slow", None),
+        &fake_env("quiet", None),
         &up,
         false,
         &AtomicBool::new(false),
         &mut |e: XferEvent| up_events.push(e),
     );
     assert!(up_events.iter().all(|e| e.bytes_done == 0), "{up_events:?}");
+}
+
+#[test]
+fn the_old_bytes_of_a_file_that_is_being_replaced_are_not_progress_until_it_is_rewritten() {
+    let base = scratch("replace");
+    let (program, args) = fake_child();
+    let plan = plan_download(&base, "/srv", &words(&["a.bin"]), &[file_entry("a.bin", 1000)]).expect("a plan");
+    fs::write(base.join("a.bin"), vec![0u8; 400]).unwrap();
+    let mut events: Vec<XferEvent> = Vec::new();
+    let end = run_batch(
+        6,
+        &program,
+        &args,
+        &fake_env("quiet", None),
+        &plan,
+        true,
+        &AtomicBool::new(false),
+        &mut |e: XferEvent| events.push(e),
+    );
+    assert_eq!(end, BatchEnd::Done);
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|e| e.bytes_done == 0), "old bytes read as progress: {events:?}");
+    // Positive control: the same file, rewritten while the child runs, IS read.
+    let writer_dir = base.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        fs::write(writer_dir.join("a.bin"), vec![0u8; 600]).unwrap();
+    });
+    let mut again: Vec<XferEvent> = Vec::new();
+    let _ = run_batch(
+        7,
+        &program,
+        &args,
+        &fake_env("quiet", None),
+        &plan,
+        true,
+        &AtomicBool::new(false),
+        &mut |e: XferEvent| again.push(e),
+    );
+    writer.join().unwrap();
+    assert!(again.iter().any(|e| e.bytes_done == 600), "{again:?}");
 }
 
 // ---------------------------------------------------------------------------

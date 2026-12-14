@@ -65,6 +65,14 @@ export interface CloseRequest {
   preventDefault(): void;
 }
 
+/** Files or folders dropped onto the window from the system's file manager, with the drop
+ *  point in CSS pixels from the top-left of the page. */
+export interface FileDrop {
+  paths: string[];
+  x: number;
+  y: number;
+}
+
 export interface PickDirectoryOptions {
   title?: string;
   /** Where the picker opens. Absent means the OS decides. */
@@ -99,6 +107,11 @@ export interface EngineTransport {
   /** Register the app's close gate. See `guardAppClose` in `pty.ts` for the
    *  Tauri contract this inherits (registering one makes JS own the close). */
   onCloseRequested(handler: (event: CloseRequest) => void | Promise<void>): Promise<void>;
+  /** Be told when files from the system's file manager are dropped on the window. Display
+   *  side, like the folder picker: the machine with the screen is the one that has a file
+   *  manager to drag from. The window does nothing else with a drop, so a caller hit-tests
+   *  the point itself and ignores a drop that is not on it. */
+  onFileDrop(handler: (drop: FileDrop) => void): Promise<UnlistenFn>;
 }
 
 /** The local transport: today's behavior, and the default. Every method is a
@@ -121,6 +134,14 @@ export const tauriTransport: EngineTransport = {
   ): Promise<void> => {
     await getCurrentWindow().onCloseRequested(handler);
   },
+  onFileDrop: (handler: (drop: FileDrop) => void): Promise<UnlistenFn> =>
+    getCurrentWindow().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop") return;
+      // The point is physical pixels; the page lays out in CSS pixels.
+      const scale = window.devicePixelRatio || 1;
+      const { paths, position } = event.payload;
+      handler({ paths, x: position.x / scale, y: position.y / scale });
+    }),
 };
 
 let active: EngineTransport = tauriTransport;
@@ -222,6 +243,11 @@ export function hostVersion(): Promise<string> {
  *  this refuses to keep feeding. */
 export function pickDirectory(opts: PickDirectoryOptions = {}): Promise<string | null> {
   return withNativeDialog(() => active.pickDirectory(opts));
+}
+
+/** Be told when files are dropped on the window from the system's file manager. */
+export function onFileDrop(handler: (drop: FileDrop) => void): Promise<UnlistenFn> {
+  return active.onFileDrop(handler);
 }
 
 /** Register the app's close gate. */

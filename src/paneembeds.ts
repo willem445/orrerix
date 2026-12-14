@@ -55,6 +55,7 @@ export const EMBED_KINDS: readonly EmbedKind[] = [
   "editor",
   "timeline",
   "tokens",
+  "transfer",
 ];
 
 /** Human label for the toast a no-op'd toggle shows (`embedToggleAction`,
@@ -69,6 +70,7 @@ const EMBED_TOGGLE_LABEL: Record<EmbedKind, string> = {
   group: "The group lifecycle panel",
   editor: "The file editor",
   decisions: "The needs-you panel",
+  transfer: "The file transfer view",
 };
 
 /** Each kind's PANE HEADER toggle button's normal (undocked) title —
@@ -85,6 +87,7 @@ export const EMBED_TOGGLE_TITLE: Record<EmbedKind, string> = {
   group: "Group lifecycle (Alt+O)",
   editor: "File editor (Alt+F)",
   decisions: "Needs you — decisions & demos (Alt+Q)",
+  transfer: "File transfer (remote machine panes)",
 };
 
 /** One embeddable view's plumbing, registered once that view is lazily
@@ -805,6 +808,8 @@ export class PaneEmbeds {
         return this.pane.views.issuesBtn;
       case "editor":
         return this.pane.views.fileEditBtn;
+      case "transfer":
+        return this.pane.views.transferBtn;
     }
   }
 
@@ -1032,6 +1037,7 @@ export class PaneEmbeds {
     if (this.pane.views.timelineOverlay && !this.pane.views.timelineOverlay.hidden) return this.pane.views.timelineOverlay;
     if (this.pane.views.groupOverlay && !this.pane.views.groupOverlay.hidden) return this.pane.views.groupOverlay;
     if (this.pane.views.fileEditOverlay && !this.pane.views.fileEditOverlay.hidden) return this.pane.views.fileEditOverlay;
+    if (this.pane.views.transferOverlay && !this.pane.views.transferOverlay.hidden) return this.pane.views.transferOverlay;
     return null;
   }
 }

@@ -40,7 +40,7 @@ export function openFailureIsTransient(stderrTail: string): boolean {
 }
 
 /** The ops the backend allows. */
-export type ProbeOp = "now" | "ls-dirs" | "git-branch" | "sessions";
+export type ProbeOp = "now" | "ls-dirs" | "git-branch" | "sessions" | "ls";
 
 /** A control character: refused in a name or a path that came back from a machine. */
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -82,6 +82,68 @@ export function parseLsDirs(lines: readonly string[]): DirListing {
     }
   }
   return { path, dirs };
+}
+
+/** The most entries one `ls` reply carries (`LS_MAX_ENTRIES` in `remoteprobe.rs`). The far loop
+ *  prints one more, so a folder of exactly this many is not read as cut. */
+export const MAX_LS_ENTRIES = 1000;
+
+/** What a machine says an entry is. `other` is a socket, a device, a pipe. */
+export type RemoteFileKind = "file" | "dir" | "link" | "other";
+
+/** One entry of a remote folder. */
+export interface RemoteFileRow {
+  name: string;
+  kind: RemoteFileKind;
+  /** Bytes; 0 for a folder's own size (it says nothing). */
+  size: number;
+  /** Modification time in ms (the machine's clock); 0 when not given. */
+  modifiedMs: number;
+}
+
+export interface RemoteListing {
+  /** The folder the machine resolved the request to (its own `pwd -P`), or null: the folder
+   *  does not exist, is not a folder, or cannot be entered. */
+  path: string | null;
+  rows: RemoteFileRow[];
+  /** More than `MAX_LS_ENTRIES` entries exist; only the first are in `rows`. */
+  capped: boolean;
+}
+
+const LS_KIND: Record<string, RemoteFileKind> = { f: "file", d: "dir", l: "link" };
+
+/** `P<folder>` then `E TAB type TAB size TAB mtime TAB name` per entry. A reply is foreign text,
+ *  so a row with a bad size or time, an empty name, a name with a `/` or a control character
+ *  (a tab in a name splits the row), or the names `.` and `..` is dropped: it cannot be an
+ *  entry of the folder, and it would put a second path into whatever the name is used for. */
+export function parseLs(lines: readonly string[]): RemoteListing {
+  let path: string | null = null;
+  const rows: RemoteFileRow[] = [];
+  let capped = false;
+  for (const line of lines) {
+    if (line.startsWith("P") && path === null && rows.length === 0) {
+      const p = line.slice(1);
+      if (p.startsWith("/") && p.length <= MAX_QUERY_CHARS * 2 && !CONTROL.test(p)) path = p;
+      continue;
+    }
+    if (!line.startsWith("E\t")) continue;
+    const [, type, size, mtime, ...rest] = line.split("\t");
+    const name = rest.join("\t");
+    if (type === undefined || size === undefined || mtime === undefined) continue;
+    if (!/^\d{1,15}$/.test(size) || !/^\d{1,13}(\.\d+)?$/.test(mtime)) continue;
+    if (name === "" || name === "." || name === ".." || name.includes("/") || CONTROL.test(name)) continue;
+    if (rows.length >= MAX_LS_ENTRIES) {
+      capped = true;
+      continue;
+    }
+    rows.push({
+      name,
+      kind: LS_KIND[type] ?? "other",
+      size: Number(size),
+      modifiedMs: Math.floor(Number(mtime)) * 1000,
+    });
+  }
+  return { path, rows, capped };
 }
 
 export type BranchRead = { kind: "branch"; name: string } | { kind: "detached"; hash: string };

@@ -21,6 +21,7 @@ import { TokenChartsView } from "./tokenchartsview";
 import { GroupView } from "./groupview";
 import { EMBED_MIN_PANEL_PX } from "./embedsplit";
 import { FileEditView } from "./fileedit";
+import { TransferView } from "./transferview";
 import { icon } from "./icons.ts";
 import { EMBED_TOGGLE_TITLE } from "./paneembeds";
 import type { Pane } from "./pane";
@@ -101,6 +102,11 @@ export class PaneViews {
   fileEditView: FileEditView | null = null;
   fileEditOverlay: HTMLElement | null = null;
   fileEditBtn!: HTMLButtonElement;
+  /** File transfer view (#3962): two panels, this PC and the machine, to copy files between
+   *  them. Only on an SSH pane; same no-resize overlay mechanics as the editor. */
+  transferView: TransferView | null = null;
+  transferOverlay: HTMLElement | null = null;
+  transferBtn!: HTMLButtonElement;
 
   constructor(private readonly pane: Pane, header: HTMLElement) {
     this.tasksBtn = document.createElement("button");
@@ -208,6 +214,41 @@ export class PaneViews {
       this.toggleFileEditView();
     });
     header.appendChild(this.fileEditBtn);
+
+    // File transfer (#3962): only a pane that runs on a remote machine has anything to
+    // transfer with, so the button is hidden until `syncTransferBtn` finds an SSH pane.
+    this.transferBtn = document.createElement("button");
+    this.transferBtn.className = "pane-btn pty-only";
+    this.transferBtn.textContent = "⇄";
+    this.transferBtn.title = EMBED_TOGGLE_TITLE.transfer;
+    this.transferBtn.hidden = true;
+    this.transferBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.toggleTransferView();
+    });
+    header.appendChild(this.transferBtn);
+  }
+
+  /** Show the transfer button on an SSH pane and on no other. Called where the pane learns what
+   *  it runs (`start`, `respawnFresh`). A reveal changes what the header must fit. */
+  syncTransferBtn(): void {
+    const hide = !this.pane.isSshPane;
+    if (this.transferBtn.hidden === hide) return;
+    this.transferBtn.hidden = hide;
+    this.pane.scheduleHeaderSync();
+  }
+
+  /** Tear down every view that was built. Called by `Pane.dispose`. */
+  dispose(): void {
+    this.gitView?.dispose();
+    this.issuesView?.dispose();
+    this.tasksView?.dispose();
+    this.decisionsView?.dispose();
+    this.auditView?.dispose();
+    this.timelineView?.dispose();
+    this.groupView?.dispose();
+    this.fileEditView?.dispose();
+    this.transferView?.dispose();
   }
 
   /** Toggle the git view. It FLOATS over the top of the terminal — the
@@ -629,6 +670,42 @@ export class PaneViews {
       show: () => this.fileEditView!.show(),
       hide: () => this.fileEditView!.hide(),
       setPanelActive: (active) => this.fileEditView!.setPanelActive(active),
+      floorPx: () => EMBED_MIN_PANEL_PX,
+    });
+  }
+
+  /** Toggle the file transfer view (#3962): SSH panes only. Same no-resize overlay mechanics,
+   *  and the same dock-to-a-side contract, as the file editor. */
+  toggleTransferView(): void {
+    if (!this.pane.isSshPane) return;
+    if (this.pane.embeds.refuseOverlay("The file transfer view")) return;
+    this.ensureTransferView();
+    this.pane.embeds.toggleView("transfer");
+  }
+
+  /** Lazily construct the transfer view and register it into `embedRegistry`. */
+  ensureTransferView(): void {
+    if (this.transferView) return;
+    this.transferView = new TransferView({
+      machine: () => this.pane.sshProfile,
+      paneRemoteCwd: () => this.pane.remoteCwd,
+      onClose: () => this.toggleTransferView(),
+      onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("transfer", anchor),
+    });
+    this.transferOverlay = document.createElement("div");
+    this.transferOverlay.className = "git-overlay";
+    this.transferOverlay.hidden = true;
+    this.transferOverlay.append(
+      this.transferView.el,
+      this.pane.embeds.makeOverlayDivider(() => this.transferOverlay!)
+    );
+    this.pane.el.appendChild(this.transferOverlay);
+    this.pane.embeds.embedRegistry.set("transfer", {
+      overlayEl: this.transferOverlay,
+      viewEl: this.transferView.el,
+      show: () => this.transferView!.show(),
+      hide: () => this.transferView!.hide(),
+      setPanelActive: (active) => this.transferView!.setPanelActive(active),
       floorPx: () => EMBED_MIN_PANEL_PX,
     });
   }

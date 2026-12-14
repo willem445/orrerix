@@ -1010,6 +1010,10 @@ exactly as well as `tasks`/`audit`/`group` do. `issues` remains the one
 excluded kind, for a reason that has nothing to do with what kind of view
 it is — see *Why these kinds survive a whole-group resume*, below.
 
+**`transfer` (the SSH pane's file transfer view, #3962) is not restorable either.** It exists on an SSH
+pane only, which restores dormant and reconnects on a human's click. A docked transfer view is
+therefore not part of `PersistedEmbedView`; its jobs are not saved either.
+
 **Migrated from BOTH earlier shapes, neither of which ever shipped in a
 release.** This PR generalized twice within the same review cycle — first
 task-board-only (`taskEmbed: number`), then any-of-five-but-one-slot

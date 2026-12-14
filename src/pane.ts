@@ -481,7 +481,8 @@ export type EmbedKind =
   | "editor"
   | "timeline"
   | "tokens"
-  | "decisions";
+  | "decisions"
+  | "transfer";
 
 /** #1042: compile-time pin that every view `embedtoggle.ts` lets declare the
  *  pane's cwd really is an `EmbedKind`. That module takes a plain `string` so it
@@ -958,6 +959,7 @@ export class Pane implements VoiceTargetPane {
       { id: "issues", el: this.views.issuesBtn, priority: false },
       { id: "git", el: this.views.gitBtn, priority: false },
       { id: "file-edit", el: this.views.fileEditBtn, priority: false },
+      { id: "transfer", el: this.views.transferBtn, priority: false },
       // #2116's Notes button folds like every other view toggle. Registered
       // rather than merely appended: the registry is what `headerTail` is
       // filtered from, so an unregistered control is not replayed by
@@ -1062,7 +1064,7 @@ export class Pane implements VoiceTargetPane {
   // ------------------------------------------------------------------
 
   /** Coalesce the overflow pass to the end of a resize burst. */
-  private scheduleHeaderSync(): void {
+  scheduleHeaderSync(): void {
     if (this.disposed) return;
     clearTimeout(this.headerSyncTimer);
     this.headerSyncTimer = window.setTimeout(() => this.syncHeaderOverflow(), HEADER_SYNC_MS);
@@ -3223,18 +3225,11 @@ export class Pane implements VoiceTargetPane {
     notifyPaneDisposed(this);
     this.compose.voiceIndicator?.remove();
     this.compose.clearAttachments(); // revoke any lingering thumbnail object URLs
-    this.views.gitView?.dispose();
-    this.views.issuesView?.dispose();
-    this.views.tasksView?.dispose();
-    this.views.decisionsView?.dispose();
+    this.views.dispose();
     // Drop any focus request parked for a view that will never render again,
     // so it cannot be picked up by a later instance of that view (#1091 slice
     // C — `PendingEmbedFocus.clear`'s own stated purpose).
     for (const kind of EMBED_KINDS) this.embeds.pendingFocus.clear(kind);
-    this.views.auditView?.dispose();
-    this.views.timelineView?.dispose();
-    this.views.groupView?.dispose();
-    this.views.fileEditView?.dispose();
     // The surfaces a CONTENT pane hosts (#214, #217). Exactly one is ever non-null.
     this.filesView?.dispose();
     this.editorPaneView?.dispose();

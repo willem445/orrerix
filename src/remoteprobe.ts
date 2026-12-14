@@ -17,7 +17,7 @@ import { sshProfilesStore } from "./sshstore";
 /** The ssh host arguments of a machine, from the stored machine as it is NOW and the address
  *  its last launch resolved (`probeHostArgs` has the rules). Null when the machine is gone or
  *  has no address to use. */
-async function hostArgsFor(machineId: string): Promise<string[] | null> {
+export async function hostArgsFor(machineId: string): Promise<string[] | null> {
   const store = await sshProfilesStore.read();
   const profile = store?.profiles.find((p) => p.id === machineId);
   if (!profile) return null;

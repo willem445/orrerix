@@ -7925,3 +7925,143 @@ button.wf-finding:hover { background: var(--surface-2); }
   .tdp-qa-chip { animation: none; }
   .tdp * { transition-duration: 1ms !important; }
 }
+
+/* ---------- file transfer view (#3962) ---------- */
+/* Two folder panels, this PC and a remote machine, with the copy buttons between them and one
+   row per transfer below. It floats over the terminal through `.git-overlay` (or docks in an
+   embed slot), so the terminal is never resized. Narrow: the panels stack. */
+.pane-xfer {
+  flex: 1; min-height: 0; min-width: 0; position: relative;
+  display: flex; flex-direction: column;
+  background: var(--surface-0);
+  font-size: 12px;
+  outline: none;
+  container-type: inline-size;
+}
+.pane-xfer[hidden] { display: none; }
+.xfer-head {
+  display: flex; align-items: center; gap: 7px; flex: none;
+  height: 30px; padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--surface-2);
+}
+.xfer-title { font-weight: 600; font-size: 12px; }
+.xfer-spacer { flex: 1; }
+.xfer-head .pane-btn, .xfer-panel .pane-btn { opacity: 1; }
+.xfer-panels { flex: 1 1 0; min-height: 0; display: flex; flex-direction: row; align-items: stretch; }
+.xfer-mid {
+  flex: none; display: flex; flex-direction: column; justify-content: center; gap: 8px;
+  padding: 0 8px; border-left: 1px solid var(--surface-2); border-right: 1px solid var(--surface-2);
+}
+.xfer-copy {
+  background: var(--surface-1); color: var(--ink); font: inherit; white-space: nowrap;
+  border: 1px solid var(--line-strong); border-radius: 5px; padding: 4px 10px; cursor: pointer;
+}
+.xfer-copy:hover:not(:disabled) { border-color: var(--accent); }
+.xfer-copy:disabled { opacity: 0.4; cursor: default; }
+.xfer-panel {
+  flex: 1 1 0; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+}
+.xfer-panel.drop-target { outline: 2px dashed var(--accent); outline-offset: -3px; }
+.xfer-panel.loading .xfer-list { opacity: 0.6; }
+.xfer-panel-title {
+  flex: none; padding: 5px 10px 2px; font-weight: 600; color: var(--ink-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.xfer-bar { flex: none; display: flex; align-items: center; gap: 2px; padding: 2px 6px 4px; }
+.xfer-path {
+  flex: 1; min-width: 0; background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--line-strong); border-radius: 5px;
+  font: inherit; padding: 2px 7px; outline: none;
+}
+.xfer-path:focus { border-color: var(--accent); }
+.xfer-hidden-toggle.active { color: var(--accent); }
+.xfer-newrow { flex: none; display: flex; align-items: center; gap: 6px; padding: 2px 10px 4px; }
+.xfer-newrow[hidden] { display: none; }
+.xfer-newname {
+  flex: 1; min-width: 0; background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--accent); border-radius: 5px; font: inherit; padding: 2px 7px; outline: none;
+}
+.xfer-cols, .xfer-row {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) 72px 128px; align-items: center;
+  column-gap: 6px; padding: 0 10px;
+}
+.xfer-cols {
+  flex: none; color: var(--ink-faint); font-size: 11px; height: 20px;
+  border-bottom: 1px solid var(--surface-2);
+}
+.xfer-cols .xfer-col-name { grid-column: 1 / 3; }
+.xfer-col-size, .xfer-size { text-align: right; }
+.xfer-list { flex: 1 1 0; min-height: 0; overflow: auto; outline: none; }
+.xfer-list:focus-visible { box-shadow: inset 0 0 0 1px var(--focus); }
+.xfer-row { height: 22px; cursor: default; user-select: none; }
+.xfer-row:hover { background: var(--surface-1); }
+.xfer-row.selected { background: var(--selection); }
+.xfer-row.hidden-entry { opacity: 0.65; }
+.xfer-row.link, .xfer-row.other { color: var(--ink-dim); font-style: italic; }
+.xfer-icon { display: inline-flex; align-items: center; }
+.xfer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xfer-size, .xfer-time { color: var(--ink-dim); font-size: 11px; white-space: nowrap; }
+.xfer-foot {
+  flex: none; min-height: 18px; padding: 2px 10px; color: var(--ink-faint); font-size: 11px;
+  border-top: 1px solid var(--surface-2);
+}
+.xfer-foot.error { color: var(--state-danger); }
+.xfer-notice, .xfer-confirm {
+  flex: none; padding: 5px 12px; border-top: 1px solid var(--surface-2);
+}
+.xfer-notice { color: var(--state-attention); }
+.xfer-notice[hidden], .xfer-confirm[hidden], .xfer-jobs[hidden] { display: none; }
+.xfer-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  background: color-mix(in srgb, var(--state-attention) 10%, var(--surface-0));
+}
+.xfer-confirm-text { flex: 1 1 260px; min-width: 0; }
+.xfer-confirm-hint { color: var(--ink-dim); }
+.xfer-confirm-buttons { display: flex; gap: 6px; }
+.xfer-jobs {
+  flex: none; max-height: 34%; overflow: auto; border-top: 1px solid var(--surface-2);
+}
+.xfer-job {
+  display: grid; grid-template-columns: minmax(0, 1fr) 120px auto; align-items: center;
+  column-gap: 10px; padding: 4px 12px; border-bottom: 1px solid var(--surface-1);
+}
+.xfer-job-text { min-width: 0; }
+.xfer-job-label, .xfer-job-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xfer-job-status { color: var(--ink-dim); font-size: 11px; }
+.xfer-job.error .xfer-job-status { color: var(--state-danger); }
+.xfer-job.done .xfer-job-status { color: var(--state-ok); }
+.xfer-track { height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.xfer-fill { height: 100%; width: 0; background: var(--state-working); transition: width 0.2s var(--ease); }
+.xfer-job.error .xfer-fill { background: var(--state-danger); }
+.xfer-job.done .xfer-fill { background: var(--state-ok); }
+.xfer-job.cancelled .xfer-fill { background: var(--ink-faint); }
+.xfer-job.waiting .xfer-fill { width: 30%; animation: xfer-wait 1.1s ease-in-out infinite alternate; }
+@keyframes xfer-wait { from { margin-left: 0; } to { margin-left: 70%; } }
+.xfer-job-btn {
+  background: none; border: 1px solid var(--line-strong); border-radius: 5px; color: var(--ink-dim);
+  font: inherit; font-size: 11px; padding: 1px 8px; cursor: pointer;
+}
+.xfer-job-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--accent); }
+.xfer-job-btn:disabled { opacity: 0.5; cursor: default; }
+.xfer-drag-ghost {
+  position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none;
+  max-width: 260px; padding: 3px 9px; border-radius: 5px;
+  background: var(--surface-2); color: var(--ink); border: 1px solid var(--accent);
+  font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  box-shadow: var(--shadow-float);
+}
+@container (max-width: 560px) {
+  .xfer-panels { flex-direction: column; }
+  .xfer-mid {
+    flex-direction: row; justify-content: center; padding: 4px 8px;
+    border-left: 0; border-right: 0;
+    border-top: 1px solid var(--surface-2); border-bottom: 1px solid var(--surface-2);
+  }
+  .xfer-cols, .xfer-row { grid-template-columns: 18px minmax(0, 1fr) 64px; }
+  .xfer-col-time, .xfer-time { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xfer-job.waiting .xfer-fill { animation: none; }
+  .xfer-fill { transition: none; }
+}

@@ -507,7 +507,7 @@ fn enter_folder(
     }
     let local = quote_sftp_arg(&local_arg(local_dir, parent)?)?;
     let remote = quote_sftp_arg(&remote_join(remote_dir, parent))?;
-    let shown = if parent.is_empty() { "the folder".to_string() } else { parent.to_string() };
+    let shown = if parent.is_empty() { "the target folder".to_string() } else { parent.to_string() };
     plan.commands.push(Cmd {
         text: format!("lcd {local}"),
         file: None,

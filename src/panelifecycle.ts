@@ -109,6 +109,7 @@ export class PaneLifecycle {
     this.pane.sshRemote = opts.ssh?.remote ?? null;
     seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
     this.pane.setName(opts.name ?? "shell");
+    this.pane.views.syncTransferBtn(); // the file transfer button is for SSH panes (#3962)
     this.pane.launchedCommand = !!opts.command?.trim();
     // Retain the launch inputs for a later capture() into the persisted layout
     // (#194). Purely a record — the spawn below still reads them straight off opts.
@@ -581,6 +582,7 @@ export class PaneLifecycle {
     if (this.pane.ptyId !== null) stopGitWatch(this.pane.ptyId);
     this.pane.ptyId = null;
     if (opts.name) this.pane.setName(opts.name);
+    this.pane.views.syncTransferBtn();
     this.pane.launchedCommand = !!opts.command?.trim();
     this.pane.spawnCommand = opts.command ?? null;
     this.pane.syncNotesBtn();

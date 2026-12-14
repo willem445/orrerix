@@ -119,6 +119,18 @@ const VIEWS: ViewRow[] = [
     why: "woken from pane.ts, not from its own file: every shell prompt and every backend git-changed calls GitView.notifyPrompt (Pane.onExternalGitChange). It answers the rule a second way as well as through hide() — notifyPrompt early-returns on !this.visible, and its scheduled trailing run re-tests that — but the waker is real and a per-file scan cannot see it.",
   },
   {
+    kind: "transfer",
+    source: "src/transferview.ts",
+    woken: true,
+    indirectWaker: true,
+    why:
+      "the remote-xfer progress events, subscribed through remotexfer.ts's onXferEvent wrapper " +
+      "and read for the life of the view on purpose: a transfer goes on while the view is " +
+      "hidden and its row must keep the truth. An event is the text and the width of one row, " +
+      "at most one per 150 ms per job (the backend's EMIT_GAP). The file-drop subscription is " +
+      "armed by show() and released by hide(), which also lets go of the machine's session.",
+  },
+  {
     kind: "issues",
     source: "src/issuesview.ts",
     woken: false,

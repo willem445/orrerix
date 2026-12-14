@@ -398,8 +398,9 @@ fn makeargv(line: &str, master: bool) -> Vec<String> {
     out
 }
 
-/// `undo_glob_escape`: what sftp does to a path that is not globbed.
-fn undo_glob_escape(s: &str) -> String {
+/// `undo_glob_escape`: what sftp does to a path that is not globbed. The current release also
+/// reads `{` and `}`.
+fn undo_glob_escape(s: &str, master: bool) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -411,7 +412,7 @@ fn undo_glob_escape(s: &str) -> String {
         }
         i += 1;
         match chars.get(i) {
-            Some(&c) if matches!(c, '?' | '[' | '*' | '\\') => {
+            Some(&c) if matches!(c, '?' | '[' | '*' | '\\') || (master && matches!(c, '{' | '}')) => {
                 out.push(c);
                 i += 1;
             }
@@ -473,11 +474,11 @@ fn every_path_comes_back_from_the_sftp_parser_as_the_path_it_meant() {
             assert_eq!(get.len(), 3, "master={master} {path:?}: {get:?}");
             assert_eq!(get[0], "get");
             assert_eq!(glob_literal(&get[1]).as_deref(), Some(path), "master={master} {path:?}: the globbed path");
-            assert_eq!(undo_glob_escape(&get[2]), path, "master={master} {path:?}: the target");
+            assert_eq!(undo_glob_escape(&get[2], master), path, "master={master} {path:?}: the target");
             for verb in ["lcd", "mkdir", "-mkdir"] {
                 let one = makeargv(&format!("{verb} {word}").trim_start_matches('-').to_string(), master);
                 assert_eq!(one.len(), 2, "{verb} {path:?}: {one:?}");
-                assert_eq!(undo_glob_escape(&one[1]), path, "master={master} {verb} {path:?}");
+                assert_eq!(undo_glob_escape(&one[1], master), path, "master={master} {verb} {path:?}");
             }
         }
     }

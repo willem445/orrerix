@@ -49,6 +49,7 @@
 //! | --- | --- | --- |
 //! | `now` | none | the far clock in seconds, for the skew |
 //! | `ls-dirs` | a folder | `P<resolved folder>`, then `D<name>` per visible subfolder (at most 500) |
+//! | `ls` | a folder | `P<resolved folder>`, then `E TAB type TAB size TAB mtime TAB name` per entry, hidden ones too (at most [`LS_MAX_ENTRIES`] plus one, so the app can tell a full folder from a cut one). Type is `f` file, `d` folder, `l` link or `o` other |
 //! | `git-branch` | a folder | `B<branch>`, or `H<short hash>` when detached; nothing when it is no repository or `git` is missing |
 //! | `sessions` | `<cli> <since>` | `S TAB id TAB mtime TAB start TAB cwd` per session file whose far-clock mtime is at or after `since` seconds (copilot, codex; at most 300). `start` is the session's own start time as ISO text (copilot `created_at`, codex first-line `timestamp`), empty when the file has none |
 //!
@@ -78,7 +79,11 @@ use std::time::{Duration, Instant};
 use tauri::Manager;
 
 /// The ops the loop knows. Anything else is refused before it is written.
-pub const OPS: [&str; 4] = ["now", "ls-dirs", "git-branch", "sessions"];
+pub const OPS: [&str; 5] = ["now", "ls-dirs", "git-branch", "sessions", "ls"];
+
+/// The most entries an `ls` reply carries. The far loop prints one more than this, so the
+/// frontend can tell "exactly this many" from "more than this many" and say so.
+pub const LS_MAX_ENTRIES: usize = 1000;
 
 /// The longest argument, in bytes.
 pub const MAX_ARG_BYTES: usize = 1024;
@@ -150,6 +155,21 @@ const LOOP_LINES: &[&str] = &[
     r#"printf "P%s\n" "$(pwd -P)";"#,
     r#"for d in ./*/; do if [ -d "$d" ]; then d=${d#./}; printf "D%s\n" "${d%/}"; fi; done | head -n 500;"#,
     r#"return 0; };"#,
+    // The files and folders of one folder: `P<folder>`, then `E TAB type TAB size TAB mtime TAB
+    // name` per entry (type f, d, l or o; mtime in seconds, maybe with a fraction). GNU find
+    // prints the rows in one process. A find without -printf (BSD, busybox) takes the loop, which
+    // asks stat once per entry. Hidden entries are listed: the app decides what to show. At most
+    // one more row than LS_MAX_ENTRIES leaves the loop.
+    r#"op_files() { p=$(rp "$1"); cd -- "$p" || return 0;"#,
+    r#"printf "P%s\n" "$(pwd -P)";"#,
+    r#"if find . -maxdepth 0 -printf "" >/dev/null 2>&1; then"#,
+    r#"find . -mindepth 1 -maxdepth 1 -printf "E\t%y\t%s\t%T@\t%f\n" 2>/dev/null;"#,
+    r#"else for f in ./* ./.[!.]* ./..?*; do"#,
+    r#"[ -e "$f" ] || [ -L "$f" ] || continue;"#,
+    r#"if [ -L "$f" ]; then t=l; elif [ -d "$f" ]; then t=d; elif [ -f "$f" ]; then t=f; else t=o; fi;"#,
+    r#"sm=$(stat -c "%s %Y" "$f" 2>/dev/null || stat -f "%z %m" "$f" 2>/dev/null) || sm="0 0";"#,
+    r#"printf "E\t%s\t%s\t%s\t%s\n" "$t" "${sm% *}" "${sm#* }" "${f#./}"; done; fi | head -n 1001;"#,
+    r#"return 0; };"#,
     // The branch, or the short hash when detached. Nothing when git or the repository is absent.
     r#"op_branch() { p=$(rp "$1"); [ -d "$p" ] || return 0;"#,
     r#"command -v git >/dev/null 2>&1 || return 0;"#,
@@ -198,6 +218,7 @@ const LOOP_LINES: &[&str] = &[
     r#"ls-dirs) out=$(op_ls "$arg" </dev/null 2>/dev/null); code=$?;;"#,
     r#"git-branch) out=$(op_branch "$arg" </dev/null 2>/dev/null); code=$?;;"#,
     r#"sessions) out=$(op_sessions "$arg" </dev/null 2>/dev/null); code=$?;;"#,
+    r#"ls) out=$(op_files "$arg" </dev/null 2>/dev/null); code=$?;;"#,
     r#"*) out=""; code=2;;"#,
     r#"esac;"#,
     r#"if [ -n "$out" ]; then printf "%s\n" "$out" | head -n 4000; fi;"#,
@@ -220,6 +241,20 @@ pub fn remote_command() -> String {
 /// and the far command. Refuses an empty list, a bare `--` (it would end the host
 /// arguments early), a NUL or a line break.
 pub fn probe_args(host_args: &[String]) -> Result<Vec<String>, String> {
+    check_host_words(host_args)?;
+    let mut out: Vec<String> = PROBE_OPTIONS.iter().map(|s| (*s).to_string()).collect();
+    out.extend(host_args.iter().cloned());
+    out.push("--".to_string());
+    out.push(remote_command());
+    Ok(out)
+}
+
+/// What every ssh child of the remote features checks before it spawns: the host arguments
+/// are not empty, hold no bare `--` (it would end them early), no NUL and no line break, and
+/// have the destination as the last word ([`check_host_shape`]). Shared by the probe session,
+/// the folder listing of a download and the transfer (`remotexfer.rs`), so the three cannot
+/// drift apart.
+pub fn check_host_words(host_args: &[String]) -> Result<(), String> {
     if host_args.is_empty() {
         return Err("no host arguments".to_string());
     }
@@ -231,12 +266,7 @@ pub fn probe_args(host_args: &[String]) -> Result<Vec<String>, String> {
             return Err("a control character in the host arguments".to_string());
         }
     }
-    check_host_shape(host_args)?;
-    let mut out: Vec<String> = PROBE_OPTIONS.iter().map(|s| (*s).to_string()).collect();
-    out.extend(host_args.iter().cloned());
-    out.push("--".to_string());
-    out.push(remote_command());
-    Ok(out)
+    check_host_shape(host_args)
 }
 
 /// The ssh options that take their value as the NEXT word when written alone (`-p 22`).
@@ -281,7 +311,7 @@ pub fn check_request(op: &str, arg: &str) -> Result<(), String> {
     }
     match op {
         "now" if !arg.is_empty() => Err("`now` takes no argument".to_string()),
-        "ls-dirs" | "git-branch" if arg.trim().is_empty() => {
+        "ls-dirs" | "git-branch" | "ls" if arg.trim().is_empty() => {
             Err("the folder is empty".to_string())
         }
         "sessions" => {

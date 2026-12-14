@@ -38,6 +38,10 @@ pub const APP_COMMANDS: &[&str] = &[
     "remote_probe_open",
     "remote_probe_request",
     "remote_probe_close",
+    // remotexfer (3)
+    "remote_xfer_start",
+    "remote_xfer_cancel",
+    "remote_xfer_home",
     // sessions (3)
     "list_sessions",
     "record_copilot_launch_posture",

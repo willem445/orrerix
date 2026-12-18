@@ -90,7 +90,7 @@ import {
   type OrchestratorConfig,
   type AttentionItem,
 } from "./orchestration";
-import { LEAD_RESTORE_GUARDRAILS } from "./agents";
+import { LEAD_RESTORE_GUARDRAILS, getChannelTools } from "./agents";
 import { typeForkInto } from "./forkopen";
 import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
 import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
@@ -1181,9 +1181,9 @@ async function restoreDocked(
  *  `configs/solo-N.json` that agent's exit already deleted (and cleared the
  *  token for), so replaying them hard-errors claude and authenticates nothing
  *  on copilot. `stripSoloMcpFlags` (pure, panerestore.ts) removes them and
- *  reports which CLI they belonged to; when it reports none (a custom
- *  command, or a channel-tools-off launch — nothing was ever minted) this is
- *  a no-op and the command comes back unchanged.
+ *  reports which CLI they belonged to; when it reports none (a custom command,
+ *  a channel-tools-off launch), or channel tools are off NOW (#3964), the pane
+ *  restores as the plain CLI with no MCP flags.
  *
  *  When a solo identity WAS recorded, this re-mints a fresh one via
  *  `soloPrepare` — same best-effort contract as a live launch
@@ -1227,7 +1227,7 @@ async function remintSoloIdentity(
   // themselves keeps it across a restore (C1 review F2, closed here).
   const stripped = stripSoloMcpFlags(command, argv, stripLeadMarker);
   if (lead) return remintLeadIdentity(name, cwd, stripped);
-  if (!stripped.cli) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
+  if (!stripped.cli || !getChannelTools()) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
   try {
     const prepared = await soloPrepare(stripped.cli, cwd ?? "", name);
     const withArgs = appendSoloMcpArgs(stripped.command, stripped.argv, prepared.mcp_args);

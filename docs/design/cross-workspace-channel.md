@@ -391,7 +391,8 @@ actually viable for full membership: claude/copilot's MCP flags must be on the c
 line the process boots with, and by the time a human right-clicks Connect on an
 already-running pane it's too late to hand it new flags (the "you cannot inject an MCP
 server into an already-running CLI" constraint that motivates the whole adopt-on-connect
-design). So the launcher gained a persisted **"Channel tools"** checkbox (`src/agents.ts`'s
+design). So the launcher gained a persisted **"Channel tools"** checkbox, which since #3964
+defaults OFF (see the paragraph after this one) (`src/agents.ts`'s
 `getChannelTools`/`setChannelTools`, the identical default-ON/explicit-"0"-off shape as the
 existing autopilot toggle), shown only for claude/copilot, checked once at launch — no
 prompt at launch (a persisted default) and no prompt mid-connect either way. Default ON:
@@ -400,6 +401,14 @@ the toggle off doesn't lose the pane's connectability, only its head start — a
 unminted claude/copilot pane simply falls through to the same delivery-only
 adopt-on-connect path every other CLI already uses, indistinguishable in the UI from a
 codex/gemini pane until upgraded.
+
+**Default OFF since #3964.** On claude the solo MCP config comes with
+`--strict-mcp-config`, which hides every MCP server the user configured, at every scope.
+So a default-ON toggle made every normal agent pane lose the user's own servers. The
+default is now OFF, under a new storage key (the old key holds the "1" every launch wrote
+while the default was ON), and a restore re-mints a solo identity only while the toggle is
+on (`remintSoloIdentity`). Lead panes and orchestration agents are not affected: they need
+the Orrerix MCP and keep it.
 
 **Already-running / pre-feature panes — adopt-on-connect.** loomux owns the pty for any
 live pane today, so inbound delivery works regardless of when the pane was launched;

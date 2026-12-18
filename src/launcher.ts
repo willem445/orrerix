@@ -850,7 +850,7 @@ export class WelcomeForm {
 
     // Channel tools toggle (#271 W3 addendum, part A2 / PR #289 review round
     // 2, N1): whether a claude/copilot agent pane eagerly mints a
-    // channel-scoped MCP token at launch. Default ON (`getChannelTools`),
+    // channel-scoped MCP token at launch. Default OFF (`getChannelTools`),
     // shown only for claude/copilot — every other CLI has no spawn-flag
     // config seam and stays lazy (adopt-on-connect) regardless of this
     // toggle, so showing it there would promise something loomux can't do.
@@ -860,7 +860,7 @@ export class WelcomeForm {
     const channelToolsLabel = document.createElement("label");
     channelToolsLabel.className = "dlg-toggle";
     const channelToolsText = document.createElement("span");
-    channelToolsText.textContent = "Channel tools — connectable to other panes as soon as it starts";
+    channelToolsText.textContent = "Channel tools — add the Orrerix MCP so this pane can send to channels";
     channelToolsLabel.append(this.channelToolsInput, channelToolsText);
     this.channelToolsField = document.createElement("div");
     this.channelToolsField.className = "dlg-field";

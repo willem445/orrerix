@@ -40,6 +40,8 @@ pub mod ptyout; // pub: the #712 output-coalescing integration test drives `pty_
 pub mod rootreg; // pub: the #1042 declared-root integration tests link its admit helpers
 pub mod sshagent; // pub: the #2368 integration test drives `drive_ssh_add` against a fake ssh-add
 pub mod machinecmd; // pub: the #3952 integration test drives `run_launch`/`plan_launch` against a stand-in program
+#[cfg(target_os = "windows")]
+mod sshfind; // the local ssh.exe lookup; `pty::find_ssh` re-exports it
 pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` against a stand-in program
 pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser and a session against stand-in children
 pub mod remotexfer; // pub: the #3962 integration test drives the batch, the name checks and a job against stand-in children

@@ -60,8 +60,6 @@ import {
   shellKindOptions,
   resolveShellKind,
   isContentKind,
-  sshLaunchArgv,
-  sshMintsSessionId,
   sshRemoteCliWarning,
   sshRemoteCwdWarning,
   SSH_NO_CLIENT,
@@ -77,8 +75,10 @@ import {
   type RemoteShell,
   type SshProfile,
 } from "./sshprofile";
-import { sshAddRefusal, sshPassphraseGate } from "./sshagent";
 import { sshProfilesStore } from "./sshstore";
+import { launchRemoteAgent, launchSshPane, type RemoteAgentHost, type SshWelcomeResult } from "./launchssh";
+import { RunOnSection } from "./launcherrunon";
+import { runOnFormState, type RunOnLocalControl } from "./remoteagent";
 import { manageMachinesButton } from "./machinesdialog";
 import {
   agentCliKnobs,
@@ -228,27 +228,8 @@ export type WelcomeResult =
    *  probe: there is no directory it opens, and a vanished one costs the
    *  workspace half of a switch rather than the pane. */
   | { kind: "todo"; name: string; root: string }
-  /** An SSH pane (#887 S3): `argv` is the fully-composed local ssh command line —
-   *  the resolved `ssh.exe` path, the profile's option flags, the destination, and
-   *  (for a remote CLI) one quoted remote-command string. Composed HERE rather than
-   *  by the caller because everything it needs — the resolved client, the saved
-   *  profile, the minted session id — is what this form just did.
-   *
-   *  No `cwd`: the pane's LOCAL directory stays home (the repo is on the far end).
-   *  `profileId` is what the pane records — the connection, not its contents.
-   *
-   *  `defaultCli` is the profile's far-end CLI, carried alongside the argv because the
-   *  argv cannot express it: `argv[0]` is the local ssh client and the remote command is
-   *  one opaque quoted string after `--`. The pane's header mark needs the real agent, and
-   *  this is the only place on the launch path that still holds the profile (#992). */
-  | {
-      kind: "ssh";
-      name: string;
-      argv: string[];
-      profileId: string;
-      defaultCli: string | null;
-      sessionId?: string;
-    };
+  /** An SSH pane (#887 S3), or an Agent pane run on a remote machine (#3951). */
+  | SshWelcomeResult;
 
 const basename = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? "";
 
@@ -372,6 +353,8 @@ export class WelcomeForm {
   private sshKeepaliveInput: HTMLInputElement;
   private sshExtraInput: HTMLInputElement;
   private sshCliSel: HTMLSelectElement;
+  /** Run on (#3951): the machine picker of the Agent kind. */
+  private readonly runOn: RunOnSection;
   private sshRemoteCwdInput: HTMLInputElement;
   /** Inline warnings for the SSH section: no local ssh client, or a profile
    *  naming a remote CLI this build doesn't know. Never a blocker on its own —
@@ -663,6 +646,7 @@ export class WelcomeForm {
       this.applyOrchCli();
       this.applyAutopilot();
       this.applyChannelTools();
+      this.applyRunOn();
       this.updateName();
       this.paintPreview();
     });
@@ -1156,10 +1140,15 @@ export class WelcomeForm {
     actions.className = "dlg-actions";
     actions.append(this.submitBtn);
 
+    this.runOn = new RunOnSection(
+      () => ({ kind: this.kind, custom: this.agentSel.value === "custom" }),
+      () => this.applyKind()
+    );
     dlg.append(
       head,
       field("Kind", this.kindSel),
       this.agentField,
+      this.runOn.el,
       this.customField,
       this.countField,
       this.shellField,
@@ -1287,11 +1276,30 @@ export class WelcomeForm {
     this.applyAutopilot();
     this.applyChannelTools();
     this.applySubagents();
+    this.applyRunOn();
     this.updateName();
     // After `applyOrchCli`, never before: entering orchestrator mode can re-point the Agent
     // picker at a supported CLI, and a preview painted first would show the one it moved off.
     this.paintPreview();
     this.refreshRoster();
+  }
+
+  /** Run on (#3951): after every rule above has run, a picked machine takes the
+   *  local-only controls away (`runOnFormState`). Leaving "This PC" re-runs
+   *  `applyKind`, so those rules decide again and nothing is restored by hand. */
+  private applyRunOn(): void {
+    this.runOn.sync();
+    const state = runOnFormState(this.runOn.machineId !== null);
+    if (state.forceCount !== null) this.countInput.value = String(state.forceCount);
+    const controls: Record<RunOnLocalControl, HTMLElement> = {
+      count: this.countField,
+      repo: this.repoField,
+      worktree: this.worktreeField,
+      channelTools: this.channelToolsField,
+      subagents: this.subagentsField,
+      guardrails: this.guardFields,
+    };
+    for (const name of state.hide) controls[name].hidden = true;
   }
 
   /** Repaint the card-header CLI preview (#1020 item 4).
@@ -2011,7 +2019,8 @@ export class WelcomeForm {
       return;
     }
     const program = this.currentProgram();
-    if (!program) {
+    // A remote agent runs on another machine, so this PC's PATH says nothing about it.
+    if (!program || this.runOn.machineId) {
       this.agentWarn.classList.remove("visible");
       return;
     }
@@ -2031,7 +2040,7 @@ export class WelcomeForm {
   private updateName(): void {
     if (this.nameDirty) return;
     const where =
-      this.worktreeInput.value.trim() || basename(this.repoPicker.value.trim()) || "home";
+      this.runOn.picked()?.name ?? (this.worktreeInput.value.trim() || basename(this.repoPicker.value.trim()) || "home");
     if (this.kind === "ssh") {
       // The connection's own name is the useful title (it is what the human
       // chose to call that host); the destination is the honest fallback while
@@ -2363,12 +2372,62 @@ export class WelcomeForm {
     };
   }
 
+  /** What `launchSshPane` and `launchRemoteAgent` need from this form. */
+  private sshHost(machineId?: string): RemoteAgentHost {
+    return {
+      setBusy: (busy, label) => this.setBusy(busy, label),
+      refuse: (message, focus) => {
+        this.showError(message);
+        if (focus === "passphrase") this.sshPassphraseInput.focus();
+        else if (focus === "folder") machineId ? this.runOn.focusFolder() : this.sshRemoteCwdInput.focus();
+        this.setBusy(false);
+        this.latch.release();
+      },
+      program: () => this.resolveSshProgram(),
+      persist: (profile) => this.persistSshProfile(profile),
+      takePassphrase: () => {
+        const typed = this.sshPassphraseInput.value;
+        this.sshPassphraseInput.value = "";
+        return typed;
+      },
+      addIdentity: sshAddIdentity,
+      // Read at launch, never from `sshKnown`: the dialog may have edited it since.
+      readMachine: async () => {
+        const store = await this.sshProfiles.read();
+        return store && { machine: store.profiles.find((m) => m.id === machineId) ?? null };
+      },
+      autopilotArgv: (program) =>
+        invoke<string[]>("agent_autopilot_flags", { program, argv: true }).catch(() => null),
+    };
+  }
+
+  /** Run on (#3951): start the picked Agent on the picked machine. */
+  private async submitRemoteAgent(machineId: string): Promise<void> {
+    setAutopilot(this.autopilotInput.checked);
+    const levels = [...this.soloEffort.options].map((o) => o.value);
+    const result = await launchRemoteAgent(
+      {
+        program: this.currentProgram() ?? "",
+        isCustom: false,
+        folder: this.runOn.folder,
+        name: this.nameInput.value,
+        autopilot: this.autopilotInput.checked,
+        knobs: { shown: !this.soloKnobsField.hidden, model: this.soloModel.value, effort: this.soloEffort.value, levels },
+      },
+      this.sshHost(machineId)
+    );
+    if (result) this.fire(result);
+  }
+
   private async submit(): Promise<void> {
     // Re-entrancy guard FIRST — before any await — so a double-click / Enter
     // auto-repeat / impatient second click during the probe/launch gaps can't
     // run a second submit and duplicate the launch (rev-74 HIGH-1). A validation
     // error releases it (retry allowed); a fired result finishes it (one-shot).
     if (!this.latch.begin()) return;
+    // Run on (#3951): an Agent pane on a machine is an SSH pane — it takes none of
+    // the local agent path below (worktrees, MCP config, PATH probe, posture record).
+    if (this.runOn.machineId) return void (await this.submitRemoteAgent(this.runOn.machineId));
     // Static validation + shaping (pure, tested).
     const res = planPaneSetup(this.collectInput());
     if (!res.ok) {
@@ -2383,85 +2442,9 @@ export class WelcomeForm {
     const plan = res.plan;
 
     if (plan.kind === "ssh") {
-      // #887 S3. Order matters and is the whole of this arm:
-      //  1. resolve the LOCAL ssh client — no client, no launch, said once and
-      //     legibly instead of a pane that flashes an error and dies;
-      //  2. mint a session id, but only for a CLI whose identity travels on the
-      //     command line (claude) — see `sshMintsSessionId`;
-      //  3. compose the argv, catching the one class of refusal the builder
-      //     raises (a remote-command token cmd.exe cannot be handed safely,
-      //     which is a fixable data problem, not a bug);
-      //  4. save the connection, best-effort;
-      //  5. load the key into the user's own ssh-agent when a Key passphrase
-      //     was typed (#2368 slice A) — a refusal there ends the launch.
-      this.setBusy(true, "Connecting…");
-      const program = await this.resolveSshProgram();
-      if (!program) {
-        this.showError(SSH_NO_CLIENT);
-        this.setBusy(false);
-        this.latch.release();
-        return;
-      }
-      // Web Crypto, NOT a getrandom crate — constraint 2 governs the src-tauri
-      // dependency graph, not the webview (same call the agent path makes).
-      const sessionId = sshMintsSessionId(plan.profile.defaultCli) ? crypto.randomUUID() : undefined;
-      let argv: string[];
-      try {
-        argv = sshLaunchArgv(program, plan.profile, sessionId ?? null);
-      } catch (err) {
-        this.showError(String(err instanceof Error ? err.message : err));
-        this.sshRemoteCwdInput.focus();
-        this.setBusy(false);
-        this.latch.release();
-        return;
-      }
-      await this.persistSshProfile(plan.profile);
-      // 5. #2368 slice A — load the key into the user's OWN ssh-agent, once,
-      //    before anything spawns. Read and CLEARED in one statement: from here
-      //    on the only copy orrerix holds is this local, which dies with the
-      //    call. It is deliberately not on `plan`, on `PaneSetupInput`, or on
-      //    the `fire()` payload — those types have no field for it, which is
-      //    what makes "the passphrase cannot reach a pane" structural rather
-      //    than a habit.
-      //
-      //    A refusal ends the launch: no pane is spawned. That is the point —
-      //    a wrong passphrase can never hang a pane because it never reaches
-      //    one, and the message says how to get in anyway (blank the field and
-      //    let ssh ask inside the pane, which is the pre-#2368 path).
-      const passphrase = this.sshPassphraseInput.value;
-      this.sshPassphraseInput.value = "";
-      if (
-        sshPassphraseGate({ identityFile: plan.profile.identityFile, passphrase }) === "add"
-      ) {
-        let refusal: string | null;
-        try {
-          refusal = sshAddRefusal(
-            await sshAddIdentity(program, plan.profile.identityFile ?? "", passphrase)
-          );
-        } catch (err) {
-          // The command itself could not run. Same shape as a refusal: say so,
-          // spawn nothing, and leave the blank-field escape open.
-          refusal = sshAddRefusal({
-            kind: "failed",
-            detail: String(err instanceof Error ? err.message : err),
-          });
-        }
-        if (refusal) {
-          this.showError(refusal);
-          this.sshPassphraseInput.focus();
-          this.setBusy(false);
-          this.latch.release();
-          return;
-        }
-      }
-      this.fire({
-        kind: "ssh",
-        name: plan.name,
-        argv,
-        profileId: plan.profile.id,
-        defaultCli: plan.profile.defaultCli,
-        sessionId,
-      });
+      // #887 S3: the steps and their order are `launchSshPane`'s.
+      const result = await launchSshPane(plan, this.sshHost());
+      if (result) this.fire(result);
       return;
     }
 

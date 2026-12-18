@@ -22,20 +22,33 @@ export function soloKnobsOffered(program: string, levels: readonly string[]): bo
  *  rather than typed into a shell line. */
 const PLAIN_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
-/** The flags a Solo launch line gains from the two knobs, with a leading space, or
- *  "" when neither is set. Null when a value is set for a CLI with no knob flags,
+/** The words a Solo launch line gains from the two knobs, one per element, or []
+ *  when neither is set. Null when a value is set for a CLI with no knob flags,
  *  when the model is not a plain id, or when the effort is not one of `levels`.
- *  Model before effort, so the order is fixed. */
+ *  Model before effort, so the order is fixed. A remote pane quotes each word
+ *  itself, so it reads this form (#3951). */
+export function soloKnobArgv(
+  program: string,
+  model: string,
+  effort: string,
+  levels: readonly string[]
+): string[] | null {
+  if (!model && !effort) return [];
+  if (!hasKnobFlags(program)) return null;
+  if (model && !PLAIN_MODEL.test(model)) return null;
+  if (effort && !levels.includes(effort)) return null;
+  const flags = SOLO_KNOB_FLAGS[program];
+  return [...(model ? [flags.model, model] : []), ...(effort ? [flags.effort, effort] : [])];
+}
+
+/** The same words as one string with a leading space, or "" when there are none:
+ *  the shape a local launch line appends. Null where `soloKnobArgv` is null. */
 export function soloKnobFlags(
   program: string,
   model: string,
   effort: string,
   levels: readonly string[]
 ): string | null {
-  if (!model && !effort) return "";
-  if (!hasKnobFlags(program)) return null;
-  if (model && !PLAIN_MODEL.test(model)) return null;
-  if (effort && !levels.includes(effort)) return null;
-  const flags = SOLO_KNOB_FLAGS[program];
-  return `${model ? ` ${flags.model} ${model}` : ""}${effort ? ` ${flags.effort} ${effort}` : ""}`;
+  const argv = soloKnobArgv(program, model, effort, levels);
+  return argv === null ? null : argv.map((w) => ` ${w}`).join("");
 }

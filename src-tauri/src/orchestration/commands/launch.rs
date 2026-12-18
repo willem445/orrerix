@@ -9,9 +9,18 @@ use super::*;
 /// "autopilot / allow all" toggle is on (#101). Empty for CLIs with no known
 /// unattended surface. Shares `single_pane_autopilot_flags` with the group
 /// spawn path so the two can't drift. Stateless (no registry needed).
+///
+/// With `argv: true` the reply is a JSON array of words
+/// ([`single_pane_autopilot_argv`]) instead of one string, for a caller that
+/// quotes each word itself — a remote pane's ssh command line (#3951). Absent
+/// or `false` is the string reply the local launcher has always read.
 #[tauri::command]
-pub fn agent_autopilot_flags(program: String) -> String {
-    single_pane_autopilot_flags(&program)
+pub fn agent_autopilot_flags(program: String, argv: Option<bool>) -> Value {
+    if argv == Some(true) {
+        json!(single_pane_autopilot_argv(&program))
+    } else {
+        Value::String(single_pane_autopilot_flags(&program))
+    }
 }
 
 /// The model knobs (#687) loomux can actually set on `cli`, straight off its

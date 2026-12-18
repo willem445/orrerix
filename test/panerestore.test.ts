@@ -1606,7 +1606,14 @@ test("an ssh pane restores DORMANT with its connection + recorded session — ne
     name: "build box",
     profileId: "prof-7",
     sessionId: "remote-1",
+    remote: null,
   });
+});
+
+test("a Run on record restores dormant carrying what it ran, and no host field (#3951)", () => {
+  const remote = { cli: "pi", flags: ["--x"], cwd: "/srv/app" };
+  const action = planPaneRestore(pane({ paneKind: "ssh", name: "gpu", sshProfileId: "m1", sshRemote: remote }));
+  assert.deepEqual(action, { type: "dormant-ssh", name: "gpu", profileId: "m1", sessionId: null, remote });
 });
 
 test("an ssh pane with no recorded session still restores dormant (a login shell / non-claude CLI)", () => {
@@ -1614,7 +1621,7 @@ test("an ssh pane with no recorded session still restores dormant (a login shell
   // — and a plain login shell — restores with no session to resume. That is a
   // reconnect with a fresh conversation, not a pane that fails to come back.
   const action = planPaneRestore(pane({ paneKind: "ssh", name: "box", sshProfileId: "p1" }));
-  assert.deepEqual(action, { type: "dormant-ssh", name: "box", profileId: "p1", sessionId: null });
+  assert.deepEqual(action, { type: "dormant-ssh", name: "box", profileId: "p1", sessionId: null, remote: null });
 });
 
 test("an ssh pane whose profile was never recorded restores dormant with a null connection", () => {

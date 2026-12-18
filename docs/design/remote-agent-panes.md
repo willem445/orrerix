@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: step 1 of 4 (#3950). Steps 2 to 4 are described below and are not built.
+Status: steps 1 and 2 of 4 (#3950, #3951). Steps 3 and 4 are described below and are not built.
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -173,6 +173,82 @@ not harmless. They reach `ssh`, so `-o ProxyCommand=…`, `-o LocalCommand=…`
 with `PermitLocalCommand=yes`, and `-F <file>` run local commands. The webview
 is trusted, which is the same posture as a profile's `extraArgs`. The roster entry
 keeps a remote peer from reaching the command at all.
+
+## Step 2: Run on (#3951)
+
+The Agent kind of the launcher gets a **Run on** list: "This PC" or one entry per
+machine in the shared store. A machine turns the launch into an SSH launch.
+
+### A remote agent pane is an SSH pane
+
+The pane has `sshProfileId` set. So every exclusion keyed on `isSshPane` holds with
+no new code: the orchestration refusal, hidden notes, the usage gap, no folder chip,
+branch chip or git view, no count in the tab, no fork and no promote. Step 2 weakens
+none of them.
+
+### What runs where
+
+| Part | Where it runs | Why |
+| --- | --- | --- |
+| The agent CLI and its flags | The remote machine | That is the goal. |
+| The ssh client | This PC | It is the pane's process. |
+| Model and thinking flags (`soloKnobArgv`) | Sent | They are CLI flags. |
+| Autopilot flags (`agent_autopilot_flags` with `argv: true`) | Sent | They are CLI flags. |
+| Session id (claude and pi) | Sent | The id is a command-line value, so it survives ssh. |
+| `--mcp-config` (channel tools, subagents) | Never | It names a loopback server on this PC. Decision 3 defers tunnelling it. |
+| Worktrees and fan-out | Never | They are local git. |
+| The local PATH probe | Never | This PC's `PATH` says nothing about the remote one. |
+| The launch posture record | Never | It records a local pane. |
+| The copilot autopilot watcher | Never | It answers a dialog in a local pane. The human answers it in the remote pane. |
+
+The form takes the local controls away (`runOnFormState`). The launch does not rely on
+that: `planRemoteAgent` has no input for a count, a worktree, a repository or a
+channel setting, so a stale control cannot reach the command.
+
+### One quoted command, built from words
+
+The remote command is `[cli, ...flags, ...session flags]`. `sshLaunchParams` takes the
+optional launch record and hands the words to the existing per-word quoting. No code
+splits a string. For this the backend command `agent_autopilot_flags` takes an
+optional `argv` flag and then answers with a JSON array. Without it, the reply is
+the string the local launcher reads. The words come from the same atoms as the
+string, so the two cannot drift.
+
+A POSIX remote is the target. A `cmd` remote still works through `cmdQuote`. A flag
+word with `%` is refused with a message, because cmd.exe expands it inside quotes.
+
+### Read at launch, not from the form
+
+The launch reads the machine from the shared store when the human clicks Create. The
+picker is a snapshot, and the Remote machines dialog can edit or delete the machine
+under it. A deleted machine refuses. The launch never saves a profile: nothing is
+edited here.
+
+### The record, and Reconnect
+
+The pane keeps `sshRemote` (`{ cli, flags, cwd }`) beside `sshProfileId`. It holds no
+host field and no session id. The decoder reads three fields, drops the rest, and
+refuses a record with a bad word, too many words, or a long value. A refused record
+reads as absent, and Reconnect then uses the profile's default CLI, as it did before.
+
+Reconnect (`sshReconnectArgv`) takes the CLI, flags and folder from the record and
+everything about the host from the machine as it is now. It resumes claude with
+`--resume <id>` and pi with `--session-id <id>` (pi opens or creates). Any other
+CLI starts a new conversation. A notice says so on every such reconnect, whether or not an id was recorded
+(`newConversation`), and the Reconnect card text says it before the click. The folder in the record wins
+over the machine's default, so a reconnect runs where the first launch ran.
+
+The pane's mark and Agents-tab harness come from the CLI actually launched
+(`sshDefaultCli` is set from the record).
+
+### Left out
+
+- **No automatic reconnect on restore.** A restored remote pane is a dormant card with
+  Reconnect, as every SSH pane is. A follow-up can offer an opt-in reconnect.
+- No Key passphrase field on this path.
+- A custom command cannot run remotely.
+- The model menu in the form still comes from this PC's catalog. It is a suggestion
+  list, and the pick is validated as a plain id.
 
 ## What step 1 leaves out
 

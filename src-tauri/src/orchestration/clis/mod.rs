@@ -451,6 +451,45 @@ pub fn single_pane_autopilot_flags(program: &str) -> String {
     }
 }
 
+/// [`single_pane_autopilot_flags`] as an argv: one element per command-line
+/// word, so a caller that quotes each word itself (a remote pane's ssh command)
+/// never has to split a string. Built FROM the string form, so the two cannot
+/// drift. Empty where the string is empty.
+pub fn single_pane_autopilot_argv(program: &str) -> Vec<String> {
+    split_flag_words(&single_pane_autopilot_flags(program))
+}
+
+/// Splits a flag string into words. Whitespace separates words. A run inside
+/// double quotes is part of one word, and the quotes are dropped
+/// (`--allowedTools "Bash(git *)"` is two words). There are no escapes: no flag
+/// atom in this table carries a literal quote.
+pub fn split_flag_words(flags: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_quotes = false;
+    // A quoted empty string ("") is still a word, so track "started" apart from
+    // "non-empty".
+    let mut started = false;
+    for c in flags.chars() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+            started = true;
+        } else if c.is_whitespace() && !in_quotes {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            word.push(c);
+            started = true;
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
 /// 128-bit hex token from std's OS-seeded `RandomState` (each instance draws
 /// fresh OS entropy) mixed with time. Deliberately not getrandom-based: see
 /// the Cargo.toml note on bcryptprimitives/ProcessPrng. Tokens authenticate

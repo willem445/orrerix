@@ -254,6 +254,43 @@ another argument, and the whole of it handed to your own login shell:
 exec "$SHELL" -l -i -c 'cd '\''/srv/app'\'' && exec '\''claude'\'' '\''--session-id'\'' '\''<uuid>'\'''
 ```
 
+### Run an agent on a remote machine
+
+You do not have to open the **SSH** kind to start an agent on a machine you saved.
+The normal **Agent** kind has a **Run on** list: **This PC** (the default) and one
+entry for each machine in [Remote machines](#remote-machines-manage-and-test-your-connections).
+**Manage machines…** beside it opens the same dialog.
+
+Pick a machine and the form changes:
+
+| What | With a machine picked |
+| --- | --- |
+| **Agent** | Any listed agent except *Custom*. A custom command line is a local one you own. |
+| **Remote folder** | Replaces **Repository**. It starts as the machine's default folder. Blank means wherever ssh lands. |
+| **Autopilot, Model, Thinking level** | Stay. The flags go on the remote command line, the same ones a local pane would get. |
+| **Panes** | Fixed at 1. |
+| **Worktree, Channel tools, orrerix subagents** | Hidden. They need this PC: worktrees are local git, and the channel and subagent tools reach a server on this PC. |
+
+The pane is an SSH pane. Everything under
+[What doesn't work over SSH](#what-doesnt-work-over-ssh-and-why) applies to it,
+including the [orchestration boundary](#the-orchestration-boundary).
+
+Four things to know:
+
+- orrerix reads the machine from the saved list **when you click Create**. If you
+  edited or deleted it in the dialog after the form opened, the launch uses the
+  machine as it is now, and a deleted machine refuses with a message.
+- Nothing is checked on this PC's `PATH`. The agent must be installed on the
+  remote machine.
+- If the key has a passphrase and no ssh-agent holds it, ssh asks inside the pane.
+  The **Key passphrase** field belongs to the **SSH** kind.
+- **Copilot with Autopilot** shows its consent dialog in the remote pane. You answer
+  it there. On this PC orrerix answers it for you; it cannot do that over ssh.
+
+Claude Code and pi get a session id from orrerix, so Reconnect can resume them.
+Every other agent starts a new conversation on Reconnect. The Reconnect card says so, and a notice
+appears each time it happens.
+
 ### Which shell that runs in, and why it matters
 
 `ssh host -- '<command>'` does **not** get you the shell you get when you log in.
@@ -372,7 +409,11 @@ command line:
 - the connection is **re-read from `sshprofiles.json`**, so an edit you made
   between boots (a new port, a different remote folder) applies to the reconnect;
 - a recorded Claude session is **resumed** (`claude --resume <id>`) when the
-  connection still names Claude Code; otherwise it is a plain fresh connect.
+  connection still names Claude Code; otherwise it is a plain fresh connect;
+- a pane started from **Run on** also records the agent, its flags and its folder,
+  and Reconnect runs **that** line again. Claude resumes with `--resume <id>` and pi
+  with `--session-id <id>`. The host, port, key and jump host are still read from
+  the machine as it is now.
 
 If a recorded session could not be resumed — because you switched that connection
 to a CLI whose session identity orrerix cannot carry — the pane says so rather than

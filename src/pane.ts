@@ -21,6 +21,7 @@ import { admitRoot } from "./fileapi";
 import { voiceController, type VoiceTargetPane, type VoicePhase } from "./voicecontrol";
 import { pathTail, type ShellKind } from "./panesetup";
 import type { SshRemoteLaunch } from "./remoteagent";
+import { noteRemotePaneGone, reportRemoteCwd } from "./remotecwd";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
 import { invoke } from "./transport.ts";
 import { createOrderedWriter } from "./ptywrite";
@@ -552,6 +553,8 @@ export class Pane implements VoiceTargetPane {
   sshDefaultCli: string | null = null;
   /** What a Run on launch ran on the far host (#3951), kept for the saved record. */
   sshRemote: SshRemoteLaunch | null = null;
+  /** Where this SSH pane is on the REMOTE machine, as a POSIX path (#3953). Never a local path. */
+  remoteCwd: string | null = null;
   /** Standalone pane's channel-scoped identity (#271 W3 addendum) — a carrier
    *  DELIBERATELY separate from orchGroup/orchAgent/orchRoleName (those gate
    *  the full orchestration chrome; a plain standalone pane must never show
@@ -792,7 +795,7 @@ export class Pane implements VoiceTargetPane {
     this.branchEl.tabIndex = 0;
     this.branchEl.addEventListener("click", (e) => {
       e.stopPropagation();
-      this.toggleGitView();
+      if (!this.isSshPane) this.toggleGitView(); // an SSH pane's branch is remote text, not a local repo
     });
     meta.append(this.cwdEl, this.branchEl);
     header.appendChild(meta);
@@ -2387,7 +2390,7 @@ export class Pane implements VoiceTargetPane {
     // `dir_info` lookup, not the folder chip (already hidden in `start`). Return
     // before the git view's prompt signal too — that view is over a LOCAL repo
     // this pane has nothing to do with.
-    if (this.isSshPane) return;
+    if (this.isSshPane) return void reportRemoteCwd(this, payload); // the remote reads own it (#3953)
     // Every prompt is a "something may have happened" signal for the git
     // view, even when the directory itself didn't change.
     this.views.gitView?.notifyPrompt();
@@ -2935,6 +2938,9 @@ export class Pane implements VoiceTargetPane {
     }
   }
 
+  /** The remote branch chip (#3953): text only, from the machine. Null hides it. */
+  setRemoteBranch(label: string | null, tip: string | null): void { this.setMeta(this.branchEl, this.branchTextEl, label, tip); }
+
   private setMeta(
     wrap: HTMLElement,
     text: HTMLElement,
@@ -3196,6 +3202,7 @@ export class Pane implements VoiceTargetPane {
   dispose(killBackend = true): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (this.isSshPane) noteRemotePaneGone(); // let the machine's probe session go (#3953)
     this.resizeObs.disconnect();
     this.headerObs.disconnect(); // #2191 header-overflow observer
     this.closeOverflowMenu(); // drops its document-level click-away listener

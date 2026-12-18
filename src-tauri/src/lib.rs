@@ -41,6 +41,7 @@ pub mod rootreg; // pub: the #1042 declared-root integration tests link its admi
 pub mod sshagent; // pub: the #2368 integration test drives `drive_ssh_add` against a fake ssh-add
 pub mod machinecmd; // pub: the #3952 integration test drives `run_launch`/`plan_launch` against a stand-in program
 pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` against a stand-in program
+pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser and a session against stand-in children
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
 pub mod usage; // pub: exercised by orchestration integration tests
@@ -137,6 +138,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(startup_notice)
         .manage(pty::PtyManager::default())
+        .manage(remoteprobe::ProbeManager::default())
         .manage(voice::VoiceState::default())
         .manage(Arc::new(gitwatch::GitWatcher::new()))
         .manage(Arc::new(fileedit::SearchRegistry::default()))
@@ -215,6 +217,9 @@ pub fn run() {
             sshagent::ssh_add_identity,
             sshtest::ssh_test_connection,
             machinecmd::run_machine_command,
+            remoteprobe::remote_probe_open,
+            remoteprobe::remote_probe_request,
+            remoteprobe::remote_probe_close,
             sessions::list_sessions,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,
@@ -405,6 +410,10 @@ pub fn run() {
                 }
                 let state: tauri::State<pty::PtyManager> = window.app_handle().state();
                 state.kill_all();
+                // The background ssh sessions of the remote reads (#3953) end with the panes.
+                if let Some(probes) = window.app_handle().try_state::<remoteprobe::ProbeManager>() {
+                    probes.kill_all();
+                }
                 // Record a clean exit last, so a crash during teardown still
                 // leaves the sentinel for the next launch to report.
                 obs::mark_clean_exit();

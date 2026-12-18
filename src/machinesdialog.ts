@@ -37,6 +37,7 @@ import {
   type MachineDraft,
 } from "./machinesmodel";
 import { sshTestConnection } from "./pty";
+import { resetProbe } from "./proberesets";
 import { livePanesOnMachine, readMachineStatus, startMachine, stopMachine } from "./machinepower";
 import {
   argvToText,
@@ -185,6 +186,7 @@ export function openMachinesDialog(): Promise<void> {
         paint(key);
         return;
       }
+      resetProbe(profile.id); // testing a machine is a human acting on it (#3953)
       tests.set(key, { state: "busy", text: "Testing… (up to 20 seconds)" });
       paint(key);
       let verdictText: string;
@@ -661,6 +663,7 @@ export function openMachinesDialog(): Promise<void> {
           return;
         }
         drafts.clear(key);
+        resetProbe(built.profile.id); // an edit is a human acting on the machine (#3953)
         if (key === NEW_MACHINE_KEY) newId = crypto.randomUUID();
         await refresh();
         if (settled) return;

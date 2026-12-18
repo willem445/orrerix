@@ -142,11 +142,19 @@ function normalizeCwd(cwd: string): string {
  *  other knob in this module narrows it); and not already be in `claimed` —
  *  session ids already recorded on some OTHER pane, live or persisted, so a
  *  second null-id pane in the same folder can't re-adopt an id that's
- *  already spoken for. */
+ *  already spoken for.
+ *
+ *  `normalize` is how two folders are compared. The default is the local one
+ *  (case-insensitive, either separator). A pane on a POSIX remote machine passes
+ *  `posixCwdKey` (`remoteprobemodel.ts`): its folders are case-sensitive, so
+ *  `/srv/App` and `/srv/app` are two folders there, and a session of one must not
+ *  be adopted by a pane in the other (#3953). The empty-folder refusal below reads
+ *  the SAME function, so the two rules cannot disagree about what "unknown" is. */
 export function planSessionAdoption(
   panes: readonly ReconcilePane[],
   sessions: readonly SessionRecord[],
-  claimed: ReadonlySet<string>
+  claimed: ReadonlySet<string>,
+  normalize: (cwd: string) => string = normalizeCwd
 ): SessionAdoption[] {
   const candidatesFor = (pane: ReconcilePane): SessionRecord[] =>
     sessions.filter(
@@ -166,8 +174,8 @@ export function planSessionAdoption(
         // both unknown, which is the one case equality must not claim. The
         // pane simply stays unadopted, which is what it already does for a
         // session in another folder.
-        normalizeCwd(s.cwd) !== "" &&
-        normalizeCwd(s.cwd) === normalizeCwd(pane.cwd) &&
+        normalize(s.cwd) !== "" &&
+        normalize(s.cwd) === normalize(pane.cwd) &&
         s.modifiedMs >= pane.eligibleSinceMs &&
         !claimed.has(s.id) &&
         // #3898: a typed fork names its child, and only that name matches.

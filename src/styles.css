@@ -2710,6 +2710,20 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 }
 .dlg-error.visible { display: block; }
 .dlg-hint { font-size: 11px; line-height: 1.5; color: var(--ink-dim); }
+/* The Remote folder suggestions (#3953): in the field's own column, not floated, so the dialog
+   grows to fit it and nothing is clipped. Click or Tab accepts a folder. */
+.remote-suggest {
+  display: flex; flex-direction: column; max-height: 156px; overflow-y: auto;
+  background: var(--surface-0); border: 1px solid var(--line); border-radius: 7px;
+}
+.remote-suggest[hidden] { display: none; }
+.remote-suggest button {
+  text-align: left; font: inherit; font-size: 12px; padding: 4px 10px;
+  color: var(--ink); background: transparent; border: 0; cursor: pointer;
+}
+.remote-suggest button:hover, .remote-suggest button.active {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
 /* The advanced-orchestrator roster preview (#222): what the group WILL run, shown
    before it runs. Quiet by default (one line for the standard roster), and only
    really present once the toggle is on — this is a consent surface, not a feature

@@ -265,13 +265,73 @@ test("Reconnect resumes pi with its own --session-id", () => {
   assert.deepEqual(remoteWords(r.argv).words, ["pi", "--session-id", "rec-2"]);
 });
 
-test("Reconnect starts a CLI with no command-line id fresh, with no session and no flag for one", () => {
-  for (const cli of ["copilot", "codex", "agy", "opencode", "gemini", "hermes"]) {
+test("Reconnect starts a CLI whose id nobody can read fresh, with no session and no flag for one", () => {
+  // copilot and codex are NOT here: since #3953 they resume a recorded id (the tests below),
+  // and a specimen that left the class must not stay in its list.
+  for (const cli of ["agy", "opencode", "gemini", "hermes"]) {
     const r = sshReconnectArgv(SSH, machine(), "stale-id", MINT, { cli, flags: AUTOPILOT[cli], cwd: "/w" });
     assert.equal(r.mode, "fresh", cli);
     assert.equal(r.sessionId, null, cli);
     assert.deepEqual(remoteWords(r.argv).words, [cli, ...AUTOPILOT[cli]], cli);
   }
+});
+
+// copilot and codex choose their own id; the probe session reads it off the machine and the pane
+// records it (#3953), so Reconnect resumes it in the CLI's own shape.
+const COPILOT_ID = "11111111-aaaa-bbbb-cccc-222222222222";
+const CODEX_ID = "33333333-4444-5555-6666-777777777777";
+
+test("Reconnect resumes copilot with a recorded id, in copilot's own = form, and says nothing is lost", () => {
+  const remote: SshRemoteLaunch = { cli: "copilot", flags: AUTOPILOT.copilot, cwd: "/srv/app" };
+  const r = sshReconnectArgv(SSH, machine(), COPILOT_ID, MINT, remote);
+  assert.equal(r.mode, "resume");
+  assert.equal(r.sessionId, COPILOT_ID);
+  assert.equal(r.newConversation, false);
+  const { cwd, words } = remoteWords(r.argv);
+  assert.deepEqual(words, ["copilot", ...AUTOPILOT.copilot, `--resume=${COPILOT_ID}`]);
+  assert.equal(cwd, "/srv/app");
+});
+
+test("Reconnect resumes codex with a recorded id through its resume subcommand", () => {
+  const r = sshReconnectArgv(SSH, machine(), CODEX_ID, MINT, { cli: "codex", flags: ["--model", "x"], cwd: null });
+  assert.equal(r.mode, "resume");
+  assert.equal(r.sessionId, CODEX_ID);
+  assert.equal(r.newConversation, false);
+  assert.deepEqual(remoteWords(r.argv).words, ["codex", "--model", "x", "resume", CODEX_ID]);
+});
+
+test("copilot and codex with NO recorded id still start a new conversation, and the notice still fires", () => {
+  for (const cli of ["copilot", "codex"]) {
+    const r = sshReconnectArgv(SSH, machine(), null, MINT, { cli, flags: [], cwd: "/w" });
+    assert.equal(r.mode, "fresh", cli);
+    assert.equal(r.sessionId, null, cli);
+    assert.equal(r.newConversation, true, cli);
+    assert.deepEqual(remoteWords(r.argv).words, [cli], cli);
+  }
+});
+
+test("a recorded id that is not an id the machine's loop emits is never put on a command line", () => {
+  for (const bad of ["stale-id", "x; rm -rf /", "--yolo", "abc def", "12", "", "a'b-1234567890"]) {
+    const r = sshReconnectArgv(SSH, machine(), bad, MINT, { cli: "copilot", flags: [], cwd: null });
+    assert.equal(r.mode, "fresh", JSON.stringify(bad));
+    assert.deepEqual(remoteWords(r.argv).words, ["copilot"], JSON.stringify(bad));
+  }
+  // Positive control: the same call with a good id resumes, so the loop above reached the guard.
+  assert.equal(sshReconnectArgv(SSH, machine(), COPILOT_ID, MINT, { cli: "copilot", flags: [], cwd: null }).mode, "resume");
+});
+
+test("opencode and agy do not resume a recorded id on a remote machine, hex or not", () => {
+  for (const cli of ["opencode", "agy", "gemini", "hermes"]) {
+    const r = sshReconnectArgv(SSH, machine(), COPILOT_ID, MINT, { cli, flags: [], cwd: null });
+    assert.equal(r.mode, "fresh", cli);
+    assert.equal(r.newConversation, true, cli);
+  }
+});
+
+test("a profile switched to copilot since is not handed claude's id, and a claude pane still resumes", () => {
+  // The CLI decides, as it is NOW: a claude record keeps its own path.
+  const r = sshReconnectArgv(SSH, machine({ defaultCli: "copilot" }), COPILOT_ID, MINT, { cli: "claude", flags: [], cwd: null });
+  assert.deepEqual(remoteWords(r.argv).words, ["claude", "--resume", COPILOT_ID]);
 });
 
 test("Reconnect with nothing recorded mints a new id for a CLI that takes one", () => {

@@ -35,6 +35,7 @@ import {
   type PrepareStage,
 } from "./machinepowermodel";
 import { statusWordsFor } from "./machinepresets";
+import { resetProbe } from "./proberesets";
 import { runMachineCommand, sshTestConnection } from "./pty";
 import type { SshProfile } from "./sshprofile";
 import { sshProfilesStore } from "./sshstore";
@@ -136,6 +137,7 @@ export interface PowerOutcome {
 /** Run the start command and report. The command returning is not the machine being
  *  ready: the caller reads the status after it. */
 export function startMachine(p: SshProfile): Promise<PowerOutcome> {
+  resetProbe(p.id); // a human acted on this machine (#3953)
   const command = p.powerStart;
   if (!command) return Promise.resolve({ ok: false, message: "This machine has no start command." });
   return exclusive(
@@ -189,6 +191,7 @@ export interface PrepareUi {
  *  that carries a Cancel button. A machine with no power config returns at once and shows
  *  nothing. The caller shows a refusal: this clears its own toast on every ending. */
 export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi = {}): Promise<PrepareResult> {
+  resetProbe(machine.id); // a launch is a human acting on this machine (#3953)
   if (!machine.powerStatus && !machine.resolveHost) return { ok: true, machine, started: false };
   let cancelled = false;
   let shown = false;

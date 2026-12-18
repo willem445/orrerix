@@ -60,6 +60,7 @@ import {
   type SshCommandParams,
 } from "./sshcommand.ts";
 import { remoteFlagsRefusal, type SshRemoteLaunch } from "./remoteagent.ts";
+import { resumeWords, sshCanResumeRecordedId } from "./remotesessions.ts";
 
 export type PaneKind =
   | "agent"
@@ -684,10 +685,11 @@ export interface SshReconnect {
    *  one. The caller says which in the UI — "reconnected" and "reconnected, but
    *  your previous conversation is not the one on screen" are different facts. */
   mode: "resume" | "fresh";
-  /** True when the pane runs a CLI that has a conversation orrerix cannot resume
-   *  (`!sshMintsSessionId`), so every reconnect is a new one — whether or not an
-   *  id was recorded. False for claude and pi, and for a plain login shell, which
-   *  has no conversation to lose. The caller says so in a notice. */
+  /** True when the pane runs a CLI that has a conversation orrerix cannot resume:
+   *  one it mints no id for (`!sshMintsSessionId`) and has no discovered id for
+   *  either (`sshCanResumeRecordedId`), so this reconnect is a new one. False for
+   *  claude and pi, for copilot and codex with a recorded id, and for a plain login
+   *  shell, which has no conversation to lose. The caller says so in a notice. */
   newConversation: boolean;
 }
 
@@ -745,6 +747,21 @@ export function sshReconnectArgv(
     // form" path here that would need its own coverage.
     return {
       argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId, remote), recordedSessionId, cli),
+      sessionId: recordedSessionId,
+      mode: "resume",
+      newConversation: false,
+    };
+  }
+  // copilot and codex choose their own id; the probe session read it off the machine and
+  // the pane recorded it (#3953). The CLI's own resume shape goes through the one local
+  // restore function (`resumeWords`).
+  if (cli !== null && recordedSessionId !== null && sshCanResumeRecordedId(cli, recordedSessionId)) {
+    const params = sshLaunchParams(profile, null, remote);
+    return {
+      argv: buildSshArgv(program, {
+        ...params,
+        remoteCommand: resumeWords(params.remoteCommand ?? [cli], recordedSessionId),
+      }),
       sessionId: recordedSessionId,
       mode: "resume",
       newConversation: false,

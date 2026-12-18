@@ -792,6 +792,21 @@ const TIMERS: TimerRow[] = [
     debt: null,
     overlapGate: null,
   },
+  {
+    key: "src/remotepanes.ts@REMOTE_TICK_MS",
+    cadenceMs: 15_000,
+    policy: "gated",
+    reason:
+      "The remote reads of open SSH panes (#3953): the branch chip and session-id discovery. One " +
+      "timer for the window, armed through pollgate.ts so a hidden window stops it outright and " +
+      "reads once on the way back. Each tick skips a pane that is not on screen, and a tick still " +
+      "running when the next one fires returns at once (a boolean in the file). A read is one " +
+      "request on a machine's background ssh session, answered by a fixed loop on the far side " +
+      "with a bounded reply; a machine that cannot be read goes quiet for minutes (remoteprobehub.ts) " +
+      "and costs one in-memory check per tick. No local disk, no paint beyond one chip's text.",
+    debt: null,
+    overlapGate: null,
+  },
 ];
 
 // ---------- the scanner ----------

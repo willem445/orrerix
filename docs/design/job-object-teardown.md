@@ -1,6 +1,7 @@
 # Design: Windows Job Object kill-on-close teardown
 
-Status: implemented (issue #78, phase W1).
+Status: implemented (issue #78, phase W1). The job is the second layer since
+#3947, under a walk of the pane's process tree; see *The tree walk (#3947)*.
 
 ## Problem
 
@@ -17,7 +18,8 @@ since then — leaked agents plus an orphaned `vite` squatting port 1420 after a
 pane kill. Dead panes were leaving live processes: burning model connections,
 holding ports, and inflating the process count the issue is about.
 
-Unix has no equivalent bug (see *Unix* below), so this is a Windows-only fix.
+The job alone does not hold every descendant, and Unix has a gap of its own;
+*The tree walk (#3947)* below covers both.
 
 ## Approach
 
@@ -55,7 +57,9 @@ job is never allowed to fail a spawn.
   `PtyHandle._job` field.
 - **Teardown is drop-driven.** `PtyManager::{kill, kill_all}` and the waiter
   thread's natural-exit path all `remove` the `PtyHandle` from the map; that
-  drops `_job`, closes the job, and reaps the subtree. So pane kill, `end_group`
+  drops `_job`, closes the job, and reaps the subtree. Since #3947 each path
+  first walks the tree and terminates every descendant (below), so the job
+  reaps only what the walk could not reach. So pane kill, `end_group`
   (kills each member pty), `kill_all` (app shutdown), and even an agent that
   exits on its own leaving a lingering grandchild (the squatting `vite`) are all
   covered by the same mechanism.
@@ -72,25 +76,179 @@ job is never allowed to fail a spawn.
   has had time to fork, so its subtree is captured — but a grandchild born in
   the microscopic window between spawn and assignment would escape. This is
   best-effort by construction and no worse than today. Phase **W2** (direct-CLI
-  spawn, now landed — see the "Pane process model" section of
-  [orchestration.md](orchestration.md)) removed the intermediate wrapper shell,
-  so for agent panes the enrolled child is the agent itself and *its* children
-  are captured from birth.
+  spawn, see the "Pane process model" section of
+  [orchestration.md](orchestration.md)) removed the intermediate wrapper shell
+  for panes that `spawn_agent` opens, so for those the enrolled child is the
+  agent itself. It does not apply to every agent pane: see *Which panes still
+  use the shell wrapper* below.
 - **loomux inside a job (Windows Terminal, CI).** Windows 8+ allows a process to
   belong to multiple (nested) jobs, so creating a per-pane job for a child of a
   loomux that is itself in a job just nests — no breakaway needed. The Win10
   baseline satisfies Win8+.
 
+## The tree walk (#3947)
+
+### Why the job is not enough
+
+Measured on a Windows 10 machine running v1.3.2-beta3, with `IsProcessInJob`
+on the live processes: all 27 pane `pwsh.exe` wrappers and all 17 `claude.exe`
+were in a job, but none of the 5 `agy.exe`, the 2 `codex.exe`, the 2
+`codex-code-mode-host.exe` (children of `codex.exe`), or the 2 `bash.exe`
+children of an in-job `claude.exe`. Every agent started about 3.3 s after its
+shell, so this is not the assignment race above. The wrappers were the
+Microsoft Store (MSIX) PowerShell. Why these processes are outside the job is
+not confirmed; child-process breakaway for a packaged app and the CLIs' own
+spawn flags are the candidates. The fix does not depend on the cause.
+
+Unix had a gap of the same shape. The kill sent `SIGHUP` to the root only, and
+the kernel's hang-up on master close reaches only the foreground process group.
+A process that ignores `SIGHUP`, or that moved to a new process group or
+session (Node's `detached: true` calls `setsid`), survived.
+
+### What the walk does
+
+Every teardown path calls `treekill::Teardown::begin` with the pane's root,
+then kills the root, then drops the handle:
+
+1. **Read the process table.** Windows: a Toolhelp snapshot
+   (`CreateToolhelp32Snapshot`), which lists every process with its parent
+   PID. Unix: `sysinfo`, which reads `/proc` (Linux) or `proc_pidinfo`
+   (macOS); threads are left out.
+2. **Find the descendants.** `loomux_engine::proctree::descendants` walks down
+   from the root by parent PID, breadth first, so parents come before
+   children. It is a pure function and is unit-tested in its own module.
+3. **Signal them.** Windows: `TerminateProcess` on each, parents first, whether
+   it is in the job or not; then a second pass for anything the tree started
+   during the first. Unix: `SIGTERM` to the pane's process group and to each
+   descendant, then, after a grace, `SIGKILL` to whatever is still alive and to
+   anything the tree started since.
+
+The walk must run while the root is alive. A descendant is found through its
+parent, and on Unix a process whose parent dies is moved to `init` at once.
+So `begin` runs before `killer.kill()`, and the job and the master side of the
+pty are closed after it, as the second layer.
+
+### PID reuse
+
+A PID can be reused as soon as its process dies, and Windows never reparents:
+a process keeps naming a parent that died long ago. Two rules stop the walk
+from adopting a stranger:
+
+- A process is a child of a tree member only if it was created at or after
+  that member. Creation times come from `GetProcessTimes` (Windows) and the
+  process start time (Unix, in seconds, so the comparison is inclusive).
+- If the parent's PID now names a different, newer process that was created
+  at or before the candidate, the candidate is that process's child.
+
+The root's PID cannot be reused under the walk. On Windows the pane holds a
+handle to the root. On Unix the root is unreaped until the waiter thread waits
+on it; after that, the teardown compares the PID's creation time with the one
+recorded at spawn and does nothing if they differ. A tree member is signalled
+only if its PID still has the creation time the walk read: on Windows through
+the same handle that terminates it.
+
+`PtyHandle.root` holds the root's PID and creation time, read in
+`spawn_pty` right after the spawn. If it cannot be read, the pane gets the
+pre-#3947 teardown and a `pty-root-id-fail` breadcrumb.
+
+### Where each path runs
+
+- **Pane kill** (`PtyManager::kill`: pane close, tab close, "Back to
+  launcher", `kill_agent`, `end_group`). The map removal is synchronous; the
+  rest runs on a `pane-teardown` thread (`tear_down_pane`), because reading the
+  process table is more than a synchronous command may do on the webview
+  thread, and the Unix grace (`PANE_GRACE`, 2 s) must not be waited out there.
+  If no thread can be started, the teardown runs inline with no grace. A
+  `pty-tree-kill id=N found=M` breadcrumb records how many descendants it
+  found.
+- **App quit** (`kill_all`). All on the calling thread: the process exits right
+  after, so a background thread would not get to send `SIGKILL`. One shared
+  `SHUTDOWN_GRACE` (500 ms) covers every pane.
+- **Natural exit** (the waiter thread, after `child.wait()`). The root is
+  dead, but on Windows its children still name it and its PID is pinned by the
+  waiter's handle, so the walk still finds them. On Unix the walk finds
+  nothing (the children were moved to `init`), but the process-group signal
+  still reaches every member of the root's group. The Unix escalation runs on
+  its own thread, so `pty-exit` is not held back.
+
+This changes what survives a pane's own exit. A descendant that was outside
+the job used to outlive the pane; now it is terminated with it, the same as a
+process inside the job always was.
+
+### Residuals
+
+- **Detach and reparent.** A process outside the job (or, on Unix, outside the
+  pane's process group) whose parent has already exited before the walk runs
+  has no link to the pane left, and survives. On Unix this includes a
+  double-forked daemon in a new session. On Windows the parent PID is kept, so
+  only the death of an intermediate process breaks the chain.
+- **App crash.** The walk runs only when orrerix runs a teardown path. If the
+  app itself crashes, the kernel closes the job handle and kills the job's
+  members; descendants outside the job survive. Enrolling escaped descendants
+  into the job on a timer would close part of this gap; it is not done.
+- **Unix natural exit** reaches only the root's process group, as above.
+- **Permissions.** A descendant that runs elevated, or as another user, cannot
+  be opened or signalled, and is skipped.
+
+### Which panes still use the shell wrapper
+
+The measured wrappers were `pwsh.exe -NoLogo -Command "claude --resume …"`,
+not a direct spawn. Two paths cause this:
+
+- **The launcher sends no `argv`.** An agent pane opened from the welcome form
+  (`AgentLaunchSpec` in `src/launcher.ts`) carries only a `command` string,
+  so `spawn_pty` always wraps it in the shell. Only `spawn_agent`
+  (orchestration) sends an `argv`.
+- **A restore prefers `command`.** `agentResumeCommand` and
+  `agentFreshCommand` (`src/panerestore.ts`) return only a `command` when one
+  was recorded, so an agent pane restored from a saved layout is wrapped even
+  if its first spawn was direct.
+
+Making these direct needs an `argv` built from the same parts as the command
+string, on every launch and resume path, including the solo MCP flags that are
+appended to the string. That is not a small change, and the tree walk does not
+need it: it finds the agent under the wrapper the same way. It is left as
+follow-up work.
+
 ## Unix
 
-No change and none needed. portable-pty's Unix child calls `setsid()` and claims
-the pty as its controlling terminal, so it is a **session leader**. Dropping the
-master (which happens when `PtyHandle` drops) hangs up the terminal, and the
-kernel delivers `SIGHUP` to the whole foreground process group — the subtree
-goes down together. The Job Object code is entirely behind
+portable-pty's Unix child calls `setsid()` in `pre_exec` and claims the pty as
+its controlling terminal (`portable-pty` 0.9.0, `src/unix.rs`), so it leads a
+new session and a new process group whose ID is its own PID. Dropping the
+master hangs up the terminal, and the kernel sends `SIGHUP` to the foreground
+process group. Since #3947 the teardown also signals that group directly
+(`killpg`) and every descendant the walk finds, with `SIGKILL` after the
+grace, so a process that ignores `SIGHUP` or left the group still stops. A
+group ID is not reused while the group has a member, so `killpg` on it cannot
+reach a stranger's group. The Job Object code is behind
 `#[cfg(target_os = "windows")]` and compiles to nothing elsewhere.
 
-## Tests (`src-tauri/tests/job_object.rs`, Windows-gated)
+## Tests
+
+### The tree walk (`src-tauri/tests/treekill.rs`, #3947)
+
+- **`the_walk_reaps_descendants_outside_the_job_after_the_job_alone_did_not`**
+  (Windows) — builds `cmd → cmd → ping`, and only then enrols the root in a
+  job, so the descendants are outside it. Control: closing the job kills the
+  root and leaves both descendants running. Then `Teardown::begin`, from the
+  now-dead root, reaps them, and a bystander `ping` born after the root but
+  not under it survives.
+- **`pane_kill_reaps_a_tree_that_no_job_holds`** and
+  **`pane_kill_reaps_the_whole_tree_of_a_pane_with_its_job`** (Windows) — the
+  real `PtyManager::kill` on a real ConPTY
+  (`PtyManager::register_command_for_test`). The test holds the master side
+  open across the kill, so ConPTY cannot close its console clients: without a
+  job, only the walk can explain the grandchild's death.
+- **`pane_kill_reaps_children_that_ignore_hangup_and_term`** (Unix) —
+  `sh -c "trap '' HUP TERM; sleep 300 & sleep 300"`: only the `SIGKILL`
+  escalation stops it.
+- **`pane_kill_reaps_a_child_that_left_the_process_group`** (Unix) — a `perl`
+  child that calls `setsid()`, as Node does for `detached: true`. A positive
+  control checks that it really left the pane's group; only the walk reaches it.
+- The walk's rules, the PID-reuse guard among them, are unit tests in
+  `crates/loomux-engine/src/proctree.rs`.
+
+### The job (`src-tauri/tests/job_object.rs`, Windows-gated)
 
 - **`kill_on_close_job_reaps_the_whole_descendant_tree`** — opens a real ConPTY
   the way `spawn_pty` does, enrolls the pane's shell via the production

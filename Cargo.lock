@@ -2424,6 +2424,7 @@ dependencies = [
  "cpal",
  "crc",
  "dirs",
+ "libc",
  "loomux-engine",
  "portable-pty",
  "rusqlite",

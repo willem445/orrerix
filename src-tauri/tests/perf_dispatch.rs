@@ -234,12 +234,14 @@ const SYNC_COMMANDS: &[Row] = &[
     Row {
         name: "kill_pty",
         class: Class::Cheap,
-        reason: "Removes the handle from the map, then signals the child; killer.kill() is a \
-                 non-waiting syscall. It already follows P3: `PtyManager::kill` takes the map lock \
-                 inside a `let` initializer, so the guard is a temporary dropped at that \
-                 statement's semicolon and the kill runs with the map lock RELEASED. The census \
-                 (part 1) read it as a lock-held exception; #763 resolved that row as wrong with \
-                 no code change and made the shape self-documenting at the fn.",
+        reason: "Removes the handle from the map and hands it to a `pane-teardown` thread. Since \
+                 #3947 that thread does the work that is not cheap: it reads the OS process table \
+                 to find the pane's descendants, signals them, kills the root and drops the handle \
+                 (`tear_down_pane` in pty.rs). The webview thread pays the map removal and one \
+                 thread start. It still follows P3: `PtyManager::kill` takes the map lock inside \
+                 a `let` initializer, so the guard is a temporary dropped at that statement's \
+                 semicolon. The census (part 1) read it as a lock-held exception; #763 resolved \
+                 that row as wrong with no code change and made the shape self-documenting at the fn.",
         issue: None,
     },
     Row {

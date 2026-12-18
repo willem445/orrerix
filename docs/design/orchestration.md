@@ -103,6 +103,12 @@ exe fails to actually spawn** (corrupt/truncated PE, AV/ACL block, arch mismatch
 `spawn_pane_child` so a bad exe degrades to the wrapper instead of dying at the #106 bind
 timeout). Every fallback is breadcrumbed (`pty-direct` / `pty-direct-fallback`).
 
+This applies to panes that `spawn_agent` opens. An agent pane opened from the welcome form
+sends no `argv`, and an agent pane restored from a saved layout is resumed from its recorded
+`command` when it has one, so both still run under the shell wrapper. Teardown does not depend on which form a pane
+took: every pane kill walks the whole process tree (#3947, see
+[job-object-teardown.md](job-object-teardown.md)).
+
 Steady-state process count for a typical group (1 orchestrator + 3 workers + 1 reviewer):
 
 | | wrapper (pre-#78) | direct-CLI spawn |

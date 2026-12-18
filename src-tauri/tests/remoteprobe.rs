@@ -18,7 +18,7 @@ use loomux_lib::remoteprobe::{
     check_host_shape, check_request, clamp_deadline, encode_request, loop_script, new_nonce, probe_args,
     read_bounded_line, remote_command, Frame, FrameParser, Outcome, ProbeManager,
     ProbeOpenResult, ProbeReply, ProbeSession, MAX_ARG_BYTES, MAX_LINE_BYTES, MAX_REPLY_BYTES,
-    MAX_REQUEST_MS, MIN_REQUEST_MS, OPS, PROBE_OPTIONS,
+    LS_MAX_ENTRIES, MAX_REQUEST_MS, MIN_REQUEST_MS, OPS, PROBE_OPTIONS,
 };
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -153,12 +153,26 @@ fn the_far_command_is_one_constant_line_with_no_single_quote() {
     // Positive control on what it carries: the nonce comes from stdin, not an argument.
     assert!(script.contains("read -r n"));
     // The ops the loop dispatches are exactly the ops the backend allows.
+    // An arm reads ` op) out=`, with the space before it: a bare `ls)` would also match the
+    // tail of another word, and the check would then pass with no arm at all.
     for op in OPS {
         assert!(
-            script.contains(&format!("{op})")),
+            script.contains(&format!(" {op}) out=")),
             "the loop has no arm for {op}"
         );
     }
+    assert!(!script.contains(" nosuchop) out="), "positive control: the arm test can fail");
+}
+
+#[test]
+fn the_ls_reply_cap_in_the_loop_is_one_more_than_the_cap_the_app_reads() {
+    // The app treats an entry past LS_MAX_ENTRIES as "the folder holds more". If the loop
+    // stopped at the cap itself, a folder of exactly that size would read as cut.
+    assert!(
+        loop_script().contains(&format!("head -n {}", LS_MAX_ENTRIES + 1)),
+        "the loop's ls cap must be LS_MAX_ENTRIES + 1"
+    );
+    assert_eq!(LS_MAX_ENTRIES, 1000);
 }
 
 #[test]
@@ -225,6 +239,8 @@ fn a_request_that_could_carry_code_is_refused_before_it_is_written() {
     assert!(check_request("ls-dirs", "~/my project").is_ok());
     assert!(check_request("ls-dirs", "/a/$(touch x)/`id`").is_ok(), "data, not code");
     assert!(check_request("git-branch", "/srv/app").is_ok());
+    assert!(check_request("ls", "~/a b").is_ok());
+    assert!(check_request("ls", "/a/$(touch x)/`id`").is_ok(), "data, not code");
     assert!(check_request("sessions", "copilot 1700000000").is_ok());
     assert!(check_request("sessions", "codex 0").is_ok());
     // The refusals.
@@ -236,6 +252,9 @@ fn a_request_that_could_carry_code_is_refused_before_it_is_written() {
     assert!(check_request("NOW", "").is_err(), "an op is matched exactly");
     assert!(check_request("now", "x").is_err());
     assert!(check_request("ls-dirs", "").is_err());
+    assert!(check_request("ls", "").is_err());
+    assert!(check_request("ls", "a\tb").is_err());
+    assert!(check_request("ls", "a\nb").is_err());
     assert!(check_request("git-branch", "   ").is_err());
     let long = "a".repeat(MAX_ARG_BYTES + 1);
     assert!(check_request("ls-dirs", &long).is_err());
@@ -710,6 +729,141 @@ mod real_loop {
         assert_eq!((none.code, none.lines.len()), (0, 0));
     }
 
+    /// The rows of an `ls` answer: the folder, then each entry as (type, size, mtime, name).
+    fn ls_rows(frame: &Frame) -> (Option<String>, Vec<(String, String, String, String)>) {
+        let mut folder = None;
+        let mut rows = Vec::new();
+        for line in &frame.lines {
+            if let Some(p) = line.strip_prefix('P') {
+                folder = Some(p.to_string());
+            } else if let Some(rest) = line.strip_prefix("E\t") {
+                let mut it = rest.splitn(4, '\t');
+                rows.push((
+                    it.next().unwrap_or("").to_string(),
+                    it.next().unwrap_or("").to_string(),
+                    it.next().unwrap_or("").to_string(),
+                    it.next().unwrap_or("").to_string(),
+                ));
+            }
+        }
+        rows.sort_by(|a, b| a.3.cmp(&b.3));
+        (folder, rows)
+    }
+
+    #[test]
+    fn ls_lists_files_and_folders_with_type_size_and_time_hidden_ones_too() {
+        let home = scratch("lsfiles");
+        let dir = home.join("proj");
+        fs::create_dir_all(dir.join("alpha")).unwrap();
+        fs::create_dir_all(dir.join("with space")).unwrap();
+        fs::create_dir_all(dir.join(".hidden")).unwrap();
+        fs::write(dir.join("file.txt"), "12345").unwrap();
+        fs::write(dir.join("we ird [1].txt"), "xy").unwrap();
+        fs::write(dir.join(".dotfile"), "").unwrap();
+        std::os::unix::fs::symlink("file.txt", dir.join("link")).unwrap();
+        let s = session_in(&home);
+        let expected = |rows: &Vec<(String, String, String, String)>| {
+            let find = |name: &str| rows.iter().find(|r| r.3 == name).unwrap_or_else(|| panic!("{name} missing in {rows:?}"));
+            assert_eq!(find("alpha").0, "d");
+            assert_eq!(find("with space").0, "d");
+            assert_eq!(find(".hidden").0, "d");
+            assert_eq!(find("file.txt").0, "f");
+            assert_eq!(find("file.txt").1, "5", "the size in bytes");
+            assert_eq!(find("we ird [1].txt").1, "2");
+            assert_eq!(find(".dotfile").1, "0");
+            assert_eq!(find("link").0, "l", "a link is reported as a link, never followed");
+            let mtime: f64 = find("file.txt").2.parse().expect("seconds, maybe with a fraction");
+            assert!(mtime > 1_000_000_000.0, "{mtime}");
+            assert_eq!(rows.len(), 7, "{rows:?}");
+        };
+        for arg in ["~/proj", "proj", &format!("{}/proj", home.display())] {
+            let frame = ask(&s, "ls", arg);
+            assert_eq!(frame.code, 0, "{arg}");
+            let (folder, rows) = ls_rows(&frame);
+            assert!(folder.expect("the folder first").ends_with("/proj"), "{arg}");
+            assert_eq!(frame.lines[0].chars().next(), Some('P'), "the folder row comes first");
+            expected(&rows);
+        }
+        // A folder that does not exist answers nothing at all, with code 0. An empty folder
+        // answers its own name and no entries: the two are told apart by the P row.
+        let none = ask(&s, "ls", "~/missing");
+        assert_eq!((none.code, none.lines.len()), (0, 0));
+        fs::create_dir_all(home.join("empty")).unwrap();
+        let empty = ask(&s, "ls", "~/empty");
+        assert_eq!(empty.lines.len(), 1, "{:?}", empty.lines);
+        assert!(empty.lines[0].starts_with('P'));
+    }
+
+    #[test]
+    fn ls_leaves_out_a_name_with_a_control_character_so_it_cannot_forge_a_row() {
+        let home = scratch("lsforge");
+        let dir = home.join("d");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("good.txt"), "12").unwrap();
+        // A name that holds a line break and then a whole row of its own: unless it is left out,
+        // the listing would show an entry "forged" that is not there.
+        fs::write(dir.join("a\nE\tf\t1\t1\tforged"), "").unwrap();
+        fs::write(dir.join("tab\there"), "").unwrap();
+        fs::write(dir.join("esc\u{1b}[31m"), "").unwrap();
+        let fast = session_in(&home);
+        let slow_text = loop_script().replace("find . -maxdepth 0 -printf \"\"", "false");
+        assert_ne!(slow_text, loop_script(), "the probe of find was not swapped out");
+        let slow = ProbeSession::spawn_with(
+            Path::new("sh"),
+            &["-c".to_string(), slow_text],
+            &[("HOME".to_string(), home.display().to_string())],
+        )
+        .expect("sh starts");
+        for (label, session) in [("find -printf", &fast), ("the loop", &slow)] {
+            let frame = ask(session, "ls", "~/d");
+            let (folder, rows) = ls_rows(&frame);
+            assert!(folder.is_some(), "{label}");
+            // Positive control: the plain name is listed, so "nothing forged" is not "nothing read".
+            let names: Vec<&str> = rows.iter().map(|r| r.3.as_str()).collect();
+            assert_eq!(names, vec!["good.txt"], "{label}: {:?}", frame.lines);
+            assert!(
+                !frame.lines.iter().any(|l| l.contains("forged")),
+                "{label}: a name forged a row: {:?}",
+                frame.lines
+            );
+        }
+    }
+
+    #[test]
+    fn ls_stops_one_row_past_the_cap_and_the_slow_path_lists_the_same_rows() {
+        let home = scratch("lscap");
+        let dir = home.join("big");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..LS_MAX_ENTRIES + 20 {
+            fs::write(dir.join(format!("f{i}")), "").unwrap();
+        }
+        let s = session_in(&home);
+        let frame = ask(&s, "ls", "~/big");
+        let (_, rows) = ls_rows(&frame);
+        assert_eq!(rows.len(), LS_MAX_ENTRIES + 1, "the cap, plus the one row that says more");
+        // Positive control: a smaller folder is not cut.
+        fs::create_dir_all(home.join("few")).unwrap();
+        fs::write(home.join("few/a"), "").unwrap();
+        assert_eq!(ls_rows(&ask(&s, "ls", "~/few")).1.len(), 1);
+        // The fallback for a find without -printf lists the same names, types and sizes.
+        let slow = loop_script().replace("find . -maxdepth 0 -printf \"\"", "false");
+        assert_ne!(slow, loop_script(), "the probe of find was not swapped out");
+        let slow_session = ProbeSession::spawn_with(
+            Path::new("sh"),
+            &["-c".to_string(), slow],
+            &[("HOME".to_string(), home.display().to_string())],
+        )
+        .expect("sh starts");
+        fs::write(home.join("few/b"), "xyz").unwrap();
+        let fast_rows = ls_rows(&ask(&s, "ls", "~/few")).1;
+        let slow_rows = ls_rows(&ask(&slow_session, "ls", "~/few")).1;
+        let key = |rows: &Vec<(String, String, String, String)>| -> Vec<(String, String, String)> {
+            rows.iter().map(|r| (r.0.clone(), r.1.clone(), r.3.clone())).collect()
+        };
+        assert_eq!(key(&fast_rows), key(&slow_rows));
+        assert_eq!(fast_rows.len(), 2);
+    }
+
     #[test]
     fn an_argument_is_data_never_code() {
         let home = scratch("inject");
@@ -723,6 +877,7 @@ mod real_loop {
             format!("x\" ; touch {} ; \"", marker.display()),
         ] {
             let _ = ask(&s, "ls-dirs", &arg);
+            let _ = ask(&s, "ls", &arg);
             let _ = ask(&s, "git-branch", &arg);
         }
         assert!(!marker.exists(), "an argument ran as code");

@@ -572,6 +572,73 @@ Where a machine's address changes each time it starts (a cloud machine with a
 launch. With none (the machine was stopped, or never launched from here), there are no reads: a
 saved address of such a machine may belong to somebody else by now.
 
+## Copy files to and from the machine
+
+An SSH pane has a **Files** view: two folder lists side by side, this PC on the left and the
+machine on the right. Use it to copy files and folders in both directions. Click the **⇄** button in
+the pane header to open it. The button shows on SSH panes only. The view floats over the terminal, as
+the git view does, so the terminal keeps its size. Like the other views, it can be docked beside the
+terminal from its **⬒** button.
+
+| You want to | Do this |
+| --- | --- |
+| Go to a folder | Double-click a folder, press **Enter** on a selected one, or type a path in the bar and press **Enter**. **↑** or **Backspace** goes up. **↻** or **F5** reads the folder again. |
+| Select | Click a row. **Ctrl**+click adds or removes one. **Shift**+click selects a run. **Ctrl+A** selects all. |
+| Copy to the machine | Select items on the left, then click **Upload →**. Or drag the rows onto the right list. |
+| Copy to this PC | Select items on the right, then click **← Download**. Or drag the rows onto the left list. |
+| Upload from Windows Explorer | Drop files or folders on the machine's list. They go into the folder you see. Drop items from one folder at a time. |
+| Make a folder | Click **＋** above a list, type a name and press **Enter**. |
+| Show hidden items | Click **.\*** above a list. |
+| Stop a copy | Click **Cancel** on its row. |
+
+The machine's list starts in the pane's own folder, or in the home folder when the pane has not
+reported one. This PC's list starts where you last were for this machine in this session, or in your
+home folder.
+
+**It asks before it replaces.** If a name in the target folder exists already, one question shows
+under the lists: *Replace 3 existing files?* with **Replace**, **Skip those** and **Cancel**. A folder of
+the same name is merged. A file cannot replace a folder of the same name, or the other way round: that
+item is left out. If a folder holds more than 1,000 items, the list shows the first 1,000 and says so.
+It cannot check names it does not list, so it asks before it copies into such a folder.
+
+**Each copy is one row** at the bottom: what it copies, the file now moving, bytes done and total, a
+bar, and **Cancel**. A copy goes on while the view is closed. When it ends, the row says
+*Done* or why it failed, and the folder it changed is read again. A failure names the file where it
+stopped. The files that were copied before it stay.
+
+How it works, and what it will not do:
+
+- **It uses the `sftp` client of the same OpenSSH as `ssh`.** The file `sftp.exe` must sit beside
+  `ssh.exe`. The OpenSSH Client feature of Windows has both. Nothing is installed on the remote
+  machine. The machine must run an SFTP server, which OpenSSH servers do by default.
+- **It never prompts.** The copy runs with `BatchMode`, like the remote reads: a machine that needs a
+  password or an unlocked key fails at once, with a message. Load the key into your agent, or connect
+  once in a terminal pane, then try again.
+- **It reads the options of the machine.** The port, the identity file, the jump host, the login name,
+  `-o`, `-F`, `-4`, `-6` and `-C` carry over. A machine with any other ssh option (for example a
+  port forward) cannot use the view, and the message names the option. Remove it from the machine in
+  the **Remote machines** dialog, or use a second machine entry without it.
+- **Links, special files and some names are left out, and the row says how many.** A link or a
+  junction is not followed and not copied. A remote name that Windows cannot store (a `:`, a
+  trailing dot, `CON`, `NUL`, and so on) is not downloaded, because it could point outside the
+  folder you chose. A download takes only what you selected: anything else the machine lists is
+  dropped. A link or a junction in the way of a download on this PC stops it. A file you **upload**
+  with `*`, `?`, `[`, `]`, `{` or `}` in its name is not copied: `sftp` could read the name as a
+  pattern and pick another file. A folder with those characters in its name is fine. A file of that
+  name on the machine is downloaded; that case has not been run against a real Windows client, so
+  if a download of such a name stops with *not found*, report it.
+- **A bar can lag on Windows.** The Windows runtime may hold back what `sftp` prints until it ends.
+  A download shows its progress from the files it writes, so it moves. An upload may show a still bar
+  and the count at the end; the result and the name of a failed file are exact.
+- **One copy is at most 5,000 files and folders, and 24 levels deep.** Select less, or copy in parts.
+- **A copy does not resume.** A cancelled or failed copy leaves what it already copied. Start it again
+  and answer the question about names that exist.
+- **A remote path never touches this PC's files.** The two lists hold different kinds of path, and
+  the view never gives a path of one to the other.
+
+Left out on purpose: rename, delete, permissions, editing a remote file in place, and a Windows
+machine on the far end. The design note has the reasons.
+
 ## What doesn't work over SSH, and why
 
 Everything below is a *local-filesystem* assumption, wired off deliberately

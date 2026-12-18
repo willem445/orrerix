@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: all four steps (#3950, #3951, #3952, #3953).
+Status: all four steps (#3950, #3951, #3952, #3953), and the file transfer view of step 5 (#3962).
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -34,7 +34,7 @@ These are settled. Do not reopen them in a step.
    desk machine through the SSH connection. That work belongs to the engine
    extraction (#888) and is deferred to it.
 
-## The four steps
+## The steps
 
 | Step | Issue | What it adds |
 | --- | --- | --- |
@@ -42,8 +42,9 @@ These are settled. Do not reopen them in a step.
 | 2 | #3951 | A "Run on" selector in the Agent launcher. A remote agent gets the same flags as a local one (CLI, model, permission and autopilot, session id), built as one quoted remote command. Restore and resume work. |
 | 3 | #3952 | Machine power: start, stop, status and resolve-host commands with presets (EC2, Azure, GCP, Hyper-V), a start on launch and Reconnect, a Stop button, and an optional maximum idle timeout. Wake-on-LAN is left out. |
 | 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
+| 5 | #3962 | A file transfer view for an SSH pane: this PC and the machine side by side, copy in both directions over `sftp`. |
 
-None of the four steps changes the SSH orchestration refusal. Step 1 changes no pane behavior. It gives the later steps a store they can rely
+None of the steps changes the SSH orchestration refusal. Step 1 changes no pane behavior. It gives the later steps a store they can rely
 on and a dialog they can extend.
 
 ## Decision: a machine IS an SSH profile
@@ -583,6 +584,159 @@ when no id could be resumed. **Reconnect fresh** is offered beside a recorded id
 - No test against a real host in CI. The Rust tests run the frame parser, the bounds, the deadline and
   `kill_all` against this test binary acting as the far side (on every platform), and the real far loop
   under a local `sh` on unix.
+
+## Step 5: file transfer (#3962)
+
+An SSH pane gets a **Files** view: two folder lists (this PC, the machine) and copy in both
+directions, by buttons, by drag, or by dropping files from Windows Explorer. The user page is
+[`ssh-panes.md`](../features/ssh-panes.md#copy-files-to-and-from-the-machine). This section holds the
+reasons.
+
+### One more read op, still read-only
+
+The machine's list comes from a new probe op, `ls`. It answers `P<resolved folder>`, then one row per
+entry: `E TAB type TAB size TAB mtime TAB name`. The type is `f`, `d`, `l` or `o`. GNU `find -printf`
+prints the rows in one process. A `find` without `-printf` (BSD, busybox) takes a loop that asks `stat`
+once per entry. The loop text keeps its rules: no single quote, no line break, the path as the
+tab-separated argument, never parsed by a shell. A name with a tab or a line break splits into
+rows that fail the app's check, so it is dropped, not mangled. The loop prints at most one more row
+than `LS_MAX_ENTRIES` (1,000), so the app can tell a full folder from a cut one, and the view says
+when it was cut. The probe stays read-only: making a folder is a transfer job, not a probe op.
+
+### sftp in batch mode, not `-r`
+
+`remotexfer.rs` runs `sftp.exe` (beside the resolved `ssh.exe`) with `-b -` and writes the batch to
+its stdin. The app builds the batch itself, one command per line: one `put` or `get` per file, an
+`lcd` before the uploads of a folder, and `mkdir` for each remote folder. It never sends `put -r` or
+`get -r`, and never a `cd`. Three reasons:
+
+- **The app has checked every name before it is a path.** A recursive `get` lets the far side choose
+  the names of the local files. With single commands the app has seen each name and can refuse it.
+- **A failure names its file.** `sftp` stops at the first command that fails in batch mode, and it
+  echoes each command to stdout (`sftp> get /srv/a.txt /home/me/a.txt`) before it runs it when its
+  input is not a terminal. The echo count says which command runs now, so the files before it are
+  finished and the failure names the one that was running. The error is that command's label and the
+  end of stderr, as one paragraph. The count is read to the end of the pipe after `sftp` exits, so
+  it is exact even when the echo arrives late.
+- **Progress comes from two places.** On the Windows C runtime a pipe gets full buffering, so the
+  echo may reach the app only when `sftp` ends. A download therefore does not wait for it: it
+  watches the planned local files in order on the disk (`DownloadWatch`), and a file that already
+  existed counts only once it differs from what it was when the job started. An upload has only the
+  echo for live progress, so on that runtime its bar may stay still until the end. The end, the
+  count of files and the name of a failed file are exact either way. Nothing here asks `sftp` for
+  finer progress.
+
+An existing folder is not an error for an upload: its `mkdir` has a leading `-`, which tells `sftp`
+to go on. The New folder button is a plain `mkdir`, which fails if the name exists.
+
+### The host arguments are mapped by a closed function
+
+The frontend sends the same host arguments as the probe (`sshProbeArgs`). `sftp_host_args` maps them to
+`sftp` form and refuses what it does not know: `-p N` becomes `-P N`, `-l user` becomes
+`-o User=user`, `-i`, `-J`, `-o`, `-F` pass through with their value, and `-4`, `-6`, `-C` pass
+through. Any other option is refused with its letter, never dropped: a dropped `-L` or `-A` would
+change what the connection does without a word. `check_host_words` (the probe's check, now shared) refuses
+a word after the destination, a bare `--` and a control character first. The fixed options come
+before the machine's own (ssh keeps the first value): `-q`, `BatchMode=yes`, `ConnectTimeout=10`, a
+keepalive. A destination with `:` or `/` is refused: `sftp` would read it as `host:path`.
+
+### Names: the three checks
+
+1. **A remote name becomes a local path in one function.** `local_destination` checks every segment
+   (`check_remote_name`: no `/`, `\`, `:`, `< > " | ? *`, no control character, not `.` or `..`, no
+   trailing dot or space, no Windows device name even with an extension) and then asserts that the
+   result is the chosen folder plus exactly those segments, each a plain name. A name Windows would
+   store as the same file as another (a case difference) is left out as the second.
+2. **A path in a command is escaped in one function.** `sftp_arg` writes a path in the unquoted form
+   of the word parser of `sftp.c` (`makeargv`): a backslash before a space, `"`, `'`, `#`, `\` and
+   `* ? [ { }`, and a refusal of a control character, so no path can start a new command line. This was
+   read in the sources of OpenSSH 8.1p1 (the `sftp` of Windows 10) and of the current release: in
+   the unquoted state the parser keeps the backslash before `* ? [ \` (and `{ }` in the current
+   release) and drops it before any other character, then `get` and `put` glob their first path,
+   which reads `\x` as the character `x`, and `undo_glob_escape` strips the backslash from the
+   second path, from `lcd` and from `mkdir`. So one form returns the path exactly, for a source, a
+   target and a folder. Double quotes read the same way by the source (inside them the parser escapes a
+   plain `* ? [` for the glob step), so they would also carry a path; the unquoted backslash form is
+   the one in use, and the one `src-tauri/tests/remotexfer.rs` models and runs over awkward paths on
+   both versions. Windows paths go to `sftp` with forward slashes.
+3. **Every path of `get`, `put` and `mkdir` is absolute, or `./name`.** `get` and `put` read a word
+   that starts with `-` as a flag, so a file named `-a.txt` cannot be sent bare. Before OpenSSH 9.0
+   `get` joins the working folder, unescaped, to a relative path and globs the result, so a `cd`
+   into a folder with `[` in its name made a bare `get "f"` miss. So a download is
+   `get <absolute remote> <absolute local>`, an upload is `put ./name <absolute remote>` after an
+   `lcd` to its folder, and no `cd` is sent. `lcd` is not globbed, so a local folder with a bracket
+   in its name is safe.
+4. **One residual: the source of an upload.** The first path of `put` is globbed by the `glob` of
+   this PC, and the Windows port of that could not be read here, so the escape of a pattern
+   character in it is not relied on. `check_upload_leaf` refuses a file name with `* ? [ ] { }`: the
+   file is skipped and counted, never sent to the wrong target. A download has no such limit, and
+   there it does rely on the escape of step 2: its first path is globbed too, and a literal bracket
+   can be written no other way. That was read in the sources of 8.1p1 and the current release, and
+   the Windows port's own glob code was not. If it differs, the likely result is a "not found" that
+   stops the batch and names the file; a file of another name is the worse result, and no test or
+   source reading here rules it out.
+
+The listing of the machine is trusted for names and for nothing else. A row whose first segment is
+not exactly one of the names the human selected is dropped. The local folders of a download are the
+folders above each planned file, from the file's own segments (the machine's folder rows add
+only empty folders, after the same checks). Every one of them is checked, shallowest first, before
+`sftp` runs: a link or a junction on the way, a file where a folder goes, or a link or a folder where a
+file goes fails the job. The walk of an upload does not follow a link or a junction, and is bounded
+(5,000 entries, 24 levels): a larger selection is refused, not cut. The question before a copy
+names top-level names only; a folder of the same name is merged, and its files of the same name are
+replaced.
+
+### The listing of a download
+
+A download needs the files inside the chosen folders. A second, short `ssh` child runs a constant
+`sh` script (`enum_command`) and reads the folder and the names from its stdin, so no name is parsed by
+a shell. It prints `D` and `F` rows (type, size, path below the folder), skips links and names with a
+control character, and prints at most 5,001 rows. The app refuses a selection of more than 5,000. The
+script has its own tests under a local `sh`, including a name that looks like `$(touch x)`. A far
+machine that lies about its own files can only make the download fail or skip: every name still goes
+through the three checks.
+
+### Jobs, events, cancel and exit
+
+`remote_xfer_start` returns at once. The job runs on its own thread and streams one event name,
+`remote-xfer`, tagged with the id the frontend chose: `{id, file, bytesDone, bytesTotal, filesDone,
+filesTotal, done, error?, cancelled, note?}`. The runner emits when the numbers change and at most once
+per 150 ms, and exactly one event with `done` set. `remote_xfer_cancel` sets the job's flag, and the
+runner kills the child within 50 ms. Both children run in a kill-on-close job object
+(`sshtest::enrol`), so cancelling, closing the pane and closing the app never leave `sftp` running, and
+a jump host's `ssh` dies with it. The pane's dispose cancels its jobs, and the window's end cancels
+all of them. The frontend keeps the jobs: a job goes on while the view is hidden.
+
+The three commands (`remote_xfer_start`, `remote_xfer_cancel`, `remote_xfer_home`) are **disabled on
+the remote-engine roster**, like `ssh_test_connection`: they spawn processes from a peer's arguments
+and copy files of the machine that runs them. `remote_xfer_home` gives the local panel a start folder;
+no frontend code names a home folder path.
+
+### The view
+
+`transferview.ts` mounts as another embed kind (`transfer`) through the same registry as the git
+view and the file editor: a `.git-overlay` over the terminal, never a resize of the PTY, and dockable.
+Its header button exists only when the pane is an SSH pane (`PaneViews.syncTransferBtn`). The panels are
+one class (`transferpanel.ts`) over a `PanelSource` with the path type as a parameter: the local panel
+holds `LocalPath`, the remote panel `RemotePath`, and the bridge (`remotexfer.ts`) takes the right type
+for each side, so passing a path of one side as the other is a compile error. A `RemotePath` is only a
+path the machine resolved (the `P` row). `test/transfermodel.test.ts` also scans the view's code for
+`cwdRaw`, `refreshDir`, `dirInfo` and `setGitWatch`. Drag uses the window's mouse events
+(`startDragSession`), not HTML5 drag and drop: Tauri's file-drop handling is on, and it turns HTML5
+drag and drop off inside the webview. A drop from Windows Explorer arrives through one new narrow
+transport member, `onFileDrop`, and the view hit-tests the point against the machine's panel.
+
+### What step 5 leaves out
+
+- **Rename, delete, permissions and editing a remote file.** Out of scope for this step.
+- **A Windows machine on the far end.** The listing is a POSIX `sh` script (decision 1).
+- **A shortcut key.** Every free `Alt` letter would need a check against the reference of each agent
+  CLI (the `shortcuts.ts` convention), and none was done. The header button opens the view.
+- **Resume of a half-copied file, a speed limit and a parallel copy.** One job is one `sftp` child.
+- **Upload sources with `* ? [ ] { }` in the file name.** See the fourth check above.
+- **No test against a real host in CI.** The Rust tests use this test binary as a stand-in `sftp` and
+  `ssh` (progress, a failure at one command, cancel, the batch that arrives on stdin), and run the real
+  listing scripts under a local `sh` on unix. The DOM glue is validated by hand.
 
 ## What step 1 leaves out
 

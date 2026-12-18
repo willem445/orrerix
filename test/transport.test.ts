@@ -86,6 +86,11 @@ class RecordingTransport implements EngineTransport {
     this.calls.push({ cmd: "@onCloseRequested", args: undefined });
     return Promise.resolve();
   }
+
+  onFileDrop(): Promise<UnlistenFn> {
+    this.calls.push({ cmd: "@onFileDrop", args: undefined });
+    return Promise.resolve(() => {});
+  }
 }
 
 // Installed BEFORE any test body runs. `pty.ts` resolves the transport per call,
@@ -451,6 +456,7 @@ test("the transport surface is exactly the declared capability set", () => {
     "invoke",
     "listen",
     "onCloseRequested",
+    "onFileDrop",
     "pickDirectory",
   ]);
 });

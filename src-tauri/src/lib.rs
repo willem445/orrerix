@@ -42,6 +42,7 @@ pub mod sshagent; // pub: the #2368 integration test drives `drive_ssh_add` agai
 pub mod machinecmd; // pub: the #3952 integration test drives `run_launch`/`plan_launch` against a stand-in program
 pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` against a stand-in program
 pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser and a session against stand-in children
+pub mod remotexfer; // pub: the #3962 integration test drives the batch, the name checks and a job against stand-in children
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
 pub mod usage; // pub: exercised by orchestration integration tests
@@ -139,6 +140,7 @@ pub fn run() {
         .manage(startup_notice)
         .manage(pty::PtyManager::default())
         .manage(remoteprobe::ProbeManager::default())
+        .manage(remotexfer::XferRegistry::default())
         .manage(voice::VoiceState::default())
         .manage(Arc::new(gitwatch::GitWatcher::new()))
         .manage(Arc::new(fileedit::SearchRegistry::default()))
@@ -220,6 +222,9 @@ pub fn run() {
             remoteprobe::remote_probe_open,
             remoteprobe::remote_probe_request,
             remoteprobe::remote_probe_close,
+            remotexfer::remote_xfer_start,
+            remotexfer::remote_xfer_cancel,
+            remotexfer::remote_xfer_home,
             sessions::list_sessions,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,
@@ -413,6 +418,10 @@ pub fn run() {
                 // The background ssh sessions of the remote reads (#3953) end with the panes.
                 if let Some(probes) = window.app_handle().try_state::<remoteprobe::ProbeManager>() {
                     probes.kill_all();
+                }
+                // So do the file transfers of the remote file view (#3962).
+                if let Some(jobs) = window.app_handle().try_state::<remotexfer::XferRegistry>() {
+                    jobs.cancel_all();
                 }
                 // Record a clean exit last, so a crash during teardown still
                 // leaves the sentinel for the next launch to report.

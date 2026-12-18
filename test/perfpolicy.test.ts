@@ -216,6 +216,19 @@ const STREAMS: StreamRow[] = [
     debt: null,
   },
   {
+    event: "remote-xfer",
+    rate: "cadenced",
+    bound: "backend-coalesced",
+    cite: "src-tauri/src/remotexfer.rs",
+    reason:
+      "The progress of a file transfer job (#3962). The runner emits one event when it starts, " +
+      "one per change of the numbers and at most one per EMIT_GAP (150 ms) per job, and one at " +
+      "the end, so a job costs a few events a second however fast sftp echoes. The handler is " +
+      "O(jobs on screen), at most a dozen ended rows plus the running ones, and updates the text " +
+      "and the width of one row. A human starts a job with one gesture.",
+    debt: null,
+  },
+  {
     event: "fm-delete",
     rate: "lifecycle",
     bound: "argued-none",

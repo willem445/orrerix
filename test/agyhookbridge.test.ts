@@ -18,6 +18,7 @@ function fakeTransport(answers: Record<string, unknown>): { calls: [string, unkn
     hostVersion: async () => "0",
     pickDirectory: async () => null,
     onCloseRequested: async () => {},
+    onFileDrop: async () => () => {},
   } as unknown as EngineTransport;
   const previous = setEngineTransport(transport);
   return { calls, restore: () => void setEngineTransport(previous) };

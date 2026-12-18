@@ -68,6 +68,12 @@ test("an unchanged draft is pristine, and EVERY field's edit makes it not", () =
     extraArgs: "-v",
     remoteCwd: "/other",
     defaultCli: "copilot",
+    powerPreset: "aws",
+    powerStart: "start-it",
+    powerStop: "stop-it",
+    powerStatus: "status-it",
+    resolveHost: "host-it",
+    idleStopMinutes: "30",
   };
   // The loop must cover every field the draft has, or it certifies a subset.
   assert.deepEqual(Object.keys(edits).sort(), [...MACHINE_DRAFT_FIELDS].sort());
@@ -95,6 +101,12 @@ test("a draft built from a profile shows every field of it", () => {
     extraArgs: "-o StrictHostKeyChecking=ask",
     remoteCwd: "/srv/app",
     defaultCli: "claude",
+    powerPreset: "",
+    powerStart: "",
+    powerStop: "",
+    powerStatus: "",
+    resolveHost: "",
+    idleStopMinutes: "",
   });
   const bare = machineDraftFromProfile(
     profile({ port: null, identityFile: null, proxyJump: null, remoteCwd: null, defaultCli: null, keepaliveSeconds: null, extraArgs: [] })
@@ -347,4 +359,73 @@ test("the classifier pins one specimen per backend wire kind", () => {
     failed: { kind: "failed", detail: "x" },
   };
   for (const k of kinds) assert.ok(classifySshTest(specimens[k]).message.length > 0, k);
+});
+
+// ---------- machine power (#3952) ----------
+
+const POWERED: Partial<SshProfile> = {
+  powerPreset: "gcp",
+  powerStart: ["gcloud", "compute", "instances", "start", "my vm", "--zone", "z1"],
+  powerStop: ["gcloud", "compute", "instances", "stop", "my vm", "--zone", "z1"],
+  powerStatus: ["gcloud", "compute", "instances", "describe", "my vm", "--format=value(status)"],
+  resolveHost: ["gcloud", "describe", "it\u0027s"],
+  idleStopMinutes: 45,
+};
+
+test("power fields survive profile to draft to profile, including words with spaces and quotes", () => {
+  const p = profile(POWERED);
+  const d = machineDraftFromProfile(p);
+  assert.equal(d.idleStopMinutes, "45");
+  assert.match(d.powerStart, /\u0027my vm\u0027/, "a word with a space is quoted in the text");
+  const built = machineFromDraft(p.id, d);
+  assert.ok(built.ok);
+  assert.deepEqual(built.ok && built.profile, p);
+});
+
+test("a machine with no power config builds the same profile it did before the fields existed", () => {
+  const built = machineFromDraft("p1", draft());
+  assert.ok(built.ok);
+  const kept = built.ok ? built.profile : null;
+  for (const key of ["powerStart", "powerStop", "powerStatus", "resolveHost", "powerPreset", "idleStopMinutes"]) {
+    assert.equal(kept !== null && key in kept, false, key);
+  }
+  // Positive control: a draft that carries one does build it.
+  const withIdle = machineFromDraft("p1", draft({ powerStop: "halt", idleStopMinutes: "20" }));
+  assert.ok(withIdle.ok && withIdle.profile.idleStopMinutes === 20);
+});
+
+test("a command that cannot be saved is refused by name, not saved as something else", () => {
+  const cases: [Partial<MachineDraft>, keyof MachineDraft, RegExp][] = [
+    [{ powerStart: "go \u0027unclosed" }, "powerStart", /single quote/],
+    [{ powerStop: "stop \"unclosed" }, "powerStop", /double quote/],
+    [{ powerStatus: "aws --region {region}" }, "powerStatus", /\{region\}/],
+    [{ resolveHost: "x ".repeat(40) }, "resolveHost", /at most 32 words/],
+    [{ powerStatus: "x " + "y".repeat(1025) }, "powerStatus", /under 1024/],
+  ];
+  for (const [over, field, why] of cases) {
+    const built = machineFromDraft("p1", draft(over));
+    assert.ok(!built.ok, JSON.stringify(over));
+    assert.equal(!built.ok && built.field, field);
+    assert.match(!built.ok ? built.error : "", why);
+  }
+});
+
+test("the idle limit is range-checked and needs a stop command", () => {
+  for (const bad of ["4", "1441", "2.5", "abc"]) {
+    const built = machineFromDraft("p1", draft({ powerStop: "halt", idleStopMinutes: bad }));
+    assert.ok(!built.ok && built.field === "idleStopMinutes", bad);
+  }
+  const noStop = machineFromDraft("p1", draft({ idleStopMinutes: "30" }));
+  assert.ok(!noStop.ok && noStop.field === "powerStop");
+  assert.ok(machineFromDraft("p1", draft({ powerStop: "halt", idleStopMinutes: "5" })).ok);
+  assert.ok(machineFromDraft("p1", draft({ powerStop: "halt", idleStopMinutes: "1440" })).ok);
+});
+
+test("a preset id is kept only beside a command, and \"custom\" is not stored", () => {
+  const withCmd = machineFromDraft("p1", draft({ powerPreset: "aws", powerStatus: "st" }));
+  assert.ok(withCmd.ok && withCmd.profile.powerPreset === "aws");
+  const bare = machineFromDraft("p1", draft({ powerPreset: "aws" }));
+  assert.ok(bare.ok && bare.profile.powerPreset === undefined, "a preset with no command says nothing");
+  const custom = machineFromDraft("p1", draft({ powerPreset: "custom", powerStatus: "st" }));
+  assert.ok(custom.ok && custom.profile.powerPreset === undefined);
 });

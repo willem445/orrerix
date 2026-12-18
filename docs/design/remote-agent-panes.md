@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: steps 1 and 2 of 4 (#3950, #3951). Steps 3 and 4 are described below and are not built.
+Status: steps 1, 2 and 3 of 4 (#3950, #3951, #3952). Step 4 is described below and is not built.
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -40,7 +40,7 @@ These are settled. Do not reopen them in a step.
 | --- | --- | --- |
 | 1 | #3950 | The Remote machines dialog: add, edit, delete and test machines. Jump host support. |
 | 2 | #3951 | A "Run on" selector in the Agent launcher. A remote agent gets the same flags as a local one (CLI, model, permission and autopilot, session id), built as one quoted remote command. Restore and resume work. |
-| 3 | #3952 | Machine power: start, stop and status commands with presets (EC2, Azure, GCP, Hyper-V, Wake-on-LAN), auto-start on launch, a Stop button, and an optional maximum idle timeout. |
+| 3 | #3952 | Machine power: start, stop, status and resolve-host commands with presets (EC2, Azure, GCP, Hyper-V), a start on launch and Reconnect, a Stop button, and an optional maximum idle timeout. Wake-on-LAN is left out. |
 | 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
 
 None of the four steps changes the SSH orchestration refusal. Step 1 changes no pane behavior. It gives the later steps a store they can rely
@@ -250,10 +250,173 @@ The pane's mark and Agents-tab harness come from the CLI actually launched
 - The model menu in the form still comes from this PC's catalog. It is a suggestion
   list, and the pick is validated as a plain id.
 
+## Step 3: machine power (#3952)
+
+A machine can start, stop and report its state, and a launch starts a stopped one.
+Nothing stops a machine on its own except an optional idle limit the human sets.
+
+### The fields
+
+Six optional fields join the profile. Each follows the contract above: optional,
+read and written through the one allowlist, and omitted when empty. A build without
+this step drops them on its next save, and nothing else changes.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `powerStart`, `powerStop`, `powerStatus`, `resolveHost` | list of words | One command each: a program, then its arguments. 1 to 32 words, at most 1,024 characters each, no NUL or line break, and the program word not blank. A command with one bad word is dropped whole, because a command with a word missing runs something the human did not write. |
+| `powerPreset` | short id | The preset the commands were filled from. It picks the status keyword table and nothing else. |
+| `idleStopMinutes` | whole number, 5 to 1440 | Stop the machine this long after its last pane closes. Absent means never. |
+
+The profile stores the final words, never a preset's template. A preset fills
+`{instanceId}`, `{region}`, `{resourceGroup}`, `{vmName}` and `{zone}` in the dialog
+from values the human types, and the human can edit the result. The dialog refuses to
+save a command that still holds a placeholder. The values the human typed for a
+preset are not saved.
+
+**No secret is stored.** A command holds a program and arguments. A cloud CLI keeps
+its own sign-in. The profile allowlist drops any other key, as before.
+
+### No cloud knowledge in the backend
+
+`run_machine_command` (`machinecmd.rs`) takes a program and words. It never reads the
+program's name or its output. Everything cloud-specific is frontend data in
+`src/machinepresets.ts`: the four commands per cloud and the words each CLI prints for
+each state. A new cloud, or a private script, needs no backend change. This follows
+the rule that product code holds no toolchain special case.
+
+The preset words are not tested against a live account. They follow each CLI's
+documented syntax. Wake-on-LAN is not built in: it needs a UDP send, which a start
+script can do.
+
+### The runner
+
+It is the connection test's runner (`sshtest.rs`) with two readers. The child has no
+console window and null stdin, runs in a kill-on-close job object that is dropped on
+every path, and is killed at a deadline of 1 to 300 seconds. The reply is the exit
+code and the last 4 KB of stdout and of stderr. A command that ran and failed is data
+(`Exited` with a code). The other endings are `TimedOut`, `NoProgram` and `Failed`.
+
+The program is found on this PC's `PATH` with the lookup a pane uses for a CLI. A
+`.cmd` or `.bat` shim (`az.cmd`, `gcloud.cmd`) runs through `cmd.exe /d /v:off /s /c`.
+`cmd.exe` parses the line again, so no quoting makes every word safe. The runner
+refuses a command when a word holds `"`, `%`, `^`, `&`, `|`, `<`, `>`, a line break,
+or a trailing backslash, and runs nothing. A native program has no such limit: Rust
+quotes its words and no shell reads them. The presets for the cloud CLIs avoid those
+characters (a test checks it). The Hyper-V preset uses `|` inside a PowerShell
+script, and PowerShell is an `.exe`.
+
+### The trust boundary
+
+The program and the words come from the caller. In the app they are the human's own
+text in the machine's profile. The webview is trusted, which is the posture of a
+profile's `extraArgs`. The command is **disabled on the remote-engine roster**
+(`remote-engine-protocol.md` §5.4): a remote peer must never choose a program that
+runs on the machine that holds the panes. The command is `async`, delegates its
+whole body to the blocking pool, and has no panic path. Its one breadcrumb carries the
+outcome's variant name. The words and the output are never logged.
+
+### A launch
+
+`prepareMachine` (`machinepowermodel.ts`) runs before a Run on launch and before a
+Reconnect, on a machine that has a status or a resolve-host command. Every step is
+injected, so a test drives it with fakes and a fake clock.
+
+1. Read the status. `running` goes to step 3.
+2. `stopped`: run the start command, then read the status again and again until it
+   says `running`, with waits of 2 s growing by half to 10 s, for at most 5 minutes
+   after the start command. With no start command the launch is refused with a
+   sentence. `stopping` is waited out first.
+3. Poll until ssh answers, for at most 5 minutes. Each round runs the resolve-host
+   command first, when there is one, and then one connection test (`ssh_test_connection`)
+   against that destination. A login failure or a host-key problem counts as "answers",
+   because the pane can ask the human. Refused, unreachable and timed out mean keep
+   waiting. A missing ssh client ends the wait at once.
+4. Open the pane against the machine that came back.
+
+**The resolve-host command runs before the ssh poll, not after it.** A cloud machine's
+address usually changes when it starts, so the saved destination is out of date, and a
+poll against it can never succeed. The poll therefore tests the resolved address.
+
+**The resolved host is checked like input.** It must come from a command that exited 0
+and printed one non-blank line that is one word of letters, digits and `. : - _`, that
+starts with a letter or a digit, and that is not `None`, `null` or similar (what a
+cloud CLI prints for "no value yet"). A value that fails is waited out, not passed to
+ssh. A good one replaces the host part of the destination and keeps a `user@` prefix.
+It is used for this launch and never written to the profile, and the pane still
+records the machine's id.
+
+**A status that cannot be read is not a reason to refuse.** A failed command, or output
+no table knows, reads as `unknown` and never starts anything. One ssh test decides: if
+the machine answers, the launch goes on. If not, the launch is refused with what the
+status command said. The status keyword tables are per preset, with generic words behind
+them. A line holding "not" reads as `unknown`.
+
+**The plan is checked first.** The launch builds its ssh command before it prepares the
+machine, so a refusal that needs no machine never starts one.
+
+**Progress and cancel.** A toast shows each step with a **Cancel** button, and the
+launcher's Create button shows the same text. The Reconnect card shows the result. Cancel
+is checked after every step, so it ends the wait within a second. A start command that is
+already running cannot be taken back.
+
+### Stop, and the status chip
+
+Each machine row in the Remote machines dialog has a status chip and a **Start** or
+**Stop** button. The chip is a button that reads the status again. **Stop** asks in the
+dialog when panes are open on the machine, and says how many. One power command runs per
+machine at a time.
+
+### The idle limit
+
+`IdleTracker` (`machinepowermodel.ts`) holds the rule, with the clock passed in. A
+machine is in use while any pane that is connected (not a dormant card, not exited)
+has its id, or while a launch or Reconnect to it is in flight. A launch has no pane yet
+while it starts the machine and resolves its host, and it must still count. Only a machine with `idleStopMinutes` and a stop command is looked at. It
+is looked at only after this run of the app has seen it in use, so starting orrerix
+never stops a machine used from elsewhere.
+
+When the last pane closes, the clock starts at the next tick. At the limit the tracker
+asks for a warning, and the runtime shows a toast with **Keep running** for 60 seconds.
+A pane or a launch that starts in that time, or **Keep running**, cancels the stop. All
+machines due in one tick share one toast, and the toast has an owner, so a progress toast
+for a launch never hides it. After 60 seconds the runtime checks that the warning is
+still on screen. If another toast replaced it, or the human dismissed it, the runtime
+warns again and waits one more 60 seconds instead of stopping. Then `runIdleStop`
+reads the status when there is a status command, skips a machine that is already
+stopped, and checks the machine's use again **after** that read and immediately before
+the stop command, because the read can take a minute. The stop command and a launch's
+start command share one per-machine exclusivity, so they never overlap. After a stop the
+machine must be seen in use again before it can be stopped again.
+
+### The resolved host is remembered, in memory only
+
+A resolve command's result is kept in memory (`resolvedHostOf` in `machinepower.ts`):
+the host and when it was read. It is never written to the profile. A stop of the machine
+and a failed launch drop it, because a stopped machine's address can be reused by
+another. A later step's probes may read it instead of running a cloud CLI again, and
+decide for themselves how fresh is fresh. A launch does not read it: each launch
+resolves again.
+
+`machinepower.ts` ticks every minute with one `setInterval`, started by one line in
+`main.ts`. The limit can therefore run up to one minute late.
+
+### What step 3 leaves out
+
+- No Wake-on-LAN.
+- The SSH kind of the form has no power fields of its own: it edits one connection, and
+  the stored machine's power fields are kept on save (`withPowerFrom`). A launch from it
+  runs the same prepare step as Run on and Reconnect, so a machine with a resolve-host
+  command never connects to a saved address that may be out of date. The step runs after
+  the passphrase is handled, so a refused passphrase never starts a machine.
+- No status polling in the background. The chip reads when the dialog opens and when it
+  is clicked.
+- No test against a real cloud in CI. The tests use stand-in programs (`cmd.exe /C echo`,
+  a batch file the test writes), and the preset words are checked for shape.
+
 ## What step 1 leaves out
 
 - No Windows-remote support work. See decision 1.
-- No machine start or stop. See step 3.
+- No machine start or stop. Step 3 added them.
 - No change to how a pane launches. Only the new optional `-J` joins its command.
 - No test against a real host in CI. The tests use stand-in programs, and the
   classifier is tested on OpenSSH's own wording.

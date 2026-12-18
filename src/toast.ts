@@ -12,6 +12,7 @@ let toastEl: HTMLElement | null = null;
 let toastBody: HTMLElement | null = null;
 let toastBtn: HTMLButtonElement | null = null;
 let toastTimer: number | undefined;
+let toastOwner: string | null = null;
 
 /** Optional behaviour for one toast. */
 export interface ToastOptions {
@@ -19,6 +20,9 @@ export interface ToastOptions {
   durationMs?: number;
   /** Let a long message wrap onto more lines, instead of ending in an ellipsis. */
   wrap?: boolean;
+  /** Who owns this toast. `hideToast(owner)` and `toastShowing(owner)` then answer for it
+   *  alone, so a caller never hides, or mistakes, another caller's toast. */
+  owner?: string;
 }
 
 /** The one gesture a toast may offer. `label` is the button's text; `run` is
@@ -30,6 +34,19 @@ export interface ToastAction {
 
 function hide(): void {
   toastEl?.classList.remove("visible");
+}
+
+/** Dismiss the current toast now. For a toast that outlives its reason (a progress
+ *  line whose work has ended). */
+export function hideToast(owner?: string): void {
+  if (owner !== undefined && owner !== toastOwner) return;
+  clearTimeout(toastTimer);
+  hide();
+}
+
+/** Whether `owner`'s toast is the one on screen now. */
+export function toastShowing(owner: string): boolean {
+  return toastOwner === owner && !!toastEl?.classList.contains("visible");
 }
 
 /**
@@ -62,6 +79,7 @@ export function showToast(
     document.body.appendChild(toastEl);
   }
   toastBody!.textContent = message;
+  toastOwner = options.owner ?? null;
   toastBtn?.remove();
   toastBtn = null;
   if (action) {

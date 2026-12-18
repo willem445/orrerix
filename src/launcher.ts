@@ -72,10 +72,14 @@ import {
   MIN_KEEPALIVE_SECONDS,
   MIN_SSH_PORT,
   shouldPersistProfile,
+  cloneSshProfile,
+  sshPowerFields,
+  withPowerFrom,
   type RemoteShell,
   type SshProfile,
 } from "./sshprofile";
 import { sshProfilesStore } from "./sshstore";
+import { prepareMachineForLaunch } from "./machinepower";
 import { launchRemoteAgent, launchSshPane, type RemoteAgentHost, type SshWelcomeResult } from "./launchssh";
 import { RunOnSection } from "./launcherrunon";
 import { runOnFormState, type RunOnLocalControl } from "./remoteagent";
@@ -2293,6 +2297,7 @@ export class WelcomeForm {
       // quoting layer to honour and inventing one would only create a second
       // syntax to get wrong.
       extraArgs: this.sshExtraInput.value.trim().split(/\s+/).filter(Boolean),
+      ...sshPowerFields(picked), // the form has no power fields; a save must not drop them
     };
   }
 
@@ -2314,13 +2319,14 @@ export class WelcomeForm {
     // or deleted the machine since (#3950). Save only what the human typed.
     const stored = (await this.sshProfiles.read())?.profiles ?? null;
     if (!shouldPersistProfile(profile, this.sshKnown.find((p) => p.id === profile.id), stored)) return;
-    const outcome = await this.sshProfiles.write(profile);
+    const merged = withPowerFrom(profile, stored?.find((p) => p.id === profile.id));
+    const outcome = await this.sshProfiles.write(merged);
     if (outcome !== "saved") return;
     // Keep the display snapshot in step, so a form left open after a launch
     // offers the connection it just saved (`reopenAfterLaunchFailure`, #1358 N1);
     // the repaint is needed because the `sshLoad` memo has long since resolved.
     // Copied in, like the store does, so one side never holds the caller's object.
-    const taken: SshProfile = { ...profile, extraArgs: [...profile.extraArgs] };
+    const taken: SshProfile = cloneSshProfile(merged);
     const existing = this.sshKnown.some((p) => p.id === taken.id);
     this.sshKnown = existing
       ? this.sshKnown.map((p) => (p.id === taken.id ? taken : p))
@@ -2398,6 +2404,7 @@ export class WelcomeForm {
       },
       autopilotArgv: (program) =>
         invoke<string[]>("agent_autopilot_flags", { program, argv: true }).catch(() => null),
+      prepareMachine: (m) => prepareMachineForLaunch(m, { onProgress: (text) => this.setBusy(true, text) }),
     };
   }
 

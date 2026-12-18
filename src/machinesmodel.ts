@@ -17,10 +17,17 @@
 // renderer fills the inputs from and the default the predicate compares against
 // are one question asked once.
 
+import { argvToText, textToArgv, unfilledPlaceholders } from "./machinepowertext.ts";
+import { CUSTOM_PRESET_ID } from "./machinepresets.ts";
 import { sshDiscardedFieldError, sshLaunchParams, SSH_NO_CLIENT } from "./panesetup.ts";
 import { sshTestArgv } from "./sshcommand.ts";
 import {
   DEFAULT_REMOTE_SHELL,
+  MAX_IDLE_STOP_MINUTES,
+  MAX_POWER_WORDS,
+  MAX_POWER_WORD_LENGTH,
+  MIN_IDLE_STOP_MINUTES,
+  POWER_ARGV_FIELDS,
   REMOTE_SHELLS,
   normalizeSshProfile,
   sshDestinationOrNull,
@@ -45,6 +52,15 @@ export interface MachineDraft {
   remoteCwd: string;
   /** A CLI id, or "" for a plain login shell. */
   defaultCli: string;
+  /** Machine power (#3952). The four commands are one line of text each, as
+   *  `textToArgv` reads it. A blank line means the machine has no such command. */
+  powerPreset: string;
+  powerStart: string;
+  powerStop: string;
+  powerStatus: string;
+  resolveHost: string;
+  /** Minutes, as typed. Blank = never stop it on idle. */
+  idleStopMinutes: string;
 }
 
 /** Every key of `MachineDraft`, in form order. The pristine predicate and the
@@ -61,6 +77,12 @@ export const MACHINE_DRAFT_FIELDS: readonly (keyof MachineDraft)[] = [
   "extraArgs",
   "remoteCwd",
   "defaultCli",
+  "powerPreset",
+  "powerStart",
+  "powerStop",
+  "powerStatus",
+  "resolveHost",
+  "idleStopMinutes",
 ];
 
 /** The draft of a machine that does not exist yet. */
@@ -76,6 +98,12 @@ export function emptyMachineDraft(): MachineDraft {
     extraArgs: "",
     remoteCwd: "",
     defaultCli: "",
+    powerPreset: "",
+    powerStart: "",
+    powerStop: "",
+    powerStatus: "",
+    resolveHost: "",
+    idleStopMinutes: "",
   };
 }
 
@@ -92,6 +120,12 @@ export function machineDraftFromProfile(p: SshProfile): MachineDraft {
     extraArgs: p.extraArgs.join(" "),
     remoteCwd: p.remoteCwd ?? "",
     defaultCli: p.defaultCli ?? "",
+    powerPreset: p.powerPreset ?? "",
+    powerStart: argvToText(p.powerStart ?? []),
+    powerStop: argvToText(p.powerStop ?? []),
+    powerStatus: argvToText(p.powerStatus ?? []),
+    resolveHost: argvToText(p.resolveHost ?? []),
+    idleStopMinutes: p.idleStopMinutes === undefined ? "" : String(p.idleStopMinutes),
   };
 }
 
@@ -165,6 +199,55 @@ export type MachineFromDraft =
   | { ok: true; profile: SshProfile }
   | { ok: false; error: string; field: keyof MachineDraft };
 
+/** The role of each power field, for the sentence that names it. */
+const POWER_FIELD_NAMES: Record<(typeof POWER_ARGV_FIELDS)[number], string> = {
+  powerStart: "start",
+  powerStop: "stop",
+  powerStatus: "status",
+  resolveHost: "resolve-host",
+};
+
+type PowerFromDraft =
+  | { ok: true; fields: Partial<Record<(typeof POWER_ARGV_FIELDS)[number], string[]>> }
+  | { ok: false; error: string; field: keyof MachineDraft };
+
+/** The four commands the human typed, as argv. A blank line is no command. A line that
+ *  cannot be read (an unclosed quote), that still holds a preset placeholder, or that
+ *  is over the bounds is refused BY NAME rather than saved as something else. */
+function powerFromDraft(draft: MachineDraft): PowerFromDraft {
+  const fields: Partial<Record<(typeof POWER_ARGV_FIELDS)[number], string[]>> = {};
+  for (const key of POWER_ARGV_FIELDS) {
+    const text = draft[key].trim();
+    if (!text) continue;
+    const role = POWER_FIELD_NAMES[key];
+    const parsed = textToArgv(text);
+    if (!parsed.ok) return { ok: false, error: `The ${role} command: ${parsed.error}`, field: key };
+    const argv = parsed.argv;
+    const open = unfilledPlaceholders(argv);
+    if (open.length) {
+      return {
+        ok: false,
+        error: `The ${role} command still holds {${open[0]}}. Fill in the preset values, or replace it with the real one.`,
+        field: key,
+      };
+    }
+    if (
+      argv.length === 0 ||
+      argv.length > MAX_POWER_WORDS ||
+      argv.some((w) => w.length > MAX_POWER_WORD_LENGTH) ||
+      !argv[0].trim()
+    ) {
+      return {
+        ok: false,
+        error: `The ${role} command must be a program and at most ${MAX_POWER_WORDS} words, each under ${MAX_POWER_WORD_LENGTH} characters.`,
+        field: key,
+      };
+    }
+    fields[key] = argv;
+  }
+  return { ok: true, fields };
+}
+
 /** What the human typed, as the profile this dialog would save — or the one
  *  refusal that says why not.
  *
@@ -189,6 +272,22 @@ export function machineFromDraft(id: string, draft: MachineDraft): MachineFromDr
       field: "destination",
     };
   }
+  const power = powerFromDraft(draft);
+  if (!power.ok) return power;
+  const idleStop = optionalNumber(draft.idleStopMinutes);
+  if (idleStop !== null) {
+    if (!Number.isInteger(idleStop) || idleStop < MIN_IDLE_STOP_MINUTES || idleStop > MAX_IDLE_STOP_MINUTES) {
+      return {
+        ok: false,
+        error: `The idle limit must be a whole number of minutes between ${MIN_IDLE_STOP_MINUTES} and ${MAX_IDLE_STOP_MINUTES}. Leave it blank to never stop the machine on idle.`,
+        field: "idleStopMinutes",
+      };
+    }
+    if (!power.fields.powerStop) {
+      return { ok: false, error: "An idle limit needs a stop command to run. Add one, or clear the limit.", field: "powerStop" };
+    }
+  }
+  const preset = draft.powerPreset.trim();
   const raw: SshProfile = {
     id,
     name,
@@ -203,6 +302,9 @@ export function machineFromDraft(id: string, draft: MachineDraft): MachineFromDr
       : DEFAULT_REMOTE_SHELL,
     keepaliveSeconds: optionalNumber(draft.keepaliveSeconds),
     extraArgs: draft.extraArgs.trim().split(/\s+/).filter(Boolean),
+    ...power.fields,
+    ...(preset && preset !== CUSTOM_PRESET_ID && Object.keys(power.fields).length ? { powerPreset: preset } : {}),
+    ...(idleStop !== null ? { idleStopMinutes: idleStop } : {}),
   };
   const kept = normalizeSshProfile(raw);
   if (!kept) return { ok: false, error: "That machine could not be saved. Check the name and destination.", field: "name" };

@@ -589,3 +589,91 @@ test("the SSH kind still launches as before: client, session id, save, then the 
   assert.equal(await launchSshPane({ kind: "ssh", profile, name: "box" }, none.h), null);
   assert.match(none.calls.refused[0][0], /No ssh client/);
 });
+
+// ---------- machine power (#3952) ----------
+
+test("a Run on launch prepares the machine, and the pane connects to the host that came back", async () => {
+  const seen: string[] = [];
+  const { h, calls } = host({
+    prepareMachine: async (m) => {
+      seen.push(m.destination);
+      return { ok: true, machine: { ...m, destination: "dev@resolved.example.net" }, started: true };
+    },
+  });
+  const out = await launchRemoteAgent(form("claude"), h);
+  assert.ok(out);
+  assert.deepEqual(seen, [machine().destination], "it was prepared as the SAVED machine");
+  assert.ok(out.argv.includes("dev@resolved.example.net"), "the launch uses the resolved host");
+  assert.equal(out.argv.includes(machine().destination), false, "and not the saved one");
+  assert.equal(out.profileId, "m1", "the pane still records the machine, not the address");
+  assert.deepEqual(calls.persisted, [], "the resolved host is never saved");
+});
+
+test("a machine that cannot be made ready ends the launch with its reason, and no pane opens", async () => {
+  const { h, calls } = host({
+    prepareMachine: async () => ({ ok: false, cancelled: false, message: "The start command failed." }),
+  });
+  assert.equal(await launchRemoteAgent(form("claude"), h), null);
+  assert.equal(calls.refused[0][0], "The start command failed.");
+});
+
+test("a launch that is refused before it starts never starts a machine", async () => {
+  let prepared = 0;
+  const { h } = host({
+    prepareMachine: async (m) => {
+      prepared++;
+      return { ok: true, machine: m, started: false };
+    },
+  });
+  assert.equal(await launchRemoteAgent(form("claude", { isCustom: true }), h), null, "a custom command is refused");
+  assert.equal(await launchRemoteAgent(form("claude", { folder: "a\nb" }), h), null, "a bad folder is refused");
+  assert.equal(prepared, 0);
+  // Positive control: the same host does prepare for a good launch.
+  assert.ok(await launchRemoteAgent(form("claude"), h));
+  assert.equal(prepared, 1);
+});
+
+test("a host with no prepare step launches as it did before", async () => {
+  const { h } = host();
+  assert.equal("prepareMachine" in h, false);
+  const out = await launchRemoteAgent(form("claude"), h);
+  assert.ok(out && out.argv.includes(machine().destination));
+});
+
+test("a plain SSH launch to a machine with power commands is prepared too, and connects to the resolved host", async () => {
+  const profile = machine({ resolveHost: ["rh"] });
+  const plan = { kind: "ssh" as const, profile, name: "box" };
+  const seen: string[] = [];
+  const { h, calls } = host({
+    prepareMachine: async (m) => {
+      seen.push(m.destination);
+      return { ok: true, machine: { ...m, destination: "dev@fresh.example.net" }, started: false, host: "fresh.example.net" };
+    },
+  });
+  const out = await launchSshPane(plan, h);
+  assert.ok(out);
+  assert.deepEqual(seen, [profile.destination]);
+  assert.ok(out.argv.includes("dev@fresh.example.net"));
+  assert.equal(out.argv.includes(profile.destination), false, "not the saved, possibly recycled address");
+  assert.equal(calls.persisted[0].destination, profile.destination, "the saved connection keeps its own address");
+});
+
+test("a plain SSH launch whose machine cannot be prepared is refused, and a refused passphrase never starts one", async () => {
+  const profile = machine({ identityFile: "/k/id" });
+  const plan = { kind: "ssh" as const, profile, name: "box" };
+  const no = host({ prepareMachine: async () => ({ ok: false, cancelled: true, message: "Cancelled." }) });
+  assert.equal(await launchSshPane(plan, no.h), null);
+  assert.equal(no.calls.refused[0][0], "Cancelled.");
+
+  let prepared = 0;
+  const badKey = host({
+    takePassphrase: () => "wrong",
+    addIdentity: async () => ({ kind: "badPassphrase", detail: "bad" }),
+    prepareMachine: async (m) => {
+      prepared++;
+      return { ok: true, machine: m, started: false };
+    },
+  });
+  assert.equal(await launchSshPane(plan, badKey.h), null);
+  assert.equal(prepared, 0);
+});

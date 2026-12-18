@@ -32,6 +32,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "ssh_add_identity",
     // sshtest (1)
     "ssh_test_connection",
+    // machinecmd (1)
+    "run_machine_command",
     // sessions (3)
     "list_sessions",
     "record_copilot_launch_posture",

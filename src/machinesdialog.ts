@@ -37,8 +37,19 @@ import {
   type MachineDraft,
 } from "./machinesmodel";
 import { sshTestConnection } from "./pty";
+import { livePanesOnMachine, readMachineStatus, startMachine, stopMachine } from "./machinepower";
 import {
+  argvToText,
+  fillPlaceholders,
+  placeholderValueError,
+  statusChipText,
+  type MachineStatus,
+} from "./machinepowermodel";
+import { MACHINE_PRESETS, PLACEHOLDER_LABELS, presetById, type PlaceholderName } from "./machinepresets";
+import {
+  MAX_IDLE_STOP_MINUTES,
   MAX_KEEPALIVE_SECONDS,
+  MIN_IDLE_STOP_MINUTES,
   MAX_SSH_PORT,
   MIN_KEEPALIVE_SECONDS,
   MIN_SSH_PORT,
@@ -49,6 +60,10 @@ import { sshProfilesStore } from "./sshstore";
 
 /** The unsubmitted drafts — module-level, so a reopen hands the text back. */
 const drafts = new MachineDrafts();
+
+/** What the human typed for a preset's placeholders, per form. Kept beside the drafts for
+ *  the same reason, and NOT saved: only the filled commands reach the profile. */
+const presetValues = new Map<string, Partial<Record<PlaceholderName, string>>>();
 
 type View = { mode: "list" } | { mode: "edit"; key: string };
 
@@ -127,6 +142,11 @@ export function openMachinesDialog(): Promise<void> {
     let saving = false;
     let notice = "";
     const tests = new Map<string, TestStatus>();
+    /** Machine power (#3952): each machine's last status, the line a Start or Stop left,
+     *  and the machine whose Stop is waiting for a yes (it has panes open). */
+    const power = new Map<string, MachineStatus | "checking">();
+    const powerNotes = new Map<string, TestStatus>();
+    let confirmingStop: string | null = null;
     /** Painters for a form's live parts, set while the edit view is shown. */
     let paintFormStatus: ((key: string) => void) | null = null;
 
@@ -199,6 +219,66 @@ export function openMachinesDialog(): Promise<void> {
       return line;
     };
 
+    // ---------- machine power ----------
+
+    const refreshStatus = async (m: SshProfile): Promise<void> => {
+      if (!m.powerStatus || power.get(m.id) === "checking") return;
+      power.set(m.id, "checking");
+      if (!settled) paint(m.id);
+      const status = await readMachineStatus(m);
+      power.set(m.id, status);
+      if (!settled) paint(m.id);
+    };
+
+    const runPower = async (m: SshProfile, verb: "start" | "stop"): Promise<void> => {
+      confirmingStop = null;
+      powerNotes.set(m.id, { state: "busy", text: verb === "start" ? "Starting…" : "Stopping…" });
+      paint(m.id);
+      const outcome = await (verb === "start" ? startMachine(m) : stopMachine(m));
+      powerNotes.set(m.id, { state: outcome.ok ? "ok" : "bad", text: outcome.message });
+      if (!settled) paint(m.id);
+      if (outcome.ok) await refreshStatus(m);
+    };
+
+    /** Stop asks first when panes are open on the machine: they lose their connection. */
+    const askOrStop = (m: SshProfile): void => {
+      if (livePanesOnMachine(m.id) > 0) {
+        confirmingStop = m.id;
+        render();
+      } else {
+        void runPower(m, "stop");
+      }
+    };
+
+    const powerChip = (m: SshProfile): HTMLElement => {
+      const state = power.get(m.id) ?? "unknown";
+      const chip = el("button", `machines-chip ${state}`, statusChipText(state));
+      chip.title = m.powerStatus ? "Check the status again" : "This machine has no status command";
+      chip.disabled = !m.powerStatus || state === "checking";
+      chip.addEventListener("click", () => void refreshStatus(m));
+      return chip;
+    };
+
+    const powerButtons = (m: SshProfile): HTMLElement[] => {
+      const state = power.get(m.id) ?? "unknown";
+      const working = powerNotes.get(m.id)?.state === "busy" || state === "checking";
+      const buttons: HTMLElement[] = [];
+      if (m.powerStart && state !== "running" && state !== "starting") {
+        const start = el("button", "dlg-btn", "Start");
+        start.disabled = working;
+        start.addEventListener("click", () => void runPower(m, "start"));
+        buttons.push(start);
+      }
+      if (m.powerStop && state !== "stopped" && state !== "stopping") {
+        const stop = el("button", "dlg-btn", "Stop");
+        stop.title = "Run this machine's stop command";
+        stop.disabled = working;
+        stop.addEventListener("click", () => askOrStop(m));
+        buttons.push(stop);
+      }
+      return buttons;
+    };
+
     // ---------- list view ----------
 
     const renderList = (): void => {
@@ -264,6 +344,7 @@ export function openMachinesDialog(): Promise<void> {
       const info = el("div", "machines-info");
       const name = el("div", "machines-name", m.name);
       if (drafts.has(m.id)) name.appendChild(el("span", "machines-tag", "unsaved edits"));
+      if (m.powerStatus || m.powerStart || m.powerStop) name.appendChild(powerChip(m));
       info.append(name, el("div", "machines-sub", machineSubtitle(m)));
       r.appendChild(info);
 
@@ -277,6 +358,19 @@ export function openMachinesDialog(): Promise<void> {
         const no = el("button", "dlg-btn", "Keep");
         no.addEventListener("click", () => {
           confirmingDelete = null;
+          render();
+        });
+        actions.append(yes, no);
+      } else if (confirmingStop === m.id) {
+        const n = livePanesOnMachine(m.id);
+        actions.appendChild(
+          el("span", "machines-ask", `Stop “${m.name}”? ${n} pane${n === 1 ? " is" : "s are"} open on it and will lose the connection.`)
+        );
+        const yes = el("button", "dlg-btn danger", "Stop machine");
+        yes.addEventListener("click", () => void runPower(m, "stop"));
+        const no = el("button", "dlg-btn", "Keep running");
+        no.addEventListener("click", () => {
+          confirmingStop = null;
           render();
         });
         actions.append(yes, no);
@@ -296,11 +390,13 @@ export function openMachinesDialog(): Promise<void> {
           confirmingDelete = m.id;
           render();
         });
-        actions.append(test, edit, del);
+        actions.append(...powerButtons(m), test, edit, del);
       }
       r.appendChild(actions);
       const status = tests.get(m.id);
       if (status) r.appendChild(statusLine(status));
+      const note = powerNotes.get(m.id);
+      if (note) r.appendChild(statusLine(note));
       return r;
     };
 
@@ -312,6 +408,8 @@ export function openMachinesDialog(): Promise<void> {
       if (message === null) {
         drafts.clear(m.id);
         tests.delete(m.id);
+        power.delete(m.id);
+        powerNotes.delete(m.id);
       }
       await refresh();
       if (!settled) render();
@@ -333,6 +431,96 @@ export function openMachinesDialog(): Promise<void> {
       if (current && !Array.from(sel.options).some((o) => o.value === current)) {
         add(current, `${current} — not a CLI orrerix knows`);
       }
+      sel.value = current;
+      return sel;
+    };
+
+    /** The Power section of the form: a preset, the values it asks for, the four commands
+     *  and the idle limit. A preset only FILLS the command fields; they stay editable and
+     *  are what gets saved. The values typed for it are not part of the draft. */
+    const renderPower = (
+      key: string,
+      inputs: Record<keyof MachineDraft, HTMLInputElement | HTMLSelectElement>,
+      initial: MachineDraft
+    ): HTMLElement => {
+      const box = el("details", "machines-power");
+      box.open = initial.powerStart !== "" || initial.powerStop !== "" || initial.powerStatus !== "" ||
+        initial.resolveHost !== "" || initial.idleStopMinutes !== "" || initial.powerPreset !== "";
+      box.appendChild(el("summary", "", "Power — start, stop and idle timeout"));
+      box.appendChild(
+        el(
+          "div",
+          "dlg-hint",
+          "These commands run on this PC, not on the machine. A launch or Reconnect starts a stopped " +
+            "machine first. Orrerix stores no cloud sign-in: the cloud CLI uses its own."
+        )
+      );
+      const fill = el("div", "machines-fill");
+      const note = el("div", "dlg-hint");
+      const painted = (): void => {
+        fill.replaceChildren();
+        const preset = presetById(inputs.powerPreset.value);
+        note.textContent = preset ? preset.note : "";
+        if (!preset) return;
+        const values = presetValues.get(key) ?? {};
+        presetValues.set(key, values);
+        const fields: HTMLElement[] = [];
+        for (const name of preset.placeholders) {
+          const input = textInput(PLACEHOLDER_LABELS[name]);
+          input.value = values[name] ?? "";
+          input.addEventListener("input", () => {
+            values[name] = input.value;
+          });
+          fields.push(field(PLACEHOLDER_LABELS[name], input));
+        }
+        const fillBtn = el("button", "dlg-btn", "Fill the commands");
+        fillBtn.type = "button";
+        fillBtn.title = "Replace the four commands with this preset, using the values above";
+        fillBtn.addEventListener("click", () => {
+          for (const name of preset.placeholders) {
+            const bad = placeholderValueError(values[name] ?? "");
+            if (bad) {
+              note.textContent = `${PLACEHOLDER_LABELS[name]}: ${bad}`;
+              return;
+            }
+          }
+          const set = (k: "powerStart" | "powerStop" | "powerStatus" | "resolveHost", argv: readonly string[] | null): void => {
+            inputs[k].value = argv ? argvToText(fillPlaceholders(argv, values)) : "";
+            inputs[k].dispatchEvent(new Event("input"));
+          };
+          set("powerStart", preset.start);
+          set("powerStop", preset.stop);
+          set("powerStatus", preset.status);
+          set("resolveHost", preset.resolveHost);
+          note.textContent = preset.note;
+        });
+        fill.append(...fields, fillBtn);
+      };
+      inputs.powerPreset.addEventListener("change", painted);
+      painted();
+      box.append(
+        field("Preset", inputs.powerPreset, "fills the commands below; you can edit them"),
+        note,
+        fill,
+        field("Start command", inputs.powerStart, "runs when you launch on a stopped machine, or click Start"),
+        field("Stop command", inputs.powerStop, "runs when you click Stop"),
+        field("Status command", inputs.powerStatus, "its last line says running, stopped, …"),
+        field("Resolve-host command", inputs.resolveHost, "for a machine whose address changes when it starts"),
+        field("Stop after idle (minutes)", inputs.idleStopMinutes, "blank = only when you click Stop")
+      );
+      return box;
+    };
+
+    const presetSelect = (current: string): HTMLSelectElement => {
+      const sel = el("select", "dlg-select");
+      const add = (value: string, label: string): void => {
+        const o = el("option", "", label);
+        o.value = value;
+        sel.appendChild(o);
+      };
+      add("", "Custom — type the commands");
+      for (const p of MACHINE_PRESETS) add(p.id, p.label);
+      if (current && !presetById(current)) add(current, `${current} — not a preset orrerix knows`);
       sel.value = current;
       return sel;
     };
@@ -374,6 +562,12 @@ export function openMachinesDialog(): Promise<void> {
         extraArgs: textInput("e.g. -o StrictHostKeyChecking=ask"),
         remoteCwd: textInput("a folder on the remote machine — optional"),
         defaultCli: cliSelect(initial.defaultCli),
+        powerPreset: presetSelect(initial.powerPreset),
+        powerStart: textInput("e.g. aws ec2 start-instances --instance-ids i-0123"),
+        powerStop: textInput("e.g. aws ec2 stop-instances --instance-ids i-0123"),
+        powerStatus: textInput("prints running, stopped, … — optional"),
+        resolveHost: textInput("prints the current host — optional"),
+        idleStopMinutes: numInput("never", MIN_IDLE_STOP_MINUTES, MAX_IDLE_STOP_MINUTES),
       };
       for (const k of MACHINE_DRAFT_FIELDS) inputs[k].value = initial[k];
 
@@ -382,6 +576,7 @@ export function openMachinesDialog(): Promise<void> {
         for (const k of MACHINE_DRAFT_FIELDS) (d as unknown as Record<string, string>)[k] = inputs[k].value;
         return d;
       };
+      const powerBox = renderPower(key, inputs, initial);
       const error = el("div", "dlg-error");
       const showError = (text: string): void => {
         error.textContent = text;
@@ -504,6 +699,7 @@ export function openMachinesDialog(): Promise<void> {
           field("Default CLI", inputs.defaultCli, "what a pane on this machine starts"),
           field("Default folder", inputs.remoteCwd, "cd'd into before the CLI starts")
         ),
+        powerBox,
         error,
         status,
         actions
@@ -546,8 +742,13 @@ export function openMachinesDialog(): Promise<void> {
 
     document.body.appendChild(overlay);
     render();
-    void refresh().then(() => {
+    void refresh().then(async () => {
       if (!settled && view.mode === "list") render();
+      // One status read per machine, one after another: each is a process on this PC.
+      for (const m of machines ?? []) {
+        if (settled) break;
+        if (m.powerStatus && !power.has(m.id)) await refreshStatus(m);
+      }
     });
   });
 }

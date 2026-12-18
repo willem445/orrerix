@@ -13,6 +13,7 @@ import {
   SSH_NO_CLIENT,
   type SshPlan,
 } from "./panesetup.ts";
+import type { PrepareResult } from "./machinepowermodel.ts";
 import { planRemoteAgent, REMOTE_NO_MACHINE, REMOTE_UNREADABLE, type RemoteAgentInput, type SshRemoteLaunch } from "./remoteagent.ts";
 import { sshAddRefusal, sshPassphraseGate, type SshAddOutcome } from "./sshagent.ts";
 import type { SshProfile } from "./sshprofile.ts";
@@ -57,6 +58,10 @@ export interface SshLaunchHost {
   /** Read the Key passphrase field and clear it in the same step. */
   takePassphrase(): string;
   addIdentity(program: string, identityFile: string, passphrase: string): Promise<SshAddOutcome>;
+  /** Start the machine, wait for ssh and resolve its host, when it has power commands
+   *  (#3952). Absent or a machine with none = the machine as it is. The result's
+   *  machine may carry a different destination, for THIS launch only. */
+  prepareMachine?(machine: SshProfile): Promise<PrepareResult>;
 }
 
 /** Launch one SSH pane from a planned connection (#887 S3). Order matters:
@@ -117,6 +122,17 @@ export async function launchSshPane(
       host.refuse(refusal, "passphrase");
       return null;
     }
+  }
+  // A saved connection that has power commands is started and resolved like a Run on launch,
+  // so a recycled address is never the one connected to. Last, so a refused passphrase above
+  // never starts a machine. The connection saved above keeps its own destination.
+  const ready = host.prepareMachine ? await host.prepareMachine(plan.profile) : null;
+  if (ready && !ready.ok) {
+    host.refuse(ready.message);
+    return null;
+  }
+  if (ready && ready.machine.destination !== plan.profile.destination) {
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null);
   }
   return {
     kind: "ssh",
@@ -192,6 +208,16 @@ export async function launchRemoteAgent(
   } catch (err) {
     host.refuse(String(err instanceof Error ? err.message : err), "folder");
     return null;
+  }
+  // Only after the plan is known good, so a refusal above never starts a cloud machine.
+  const ready = host.prepareMachine ? await host.prepareMachine(plan.profile) : null;
+  if (ready && !ready.ok) {
+    host.refuse(ready.message);
+    return null;
+  }
+  // The same words with the destination this launch resolved. The saved machine is not touched.
+  if (ready && ready.machine.destination !== plan.profile.destination) {
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null, plan.remote);
   }
   return {
     kind: "ssh",

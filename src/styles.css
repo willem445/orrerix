@@ -2877,6 +2877,20 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 .machines-dialog .dlg-btn.danger:hover:not(:disabled) { color: var(--state-danger); border-color: var(--state-danger); }
 .machines-dialog .dlg-actions { align-items: center; }
 .dlg-row > .machines-manage { flex: none; align-self: flex-end; }
+/* #3952: machine power. The chip shows the state; it is a button that checks it again. */
+.machines-chip {
+  margin-left: 8px; font: inherit; font-size: 10px; cursor: pointer;
+  color: var(--ink-dim); background: none;
+  border: 1px solid var(--line); border-radius: 6px; padding: 0 6px;
+}
+.machines-chip:disabled { cursor: default; }
+.machines-chip.running { color: var(--state-ok); border-color: var(--state-ok); }
+.machines-chip.starting, .machines-chip.stopping, .machines-chip.checking { color: var(--state-attention); border-color: var(--state-attention); }
+.machines-power { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px 10px; }
+.machines-power > summary { cursor: pointer; font-size: 12px; color: var(--ink-dim); padding: 2px 0; }
+.machines-power[open] > summary { margin-bottom: 6px; color: var(--ink); }
+.machines-fill { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.machines-fill .dlg-btn { align-self: flex-start; }
 
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .dlg-btn {

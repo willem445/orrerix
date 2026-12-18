@@ -47,6 +47,11 @@ as it does for every other program on your machine — and then in the inbox
 install directory (`%SystemRoot%\System32\OpenSSH`), which covers a stripped
 `PATH`.
 
+orrerix skips the `ssh.exe` that ships with Git for Windows, MSYS2 or Cygwin
+when a Windows OpenSSH client is also installed. Those builds cannot use the
+Windows ssh-agent, so a key in the agent or in a password manager such as
+KeePassXC would not work. If Git's `ssh.exe` is the only client, orrerix uses it.
+
 If neither turns up anything, **Create is refused** with:
 
 > No ssh client found — orrerix looked on PATH and in the Windows OpenSSH install

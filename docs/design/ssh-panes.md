@@ -45,6 +45,15 @@ Resolution happens **once**, in the launcher, and the absolute path is what is
 spawned: a bare `"ssh"` would be re-resolved at spawn time against a different
 PATH snapshot and could silently be a different binary.
 
+One exception to PATH order: an `ssh.exe` with `msys-2.0.dll` or `cygwin1.dll`
+beside it is a POSIX-layer build (Git for Windows, MSYS2, Cygwin). It cannot open
+the Windows ssh-agent named pipe, so a key held by that agent, or by a password
+manager that serves it, is invisible and the login fails. Git Bash puts its own
+`ssh.exe` first on PATH, so an app started from a Git Bash prompt hits this.
+`find_ssh` therefore takes the first NATIVE client in PATH-then-inbox order, and
+uses a POSIX-layer one only when no native client exists, because a key file on
+disk still works there. The test is the runtime DLL, not the install path.
+
 ## No credentials, and what makes that structural
 
 `sshprofiles.json` (a sibling of `tabs.json`/`settings.json` under the loomux data

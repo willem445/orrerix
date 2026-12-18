@@ -2825,6 +2825,59 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 }
 .notes-counter.visible { visibility: visible; }
 
+/* ---------- #3950: the Remote machines dialog ----------
+   An OVERLAY on the shared `.agent-dialog` kit (hard constraint 1: nothing here
+   is in flow, so nothing can reach a PTY resize). The list scrolls INTERNALLY so
+   thirty machines cannot push the buttons off-screen. */
+.machines-dialog { width: 620px; max-width: calc(100vw - 32px); }
+.machines-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 46vh; overflow-y: auto; padding-right: 2px;
+}
+.machines-empty {
+  font-size: 11.5px; line-height: 1.5; color: var(--ink-faint); padding: 10px 2px;
+}
+.machines-row {
+  display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px;
+  background: var(--surface-0);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px;
+}
+.machines-info { min-width: 0; }
+.machines-name {
+  font-size: 12.5px; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.machines-sub {
+  font-size: 11px; color: var(--ink-dim);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text;
+}
+.machines-tag {
+  margin-left: 8px; font-size: 10px; color: var(--ink-faint);
+  border: 1px solid var(--line); border-radius: 6px; padding: 0 5px;
+}
+.machines-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.machines-actions .dlg-btn { padding: 3px 10px; }
+.machines-ask { font-size: 11.5px; color: var(--ink); }
+.machines-status {
+  grid-column: 1 / -1;
+  font-size: 11.5px; line-height: 1.5; color: var(--ink-dim);
+  overflow-wrap: anywhere; user-select: text;
+}
+.machines-status.ok { color: var(--state-ok); }
+.machines-status.bad { color: var(--state-danger); }
+.machines-top { display: flex; align-items: baseline; gap: 12px; }
+.machines-top h2 { margin: 0; }
+.machines-back {
+  background: none; border: none; cursor: pointer; padding: 0;
+  color: var(--ink-dim); font: inherit; font-size: 12px;
+}
+.machines-back:hover { color: var(--ink); }
+.machines-spacer { flex: 1; }
+.machines-dialog .dlg-btn.danger:hover:not(:disabled) { color: var(--state-danger); border-color: var(--state-danger); }
+.machines-dialog .dlg-actions { align-items: center; }
+.dlg-row > .machines-manage { flex: none; align-self: flex-end; }
+
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .dlg-btn {
   background: var(--surface-2); color: var(--ink-dim);

@@ -54,6 +54,7 @@ function sshProfile(over: Partial<SshProfile> = {}): SshProfile {
     destination: "dev@build.example.net",
     port: null,
     identityFile: null,
+    proxyJump: null,
     remoteCwd: null,
     defaultCli: null,
     remoteShell: "posix",
@@ -1094,4 +1095,27 @@ test("the rootless branch is decided by the predicate, for every content kind", 
   assert.ok(rooted >= 4, `only ${rooted} rooted kinds exercised`);
   assert.ok(rootless >= 1, `only ${rootless} rootless kinds exercised — this guard saw one rule`);
   assert.equal(rooted + rootless, content.length);
+});
+
+// ---------- proxyJump (#3950) ----------
+
+test("a launch carries the profile's jump host into the ssh params and the argv", () => {
+  const profile = sshProfile({ proxyJump: "ops@bastion:2222,second" });
+  assert.equal(sshLaunchParams(profile, null).proxyJump, "ops@bastion:2222,second");
+  const argv = sshLaunchArgv("ssh", profile, null);
+  const at = argv.indexOf("-J");
+  assert.notEqual(at, -1, "the argv carries -J");
+  assert.equal(argv[at + 1], "ops@bastion:2222,second");
+  assert.equal(sshLaunchParams(sshProfile(), null).proxyJump, undefined, "unset stays an absent key");
+});
+
+test("a typed jump host the store would discard is refused by name, not dropped silently", () => {
+  const typed = sshProfile({ proxyJump: "-oProxyCommand=calc.exe" });
+  const res = planPaneSetup(input({ kind: "ssh", sshProfile: typed }));
+  assert.equal(res.ok, false);
+  assert.match(res.ok ? "" : res.error, /jump host/i);
+  // Positive control: the same form with a clean list launches, and keeps it.
+  const clean = planPaneSetup(input({ kind: "ssh", sshProfile: sshProfile({ proxyJump: "bastion" }) }));
+  assert.ok(clean.ok && clean.plan.kind === "ssh");
+  assert.equal(clean.ok && clean.plan.kind === "ssh" ? clean.plan.profile.proxyJump : "", "bastion");
 });

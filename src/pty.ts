@@ -18,6 +18,7 @@ import type { CliProbe } from "./modelcatalog";
 import type { CliModelReply } from "./modelwire";
 import type { SessionSource } from "./sessionsource.ts";
 import type { SshAddOutcome } from "./sshagent";
+import type { SshTestResult } from "./machinesmodel";
 import { PtyRouter, type RouteOwner } from "./ptyroute.ts";
 
 export interface SpawnOptions {
@@ -146,6 +147,26 @@ export const sshAddIdentity = (
   passphrase: string
 ): Promise<SshAddOutcome> =>
   invoke<SshAddOutcome>("ssh_add_identity", { sshPath: program, identityFile, passphrase });
+
+/** Test one saved machine's connection (#3950): run the local ssh client
+ *  NON-interactively against it, with no pty, and report what happened — the single invoke site for `ssh_test_connection`, per CLAUDE.md
+ *  constraint 5.
+ *
+ *  `args` is everything AFTER the program: `machineTestArgs` builds it with the
+ *  same pure builder a pane uses, plus the test options. The backend resolves
+ *  the ssh client itself (the same lookup `discoverSsh` answers), so no program
+ *  path crosses this boundary. Nothing secret does either: a profile holds none.
+ *
+ *  The ARGUMENTS are not inert: they reach ssh, so `-o ProxyCommand=…`,
+ *  `-o LocalCommand=…` and `-F <file>` run local commands. The boundary is that
+ *  the webview is trusted — the posture of a profile's `extraArgs` — and that the
+ *  command is disabled on the remote-engine roster.
+ *
+ *  Rejects only when the command itself could not run; every ssh outcome —
+ *  refused, timed out, no client — resolves as an `SshTestResult` for
+ *  `classifySshTest` to turn into one paragraph. */
+export const sshTestConnection = (args: string[]): Promise<SshTestResult> =>
+  invoke<SshTestResult>("ssh_test_connection", { args });
 
 /** The model knobs loomux can actually set on an agent CLI (#687) — the CLI's
  *  `CLI_CAPS` row, reported verbatim by the backend so the launcher, the workflow

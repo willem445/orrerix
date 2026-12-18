@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import {
   encodeSshProfiles,
   decodeSshProfiles,
+  normalizeSshProfile,
+  sshJumpListOrNull,
+  shouldPersistProfile,
   emptySshProfileStore,
   SSH_PROFILES_SCHEMA_VERSION,
   DEFAULT_REMOTE_SHELL,
@@ -26,6 +29,7 @@ function fullProfile(over: Partial<SshProfile> = {}): SshProfile {
     destination: "dev@build.example.net",
     port: 2222,
     identityFile: "C:\\Users\\me\\.ssh\\id_ed25519",
+    proxyJump: "ops@bastion.example.net:2222,second.example.net",
     remoteCwd: "/srv/app",
     defaultCli: "claude",
     remoteShell: "posix",
@@ -65,6 +69,7 @@ test("a minimal profile round-trips, with every unset field null and the shell d
     destination: "myalias",
     port: null,
     identityFile: null,
+    proxyJump: null,
     remoteCwd: null,
     defaultCli: null,
     remoteShell: DEFAULT_REMOTE_SHELL,
@@ -78,9 +83,10 @@ test("an unset optional field is OMITTED from the file, not written as null", ()
   // The file is hand-editable; an absent key is how "nothing is passed for
   // this" should read. A literal `"port": null` invites a user to "fix" it.
   const written = JSON.parse(
-    encodeSshProfiles(store(fullProfile({ port: null, keepaliveSeconds: null, extraArgs: [] })))
+    encodeSshProfiles(store(fullProfile({ port: null, keepaliveSeconds: null, extraArgs: [], proxyJump: null })))
   );
   const wire = written.profiles[0];
+  assert.equal("proxyJump" in wire, false, "proxyJump should be absent when unset");
   assert.equal("port" in wire, false, "port should be absent when unset");
   assert.equal("keepaliveSeconds" in wire, false, "keepaliveSeconds should be absent when unset");
   assert.equal("extraArgs" in wire, false, "extraArgs should be absent when empty");
@@ -850,4 +856,238 @@ test("a write queued behind a FAILING one still waits for it, then still runs", 
     (await profiles.read())?.profiles.map((p) => p.id),
     ["p-other", "p-a", "p-b"]
   );
+});
+
+// ---------------------------------------------------------------------------
+// proxyJump (#3950) — a first-class `ssh -J` field, guarded like a destination.
+// ---------------------------------------------------------------------------
+
+test("proxyJump survives a load/save cycle byte for byte, comma list included", () => {
+  const p = fullProfile({ proxyJump: "ops@bastion.example.net:2222,second.example.net" });
+  const back = decodeOne(encodeSshProfiles(store(p)));
+  assert.equal(back.proxyJump, "ops@bastion.example.net:2222,second.example.net");
+  // Positive control: the field really reaches the file, so "survives" is not
+  // the answer of a store that dropped it from both directions alike.
+  assert.equal(JSON.parse(encodeSshProfiles(store(p))).profiles[0].proxyJump, p.proxyJump);
+});
+
+test("a profile written before proxyJump existed decodes with it unset", () => {
+  const raw = JSON.stringify({ profiles: [{ id: "old", name: "old", destination: "h" }] });
+  assert.equal(decodeOne(raw).proxyJump, null);
+});
+
+test("spaces around a comma are tidied, and a blank value is unset", () => {
+  assert.equal(sshJumpListOrNull(" a@one , two:22 "), "a@one,two:22");
+  assert.equal(sshJumpListOrNull("   "), null);
+  assert.equal(sshJumpListOrNull(undefined), null);
+  assert.equal(sshJumpListOrNull(42), null);
+});
+
+test("a jump list with ANY bad hop is refused whole, not repaired", () => {
+  // The same guards a destination gets, hop by hop. A list with one hop quietly
+  // removed would route the connection through a path nobody wrote down.
+  const bad = [
+    "-oProxyCommand=calc.exe", // an ssh option, not a host
+    "good,-oProxyCommand=calc.exe", // …as a later hop
+    "user@-oProxyCommand=calc.exe", // a dashed HOST after the @
+    "two words", // whitespace inside a hop
+    "good,,good", // an empty hop
+    "good,", // a trailing comma
+    "@host", // an empty user
+  ];
+  for (const value of bad) {
+    assert.equal(sshJumpListOrNull(value), null, `${JSON.stringify(value)} must be refused`);
+  }
+  // Positive control for the loop above: the same shapes WITHOUT the defect pass.
+  for (const value of ["good", "good,also-good", "u@h:22", "ssh://u@h:22,h2"]) {
+    assert.equal(sshJumpListOrNull(value), value, `${JSON.stringify(value)} must pass`);
+  }
+});
+
+test("a bad proxyJump on disk drops the FIELD and keeps the profile", () => {
+  const raw = JSON.stringify({
+    profiles: [{ id: "p", name: "n", destination: "h", proxyJump: "-oProxyCommand=calc.exe" }],
+  });
+  const p = decodeOne(raw);
+  assert.equal(p.proxyJump, null);
+  assert.equal(p.destination, "h");
+});
+
+test("a bad proxyJump is not written either", () => {
+  const written = encodeSshProfiles(store(fullProfile({ proxyJump: "-oProxyCommand=calc.exe" })));
+  assert.equal(written.includes("calc.exe"), false);
+  assert.equal("proxyJump" in JSON.parse(written).profiles[0], false);
+});
+
+test("the normalizer is the one door: it keeps proxyJump and still drops unknown keys", () => {
+  const kept = normalizeSshProfile({ ...fullProfile(), password: "hunter2", jump: "x" });
+  assert.ok(kept);
+  assert.equal(kept.proxyJump, "ops@bastion.example.net:2222,second.example.net");
+  assert.equal("password" in kept, false);
+  assert.equal("jump" in kept, false);
+});
+
+// ---------------------------------------------------------------------------
+// SshProfilesStore.remove (#3950) — the same read-before-publish rules as write.
+// ---------------------------------------------------------------------------
+
+/** A blob holding two connections, so a remove has something to keep. */
+const TWO = JSON.stringify(
+  store(fullProfile({ id: "p-a", name: "alpha" }), fullProfile({ id: "p-b", name: "beta" }))
+);
+
+test("remove publishes the file without that connection and keeps the rest in order", async () => {
+  const io = fakeIo(() => Promise.resolve(TWO));
+  const profiles = new SshProfilesStore(io);
+  assert.equal(await profiles.remove("p-a"), "saved");
+  assert.equal(io.saved.length, 1, "the file really was published");
+  assert.deepEqual(publishedIds(io.saved[0]), ["p-b"]);
+  assert.deepEqual((await profiles.read())?.profiles.map((p) => p.id), ["p-b"]);
+});
+
+test("remove declines outright when the file could not be read", async () => {
+  // The #1332 rule on the delete side: "I could not look" is not "there was
+  // nothing to delete", and publishing would write a list this store never saw.
+  let reads = 0;
+  const io = fakeIo(() => {
+    reads += 1;
+    return Promise.reject(new Error("ipc rejected"));
+  });
+  const profiles = new SshProfilesStore(io);
+  assert.equal(await profiles.remove("p-a"), "declined-unread");
+  assert.equal(reads, 1, "the remove asked for the file");
+  assert.deepEqual(io.saved, [], "a list that was never read is never published");
+});
+
+test("a rejected read is retried by the next remove, not latched", async () => {
+  let attempt = 0;
+  const io = fakeIo(() => {
+    attempt += 1;
+    return attempt === 1 ? Promise.reject(new Error("transient")) : Promise.resolve(TWO);
+  });
+  const profiles = new SshProfilesStore(io);
+  assert.equal(await profiles.remove("p-a"), "declined-unread");
+  assert.equal(await profiles.remove("p-a"), "saved");
+  assert.deepEqual(publishedIds(io.saved[0]), ["p-b"]);
+});
+
+test("removing an id the file does not hold succeeds and publishes nothing", async () => {
+  const io = fakeIo(() => Promise.resolve(TWO));
+  const profiles = new SshProfilesStore(io);
+  assert.equal(await profiles.remove("p-missing"), "saved");
+  assert.deepEqual(io.saved, [], "an unchanged file is not rewritten");
+  // Positive control: the same store DOES publish for a real id.
+  assert.equal(await profiles.remove("p-b"), "saved");
+  assert.equal(io.saved.length, 1);
+});
+
+test("remove carries the file's own schemaVersion, never this build's", async () => {
+  const future = JSON.stringify({ schemaVersion: 7, profiles: JSON.parse(TWO).profiles });
+  const io = fakeIo(() => Promise.resolve(future));
+  const profiles = new SshProfilesStore(io);
+  await profiles.remove("p-a");
+  assert.equal(JSON.parse(io.saved[0]).schemaVersion, 7);
+});
+
+test("a failed publish reports failed, and the next write still runs", async () => {
+  let fail = true;
+  const io: SshProfileIo = {
+    load: () => Promise.resolve(TWO),
+    save: async () => {
+      if (fail) throw new Error("disk full");
+    },
+  };
+  const profiles = new SshProfilesStore(io);
+  assert.equal(await profiles.remove("p-a"), "failed");
+  fail = false;
+  assert.equal(await profiles.write(fullProfile({ id: "p-c" })), "saved");
+});
+
+test("a remove queued behind a write waits for it to land", async () => {
+  // Same serialization the write-vs-write pin states: both publish a whole
+  // blob, so a remove computed before an earlier write landed would resurrect
+  // what that write changed.
+  const inFlight: Array<() => void> = [];
+  const applied: string[] = [];
+  const io: SshProfileIo = {
+    load: () => Promise.resolve(TWO),
+    save: (contents: string) =>
+      new Promise<void>((res) =>
+        inFlight.push(() => {
+          applied.push(contents);
+          res();
+        })
+      ),
+  };
+  const profiles = new SshProfilesStore(io);
+  const writing = profiles.write(fullProfile({ id: "p-c", name: "gamma" }));
+  const removing = profiles.remove("p-a");
+  await settle();
+  assert.equal(inFlight.length, 1, "the write really reached the backend");
+  assert.deepEqual(applied, [], "…and the remove has not published behind it");
+  inFlight[0]();
+  assert.equal(await writing, "saved");
+  await settle();
+  assert.equal(inFlight.length, 2, "the remove starts once the write has landed");
+  inFlight[1]();
+  assert.equal(await removing, "saved");
+  assert.deepEqual(publishedIds(applied[1]), ["p-b", "p-c"], "the remove saw the write's result");
+});
+
+// ---------------------------------------------------------------------------
+// shouldPersistProfile (#3950) — a stale launcher form must not undo the dialog.
+// ---------------------------------------------------------------------------
+
+/** What the launcher's persist step does, end to end, against a real store. */
+async function launchFrom(
+  io: ReturnType<typeof fakeIo>,
+  form: SshProfile,
+  seen: SshProfile | undefined
+): Promise<void> {
+  const profiles = new SshProfilesStore(io);
+  const stored = (await profiles.read())?.profiles ?? null;
+  if (shouldPersistProfile(form, seen, stored)) await profiles.write(form);
+}
+
+const MACHINE = fullProfile({ id: "p-x", name: "box", destination: "dev@box" });
+
+test("a launch from a form whose machine was deleted does not re-create it", async () => {
+  // The form saw MACHINE; the dialog then deleted it; the stale form launches.
+  const io = fakeIo(() => Promise.resolve(JSON.stringify(store(fullProfile({ id: "p-keep" })))));
+  await launchFrom(io, MACHINE, MACHINE);
+  assert.deepEqual(io.saved, [], "nothing was published, so the delete stands");
+  // Positive control: the same launch with the machine still stored DOES write
+  // when the human changed something, so "nothing published" is not a dead path.
+  const stillThere = fakeIo(() => Promise.resolve(JSON.stringify(store(MACHINE))));
+  await launchFrom(stillThere, { ...MACHINE, port: 2200 }, MACHINE);
+  assert.equal(stillThere.saved.length, 1);
+  assert.equal(JSON.parse(stillThere.saved[0]).profiles[0].port, 2200);
+});
+
+test("an untouched stale form does not revert an edit made in the dialog", async () => {
+  const edited = { ...MACHINE, name: "renamed in the dialog" };
+  const io = fakeIo(() => Promise.resolve(JSON.stringify(store(edited))));
+  await launchFrom(io, MACHINE, MACHINE); // the form still shows the old name, untouched
+  assert.deepEqual(io.saved, [], "the snapshot is not published over the newer copy");
+  // …and the file still holds the edit: read it back through a store.
+  assert.equal((await new SshProfilesStore(io).read())?.profiles[0].name, "renamed in the dialog");
+});
+
+test("what the human typed is saved, and a connection the form created is saved", () => {
+  const stored = [MACHINE];
+  assert.equal(shouldPersistProfile({ ...MACHINE, destination: "dev@other" }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile({ ...MACHINE, extraArgs: ["-v"] }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile({ ...MACHINE, proxyJump: "bastion" }, MACHINE, stored), true);
+  assert.equal(shouldPersistProfile(MACHINE, undefined, []), true, "a new connection");
+  assert.equal(shouldPersistProfile(MACHINE, MACHINE, stored), false, "untouched");
+});
+
+test("an unreadable file is never read as a deletion", () => {
+  // null is "I could not look". The store then declines the write itself.
+  assert.equal(shouldPersistProfile(MACHINE, MACHINE, null), true);
+});
+
+test("typed spacing the store would normalise away is not an edit", () => {
+  const seen = { ...MACHINE, proxyJump: "a,b" };
+  assert.equal(shouldPersistProfile({ ...seen, proxyJump: " a , b " }, seen, [seen]), false);
 });

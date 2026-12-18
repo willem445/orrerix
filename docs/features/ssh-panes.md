@@ -67,10 +67,11 @@ ssh client**, then fill in the section that appears:
 | **Destination** | `user@host`, a bare `host`, or a `Host` alias from your own `ssh_config`. Required. One field rather than separate user/host boxes, because an alias has neither — and an alias is how your `ProxyJump`, `IdentityFile` and `User` come along for free. |
 | **Port** | `-p`. Blank means orrerix passes nothing and your ssh config decides. |
 | **Identity file** | `-i`. A **path** to a private key — never the key itself (see [below](#credentials-orrerix-holds-none)). Blank means your ssh config decides. |
+| **Jump host** | `-J`. One or more hosts to go through, separated by commas (`bastion`, `ops@bastion:2222`, `first,second`). Each one follows the rules of a destination: no spaces, and it may not start with a dash. Blank means a direct connection. |
 | **Key passphrase** | Shown once you have named an **Identity file**. If that key is passphrase-protected, type it here and orrerix runs `ssh-add` **once** before the pane opens, so your own ssh-agent holds the key and nothing asks again. Never saved (see [below](#credentials-orrerix-holds-none)); leave it blank and ssh asks you inside the pane instead. |
 | **Remote shell** | **POSIX (sh/bash/zsh)** or **cmd.exe** — which shell's quoting rules the remote command is built for. A declaration, not a guess; see [Remote shell](#remote-shell-a-declaration-not-a-detection). |
 | **Keepalive (s)** | `ServerAliveInterval`. Blank emits *nothing at all*, so your own ssh config's keepalive settings win untouched. |
-| **Extra ssh flags** | Space-separated argv words passed to `ssh` verbatim and in order (`-J jump.example.net`). The escape hatch for anything the fields above don't model. |
+| **Extra ssh flags** | Space-separated argv words passed to `ssh` verbatim and in order (`-o StrictHostKeyChecking=ask`). The escape hatch for anything the fields above don't model. |
 | **Remote CLI** | The agent CLI to start on the far host, or **None — a plain login shell**. |
 | **Remote folder** | A directory on the **remote** host to `cd` into before the remote CLI starts. |
 
@@ -89,6 +90,9 @@ reason, instead of being quietly discarded on the way to `ssh`:
 
 - a **Port** or **Keepalive** outside its range (1–65535 and 1–86400) — you are
   told, rather than connecting on port 22 and wondering;
+- a **Jump host** with a bad hop (a space inside it, or a leading dash) — refused
+  whole, because a list with one hop removed would send the connection a different
+  way than you wrote;
 - an **Identity file** that is actually key material — refused: that field takes a
   path, and orrerix will not write a key into the connections file (see below).
 
@@ -150,12 +154,47 @@ passphrase can never leave a pane hanging, because it never reaches one. Every o
 of those messages also names the way through: blank the **Key passphrase** field
 and let ssh ask you inside the pane.
 
+### Remote machines: manage and test your connections
+
+Every saved connection is also a **remote machine**. The **Remote machines**
+dialog lists them and lets you add, edit and delete them without launching a
+pane. Open it from the **⇄ machines** button in the top bar, or from **Manage
+machines…** beside **Connection** in the launcher's SSH section. When it closes,
+the launcher's picker shows what you changed.
+
+It edits the same `sshprofiles.json`, so there is no second list to keep in step:
+a machine you add here is a saved connection in the launcher, and the other way
+round. The form has the fields in the table above, with **Default CLI** and
+**Default folder** for **Remote CLI** and **Remote folder** — what a new pane on
+that machine starts. Delete asks first, in the dialog. What you type stays in the
+dialog if a save fails, and if you press **Escape** or **← Machines** in the
+middle of an edit.
+
+**Test** (on each machine, and **Test connection** in the form, which tests what
+you typed before you save it) connects once with your own `ssh`, runs
+`exit 0` and reports what happened. It uses `BatchMode`, so it cannot
+answer a prompt. The answer is one of:
+
+| Answer | What it means and what to do |
+| --- | --- |
+| **Connected** | ssh logged in and ran a command without a prompt. |
+| **No login method accepted** | The machine answered but refused you. Check the user name and the identity file. If the key has a passphrase, load it with `ssh-add` first: the test cannot type one. |
+| **Host key unknown** | ssh has not met this host. Connect once in a terminal, check the fingerprint and accept it. |
+| **Host key changed** | The machine's key is not the one you saved. Stop unless you know why — it can mean someone is intercepting the connection. |
+| **Cannot reach it** | The name does not resolve, or the connection was refused or timed out. Check the address, the port and the jump host. |
+| **No answer in time** | Nothing came back in 20 seconds and ssh was stopped. With a **Jump host**, a likely cause is that the jump host is unreachable or ssh does not know it yet (it may be waiting at a prompt the test cannot answer): connect to it once in a terminal. |
+
+The test does not start an agent and does not open a pane. It needs the Windows
+OpenSSH client like a pane does (see [What you need](#what-you-need)).
+
 ### The connections file
 
-Saved connections live in **`%APPDATA%\loomux\sshprofiles.json`**, a plain,
-hand-editable JSON file next to `tabs.json` and `settings.json`. It holds
-hostnames, ports, the *path* of an identity file, a remote folder, a CLI name and
-your extra flags. **orrerix never writes a password or a passphrase into it** —
+Saved connections live in **`%APPDATA%\orrerix\sshprofiles.json`** (or
+`%APPDATA%\loomux\sshprofiles.json` on an install that began before the rename
+and has not been moved yet), a plain, hand-editable JSON file next to `tabs.json`
+and `settings.json`. It holds
+hostnames, ports, the *path* of an identity file, jump hosts, a remote folder, a
+CLI name and your extra flags. **orrerix never writes a password or a passphrase into it** —
 including the one you type into **Key passphrase**, which is used and dropped
 without the file being touched. Two structural guards keep that true rather than
 merely stated:

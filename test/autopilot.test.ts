@@ -40,25 +40,24 @@ test("an empty or unrecognized value stays ON (fail-safe to the default)", () =>
   assert.equal(autopilotFromStored("false"), true);
 });
 
-test("channel tools default ON when nothing is stored", () => {
-  // A brand-new user (no key yet) launches claude/copilot agent panes with
-  // eager solo-prepare on — the addendum's stated "full membership at spawn"
-  // default (#271 W3, N1 fix).
-  assert.equal(channelToolsFromStored(null), true);
+test("channel tools default OFF when nothing is stored", () => {
+  // A normal agent pane launches as the plain CLI, with no Orrerix MCP and no
+  // `--strict-mcp-config` hiding the user's own servers (#3964).
+  assert.equal(channelToolsFromStored(null), false);
 });
 
-test('only an explicit "0" turns channel tools off', () => {
-  assert.equal(channelToolsFromStored("0"), false);
-});
-
-test('a stored "1" keeps channel tools on', () => {
+test('only an explicit "1" turns channel tools on', () => {
   assert.equal(channelToolsFromStored("1"), true);
 });
 
-test("an empty or unrecognized channel-tools value stays ON (fail-safe to the default)", () => {
-  assert.equal(channelToolsFromStored(""), true);
-  assert.equal(channelToolsFromStored("yes"), true);
-  assert.equal(channelToolsFromStored("false"), true);
+test('a stored "0" keeps channel tools off', () => {
+  assert.equal(channelToolsFromStored("0"), false);
+});
+
+test("an empty or unrecognized channel-tools value stays OFF (fail-safe to the default)", () => {
+  assert.equal(channelToolsFromStored(""), false);
+  assert.equal(channelToolsFromStored("yes"), false);
+  assert.equal(channelToolsFromStored("true"), false);
 });
 
 // ---------- the orrerix-subagents toggle (#2519 C1) ----------

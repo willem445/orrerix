@@ -1717,12 +1717,13 @@ reply credit, so both sides start clean under the new direction.
 **Standalone panes.** A plain **Agent** pane (opened outside an orchestration group) can
 join a channel too, not just orchestrator/worker/reviewer panes. An Antigravity (`agy`)
 pane is the exception: it runs in agent panes only, and it never joins a channel.
-Launching a fresh
-**claude** or **copilot** agent pane wires it up automatically — nothing to do, it just
-shows up as a normal Connect target — as long as the launcher's **Channel tools** checkbox
-is on (it defaults on; turn it off if you'd rather a fresh pane not carry a live channel
-token until you actually connect it — the checkbox only appears for claude/copilot, since
-it's the only pair this applies to). Any other CLI (codex, gemini, opencode, a custom
+A normal agent pane
+launches as the plain CLI, with no Orrerix MCP server, so your own MCP servers work in it
+as they do in any terminal. To let a fresh pane SEND to channels, tick the launcher's
+**Channel tools** checkbox before you launch it. It defaults off, and it adds Orrerix's MCP
+config to that pane's command line; on claude that config also hides your other MCP
+servers (`--strict-mcp-config`). A pane restored after a restart gets the MCP config only
+while the checkbox is on. Any other CLI (codex, gemini, opencode, a custom
 command), a claude/copilot pane launched with the checkbox off, or any pane that was
 already running before its channel tools were wired up, becomes connectable the first
 time you right-click it: it joins as a **receive-only** member (a dashed variant of the
@@ -4209,7 +4210,7 @@ snapshot read the tab strip already makes, so it costs no extra polling.
 **Which panes wear the chip.** Every pane that runs an agent CLI: a solo pane you launch
 from the launcher, a lead pane, and each orchestration agent. A launcher pane gets an
 orrerix identity as it opens, so its usage can be read. claude, pi, copilot and codex
-get the full identity when channel tools are on. Any other agent pane is adopted as a
+get the full identity when channel tools are on (they default off). Any other agent pane is adopted as a
 delivery-only member, and nothing is added to its command line. A terminal pane has no
 chip at all. A pane restored after a restart resumes its session, so its chip comes back
 with the age that session had on record, usually `cold`. A session with nothing on record

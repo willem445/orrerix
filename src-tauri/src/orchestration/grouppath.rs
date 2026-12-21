@@ -107,12 +107,25 @@ fn plain_path(p: &Path) -> String {
 }
 
 /// The main repository a linked worktree belongs to, or `None` when `dot_git`
-/// is a file that does not point at one (a submodule, a corrupt file).
+/// is a file that does not honestly point at one (a submodule, a corrupt or
+/// forged file).
 ///
 /// A linked worktree has a `.git` FILE holding `gitdir: <main>/.git/worktrees/<n>`,
-/// and that directory holds a `commondir` file naming the main `.git`. Both are
-/// plain file reads: no `git` process runs, so this is cheap enough for a pane
-/// launch and cannot hang on a credential prompt.
+/// and that directory holds a `commondir` file naming the main git directory and
+/// a `gitdir` file pointing BACK at the worktree's `.git` file. All are plain
+/// file reads: no `git` process runs, so this is cheap enough for a pane launch
+/// and cannot hang on a credential prompt.
+///
+/// **The pointer is not trusted until the back-pointer agrees.** A `.git` file
+/// is text anyone can write into a folder, and without this check a folder could
+/// name another repository's board by pointing at its admin directory. Git's own
+/// back-pointer is the proof the admin directory belongs to THIS folder: it must
+/// canonicalize to this folder's `.git` file. If it does not, the caller keys on
+/// the folder itself.
+///
+/// The root is the canonical `commondir` target's parent when that directory is
+/// named `.git` (a normal checkout), and the directory itself otherwise — a bare
+/// repository (`repo.git`) whose worktrees all share it.
 fn main_root_of_gitfile(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(dot_git).ok()?;
     let target = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:"))?.trim();
@@ -122,14 +135,21 @@ fn main_root_of_gitfile(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     // canonical one would never resolve.
     let linked =
         if target.is_absolute() { target.to_path_buf() } else { PathBuf::from(plain_path(dir)).join(target) };
+    let back = fs::read_to_string(linked.join("gitdir")).ok()?;
+    let back = Path::new(back.trim());
+    let back = if back.is_absolute() { back.to_path_buf() } else { linked.join(back) };
+    if fs::canonicalize(back).ok()? != fs::canonicalize(dot_git).ok()? {
+        return None;
+    }
     let common = fs::read_to_string(linked.join("commondir")).ok()?;
     let common = Path::new(common.trim());
     let common = if common.is_absolute() { common.to_path_buf() } else { linked.join(common) };
     let common = fs::canonicalize(common).ok()?;
-    if common.file_name().and_then(|n| n.to_str()) != Some(".git") {
-        return None;
+    if common.file_name().and_then(|n| n.to_str()) == Some(".git") {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        Some(common)
     }
-    common.parent().map(Path::to_path_buf)
 }
 
 /// The directory a standalone pane's **board** belongs to: the MAIN repository

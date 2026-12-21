@@ -51,6 +51,9 @@ to the pane:
 - The board is stored on disk. It is still there after you close the pane or
   restart Orrerix.
 
+Every pane can read every question and needs-you item in the repository, but an
+agent can take back (withdraw) only the ones it raised itself.
+
 An agent claims a task with `claim: true`, which sets it as the assignee. Two
 agents in one repository can see each other's rows and claims. The board does
 not start work for anyone: moving a task to *in progress* tells no one to do it.

@@ -685,8 +685,10 @@ impl OrchRegistry {
                     Role::Planner => planner += 1,
                     Role::Manager => manager += 1,
                     // A solo pane never belongs to a real orchestration
-                    // group's summary — it lives in `__solo__` — but the
-                    // match must stay exhaustive.
+                    // group's summary — it lives in `__solo__` or in its
+                    // repository's solo group (#3968), whose summary this is
+                    // too and where it is likewise not tallied — but the match
+                    // must stay exhaustive.
                     Role::Solo => {}
                     // #2519. A lead IS in a real group (it is that group's
                     // root), so it gets a tally rather than the solo pane's

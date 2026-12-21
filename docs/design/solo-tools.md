@@ -18,9 +18,17 @@ shared group gives a shared board with no new store.
 
 1. Find the main repository root of the pane's folder. Walk up for `.git`. If
    `.git` is a file, read its `gitdir:` line, then the `commondir` file in that
-   directory, and take the parent of the main `.git`. These are plain file
-   reads. No `git` process runs. A submodule has no `commondir`, so it is its
-   own root. A folder in no repository is its own root.
+   directory, and take the parent of the main `.git`. A bare repository
+   (`repo.git`) has no `.git` name to strip, so the directory itself is the
+   root, and all its worktrees share one board. These are plain file reads. No
+   `git` process runs. A submodule has no `commondir`, so it is its own root. A
+   folder in no repository is its own root.
+
+   **The pointer is verified.** A `.git` file is text anyone can write into a
+   folder. The admin directory it names holds a `gitdir` back-pointer to the
+   worktree's `.git` file, and the pointer is trusted only if that back-pointer
+   canonicalizes to this folder's own `.git`. A forged pointer, or an admin
+   directory with no back-pointer, makes the folder its own root.
 2. Hash `todo::workspace_key(root)` with FNV-1a 64. `DefaultHasher` is not
    stable across Rust versions, and the digest names a directory.
 3. The id is `solo-{slug}-{16 hex}`. The slug is the root's folder name, at most
@@ -43,24 +51,34 @@ no tools.
 ## The tool surface
 
 `Role::Solo` already meant "a human's own pane". With a board it now holds
-`SOLO_TOOLS` (`orchestration/mcp/solotools.rs`): the channel pair, the board
+the list `solotools::tool_defs` builds (`orchestration/mcp/solotools.rs`): the channel pair, the board
 (`list_tasks`, `get_task`, `upsert_task`, `remove_task`), the inbox
 (`ask_human`, `list_questions`, `withdraw_question`, `request_attention`,
 `withdraw_attention`, `list_needs_you`) and the seven `todo_*` tools.
 
-- The listing is the orchestrator's tier, cut to that list. A tool added to that
-  tier later does not reach a solo pane unless it is named.
+- The listing is BUILT from `mcp/boardtools.rs`, the one place the board,
+  inbox, needs-you and to-do definitions live, plus the channel pair. It is not
+  filtered out of the orchestrator's tier, so a tool added to that tier does
+  not reach a solo pane, and removing that tier removes nothing here. Both
+  tiers read the same input schemas; each picks its own prose.
 - The dispatch gate spells the same names again. A test asserts both are one
   set, in both directions. This is the pattern of `Role::Manager`, `Role::Lead`
   and `Role::Quick`.
 - A pane in the shared `__solo__` group has no board. Its listing and gate stay
   `channel_send` and `channel_status`. The group, not the role, decides this.
 - `require_orchestrator` is not widened. It gates about twenty tools. A new
-  `require_board_owner` admits `Role::Solo` on four arms only: `upsert_task`,
-  `remove_task`, `withdraw_question` and `withdraw_attention`. `ask_human` and
-  `request_attention` carry their own checks, widened by one name each.
-- The solo pane is the only agent in its group, so "withdraw settles a row
-  someone else raised" has no other owner to protect.
+  `require_board_owner`, which does not call it, admits `Role::Solo` on four
+  arms only: `upsert_task`, `remove_task`, `withdraw_question` and
+  `withdraw_attention`. `ask_human` and `request_attention` carry their own
+  checks, widened by one name each.
+- The group is shared by every pane started with Orrerix tools in the
+  repository, so a solo pane has neighbours. Listing is shared; withdrawing is
+  not. A solo pane may withdraw only the questions it asked and the needs-you
+  items it raised (`solotools::owns_question`, `owns_item`). Another pane's row
+  is refused with its owner named. The reason: withdrawing settles a row, and
+  the owner would otherwise never learn that what it waited on was taken back.
+  The board itself (`upsert_task`, `remove_task`) stays shared, as it is for
+  the human.
 - Some descriptions talk to an orchestrator ("your workers", "mark the task
   blocked"). `solotools::describe` replaces the prose of those tools. The input
   schema stays shared, so the arguments cannot drift from the arm that parses
@@ -73,7 +91,11 @@ group turns on the advanced orchestrator, which a solo group never does. The
 only notice it can send goes to an orchestrator, and there is none. The answer
 to a question is delivered to the pane that asked it (`deliver_question_notice`),
 found by the asker id the question recorded. An orchestration group still gets it
-at its orchestrator.
+at its orchestrator. **If the asking pane has closed, the answer is not re-routed
+to another live pane in the repository.** That pane did not ask, and typing the
+answer into it would put a decision in front of an agent that is not waiting on
+it. The question is settled on disk, and the next pane to ask `list_questions`
+reads the answer there.
 
 ## Channels
 

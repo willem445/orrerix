@@ -342,7 +342,9 @@ label `"(standalone)"`. Each standalone pane is `AgentEntry{id: "solo-N", group:
 touching any other tier, and `call_tool` gates it a second time at the very top of dispatch
 (`caller.role == Role::Solo && !matches!(name, "channel_send" | "channel_status")` →
 denied) so a future tool addition can never silently leak onto a solo token. This is the
-direct, one-line answer to "a solo token must carry zero group-scoped power": it is
+direct, one-line answer to "a solo token must carry zero group-scoped power" (still the
+rule in the `__solo__` group; #3968 widens it for a pane with a repository board, see
+`docs/design/solo-tools.md`): it is
 neither listed nor dispatchable for anything else (pinned in
 `solo_role_tool_surface_is_exactly_channel_send_and_channel_status` and
 `solo_role_cannot_dispatch_any_group_scoped_tool`, `tests/orchestration/`).

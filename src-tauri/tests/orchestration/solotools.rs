@@ -48,15 +48,23 @@ fn repo_dir(parent: &Path, name: &str) -> PathBuf {
 
 /// A linked worktree of `main`, laid out the way `git worktree add` does: a
 /// `.git` FILE in the worktree naming an admin directory under the main
-/// repository, which holds a `commondir` pointing back at the main `.git`.
+/// repository, which holds a `commondir` pointing at the main git directory and
+/// a `gitdir` back-pointer to the worktree's `.git` file.
 fn linked_worktree(parent: &Path, main: &Path, name: &str, relative: bool) -> PathBuf {
-    let admin = main.join(".git").join("worktrees").join(name);
+    worktree_of(parent, &main.join(".git"), name, relative)
+}
+
+/// [`linked_worktree`] over any git directory: the main `.git` of a normal
+/// checkout, or a bare repository such as `repo.git`.
+fn worktree_of(parent: &Path, git_dir: &Path, name: &str, relative: bool) -> PathBuf {
+    let admin = git_dir.join("worktrees").join(name);
     fs::create_dir_all(&admin).unwrap();
     fs::write(admin.join("commondir"), "../..\n").unwrap();
     let wt = parent.join(name);
     fs::create_dir_all(&wt).unwrap();
+    fs::write(admin.join("gitdir"), format!("{}\n", wt.join(".git").display())).unwrap();
     let target = if relative {
-        format!("../{}/.git/worktrees/{name}", main.file_name().unwrap().to_string_lossy())
+        format!("../{}/worktrees/{name}", git_dir.strip_prefix(parent).unwrap().display())
     } else {
         admin.to_string_lossy().into_owned()
     };
@@ -141,6 +149,39 @@ fn a_linked_worktree_names_its_main_repositorys_group() {
         fs::canonicalize(&main).unwrap(),
         "a linked worktree's root is the main checkout"
     );
+}
+
+#[test]
+fn a_forged_gitdir_pointer_names_the_folder_itself() {
+    // `evil/.git` claims to be a worktree of `app` and points at its admin
+    // directory — but that directory's back-pointer names `app-wt`, not `evil`.
+    let tmp = tempfile::tempdir().unwrap();
+    let main = repo_dir(tmp.path(), "app");
+    let honest = linked_worktree(tmp.path(), &main, "app-wt", false);
+    let evil = tmp.path().join("evil");
+    fs::create_dir_all(&evil).unwrap();
+    let admin = main.join(".git").join("worktrees").join("app-wt");
+    fs::write(evil.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    assert_eq!(id_of(&honest), id_of(&main), "control: the honest worktree still resolves to the main repository");
+    assert_ne!(id_of(&evil), id_of(&main), "a forged pointer must not borrow another repository's board");
+    let root = solo_repo_root(&evil.to_string_lossy()).unwrap();
+    assert_eq!(fs::canonicalize(&root).unwrap(), fs::canonicalize(&evil).unwrap());
+    // And an admin directory with no back-pointer at all proves nothing.
+    fs::remove_file(admin.join("gitdir")).unwrap();
+    assert_ne!(id_of(&honest), id_of(&main), "no back-pointer, no trust");
+}
+
+#[test]
+fn worktrees_of_a_bare_repository_share_one_group() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("repo.git");
+    fs::create_dir_all(&bare).unwrap();
+    let a = worktree_of(tmp.path(), &bare, "wt-a", false);
+    let b = worktree_of(tmp.path(), &bare, "wt-b", true);
+    assert_eq!(id_of(&a), id_of(&b), "two worktrees of one bare repository share a board");
+    let root = solo_repo_root(&a.to_string_lossy()).unwrap();
+    assert_eq!(fs::canonicalize(&root).unwrap(), fs::canonicalize(&bare).unwrap(), "the bare directory is the root");
+    assert!(id_of(&a).starts_with("solo-repogit-"), "{}", id_of(&a));
 }
 
 #[test]
@@ -426,7 +467,7 @@ fn a_solo_pane_can_ask_withdraw_and_raise_in_its_repositorys_inbox() {
     let tmp = tempfile::tempdir().unwrap();
     let app = repo_dir(tmp.path(), "app");
     let (a_id, group, a) = spawn_solo_in(&reg, &app, 831);
-    let (_b_id, _, b) = spawn_solo_in(&reg, &app, 832);
+    let (b_id, _, b) = spawn_solo_in(&reg, &app, 832);
 
     let reply = solo_ok(&reg, &a, "ask_human", json!({ "text": "Ship it as one PR or two?", "options": ["one", "two"] }));
     assert!(reply.starts_with("q-1 registered"), "{reply}");
@@ -441,14 +482,30 @@ fn a_solo_pane_can_ask_withdraw_and_raise_in_its_repositorys_inbox() {
 
     let listed: Value = serde_json::from_str(&solo_ok(&reg, &b, "list_questions", json!({}))).unwrap();
     assert_eq!(listed["questions"].as_array().unwrap().len(), 1, "the inbox is the repository's, not the pane's");
-    solo_ok(&reg, &b, "withdraw_question", json!({ "id": "q-1" }));
-    assert!(reg.questions(&group).unwrap()[0].status.is_settled());
+    // Listing is shared, withdrawing is not: B is refused A's row, by name, and the row
+    // is untouched — A is never left waiting on something taken back behind its back.
+    let (err, text) = solo_call(&reg, &b, "withdraw_question", json!({ "id": "q-1" }));
+    assert!(err && text.contains("permission denied") && text.contains(&a_id), "{text}");
+    assert!(!reg.questions(&group).unwrap()[0].status.is_settled(), "the refused withdraw changed nothing");
+    // An unknown id is the registry's answer, the same one every caller gets.
+    let (err, text) = solo_call(&reg, &b, "withdraw_question", json!({ "id": "q-99" }));
+    assert!(err && text.contains("unknown question"), "{text}");
+    solo_ok(&reg, &a, "withdraw_question", json!({ "id": "q-1" }));
+    assert!(reg.questions(&group).unwrap()[0].status.is_settled(), "the asker may withdraw its own");
 
     let raised = solo_ok(&reg, &a, "request_attention", json!({ "kind": "feedback", "text": "Is this the right shape?" }));
     assert!(raised.starts_with("n-1 registered"), "{raised}");
     let items: Value = serde_json::from_str(&solo_ok(&reg, &b, "list_needs_you", json!({}))).unwrap();
     assert_eq!(items["items"].as_array().unwrap().len(), 1);
+    let (err, text) = solo_call(&reg, &b, "withdraw_attention", json!({ "id": "n-1" }));
+    assert!(err && text.contains("permission denied") && text.contains(&a_id), "{text}");
+    assert!(
+        !reg.needs_you(&group).unwrap()[0].status.is_resolved(),
+        "the refused withdraw changed nothing"
+    );
     solo_ok(&reg, &a, "withdraw_attention", json!({ "id": "n-1" }));
+    assert!(reg.needs_you(&group).unwrap()[0].status.is_resolved(), "the raiser may withdraw its own");
+    assert_ne!(a_id, b_id, "control: two panes, so the refusal is about ownership");
 }
 
 #[test]

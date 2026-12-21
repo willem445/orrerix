@@ -14,11 +14,14 @@ use super::brand;
 use super::mailbox;
 use super::report;
 use super::workflow;
-use super::{Caller, Delivery, GroupId, NameSource, OrchRegistry, Role};
+use super::{Caller, Delivery, GroupId, NameSource, OrchRegistry, Role, SOLO_GROUP};
 
 // #3679: the quick root's surface — its listing, its dispatch gate and its
 // spawn rule. A child module so this file carries only the call sites.
 mod quickroot;
+// #3968: a standalone pane with Orrerix tools — its listing, its dispatch gate
+// and the solo wording of the tool descriptions.
+mod solotools;
 // #1609: the thread-local read budget and the typed `Busy` a timed
 // acquisition answers with. See `docs/design/lock-liveness.md`.
 use loomux_engine::budget;
@@ -812,14 +815,17 @@ pub fn dispatch(
         // nothing, so the frame can unwind safely and the busy answer is the
         // protocol-level one — the caller has no tool result to attach it to.
         "tools/list" => budget::read_budget(budget::MCP_READ_BUDGET, || {
-            json!({
-                "tools": tool_defs(
-                    caller.role,
-                    caller.role_hint.as_deref(),
-                    &reg.lock_menu(&caller.group),
-                    reg.manager_block(&caller.group).is_some(),
-                )
-            })
+            let listing = tool_defs(
+                caller.role,
+                caller.role_hint.as_deref(),
+                &reg.lock_menu(&caller.group),
+                reg.manager_block(&caller.group).is_some(),
+            );
+            let listing = match caller.role {
+                Role::Solo => solotools::scope(listing, caller.group.as_str() != SOLO_GROUP),
+                _ => listing,
+            };
+            json!({ "tools": listing })
         })
         .map_err(|busy| (MCP_BUSY_CODE, format!("loomux busy: {busy}; retry"))),
         "tools/call" => {
@@ -1307,11 +1313,13 @@ fn tool_defs(
     manager_declared: bool,
 ) -> Vec<Value> {
     // A standalone pane's ENTIRE surface, full stop (#271 W3 addendum, part
-    // A1): a solo token must confer zero group-scoped power. Returned here,
+    // A1): a solo token must confer no orchestration power. Returned here,
     // before any of the tiers below, so no future addition to the shared or
-    // orchestrator/delegate tiers can ever silently leak onto it.
+    // orchestrator/delegate tiers can leak onto it. `solotools` cuts the
+    // orchestrator's tier down to a named allow-list (#3968); `tools/list`
+    // narrows it further for a pane in the board-less `__solo__` group.
     if role == Role::Solo {
-        return channel_tool_defs().to_vec();
+        return solotools::tool_defs(tool_defs(Role::Orchestrator, None, &[], false));
     }
     let mut tools = vec![
         tool("list_agents", "List the agents in your orchestration group with role, status, and task. `task` is a COMPACT excerpt (truncated to 140 chars + an ellipsis when the brief runs longer), for every agent alive or dead — not the full brief, which stays durable in the audit log and the task board. Pass `live_only: true` to answer just \"who is live\" without carrying the dead roster — the default false is unchanged and returns every agent, dead rows included.",
@@ -2135,6 +2143,27 @@ fn require_orchestrator(caller: &Caller) -> Result<(), String> {
     }
 }
 
+/// The gate for the board and inbox WRITES a standalone pane with Orrerix tools
+/// may make beside an orchestrator (#3968): `upsert_task`, `remove_task` and
+/// `withdraw_question`/`withdraw_attention`.
+///
+/// **A SEPARATE function from [`require_orchestrator`]**, for the reason
+/// [`require_spawner`]'s doc gives: that gate fronts roughly twenty tools, and
+/// `Role::Solo` must not reach the other sixteen by an edit made here. It is
+/// opted into these four arms by name (`ask_human` and `request_attention`
+/// carry their own checks, widened one word each). The solo pane is the only
+/// agent in its group, so the argument that keeps `withdraw_*` orchestrator-only
+/// elsewhere — it settles a row someone else raised — has no second agent to
+/// protect. What the pane may call at all is `solotools::gate`, upstream of
+/// every arm.
+fn require_board_owner(caller: &Caller) -> Result<(), String> {
+    if caller.role == Role::Solo {
+        Ok(())
+    } else {
+        require_orchestrator(caller)
+    }
+}
+
 /// The gate for the six FLEET-CONTROL tools — `spawn_agent`, `send_prompt`,
 /// `get_output`, `kill_agent`, `focus_agent`, `rename_agent` (#2519).
 ///
@@ -2914,18 +2943,17 @@ fn summarize_group_usage(full: &Value, top_n: usize) -> Value {
 }
 
 fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> Result<String, String> {
-    // A standalone pane's token carries zero group-scoped power (#271 W3
-    // addendum, part A1/concern 5) — `channel_send`/`channel_status` are its
-    // WHOLE surface. Gated ONCE, here, rather than per-arm: an arm added
-    // below later without its own role check (several already have none —
-    // `list_agents`/`get_state`/`list_tasks`/`list_verdicts` trust
-    // `tool_defs`'s listing alone) would otherwise silently grant a solo
-    // token access to it. `tool_defs(Role::Solo)`'s two-tool listing is the
-    // cosmetic half of this same #243-style double-gate; this is the real one.
-    if caller.role == Role::Solo && !matches!(name, "channel_send" | "channel_status") {
-        return Err("permission denied: a standalone pane's token can only channel_send / \
-                     channel_status — it carries no group-scoped power"
-            .into());
+    // A standalone pane's token carries no orchestration power (#271 W3
+    // addendum, part A1/concern 5). Gated ONCE, here, rather than per-arm: an
+    // arm added below later without its own role check (several already have
+    // none — `list_agents`/`get_state`/`list_verdicts` trust `tool_defs`'s
+    // listing alone) would otherwise silently grant a solo token access to it.
+    // `tool_defs(Role::Solo)` is the cosmetic half of this same #243-style
+    // double-gate; this is the real one. With a repository board (#3968) the
+    // surface is `solotools::SOLO_TOOLS`; in the board-less `__solo__` group
+    // it is still `channel_send`/`channel_status` alone.
+    if caller.role == Role::Solo {
+        solotools::gate(name, caller.group.as_str() != SOLO_GROUP)?;
     }
     // THE MANAGER'S DISPATCH GATE (#1161 M2) — the real half of the #243 double
     // gate whose cosmetic half is `tool_defs`'s positive enumeration.
@@ -3131,7 +3159,9 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             // that widens: `withdraw_question` (the arm below) settles a row and
             // stays orchestrator-only, and NOTHING here can answer one. Re-
             // checked here because the listing is cosmetic.
-            require_orchestrator_or_liaison(caller, "posing a question to the human")?;
+            if caller.role != Role::Solo {
+                require_orchestrator_or_liaison(caller, "posing a question to the human")?;
+            }
             let text = arg_str(args, "text").ok_or("text required")?;
             let urgency = match arg_str_strict(args, "urgency")? {
                 Some(u) => super::humanq::Urgency::parse(u)?,
@@ -3172,7 +3202,9 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             // coming — the exact stall this feature removes. The gate has
             // already resolved which caller this is; the reply reads that same
             // predicate rather than a second copy of it.
-            Ok(if caller_is_liaison(caller) {
+            Ok(if caller.role == Role::Solo {
+                solotools::ask_reply(&q.id)
+            } else if caller_is_liaison(caller) {
                 format!(
                     "{} registered — it is in the human's inbox now. DO NOT WAIT FOR IT: carry on \
                      with the human. Two things about it are the orchestrator's and not yours: the \
@@ -3201,7 +3233,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             // human's pane the ability to ADD to their inbox, never to decide
             // what leaves it. A liaison whose question is overtaken by events
             // says so with `message_orchestrator`.
-            require_orchestrator(caller)?;
+            require_board_owner(caller)?;
             let id = arg_str(args, "id").ok_or("id required")?;
             let q = reg.withdraw_question(&caller.group, &caller.agent_id, id)?;
             Ok(format!("{} withdrawn — it is no longer in the human's inbox", q.id))
@@ -3266,7 +3298,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             // one you raised, which is exactly the split `ask_human` and
             // `withdraw_question` already draw. Argued in
             // `docs/design/manager.md`.
-            if caller.role != Role::Orchestrator && caller.role != Role::Manager {
+            if !matches!(caller.role, Role::Orchestrator | Role::Manager | Role::Solo) {
                 return Err(
                     "permission denied: request_attention is orchestrator-only, plus this \
                      group's manager block if it declares one"
@@ -3350,7 +3382,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             // Orchestrator-only, on the same terms as the raise above and for
             // `withdraw_question`'s additional reason: withdrawing SETTLES a
             // row — any open row, not only the one you raised.
-            require_orchestrator(caller)?;
+            require_board_owner(caller)?;
             let id = arg_str(args, "id").ok_or("id required")?;
             let item = reg.withdraw_needs_you(&caller.group, &caller.agent_id, id)?;
             Ok(format!(
@@ -3362,7 +3394,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         }
 
         "upsert_task" => {
-            require_orchestrator(caller)?;
+            require_board_owner(caller)?;
             let claim = arg_bool(args, "claim")?;
             let task = reg.upsert_task(
                 &caller.group,
@@ -3566,7 +3598,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         }
 
         "remove_task" => {
-            require_orchestrator(caller)?;
+            require_board_owner(caller)?;
             let id = arg_str(args, "id").ok_or("id required")?;
             reg.delete_task(&caller.group, &caller.agent_id, id)?;
             Ok(format!("removed {id}"))

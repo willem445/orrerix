@@ -591,7 +591,8 @@ fn solo_prepare_builds_the_exact_per_cli_flag_strings_and_delivery_only_falls_ba
     assert_eq!(claude["delivery_only"], json!(false));
     let args = claude["mcp_args"].as_str().unwrap();
     assert!(args.contains("--mcp-config \""), "got: {args}");
-    assert!(args.contains("--strict-mcp-config"), "got: {args}");
+    // #3968: additive — strict mode would hide the human's own MCP servers.
+    assert!(!args.contains("--strict-mcp-config"), "got: {args}");
     assert!(args.contains("--allowedTools mcp__orrerix"), "got: {args}");
 
     let copilot = reg.solo_prepare("copilot", "C:/tmp/solo", "cp").unwrap();

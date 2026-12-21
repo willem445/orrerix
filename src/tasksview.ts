@@ -113,6 +113,7 @@ import {
 import { displayTitle, titleOverBudget, titleTooltip, TITLE_BUDGET } from "./tasktitle.ts";
 import { boardShowsKindMarks, kindKey, kindTitle, kindToken } from "./taskkind.ts";
 import { BoardPrefsStore } from "./boardprefs.ts";
+import { boardAffordances, type BoardAffordances, type BoardMode } from "./soloboard.ts";
 import {
   MAX_DESCRIPTION,
   descEditorState,
@@ -500,6 +501,8 @@ export class TasksView {
 
   private embedBtn: HTMLButtonElement;
   private closeBtn: HTMLButtonElement;
+  /** Which orchestrator-directed actions this board draws (#3968). */
+  private readonly aff: BoardAffordances;
 
   constructor(
     private groupId: string,
@@ -522,8 +525,13 @@ export class TasksView {
        *  optional: an event-driven view that forgets it is the defect #1318
        *  fixed, and a default would let the next one forget it silently. */
       isVisible: () => boolean;
+      /** Whose board this is (#3968). `solo` is one agent's own pane, with no orchestrator
+       *  to hand work to: the actions that tell one to act are not drawn. Default
+       *  `orchestration`. */
+      mode?: BoardMode;
     }
   ) {
+    this.aff = boardAffordances(opts.mode ?? "orchestration");
     this.el = el("div", "tasks-view");
 
     const head = el("div", "tasks-head");
@@ -1216,7 +1224,7 @@ export class TasksView {
    *  human is about to issue (#507). Hidden when nothing ticked is at the
    *  gate, so the affordance only appears when it can actually do something. */
   private updateApproveSelected(): void {
-    const picked = approvableSelection(this.selected, this.tasks);
+    const picked = this.aff.approve ? approvableSelection(this.selected, this.tasks) : [];
     const n = picked.length;
     // The grant count is the LINKED-PR count, not the selection size — a gate
     // row with no PR is approved but never granted, so a tooltip promising one
@@ -2986,7 +2994,7 @@ export class TasksView {
     // Start: the human's nudge to begin a queued item now. Delivers a prompt
     // to the orchestrator (which assigns a worker and flips the status then);
     // shown only on queued items, where starting is meaningful.
-    if (t.status === "queued") {
+    if (t.status === "queued" && this.aff.start) {
       const start = el("button", "task-btn start", "▶ Start") as HTMLButtonElement;
       start.title = "Tell the orchestrator to begin work on this task now";
       start.addEventListener("click", () => {
@@ -3007,7 +3015,7 @@ export class TasksView {
     // Once changes are requested (see requestChanges below), the status
     // moves off pr/human-testing and canApprove goes false on its own — a
     // reopened task can never keep showing a stale Approve button.
-    if (canApprove(t.status)) {
+    if (canApprove(t.status) && this.aff.approve) {
       // #316: an Approve that CANNOT succeed under an armed workflow gate says
       // so up front — the button stays clickable (the grant/note still get
       // recorded, and Approve is the human's own gate regardless — see
@@ -3041,7 +3049,7 @@ export class TasksView {
     // to in-progress and tells the orchestrator to run the full production build.
     // Two-click confirm (like delete) — promoting kicks off real work, so a
     // mis-click shouldn't launch it.
-    if (canProceed(t.status)) {
+    if (canProceed(t.status) && this.aff.proceed) {
       const proceed = el("button", "task-btn proceed", "▶ Proceed") as HTMLButtonElement;
       proceed.title = "Promote this prototype — tell the orchestrator to build the production version";
       proceed.addEventListener("click", () => {

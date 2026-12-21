@@ -1290,8 +1290,7 @@ function dropStalePending(): void {
   }
 }
 
-/** The reserved standalone pseudo-group id — mirrors solopane.rs's `SOLO_GROUP`
- *  constant (#271 W3 addendum, part A1). */
+/** The shared, board-less standalone group — solopane.rs's `SOLO_GROUP` (#271). */
 export const SOLO_GROUP = "__solo__";
 
 /** Adopt-on-connect (#271 W3 addendum, part A3): on the FIRST Connect gesture
@@ -3009,14 +3008,14 @@ export interface OrchChannelEvent {
 // `solo_bind`) or the pane-menu Connect gesture against a pane with none yet
 // (`solo_adopt`). See `OrchRegistry::solo_prepare`/`solo_bind`/`solo_adopt`.
 
-/** What `orch_solo_prepare` returns: the minted agent id, the exact per-CLI
- *  flag string to append to the launched command line (empty for a
- *  delivery-only CLI), and whether this pane ended up delivery-only (no
- *  config seam for its CLI — codex/gemini/opencode/custom today). */
+/** What `orch_solo_prepare` returns: the minted agent id, the per-CLI flag string
+ *  to append to the launch line (empty for a delivery-only CLI), whether the pane
+ *  is delivery-only, and its group: its repo's (#3968), or `__solo__` with none. */
 export interface SoloPrepared {
   agent_id: string;
   mcp_args: string;
   delivery_only: boolean;
+  group: string;
 }
 
 /** Mint a channel-scoped identity for a newly-launching standalone pane

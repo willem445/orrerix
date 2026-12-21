@@ -216,6 +216,7 @@ fn parse_accepts_every_real_shape_the_families_actually_use() {
         "repo-1a2b3c4d",
         "loomux-testbed-cc077f09-2",
         "__solo__",
+        "solo-loomux-0123456789abcdef",
         // the short shapes this repo's own suite creates
         "g",
         "g1",

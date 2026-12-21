@@ -391,7 +391,8 @@ actually viable for full membership: claude/copilot's MCP flags must be on the c
 line the process boots with, and by the time a human right-clicks Connect on an
 already-running pane it's too late to hand it new flags (the "you cannot inject an MCP
 server into an already-running CLI" constraint that motivates the whole adopt-on-connect
-design). So the launcher gained a persisted **"Channel tools"** checkbox, which since #3964
+design). So the launcher gained a persisted checkbox — "Channel tools", renamed **"Orrerix
+tools"** by #3968 (`docs/design/solo-tools.md`) — which since #3964
 defaults OFF (see the paragraph after this one) (`src/agents.ts`'s
 `getChannelTools`/`setChannelTools`, the identical default-ON/explicit-"0"-off shape as the
 existing autopilot toggle), shown only for claude/copilot, checked once at launch — no

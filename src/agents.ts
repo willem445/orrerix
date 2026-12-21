@@ -109,17 +109,16 @@ export const setAutopilot = (on: boolean): void =>
  *  `subagentsFromStored`: only the exact "1" turns it on — see `getChannelTools`. */
 export const channelToolsFromStored = (v: string | null): boolean => v === "1";
 
-/** Standalone channel tools toggle (#271 W3 addendum, part A2 / PR #289
- *  review round 2, N1): whether launching a claude/copilot Agent pane
- *  eagerly mints it a channel-scoped MCP token (`orch_solo_prepare`) so it's
- *  a full member from the moment it boots. Defaults OFF (#3964): the mint
- *  adds Orrerix's MCP config to the command line, and on claude that comes
- *  with `--strict-mcp-config`, which hides every MCP server the user set up
- *  themselves. A normal agent pane must launch as the plain CLI. With it off
- *  a pane starts with no channel identity and becomes a **delivery-only**
- *  member on its first Connect gesture (the adopt-on-connect path every
- *  other CLI uses). A restored pane follows the toggle too
- *  (`remintSoloIdentity`). Lead panes are separate and keep their MCP. */
+/** The launcher's "Orrerix tools" toggle (#271 W3 addendum, part A2; #3968):
+ *  whether launching an Agent pane mints it an MCP identity
+ *  (`orch_solo_prepare`) — a task board, decision inbox and to-do list shared
+ *  by its repository, plus the channel tools. Defaults OFF (#3964): a normal
+ *  agent pane must launch as the plain CLI. The Orrerix server is ADDED to the
+ *  user's own MCP servers, never swapped for them. With it off a pane starts
+ *  with no identity and becomes a **delivery-only** channel member on its first
+ *  Connect gesture. The value only seeds the NEXT launch: a restored pane keeps
+ *  the choice its own launch command recorded (`remintSoloIdentity`). Lead
+ *  panes are separate and keep their MCP. */
 export const getChannelTools = (): boolean => channelToolsFromStored(localStorage.getItem(KEY_CHANNEL_TOOLS));
 export const setChannelTools = (on: boolean): void =>
   localStorage.setItem(KEY_CHANNEL_TOOLS, on ? "1" : "0");

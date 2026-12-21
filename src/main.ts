@@ -90,7 +90,7 @@ import {
   type OrchestratorConfig,
   type AttentionItem,
 } from "./orchestration";
-import { LEAD_RESTORE_GUARDRAILS, getChannelTools } from "./agents";
+import { LEAD_RESTORE_GUARDRAILS } from "./agents";
 import { typeForkInto } from "./forkopen";
 import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
 import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
@@ -1227,14 +1227,16 @@ async function remintSoloIdentity(
   // themselves keeps it across a restore (C1 review F2, closed here).
   const stripped = stripSoloMcpFlags(command, argv, stripLeadMarker);
   if (lead) return remintLeadIdentity(name, cwd, stripped);
-  if (!stripped.cli || !getChannelTools()) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
+  // The pane's own launch recorded whether it had Orrerix tools: its command carries the
+  // flags or it does not (#3968). The launcher's checkbox only seeds a NEW pane.
+  if (!stripped.cli) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
   try {
     const prepared = await soloPrepare(stripped.cli, cwd ?? "", name);
     const withArgs = appendSoloMcpArgs(stripped.command, stripped.argv, prepared.mcp_args);
     return {
       command: withArgs.command,
       argv: withArgs.argv,
-      channelAgent: { group: SOLO_GROUP, agentId: prepared.agent_id, role: "solo", canSend: !prepared.delivery_only },
+      channelAgent: { group: prepared.group, agentId: prepared.agent_id, role: "solo", canSend: !prepared.delivery_only },
       bind: (ptyId: number) => {
         void soloBind(prepared.agent_id, ptyId).catch(() => {
           /* best-effort — same as launch (launcher.ts:1337) */
@@ -2741,7 +2743,7 @@ async function handleWelcomeSubmit(
  *  on first Connect). See `AgentLaunchSpec.channelAgent`. */
 function channelAgentFor(spec: AgentLaunchSpec) {
   return spec.channelAgent
-    ? { group: SOLO_GROUP, agentId: spec.channelAgent.agentId, role: "solo", canSend: spec.channelAgent.canSend }
+    ? { group: spec.channelAgent.group, agentId: spec.channelAgent.agentId, role: "solo", canSend: spec.channelAgent.canSend }
     : undefined;
 }
 

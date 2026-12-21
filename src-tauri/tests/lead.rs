@@ -1172,7 +1172,8 @@ fn the_lead_command_line_denies_claudes_agent_tool_and_nothing_elses() {
     );
 
     // The solo line is the BASELINE: a lead's flags are a solo pane's plus the
-    // denial, so diffing them is what shows the denial is the only addition.
+    // denial — and strict MCP mode, which a lead keeps and a solo pane no longer
+    // has (#3968) — so diffing them is what shows those two are the only additions.
     let (reg, _d) = test_registry();
     let repo = real_repo();
     let solo = reg.solo_prepare("claude", &repo.path(), "s").expect("a solo claude pane");
@@ -1182,8 +1183,8 @@ fn the_lead_command_line_denies_claudes_agent_tool_and_nothing_elses() {
     let added: Vec<&&str> = lead_flags.iter().filter(|f| !solo_flags.contains(f)).collect();
     assert_eq!(
         added,
-        vec![&"--disallowedTools"],
-        "the lead line is the solo line plus exactly one flag: solo={solo_flags:?} \
+        vec![&"--strict-mcp-config", &"--disallowedTools"],
+        "the lead line is the solo line plus strict mode and the one denial: solo={solo_flags:?} \
          lead={lead_flags:?}"
     );
 

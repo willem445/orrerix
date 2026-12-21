@@ -25,6 +25,7 @@ import { TransferView } from "./transferview";
 import { icon } from "./icons.ts";
 import { EMBED_TOGGLE_TITLE } from "./paneembeds";
 import type { Pane } from "./pane";
+import { boardFor, soloBoardGroup } from "./soloboard";
 
 export const ICON_BTN_PX = 13;
 const TASKS_ICON = icon("list-checks", ICON_BTN_PX);
@@ -238,6 +239,25 @@ export class PaneViews {
     this.pane.scheduleHeaderSync();
   }
 
+  /** The group and mode the Tasks and Decisions views open on: an orchestrator's own,
+   *  or — for a standalone pane started with Orrerix tools — its repository's (#3968). */
+  private board() {
+    return boardFor(this.pane.orchGroup, this.pane.channelAgentInfo);
+  }
+
+  /** Show the Tasks and Decisions buttons on a standalone pane that has a repository
+   *  board, and hide them on one that has not. An orchestration pane's buttons belong
+   *  to `applyOrchIdentity`, so this leaves them alone. Called wherever the pane
+   *  learns its channel identity (`start`, `setChannelAgent`). */
+  syncSoloBoardBtns(): void {
+    if (this.pane.orchGroup) return;
+    const hide = soloBoardGroup(this.pane.channelAgentInfo) === null;
+    if (this.tasksBtn.hidden === hide && this.decisionsBtn.hidden === hide) return;
+    this.tasksBtn.hidden = hide;
+    this.decisionsBtn.hidden = hide;
+    this.pane.scheduleHeaderSync();
+  }
+
   /** Tear down every view that was built. Called by `Pane.dispose`. */
   dispose(): void {
     this.gitView?.dispose();
@@ -340,7 +360,7 @@ export class PaneViews {
    *  EITHER mode. Which mode/side it opens in is a separate, persisted
    *  preference (see `embedViewAtSide`); this never changes it. */
   toggleTasksView(): void {
-    if (!this.pane.orchGroup || this.tasksBtn.hidden) return;
+    if (!this.board() || this.tasksBtn.hidden) return;
     this.ensureTasksView();
     this.pane.embeds.toggleView("tasks");
   }
@@ -349,7 +369,9 @@ export class PaneViews {
    *  (#361). */
   ensureTasksView(): void {
     if (this.tasksView) return;
-    this.tasksView = new TasksView(this.pane.orchGroup!, {
+    const board = this.board()!;
+    this.tasksView = new TasksView(board.group, {
+      mode: board.mode,
       onClose: () => this.toggleTasksView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("tasks", anchor),
       takeFocus: () => this.pane.embeds.pendingFocus.take("tasks"),
@@ -385,7 +407,7 @@ export class PaneViews {
   /** Toggle the NEEDS-YOU panel open/closed (`Alt+Q`, and the panel's own ✕) —
    *  in EITHER mode, exactly like the board's own toggle. */
   toggleDecisionsView(): void {
-    if (!this.pane.orchGroup || this.decisionsBtn.hidden) return;
+    if (!this.board() || this.decisionsBtn.hidden) return;
     this.ensureDecisionsView();
     this.pane.embeds.toggleView("decisions");
   }
@@ -394,7 +416,7 @@ export class PaneViews {
    *  `embedRegistry` (#361, #1091 slice C). */
   ensureDecisionsView(): void {
     if (this.decisionsView) return;
-    this.decisionsView = new DecisionsView(this.pane.orchGroup!, {
+    this.decisionsView = new DecisionsView(this.board()!.group, {
       onClose: () => this.toggleDecisionsView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("decisions", anchor),
       // The panel-to-board direction of the focus hook: a card citing `t-N`

@@ -16,8 +16,8 @@
 //!    now all routed through `group_dir_at`, driven end to end.
 
 use loomux_lib::orchestration::{
-    generated_agent_handle, group_id_for_repo, promptsubmit_marker_path, GroupId, GroupIdError,
-    OrchRegistry, PathSegment, SOLO_GROUP,
+    generated_agent_handle, group_id_for_repo, promptsubmit_marker_path, solo_group_for_cwd, GroupId,
+    GroupIdError, OrchRegistry, PathSegment, SOLO_GROUP,
 };
 use loomux_lib::sessions::detect_orch_signature;
 use serde_json::json;
@@ -176,6 +176,9 @@ fn parse_accepts_every_group_id_shape_the_codebase_actually_uses() {
         "repo-1a2b3c4d-10",
         // the reserved solo pseudo-group
         SOLO_GROUP,
+        // a standalone pane's per-repository group (#3968): solo-{slug}-{16hex}
+        "solo-loomux-0123456789abcdef",
+        "solo-repo-ffffffffffffffff",
         // the shapes this repo's own test suite creates
         "g",
         "g1",
@@ -226,6 +229,42 @@ fn the_minter_can_never_produce_an_id_its_own_validator_rejects() {
             "group_id_for_repo({repo:?}) minted {id:?}, which its own validator refuses"
         );
     }
+}
+
+/// The per-repository solo minter (#3968) is the third minter, and the same
+/// property holds for it: whatever folder goes in, what comes out is an id the
+/// validator accepts — including a folder named with a leading dash, a device
+/// name, non-ASCII, or far past the slug cap. Folders that cannot exist on this
+/// platform are skipped, with a floor so the loop cannot pass by skipping all.
+#[test]
+fn the_solo_repo_minter_can_never_produce_an_id_its_own_validator_rejects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut minted = 0usize;
+    for name in [
+        "-weird",
+        "---",
+        "....",
+        "CON",
+        "aux",
+        "ünïcödé",
+        "repo with spaces",
+        "a-very-long-repository-directory-name-well-past-the-slug-cap",
+        "x",
+    ] {
+        let dir = tmp.path().join(name);
+        if std::fs::create_dir_all(dir.join(".git")).is_err() {
+            continue;
+        }
+        let Some((id, _root)) = solo_group_for_cwd(&dir.to_string_lossy()) else {
+            panic!("{name:?} exists, so it must name a group");
+        };
+        assert!(
+            GroupId::parse(id.as_str()).is_ok(),
+            "solo_group_for_cwd minted {id:?} for {name:?}, which its own validator refuses"
+        );
+        minted += 1;
+    }
+    assert!(minted >= 5, "the loop must really mint ids, not skip them all: {minted}");
 }
 
 // ─────────────────────────── 3. the seams ───────────────────────────

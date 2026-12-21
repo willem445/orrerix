@@ -60,12 +60,7 @@ pub(crate) fn group_dir_at(root: &Path, group: &GroupId) -> PathBuf {
 pub fn group_id_for_repo(repo: &str) -> String {
     let norm = repo.replace('\\', "/").to_lowercase();
     let norm = norm.trim_end_matches('/');
-    // FNV-1a 64
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in norm.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
+    let h = fnv1a64(norm.as_bytes());
     let slug: String = norm
         .rsplit('/')
         .next()
@@ -77,4 +72,120 @@ pub fn group_id_for_repo(repo: &str) -> String {
     let slug = slug.trim_start_matches('-');
     let slug = if slug.is_empty() { "repo" } else { slug };
     format!("{slug}-{:08x}", (h >> 32) as u32 ^ h as u32)
+}
+
+/// FNV-1a, 64 bit. Written out rather than taken from `DefaultHasher`: that
+/// hasher's output is not stable across Rust versions, and these digests name
+/// directories on disk.
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Every id [`solo_group_for_cwd`] mints starts with this. No other minter's id
+/// can: [`group_id_for_repo`] ends in `-` and exactly eight hex digits, and
+/// this one ends in `-` and sixteen, so the two families never name one
+/// directory.
+pub const SOLO_REPO_GROUP_PREFIX: &str = "solo-";
+
+/// The path as a plain string, without the `\\?\` prefix that
+/// `fs::canonicalize` adds on Windows. For a label a human reads and for the
+/// path a to-do workspace is keyed from, never for a comparison.
+fn plain_path(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
+/// The main repository a linked worktree belongs to, or `None` when `dot_git`
+/// is a file that does not point at one (a submodule, a corrupt file).
+///
+/// A linked worktree has a `.git` FILE holding `gitdir: <main>/.git/worktrees/<n>`,
+/// and that directory holds a `commondir` file naming the main `.git`. Both are
+/// plain file reads: no `git` process runs, so this is cheap enough for a pane
+/// launch and cannot hang on a credential prompt.
+fn main_root_of_gitfile(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(dot_git).ok()?;
+    let target = text.lines().find_map(|l| l.trim().strip_prefix("gitdir:"))?.trim();
+    let target = Path::new(target);
+    // A relative target is joined onto the PLAIN spelling of `dir`: on Windows a
+    // `\\?\` path takes its `..` components literally, so a join onto the
+    // canonical one would never resolve.
+    let linked =
+        if target.is_absolute() { target.to_path_buf() } else { PathBuf::from(plain_path(dir)).join(target) };
+    let common = fs::read_to_string(linked.join("commondir")).ok()?;
+    let common = Path::new(common.trim());
+    let common = if common.is_absolute() { common.to_path_buf() } else { linked.join(common) };
+    let common = fs::canonicalize(common).ok()?;
+    if common.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return None;
+    }
+    common.parent().map(Path::to_path_buf)
+}
+
+/// The directory a standalone pane's **board** belongs to: the MAIN repository
+/// root of `cwd`, so a pane in a linked worktree and a pane in the repository
+/// itself name one place. A `cwd` that is inside no repository names itself.
+///
+/// `None` for an empty path, or one that is not an existing directory — a pane
+/// with no folder has no board to share, and the caller keeps it in the shared
+/// `__solo__` group.
+#[doc(hidden)] // pub for integration tests
+pub fn solo_repo_root(cwd: &str) -> Option<PathBuf> {
+    if cwd.trim().is_empty() {
+        return None;
+    }
+    let start = fs::canonicalize(cwd).ok().filter(|p| p.is_dir())?;
+    for dir in start.ancestors() {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some(dir.to_path_buf());
+        }
+        if dot_git.is_file() {
+            return Some(main_root_of_gitfile(dir, &dot_git).unwrap_or_else(|| dir.to_path_buf()));
+        }
+    }
+    Some(start)
+}
+
+/// The group id, and the repository root it stands for, that a standalone pane
+/// with Orrerix tools uses for its task board, decision inbox and to-do
+/// workspace (#3968). `None` where [`solo_repo_root`] is `None`.
+///
+/// **One id per repository.** `solo-{slug}-{16 hex}`: the slug is the root's
+/// folder name, trimmed to 16 characters for the human reading a directory
+/// listing, and the digest is FNV-1a over [`loomux_engine::todo::workspace_key`]
+/// of the root — the same key the to-do store uses, so two spellings of one
+/// folder (case, separators, `\\?\`) cannot give two boards. The digest, not the
+/// slug, is what keeps two folders with one name apart.
+///
+/// The result goes through [`GroupId::parse`] like every other id. If the
+/// validator ever refuses a minted id this returns `None` and the pane keeps the
+/// shared group, which has no board: the failure is a missing feature, never a
+/// path nobody checked.
+#[doc(hidden)] // pub for integration tests
+pub fn solo_group_for_cwd(cwd: &str) -> Option<(GroupId, String)> {
+    let root = solo_repo_root(cwd)?;
+    let key = loomux_engine::todo::workspace_key(&root);
+    let slug: String = root
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    let slug = slug.trim_start_matches('-');
+    let slug = if slug.is_empty() { "repo" } else { slug };
+    let id = format!("{SOLO_REPO_GROUP_PREFIX}{slug}-{:016x}", fnv1a64(key.as_bytes()));
+    GroupId::parse(&id).ok().map(|g| (g, plain_path(&root)))
 }

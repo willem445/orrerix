@@ -1746,7 +1746,7 @@ async function runPromotion(pane: Pane, action: Extract<PaneMenuAction, { kind: 
   // explicitly (best-effort) so the peer sees a disconnect rather than a chip
   // that silently stops working.
   if (pane.channelId && action.soloAgentId) {
-    await channelDisconnect(SOLO_GROUP, action.soloAgentId).catch(() => {});
+    await channelDisconnect(pane.channelAgentGroupId ?? SOLO_GROUP, action.soloAgentId).catch(() => {});
   }
   try {
     await relaunchPaneAsOrchestrator(pane, req, action.sessionId);

@@ -416,7 +416,9 @@ export class PaneViews {
    *  `embedRegistry` (#361, #1091 slice C). */
   ensureDecisionsView(): void {
     if (this.decisionsView) return;
-    this.decisionsView = new DecisionsView(this.board()!.group, {
+    const board = this.board()!;
+    this.decisionsView = new DecisionsView(board.group, {
+      mode: board.mode,
       onClose: () => this.toggleDecisionsView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("decisions", anchor),
       // The panel-to-board direction of the focus hook: a card citing `t-N`

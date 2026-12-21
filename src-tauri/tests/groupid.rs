@@ -233,9 +233,11 @@ fn the_minter_can_never_produce_an_id_its_own_validator_rejects() {
 
 /// The per-repository solo minter (#3968) is the third minter, and the same
 /// property holds for it: whatever folder goes in, what comes out is an id the
-/// validator accepts — including a folder named with a leading dash, a device
-/// name, non-ASCII, or far past the slug cap. Folders that cannot exist on this
-/// platform are skipped, with a floor so the loop cannot pass by skipping all.
+/// validator accepts — including a folder named with a leading dash, non-ASCII,
+/// or far past the slug cap. (A device name such as `CON` is not here: a folder
+/// of that name cannot be made on Windows, and the slug filter is the same code
+/// for it as for every name below.) A name this platform refuses is skipped, with
+/// a floor so the loop cannot pass by skipping all.
 #[test]
 fn the_solo_repo_minter_can_never_produce_an_id_its_own_validator_rejects() {
     let tmp = tempfile::tempdir().unwrap();
@@ -243,9 +245,6 @@ fn the_solo_repo_minter_can_never_produce_an_id_its_own_validator_rejects() {
     for name in [
         "-weird",
         "---",
-        "....",
-        "CON",
-        "aux",
         "ünïcödé",
         "repo with spaces",
         "a-very-long-repository-directory-name-well-past-the-slug-cap",

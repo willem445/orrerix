@@ -2518,6 +2518,7 @@ export class Pane implements VoiceTargetPane {
    *  chrome. */
   setChannelAgent(info: { group: string; agentId: string; role: string; canSend: boolean } | null): void {
     this.channelAgentInfo = info;
+    this.views.syncSoloBoardBtns(); // a repo board comes with the identity (#3968)
   }
 
   get channelAgentGroupId(): string | null {

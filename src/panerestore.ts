@@ -1011,7 +1011,7 @@ const MCP_TOOL_PREFIXES = ["mcp__orrerix", "mcp__loomux"] as const;
 const MCP_SERVERS = ["orrerix", "loomux"] as const;
 
 const CLAUDE_SOLO_MCP_RE = new RegExp(
-  `(^|\\s)--mcp-config\\s+(${QUOTED_OR_BARE_VALUE})\\s+--strict-mcp-config\\s+--allowedTools\\s+(?:${MCP_TOOL_PREFIXES.join("|")})(?=\\s|$)`
+  `(^|\\s)--mcp-config\\s+(${QUOTED_OR_BARE_VALUE})\\s+(?:--strict-mcp-config\\s+)?--allowedTools\\s+(?:${MCP_TOOL_PREFIXES.join("|")})(?=\\s|$)`
 );
 const COPILOT_SOLO_MCP_RE = new RegExp(
   `(^|\\s)--additional-mcp-config\\s+(${QUOTED_OR_BARE_VALUE})\\s+--allow-tool\\s+(?:${MCP_SERVERS.join("|")})(?=\\s|$)`
@@ -1139,7 +1139,7 @@ function stripLeadAgentFlagArgv(argv: string[]): string[] {
 }
 
 /** Remove a recorded agent command's solo channel-identity MCP flags (#439):
- *  `--mcp-config <path> --strict-mcp-config --allowedTools mcp__<server>`
+ *  `--mcp-config <path> [--strict-mcp-config] --allowedTools mcp__<server>`
  *  (claude), `--additional-mcp-config @<path> --allow-tool <server>`
  *  (copilot), `--mcp-config <path>` (pi) or `-p <brand>-<name>` (codex) — the
  *  exact, contiguous flag group `launcher.ts:1343` appends via
@@ -1223,18 +1223,16 @@ export function stripSoloMcpFlags(
     // fixed-offset scan below can't be fooled by whitespace the way naively
     // re-splitting a STRING can.
     for (let i = 0; i < argv.length; i++) {
+      // `--strict-mcp-config` is optional (#3968): a solo line no longer carries it,
+      // a lead line and every line recorded before that change still does.
+      const strict = argv[i + 2] === "--strict-mcp-config" ? 1 : 0;
       if (
         argv[i] === "--mcp-config" &&
-        argv[i + 2] === "--strict-mcp-config" &&
-        argv[i + 3] === "--allowedTools" &&
-        (MCP_TOOL_PREFIXES as readonly string[]).includes(argv[i + 4])
+        argv[i + 2 + strict] === "--allowedTools" &&
+        (MCP_TOOL_PREFIXES as readonly string[]).includes(argv[i + 3 + strict])
       ) {
-        return {
-          cli: "claude",
-          argv: lead
-            ? stripLeadAgentFlagArgv([...argv.slice(0, i), ...argv.slice(i + 5)])
-            : [...argv.slice(0, i), ...argv.slice(i + 5)],
-        };
+        const rest = [...argv.slice(0, i), ...argv.slice(i + 4 + strict)];
+        return { cli: "claude", argv: lead ? stripLeadAgentFlagArgv(rest) : rest };
       }
       if (argv[i] === "--additional-mcp-config" && argv[i + 2] === "--allow-tool" && (MCP_SERVERS as readonly string[]).includes(argv[i + 3])) {
         return { cli: "copilot", argv: [...argv.slice(0, i), ...argv.slice(i + 4)] };

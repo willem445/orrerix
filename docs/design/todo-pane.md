@@ -556,7 +556,9 @@ same argument reaches the two classes with a *positive* surface — a manager an
 a lead are the panes the human actually talks to, so "put that on my list" is
 typed into them more often than into anything else — and it does **not** reach
 `Role::Solo`, whose contract is that a standalone token confers zero
-group-scoped power. That rule is flat and this feature does not bend it.
+group-scoped power. That rule is flat and this feature does not bend it. (Superseded for a pane with
+a repository board by #3968: it holds the seven to-do tools there;
+`docs/design/solo-tools.md`.)
 
 Three gates, and each is enumerated separately on purpose:
 

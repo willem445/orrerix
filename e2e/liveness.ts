@@ -637,8 +637,8 @@ export async function mintMcpEndpoint(
       cli: "copilot",
       cwd: paneCwd,
       name: "soak-probe",
-    })) as { agent_id?: string; delivery_only?: boolean };
-  }, cwd)) as { agent_id?: string; delivery_only?: boolean };
+    })) as { agent_id?: string; delivery_only?: boolean; group?: string };
+  }, cwd)) as { agent_id?: string; delivery_only?: boolean; group?: string };
 
   const agentId = prepared?.agent_id;
   if (!agentId) {
@@ -651,7 +651,7 @@ export async function mintMcpEndpoint(
     );
   }
 
-  const cfgPath = path.join(dataDir, "orchestration", "__solo__", "configs", `${agentId}.json`);
+  const cfgPath = path.join(dataDir, "orchestration", prepared.group ?? "__solo__", "configs", `${agentId}.json`);
   const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as unknown;
   const found = findServerEntry(cfg);
   if (!found) {

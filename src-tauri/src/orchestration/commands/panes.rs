@@ -19,8 +19,9 @@ use super::*;
 /// (#524 rev-13 N1, so the high-water counter can never wrap and reissue), and
 /// an id is never re-minted. Two concurrent prepares therefore write two
 /// distinct config files for two distinct agents and cannot collide on a path,
-/// a token, or a roster entry. `ensure_solo_group` is idempotent — it inserts
-/// the standalone group only if absent — so racing it produces one group.
+/// a token, or a roster entry. `ensure_solo_group` and `ensure_solo_repo_group`
+/// (#3968) are idempotent — each inserts its group only if absent, and two racing
+/// inserts write the same value — so racing them produces one group.
 #[tauri::command]
 pub async fn orch_solo_prepare(
     app: AppHandle,

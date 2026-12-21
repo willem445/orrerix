@@ -2112,7 +2112,8 @@ fn mcp_a_lead_sees_and_may_dispatch_all_seven_todo_tools() {
     assert_eq!(item["created_by"]["role"], json!("lead"), "{item}");
 }
 
-/// **A solo pane gets none of the seven, at both gates.**
+/// **A solo pane with NO board — the shared `__solo__` group — gets none of the
+/// seven, at both gates.** (A pane with a repository board is the next test.)
 ///
 /// The negative control for the sweep above, and the one class whose exclusion
 /// is structural rather than enumerated: `tool_defs` returns the channel pair
@@ -2151,6 +2152,46 @@ fn mcp_a_solo_pane_gets_no_todo_tools_at_all() {
             "{tool} must be refused by the SOLO gate, not by an argument check: {text}"
         );
     }
+}
+
+/// **A solo pane with a repository board (#3968) gets all seven, scoped to ITS
+/// repository.** The workspace list is the repository's, not the pane's: a second
+/// pane in the same repository reads what the first wrote, and a pane in another
+/// repository does not.
+#[test]
+fn mcp_a_solo_pane_with_a_board_uses_its_repos_workspace_list() {
+    let _root = DataRoot::install();
+    let dir = tempfile::tempdir().unwrap();
+    let reg = relaunch_registry(dir.path());
+    let parent = tempfile::tempdir().unwrap();
+    let solo_in = |name: &str, pty: u32| {
+        let repo = parent.path().join(name);
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let prepared = reg.solo_prepare("claude", &repo.to_string_lossy(), "solo pane").unwrap();
+        let agent_id = prepared["agent_id"].as_str().unwrap().to_string();
+        reg.solo_bind(&agent_id, pty).unwrap();
+        let token = reg.agent(&agent_id).unwrap().token;
+        reg.resolve_token(&token).expect("a solo pane's token must resolve")
+    };
+    let first = solo_in("app", 511);
+    let second = solo_in("app", 512);
+    let elsewhere = solo_in("other", 513);
+    assert_ne!(first.group.as_str(), "__solo__", "precondition: the pane has a board");
+    assert_eq!(first.group, second.group);
+
+    let names = listed_tools(&reg, &first);
+    for tool in TODO_TOOLS {
+        assert!(names.contains(&tool.to_string()), "a solo pane with a board must be OFFERED {tool}: {names:?}");
+    }
+    let item = ok_json(&reg, &first, "todo_add", json!({ "title": "from a solo pane" }));
+    assert_eq!(item["created_by"]["role"], json!("solo"), "the item records the pane's own class: {item}");
+
+    let seen = |c: &Caller| -> usize {
+        ok_json(&reg, c, "todo_list", json!({}))["items"].as_array().unwrap().len()
+    };
+    assert_eq!(seen(&first), 1);
+    assert_eq!(seen(&second), 1, "the repository's list is shared by its panes");
+    assert_eq!(seen(&elsewhere), 0, "and is not another repository's");
 }
 
 // ---------- the happy path ----------

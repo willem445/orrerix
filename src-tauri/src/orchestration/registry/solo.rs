@@ -48,6 +48,27 @@ impl OrchRegistry {
         self.groups.lock_safe().insert(solo_group_id().clone(), info);
     }
 
+    /// Register, lazily and in memory only, the group a standalone pane with
+    /// Orrerix tools shares with every other such pane in the same repository
+    /// (#3968). Idempotent.
+    ///
+    /// **Nothing is written to disk but the `configs` directory.** No
+    /// `group.json` and no `agents.json`: a directory that carries
+    /// `group.json` is listed as a restorable orchestration, and this is not
+    /// one. The board, the question file and the needs-you file the group
+    /// holds are plain files that appear on first write, and they outlive the
+    /// process — which is the point: the board is the repository's, not the
+    /// pane's. `repo` is the MAIN repository root, so `todo_workspace` keys
+    /// the to-do list from it unchanged.
+    fn ensure_solo_repo_group(&self, id: &GroupId, repo: &str) {
+        if self.groups.lock_safe().contains_key(id) {
+            return;
+        }
+        let _ = fs::create_dir_all(self.group_dir(id).join("configs"));
+        let info = GroupInfo { id: id.clone(), repo: repo.to_string(), guardrails: Guardrails::default().clamped() };
+        self.groups.lock_safe().insert(id.clone(), info);
+    }
+
     /// Human-only (the launcher's agent-pane spawn path, constraint 5): mint
     /// a channel-scoped identity for a newly-launching standalone pane
     /// BEFORE it boots, so the MCP flags can be appended to its command line
@@ -62,25 +83,38 @@ impl OrchRegistry {
     /// token — the `AgentEntry` still exists (so the pane CAN be a
     /// `deliver_prompt` target once connected), but it is delivery-only from
     /// birth, exactly like an adopted already-running pane (`solo_adopt`).
-    /// Returns `{agent_id, mcp_args, delivery_only}` — `mcp_args` is the
+    /// Returns `{agent_id, mcp_args, delivery_only, group}` — `mcp_args` is the
     /// exact per-CLI flag string to append to the launched command line
-    /// (empty for a delivery-only CLI).
+    /// (empty for a delivery-only CLI), and `group` is the pane's group: its
+    /// repository's (#3968), or `__solo__` when it has none to share.
     pub fn solo_prepare(&self, cli: &str, cwd: &str, name: &str) -> Result<Value, String> {
-        self.ensure_solo_group();
-        let seq = self.mint_agent_seq(solo_group_id());
+        // #3968: every pane minted here was launched with Orrerix tools on, so it
+        // joins the group of its repository — one task board, decision inbox and
+        // to-do workspace per repo, shared by every such pane in it. A pane with
+        // no usable folder, or one on a CLI that cannot carry a token, keeps the
+        // shared `__solo__` group, which has no board.
+        let has_seam = cli_caps(cli).is_some_and(|c| c.mcp_argv_seam);
+        let (group, repo_root) = match solo_group_for_cwd(cwd).filter(|_| has_seam) {
+            Some((g, root)) => (g, Some(root)),
+            None => (solo_group_id().clone(), None),
+        };
+        match &repo_root {
+            Some(root) => self.ensure_solo_repo_group(&group, root),
+            None => self.ensure_solo_group(),
+        }
+        let seq = self.mint_agent_seq(&group);
         let agent_id = format!("solo-{seq}");
         let display = sanitize_agent_name(name);
         let display = if display.is_empty() { agent_id.clone() } else { display };
 
-        // #267: derived from the capability table, NOT from `SUPPORTED_CLIS`.
-        // The question a solo launch asks is "can this CLI's MCP config be
+        // `has_seam` (above) is #267: derived from the capability table, NOT from
+        // `SUPPORTED_CLIS`. The question a solo launch asks is "can this CLI's MCP config be
         // delivered as a flag string appended to a command line the human
         // owns?" — and that stopped being the same question as "is this CLI
         // group-spawnable" the moment gemini arrived, whose config is a file
         // named by an environment variable loomux can only set on a pane it
         // spawns itself. Asking the old question here would have run gemini
         // into the `unreachable!` below. See `CliCaps::mcp_argv_seam`.
-        let has_seam = cli_caps(cli).is_some_and(|c| c.mcp_argv_seam);
         let (token, mcp_args) = if cli == "codex" && has_seam {
             // codex (#2515 C1) is the one seam CLI whose SOLO profile is not
             // the same document as its group profile, so it is written here
@@ -114,7 +148,7 @@ impl OrchRegistry {
             let seg = PathSegment::parse(&agent_id)
                 .map_err(|e| format!("invalid agent id {agent_id:?}: {e}"))?;
             let (_path, profile) = self.write_codex_profile(
-                solo_group_id(),
+                &group,
                 &seg,
                 CodexMcpAuth::Literal(&token),
                 Path::new(cwd),
@@ -143,7 +177,7 @@ impl OrchRegistry {
             // so is worth as much here.
             let cfg = self
                 .write_mcp_config(
-                    solo_group_id(),
+                    &group,
                     &agent_id,
                     &token,
                     cli,
@@ -170,8 +204,11 @@ impl OrchRegistry {
                 // undocumented and deliberately NOT relied on here; if a solo
                 // pane ever needs an allow list to be honoured (a read-only
                 // solo tier, say), merge the two into one occurrence first.
+                // No `--strict-mcp-config` (#3968): it makes claude ignore every
+                // MCP server the human set up themselves, and this pane is
+                // theirs. The Orrerix server is ADDED to what they have.
                 "claude" => format!(
-                    "--mcp-config \"{}\" --strict-mcp-config --allowedTools {tools}",
+                    "--mcp-config \"{}\" --allowedTools {tools}",
                     cfg.display(), tools = brand::MCP_TOOL_PREFIX
                 ),
                 "copilot" => format!(
@@ -200,7 +237,7 @@ impl OrchRegistry {
                 // no seam does. `every_argv_seam_cli_has_a_solo_mcp_arm` is
                 // what keeps the pairing from drifting in the first place.
                 other => {
-                    self.audit(solo_group_id(), brand::AUDIT_ACTOR, "error", json!({
+                    self.audit(&group, brand::AUDIT_ACTOR, "error", json!({
                         "what": "solo MCP flag missing for an argv-seam CLI",
                         "cli": other,
                         "detail": "CLI_CAPS says this CLI's MCP config is argv-deliverable, but \
@@ -226,7 +263,7 @@ impl OrchRegistry {
 
         let entry = human_pane_entry(
             &agent_id,
-            solo_group_id().clone(),
+            group.clone(),
             display,
             "solo",
             Role::Solo,
@@ -239,12 +276,20 @@ impl OrchRegistry {
             self.by_token.lock_safe().insert(token, agent_id.clone());
         }
         self.audit(
-            solo_group_id(),
+            &group,
             "human",
             "solo-prepare",
-            json!({ "agent": agent_id, "cli": cli, "delivery_only": delivery_only }),
+            json!({ "agent": agent_id, "cli": cli, "delivery_only": delivery_only, "repo": repo_root }),
         );
-        Ok(json!({ "agent_id": agent_id, "mcp_args": mcp_args, "delivery_only": delivery_only }))
+        Ok(json!({
+            "agent_id": agent_id,
+            "mcp_args": mcp_args,
+            "delivery_only": delivery_only,
+            // The group the pane belongs to (#3968): the repository's when it has a
+            // board to share, `__solo__` otherwise. The webview opens its Tasks and
+            // Decisions views on this id and names it when it joins a channel.
+            "group": group.as_str(),
+        }))
     }
 
     /// Human-only: bind the pty a newly-spawned solo pane's launcher just
@@ -1310,13 +1355,13 @@ impl OrchRegistry {
     /// rows, naming the parent and the marker, so the log says which session
     /// this pane was asked to branch off.
     pub fn deliver_solo_fork(&self, agent_id: &str, parent_session: &str, marker: &str) -> Result<TypedForkState, String> {
-        let (cli, pty) = {
+        let (cli, pty, group) = {
             let agents = self.agents.lock_safe();
             let a = agents.get(agent_id).ok_or("unknown agent")?;
-            if a.role != Role::Solo || &a.group != solo_group_id() {
+            if a.role != Role::Solo {
                 return Err("a typed fork is only for a standalone pane".into());
             }
-            (a.solo_cli.clone().unwrap_or_default(), a.pty_id)
+            (a.solo_cli.clone().unwrap_or_default(), a.pty_id, a.group.clone())
         };
         let Some(pty) = pty else {
             return Err(format!("{agent_id} is not bound to a pane yet, so there is nowhere to type the fork"));
@@ -1324,7 +1369,7 @@ impl OrchRegistry {
         let parent = sanitize_session(parent_session)
             .ok_or_else(|| format!("{parent_session:?} is not a session id"))?;
         let text = slash_fork_text(&cli, marker)?;
-        self.audit(solo_group_id(), "human", "solo-fork-typed", json!({
+        self.audit(&group, "human", "solo-fork-typed", json!({
             "agent": agent_id,
             "cli": cli,
             "parent_session": parent,

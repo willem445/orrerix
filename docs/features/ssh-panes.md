@@ -353,7 +353,7 @@ Pick a machine and the form changes:
 | **Remote folder** | Replaces **Repository**. It starts as the machine's default folder. Blank means wherever ssh lands. It suggests folders from the remote machine as you type: click one, or press **Tab** to take it. See [Remote reads](#remote-reads-folders-branch-and-session-ids). |
 | **Autopilot, Model, Thinking level** | Stay. The flags go on the remote command line, the same ones a local pane would get. |
 | **Panes** | Fixed at 1. |
-| **Worktree, Channel tools, orrerix subagents** | Hidden. They need this PC: worktrees are local git, and the channel and subagent tools reach a server on this PC. |
+| **Worktree, Orrerix tools, orrerix subagents** | Hidden. They need this PC: worktrees are local git, and the channel and subagent tools reach a server on this PC. |
 
 The pane is an SSH pane. Everything under
 [What doesn't work over SSH](#what-doesnt-work-over-ssh-and-why) applies to it,
@@ -446,7 +446,7 @@ Antigravity pane runs fine and records **no** session id, which is what makes it
 reconnect honest instead of a resume of an id nobody can look up.
 
 **No autopilot flags and no MCP/channel tools are applied to a remote CLI.** The
-Autopilot and Channel-tools toggles belong to the Agent kind and are hidden here:
+Autopilot and Orrerix-tools toggles belong to the Agent kind and are hidden here:
 orrerix's MCP server listens on loopback only and its per-agent config reaches only
 children orrerix spawns itself, so neither could be delivered to a process on
 another machine.

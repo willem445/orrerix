@@ -116,12 +116,20 @@ fn plain_path(p: &Path) -> String {
 /// file reads: no `git` process runs, so this is cheap enough for a pane launch
 /// and cannot hang on a credential prompt.
 ///
-/// **The pointer is not trusted until the back-pointer agrees.** A `.git` file
-/// is text anyone can write into a folder, and without this check a folder could
-/// name another repository's board by pointing at its admin directory. Git's own
-/// back-pointer is the proof the admin directory belongs to THIS folder: it must
-/// canonicalize to this folder's `.git` file. If it does not, the caller keys on
-/// the folder itself.
+/// **The pointer is not trusted until two checks agree.** A `.git` FILE is text
+/// anyone can write into a folder, and a folder could name another repository's
+/// board in two ways.
+///
+/// 1. By pointing at that repository's admin directory. Git's own back-pointer
+///    is the proof the admin directory belongs to THIS folder: the `gitdir` file
+///    in it must canonicalize to this folder's `.git` file.
+/// 2. By making an admin directory of its own, with a matching back-pointer and a
+///    `commondir` that names the victim. So the admin directory must also sit
+///    where git always puts one: its canonical parent must be the canonical
+///    `commondir` target's `worktrees` directory (`<repo.git>/worktrees` for a
+///    bare repository).
+///
+/// If either check fails the caller keys on the folder itself.
 ///
 /// The root is the canonical `commondir` target's parent when that directory is
 /// named `.git` (a normal checkout), and the directory itself otherwise — a bare
@@ -145,6 +153,9 @@ fn main_root_of_gitfile(dir: &Path, dot_git: &Path) -> Option<PathBuf> {
     let common = Path::new(common.trim());
     let common = if common.is_absolute() { common.to_path_buf() } else { linked.join(common) };
     let common = fs::canonicalize(common).ok()?;
+    if fs::canonicalize(&linked).ok()?.parent()? != fs::canonicalize(common.join("worktrees")).ok()? {
+        return None;
+    }
     if common.file_name().and_then(|n| n.to_str()) == Some(".git") {
         common.parent().map(Path::to_path_buf)
     } else {

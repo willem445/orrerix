@@ -27,8 +27,13 @@ shared group gives a shared board with no new store.
    **The pointer is verified.** A `.git` file is text anyone can write into a
    folder. The admin directory it names holds a `gitdir` back-pointer to the
    worktree's `.git` file, and the pointer is trusted only if that back-pointer
-   canonicalizes to this folder's own `.git`. A forged pointer, or an admin
-   directory with no back-pointer, makes the folder its own root.
+   canonicalizes to this folder's own `.git`. The admin directory must also sit
+   where git puts one: its parent must be the `worktrees` directory of the
+   `commondir` target (`<repo.git>/worktrees` for a bare repository). Without
+   that second check a folder could write an admin directory of its own, with a
+   matching back-pointer and a `commondir` naming another repository. A forged
+   pointer, an admin directory with no back-pointer, or one outside `worktrees/`
+   makes the folder its own root.
 2. Hash `todo::workspace_key(root)` with FNV-1a 64. `DefaultHasher` is not
    stable across Rust versions, and the digest names a directory.
 3. The id is `solo-{slug}-{16 hex}`. The slug is the root's folder name, at most
@@ -95,7 +100,9 @@ at its orchestrator. **If the asking pane has closed, the answer is not re-route
 to another live pane in the repository.** That pane did not ask, and typing the
 answer into it would put a decision in front of an agent that is not waiting on
 it. The question is settled on disk, and the next pane to ask `list_questions`
-reads the answer there.
+reads the answer there. Solo agent ids are re-minted on every restore, so after an
+app restart a pane can no longer withdraw its own earlier rows, and the answer
+notice for them is dropped; the human can still dismiss them from the inbox.
 
 ## Channels
 

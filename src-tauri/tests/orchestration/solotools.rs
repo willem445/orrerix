@@ -172,6 +172,38 @@ fn a_forged_gitdir_pointer_names_the_folder_itself() {
 }
 
 #[test]
+fn a_self_made_admin_directory_outside_worktrees_names_the_folder_itself() {
+    // `evil` writes its OWN admin directory, back-pointer and all, and names the
+    // victim's `.git` as its `commondir`. Both git-shaped checks the pointer alone
+    // can pass — the back-pointer agrees — but the admin directory is not under
+    // the victim's `worktrees/`, where git always puts one.
+    let tmp = tempfile::tempdir().unwrap();
+    let victim = repo_dir(tmp.path(), "victim");
+    let evil = tmp.path().join("evil");
+    let admin = tmp.path().join("evil-admin");
+    fs::create_dir_all(&evil).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(admin.join("commondir"), format!("{}\n", victim.join(".git").display())).unwrap();
+    fs::write(admin.join("gitdir"), format!("{}\n", evil.join(".git").display())).unwrap();
+    fs::write(evil.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    assert_ne!(id_of(&evil), id_of(&victim), "a self-made admin directory must not borrow the victim's board");
+    let root = solo_repo_root(&evil.to_string_lossy()).unwrap();
+    assert_eq!(fs::canonicalize(&root).unwrap(), fs::canonicalize(&evil).unwrap());
+
+    // The same forgery INSIDE `victim/.git` but not under `worktrees/` fails too.
+    let inside = victim.join(".git").join("elsewhere");
+    fs::create_dir_all(&inside).unwrap();
+    fs::write(inside.join("commondir"), "..\n").unwrap();
+    fs::write(inside.join("gitdir"), format!("{}\n", evil.join(".git").display())).unwrap();
+    fs::write(evil.join(".git"), format!("gitdir: {}\n", inside.display())).unwrap();
+    assert_ne!(id_of(&evil), id_of(&victim), "an admin directory beside `worktrees/` is not a worktree's");
+
+    // Control: the real layout, through the same helper the other tests use, resolves.
+    let honest = linked_worktree(tmp.path(), &victim, "honest", false);
+    assert_eq!(id_of(&honest), id_of(&victim));
+}
+
+#[test]
 fn worktrees_of_a_bare_repository_share_one_group() {
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("repo.git");

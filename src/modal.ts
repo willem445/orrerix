@@ -62,7 +62,7 @@ export function modal<T>(build: (resolve: (v: T) => void) => ModalSpec<T>): Prom
       dlg.appendChild(list);
     }
     if (spec.checkbox) {
-      // Same markup the launcher's advanced-orchestrator toggle uses
+      // Same markup the launcher's toggles use
       // (`.dlg-toggle` label around a `.dlg-check` input), so this dialog's one
       // knob looks like every other checkbox in the app.
       const label = el("label", "dlg-toggle") as HTMLLabelElement;

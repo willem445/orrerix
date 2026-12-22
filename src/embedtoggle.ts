@@ -26,8 +26,8 @@ export function embedToggleAction(docked: boolean, visible: boolean): EmbedToggl
 /** The embeddable views whose CONTENT is read from the pane's live cwd — the
  *  only ones for which opening is a statement about a directory (#1042).
  *
- *  `tasks`, `audit`, `group` and `timeline` are deliberately absent: they are
- *  scoped to an orchestration group, whose repo was declared when the group was
+ *  `tasks` and `decisions` are deliberately absent: they are
+ *  scoped to a board group, whose repo was declared when the group was
  *  created, so opening one says nothing new about the pane's cwd. Kept as data
  *  rather than a condition at the call site so `toggleDeclaresCwd` below has one
  *  answer, and so `pane.ts` can assert at compile time that every member really

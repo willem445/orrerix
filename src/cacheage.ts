@@ -15,11 +15,11 @@
 // counters land when it ENDS; `docs/design/cache-age.md` carries the argument.
 //
 // NO NEW POLL. The readings arrive on the tab strip's existing snapshot read
-// (`orch_strip_view`, every few seconds) as fields on each usage row — the same
-// subscription `rosteridle.ts` rides — and the label is re-derived against the
+// (`orch_strip_view`, every few seconds) as fields on each usage row — the tab strip's
+// own subscription — and the label is re-derived against the
 // clock whenever a reading is delivered. No timer of this module's own.
 //
-// NO IMPORT FROM `orchestration.ts`, for `rosteridle.ts`'s reason: the shapes
+// NO IMPORT FROM `boardapi.ts`: the shapes
 // below are structural, so `StripViewPayload` satisfies them without this
 // module reaching a file whose imports include the Tauri IPC seam.
 
@@ -77,28 +77,16 @@ export interface CacheIdentity {
   readonly agentId: string;
 }
 
-/** The one identity the strip lookup keys on (#3831): a pane's orchestration
- *  identity when it has one (a worker or a lead), else its channel-agent
- *  identity (a solo or adopted pane, whose group is `__solo__`). Null for a pane
- *  with neither — a terminal, or an SSH pane whose session lives on another host. */
-export function cacheIdentityFor(orch: CacheIdentity | null, channel: CacheIdentity | null): CacheIdentity | null {
-  return orch ?? channel;
-}
-
-/** A pane's cache identity, read off its own fields (#3831). Structural, so a
- *  `Pane` satisfies it without this module importing the pane. A solo pane's
- *  `orchGroupId` is null, so its channel identity is the one that answers. */
+/** A pane's cache identity, read off its own fields (#3831): its channel-agent
+ *  identity (a solo or adopted pane). Null for a pane with none — a terminal, or
+ *  an SSH pane whose session lives on another host. Structural, so a `Pane`
+ *  satisfies it without this module importing the pane. */
 export function cacheIdentityOfPane(pane: {
-  readonly orchGroupId: string | null;
-  readonly orchAgentId: string | null;
   readonly channelAgentGroupId: string | null;
   readonly channelAgentAgentId: string | null;
 }): CacheIdentity | null {
-  const { orchGroupId: og, orchAgentId: oa, channelAgentGroupId: cg, channelAgentAgentId: ca } = pane;
-  return cacheIdentityFor(
-    og !== null && oa !== null ? { group: og, agentId: oa } : null,
-    cg !== null && ca !== null ? { group: cg, agentId: ca } : null
-  );
+  const { channelAgentGroupId: group, channelAgentAgentId: agentId } = pane;
+  return group !== null && agentId !== null ? { group, agentId } : null;
 }
 
 /** Why a pane has no reading (#3831). Each names the rung the lookup could not
@@ -182,7 +170,7 @@ export function cacheState(r: CacheAgeReading, nowMs: number): { state: CacheSta
   const ttlMs = r.ttlMinutes * 60_000;
   if (ageMs >= ttlMs) return { state: "cold", ageMs };
   // `coolingAfterMs` is the backend's own threshold (the SAME one the
-  // orchestrator backstop fires on); a row without it cools at the TTL.
+  // backend's cache backstop fires on); a row without it cools at the TTL.
   const coolAt = r.coolingAfterMs ?? ttlMs;
   return { state: ageMs >= coolAt ? "cooling" : "hot", ageMs };
 }
@@ -273,10 +261,10 @@ export function cacheChipTitle(
   return lines.join("\n");
 }
 
-/** A solo or lead pane's identity for the session report (#3831). */
+/** A solo pane's identity for the session report (#3831). */
 export interface HumanPaneIdentity {
   readonly agentId: string;
-  readonly role: "solo" | "lead";
+  readonly role: "solo";
 }
 
 /** A session the frontend has reported for one agent (#3831). */

@@ -55,9 +55,6 @@ import type { PersistedPane } from "./tabstore";
 import { dropZoneFor, indicatorFor, zoneToPlacement, type DropZone } from "./layout";
 import { dockChipAttention } from "./attention";
 import { WATCHED_MARK, dockChipWatched } from "./watchedpanes";
-import { dockChipQueue, queuePresentation } from "./queuebadge";
-import { dockChipMail, mailboxPresentation } from "./mailboxbadge";
-import { planGroupMinimize } from "./group";
 import { rejoinAnchor } from "./rejoinanchor";
 import {
   shouldFocusNewPane,
@@ -171,7 +168,7 @@ export class Grid {
   /** Panes parked out of the tree, oldest first — rendered as dock chips. */
   private minimizedPanes: Pane[] = [];
   /** Whether this whole grid is hidden (its project tab is inactive, #63). Held
-   *  so a pane opened INTO a hidden tab (a background orchestrator spawn) drops
+   *  so a pane opened INTO a hidden tab (a background spawn) drops
    *  its WebGL context immediately too, not only the panes present at switch
    *  time — otherwise hidden background tabs would silently accumulate GL
    *  contexts (browsers cap them). See setHidden / GL policy in the design doc. */
@@ -269,7 +266,7 @@ export class Grid {
    *  split relative to `relativeTo` (default: the active pane).
    *
    *  `policy` defaults to `share` — this opener's callers are programmatic
-   *  (the multi-agent fan-out, restore replay, orchestrator spawns), which is
+   *  (the multi-agent fan-out and restore replay), which is
    *  exactly what the even-matrix policy is for. A human gesture routes
    *  through `openWelcomePane` and passes `halve`. */
   async openPane(
@@ -285,39 +282,6 @@ export class Grid {
     // Re-notify now that the PTY exists: placeLeaf fired onChange BEFORE start, so
     // the pane was still ptyId-less (live:false) and the agent counter undercounted
     // it. A second notify after start settles the count (#194 P4 HIGH-1).
-    this.onChange();
-    return pane;
-  }
-
-  /** Open a pane that starts life ALREADY docked (#387: spawn-minimized flash).
-   *  The old path — `openPane` (which lands the pane in a real, full-size tree
-   *  slot) followed by a `minimize()` call once the PTY finished spawning — held
-   *  that visible slot for the whole async spawn round-trip, so the pane painted
-   *  at least one full-size frame before folding into the dock. This one never
-   *  creates a leaf for the pane at all: it goes straight into `minimizedPanes`
-   *  and the dock chip is the only thing that ever renders. `pane.el` stays
-   *  detached (the same end state `minimize()` leaves a docked pane in), so
-   *  `fit()` inside `pane.start()` finds a zero-size container and leaves xterm at
-   *  its construction default (80x24) rather than sizing — and resizing the PTY —
-   *  to a layout slot the human never sees. `restore()` still does the one real
-   *  fit, when the pane actually becomes visible.
-   *
-   *  Mirrors `minimize()`'s own "never leave the grid empty" rule: with no
-   *  visible pane yet there is nothing to dock behind, so this falls back to a
-   *  normal (visible) open — the same no-op-and-show-it-anyway `minimize()`
-   *  itself would produce in that edge case. */
-  async openPaneMinimized(
-    opts: PaneOptions,
-    events: PaneEvents,
-    dir: Dir = "row",
-    relativeTo?: Pane
-  ): Promise<Pane> {
-    if (!this.root) return this.openPane(opts, events, dir, relativeTo);
-    const pane = new Pane(events);
-    this.minimizedPanes.push(pane);
-    pane.setDockSyncListener(() => this.renderDock());
-    this.renderDock();
-    await pane.start(opts, false); // never takes focus — it's never shown
     this.onChange();
     return pane;
   }
@@ -418,7 +382,7 @@ export class Grid {
   /** Land a pane in DORMANT restore state (#194 P4): placed like any pane but
    *  with NO PTY — it shows `contentEl` (a Start/Resume affordance the caller
    *  wires) and stands in for a persisted leaf we deliberately did NOT auto-spawn
-   *  (a no-session agent, or an orchestration pane whose group stays dormant). No
+   *  (a no-session agent, or a legacy pane kind this build cannot open). No
    *  terminal opens, so nothing resizes a ConPTY; `record` is retained so the
    *  pane re-captures identically if the session is closed without resuming.
    *  Opened `background` so a restore rebuild never fights the human for focus. */
@@ -515,7 +479,7 @@ export class Grid {
    *  Shared by `openPane` (which then spawns a PTY) and `openWelcomePane` (which
    *  renders a setup form instead). Returns whether the new pane took focus.
    *
-   *  `background` is an orchestrator-driven spawn that must not steal focus/active
+   *  `background` is a spawn the human did not ask for (a restore replay) that must not steal focus/active
    *  from where the human is typing (#117) nor collapse a fullscreen view (#155).
    *  `policy` is the caller's split intent (#885) — see `insertBeside`. */
   private placeLeaf(
@@ -532,7 +496,7 @@ export class Grid {
     // (#117; same DOM-detach class as #113). We hand it back after, unless the
     // new pane is meant to take focus (see restoreFocus/takeFocus).
     const prior = captureFocus();
-    // A background (orchestrator-driven) spawn must not collapse the human's
+    // A background (not human-driven) spawn must not collapse the human's
     // fullscreen view (#155): keep the pane maximized and grow the split tree
     // underneath it. A human-initiated open still exits fullscreen so the new
     // pane is shown in its landed layout. `keepMaximized` is the pane to re-lift
@@ -580,7 +544,7 @@ export class Grid {
     // caller awaits pane.start so the async PTY spawn never runs with focus
     // parked on <body>.
     else restoreFocus(prior, takeFocus);
-    // A pane opened into a hidden tab (a background orchestrator spawn) must not
+    // A pane opened into a hidden tab (a background spawn) must not
     // hold a WebGL context the tab isn't showing — drop it now, matching the
     // rest of the hidden tab (#63 GL policy). Reloaded when the tab is shown.
     if (this.hidden) pane.setHidden(true);
@@ -852,7 +816,7 @@ export class Grid {
    *
    *  `setActive` alone is maximize- and dock-blind: on a pane behind a
    *  maximized sibling it flips a class under `display:none`, and a docked
-   *  pane is not in the tree at all — which is how an orchestrator pane
+   *  pane is not in the tree at all — which is how an agent pane
    *  became unreachable while its PTY stayed bound and every surface in the
    *  app kept telling the human to focus it. This performs the structural
    *  steps first, in the order `revealPlan` decides them.
@@ -882,8 +846,7 @@ export class Grid {
    *  fit", plus the siblings that make room). That is permitted from a
    *  DISCRETE human click — the dock chip, the ⤢ button, an Agents row, the
    *  Sessions Focus button — and barred from anything else, so `humanInitiated`
-   *  gates both. An agent-initiated reveal (`orch-focus`, emitted by the
-   *  orchestrator's `focus_agent` MCP tool, with no human on the path) gets
+   *  gates both. A reveal with no human on the path gets
    *  `setActive` + `focus` only and cannot resize anything: it must not drop
    *  the human out of a fullscreen they chose, nor pull a pane they docked back
    *  into the split tree. Same ruling as `shouldPreserveMaximize` (#155), which
@@ -1016,7 +979,7 @@ export class Grid {
     // Decided BEFORE the new leaf is registered, and by the tree rather than by
     // whether `active` resolved: the active pane can itself be docked (an agent
     // reveal sets it without restoring), and treating that as an empty grid
-    // replaced the whole tree — the orchestrator included — with this pane
+    // replaced the whole tree — the other agent included — with this pane
     // (#3912, `rejoinanchor.ts`).
     const plan = rejoinAnchor(pane, [this.active], this.panes());
     const leaf: LeafNode = { kind: "leaf", pane, parent: null };
@@ -1038,98 +1001,6 @@ export class Grid {
     this.onChange();
   }
 
-  // ---------- batch minimize / restore (group fold, #46) ----------
-
-  /** Minimize several panes as one batch: all the tree surgery happens in this
-   *  synchronous pass, so the survivors' ResizeObservers coalesce into a single
-   *  debounced fit each (one relayout, not one per pane) — a 6-pane fold never
-   *  triggers a ConPTY resize storm. Skips unknown/already-docked panes and,
-   *  like `minimize`, never empties the grid. Dock + active pane are refreshed
-   *  once at the end. */
-  minimizeMany(panes: Pane[]): void {
-    if (this.maximized) this.exitMaximize();
-    let changed = false;
-    for (const pane of panes) {
-      const leaf = this.leaves.get(pane);
-      if (!leaf) continue; // not visible (already docked) or unknown
-      if (this.leaves.size <= 1) break; // keep at least one pane in the grid
-      this.leaves.delete(pane);
-      this.removeFromTree(leaf);
-      this.minimizedPanes.push(pane);
-      // Docked panes mirror attention onto their dock chip (see `minimize`).
-      pane.setDockSyncListener(() => this.renderDock());
-      if (this.active === pane) this.active = null;
-      changed = true;
-    }
-    if (!changed) return;
-    if (this.active === null) {
-      const next = this.panes()[0];
-      if (next) this.setActive(next);
-    }
-    this.renderDock();
-    // A batch fold moved panes between the tree and the dock — capture the new
-    // shape so a fold-then-quit restores them docked, not re-expanded (#194 P4).
-    this.onChange();
-  }
-
-  /** Restore several docked panes as one batch — the mirror of `minimizeMany`.
-   *  Each lands beside the previously restored one (or the active pane) so the
-   *  group comes back as a coherent cluster; the single synchronous pass keeps
-   *  the fits coalesced. Focus + dock settle once at the end. */
-  restoreMany(panes: Pane[]): void {
-    if (this.maximized) this.exitMaximize();
-    let last: Pane | null = null;
-    for (const pane of panes) {
-      const idx = this.minimizedPanes.indexOf(pane);
-      if (idx < 0) continue; // not docked / unknown
-      this.minimizedPanes.splice(idx, 1);
-      pane.setDockSyncListener(null);
-      // Restoring is "turning to" the pane — clear a latched attention report,
-      // same as `restore`.
-      pane.acknowledgeAttention();
-      // The same rule as `restore` (#3912): the first pane of a group unfold
-      // runs while `active` may still be a docked pane.
-      const plan = rejoinAnchor(pane, [this.active], this.panes());
-      const leaf: LeafNode = { kind: "leaf", pane, parent: null };
-      this.leaves.set(pane, leaf);
-      pane.el.style.flex = "1 1 0";
-
-      if (plan.kind === "root") {
-        this.root = leaf;
-        this.rootEl.replaceChildren(pane.el);
-      } else {
-        // `share`, as in `restore` — and doubly so here: a batch group-unfold
-        // laying panes out as an even matrix is exactly what that policy is
-        // for, where halving each restore in turn would deal out slivers.
-        this.insertBeside(this.leaves.get(plan.anchor)!, leaf, "row", "share");
-      }
-      // Seat the next restore beside this one, not back at the orchestrator.
-      this.setActive(pane);
-      last = pane;
-    }
-    if (last) last.focus();
-    this.renderDock();
-    this.onChange();
-  }
-
-  /** The group-fold toggle (#46): fold a whole orchestration group's
-   *  worker/reviewer panes into the dock, or restore them if already folded.
-   *  The orchestrator's own pane is never touched. The visible/docked decision
-   *  and target selection live in the pure `planGroupMinimize`. */
-  toggleGroupMinimize(groupId: string): void {
-    const states = this.allPanes().map((pane) => ({
-      pane,
-      orchGroupId: pane.orchGroupId,
-      orchRole: pane.orchRole,
-      minimized: this.minimizedPanes.includes(pane),
-    }));
-    const plan = planGroupMinimize(states, groupId);
-    if (!plan) return;
-    const targets = plan.targets.map((t) => t.pane);
-    if (plan.action === "minimize") this.minimizeMany(targets);
-    else this.restoreMany(targets);
-  }
-
   private renderDock(): void {
     this.dockEl.replaceChildren();
     if (this.minimizedPanes.length === 0) {
@@ -1145,9 +1016,7 @@ export class Grid {
     for (const pane of this.minimizedPanes) {
       const chip = document.createElement("button");
       chip.className = "dock-chip";
-      const accent = pane.accentColor;
-      if (accent) chip.style.setProperty("--dock-accent", accent);
-      else chip.classList.add("plain");
+      chip.classList.add("plain");
       chip.addEventListener("click", () => this.restore(pane));
 
       // Surface attention routing (#6) on the chip: a docked worker that needs
@@ -1201,51 +1070,6 @@ export class Grid {
         chip.style.setProperty("--connect-color", channel.color);
         if (!attn.needsAttention) {
           chip.title = `${channel.label} — connected to ${channel.peers.join(", ") || "…"}. Click to restore.`;
-        }
-      }
-
-      // Delivery-queue depth (#814): a docked pane's header chip is out of the
-      // DOM, and delegate agent panes open minimized by default — so without
-      // this the panes whose queues actually back up are the ones with no
-      // visible reading at all. Its own marker rather than a class on the chip:
-      // the count is the fact worth showing, and "3 waiting" versus "1 waiting"
-      // is not something styling can say.
-      const reading = pane.queueDepth;
-      const queue = dockChipQueue(reading);
-      if (queue && reading) {
-        const marker = document.createElement("span");
-        marker.className = "dock-chip-queue";
-        marker.textContent = queue.marker;
-        if (queue.stalled) marker.dataset.stalled = "true";
-        chip.appendChild(marker);
-        // Attention still owns the tooltip when it is present (it is the more
-        // urgent ask, the rule the channel mirror above already follows); a
-        // stalled queue outranks a plain channel membership, though, because it
-        // is a thing going wrong rather than a state of affairs.
-        if (!attn.needsAttention && (queue.stalled || !channel)) {
-          chip.title = `${pane.name}: ${queuePresentation(reading).title} · click to restore.`;
-        }
-      }
-
-      // Unread mail (#1161 M5): a minimized manager pane's header — and so its
-      // mail chip — is out of the DOM, and the manager pane is the human's own
-      // interface to the group. Minimizing it must not make the fact that the
-      // orchestrator has posted status look like it went away.
-      //
-      // Tooltip precedence, following the two mirrors above: attention still
-      // wins (it is the more urgent ask), and a stalled queue outranks this
-      // because a stalled queue is a thing going WRONG while unread mail is a
-      // state of affairs. Below those, mail outranks a plain channel membership
-      // — it is news, and a membership is not.
-      const mail = dockChipMail(pane.mailUnreadCount);
-      if (mail) {
-        const marker = document.createElement("span");
-        marker.className = "dock-chip-mail";
-        marker.textContent = mail.marker;
-        chip.appendChild(marker);
-        const mailTitle = mailboxPresentation(pane.mailUnreadCount);
-        if (mailTitle && !attn.needsAttention && !queue?.stalled) {
-          chip.title = `${pane.name}: ${mailTitle.title} Click to restore.`;
         }
       }
 

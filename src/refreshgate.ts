@@ -3,7 +3,7 @@
 // async loop attached, for refreshes driven by an event stream).
 // DOM-free and pure so its state machine is unit-tested in Node
 // (test/refreshgate.test.ts) rather than by racing real async calls — the
-// repo's extract-pure-logic convention (layout.ts, steer.ts, …).
+// repo's extract-pure-logic convention (layout.ts, …).
 //
 // The bug it fixes (PR #136 review): IssuesView.refresh() is single-flight — a
 // second call while one is in flight must not start a concurrent fetch. But

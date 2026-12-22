@@ -92,7 +92,7 @@ export class Workspace implements ManagedWorkspace {
   setVisible(visible: boolean): void {
     this.el.style.display = visible ? "" : "none";
     // Delegate the WebGL drop/reload to the grid, which also applies it to any
-    // pane opened later while still hidden (a background orchestrator spawn) —
+    // pane opened later while still hidden (a background spawn) —
     // so a hidden tab holds no GL contexts regardless of when its panes appear
     // (#63 GL policy). Rendering-only: PTY + buffer untouched, no resize, no
     // scrollback loss. The `display:none` above is what zeroes pane width and
@@ -158,7 +158,7 @@ export class Workspace implements ManagedWorkspace {
   }
 
   /** Classify every pane in the tab (visible AND docked) for the per-tab agent
-   *  counter / orchestration markers (#194 P4, tabcounts.ts). */
+   *  counter (#194 P4, tabcounts.ts). */
   paneInfos(): TabPaneInfo[] {
     // The watch (#3319) is composed on HERE rather than inside
     // `tabPaneInfo()`, which has three per-state return arms and answers a

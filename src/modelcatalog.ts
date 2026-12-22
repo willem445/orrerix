@@ -3,12 +3,12 @@
 // DOM-free and I/O-free (`test/modelcatalog.test.ts`): the backend probe arrives
 // as an INJECTED function, so every rule below is testable without a browser or a
 // Tauri host, and both surfaces that ask the question — the launcher's per-role
-// selector and the workflow pane's block editor — get the same answer from the
-// same code rather than from two hand-copied merges.
+// selector and any other model picker — get the same answer from the same code
+// rather than from two hand-copied merges.
 //
 // Two sources feed it, and they are different KINDS of claim:
 //
-//   curated (`orchclis.ts`)  a suggestion list, written down here in the repo.
+//   curated (`curatedmodels.ts`)  a suggestion list, written down here in the repo.
 //                            Stable, offline, and always wrong eventually (#329).
 //   probed (`probe_agent_cli`) what the CLI on THIS machine reports about itself.
 //                            Current by construction, and specific to the human's
@@ -22,18 +22,18 @@
 // merge never REPLACES curated entries, because a role's default is drawn from
 // them and a default outside the offered list opens the picker on its `custom…`
 // branch with a prefilled id — which reads as a human's own typing
-// (`orchclis.test.ts` names that failure).
+// (`curatedmodels.test.ts` names that failure).
 //
 // This module states no vendor fact of its own. Which models a CLI can be given
-// is the CLI's to report and `orchclis.ts`' to suggest; whether a knob applies to
+// is the CLI's to report and `curatedmodels.ts`' to suggest; whether a knob applies to
 // the selected model is `selectorknobs.ts`' (narrowed by the backend's `CLI_CAPS`).
 // Adding a model table here would be a third copy of the thing #329 says not to
 // keep one of.
 
 // `.ts` extension: node's `--test` resolves these specifiers itself (no bundler),
 // so a pure module and everything it imports must be reachable as written — the
-// same reason `panesetup.ts`/`sessionroute.ts` spell theirs out.
-import { INHERIT_MODEL, ORCH_CLIS } from "./orchclis.ts";
+// same reason `panesetup.ts` spells its own out.
+import { INHERIT_MODEL, CURATED_CLIS } from "./curatedmodels.ts";
 
 /** Result of probing an agent CLI on this machine — the wire shape of the
  *  backend's `probe_agent_cli` (`src-tauri/src/cliprobe.rs`), owned here rather
@@ -72,15 +72,12 @@ export const probeFailure = (error: string): CliProbe => ({
 /** The curated suggestions for a CLI id, or `[]` for one this repo has no row
  *  for.
  *
- *  Deliberately NOT `orchCliFor`, whose fallback-to-the-first-row exists for the
- *  launcher's Agent field (orchestrator mode restricts that select to `ORCH_CLIS`
- *  ids, so the fallback never fires there). The workflow block editor's CLI list
- *  is wider — `gemini` is a `WORKFLOW_CLIS` member with no `ORCH_CLIS` row — and
- *  falling back there would offer claude's aliases as gemini models: a wrong
- *  answer wearing the same clothes as a right one. Nothing to suggest is an
- *  honest answer; the picker still probes, and still keeps `custom…`. */
+ *  A CLI with no row (`gemini`, `custom`) gets nothing rather than a fallback
+ *  row: falling back would offer claude's aliases as another CLI's models — a
+ *  wrong answer wearing the same clothes as a right one. Nothing to suggest is
+ *  an honest answer; the picker still probes, and still keeps `custom…`. */
 export function curatedModels(cli: string): string[] {
-  return ORCH_CLIS.find((c) => c.id === cli.trim())?.models.slice() ?? [];
+  return CURATED_CLIS.find((c) => c.id === cli.trim())?.models.slice() ?? [];
 }
 
 /** Merge a CLI's own reported models with the curated suggestions.
@@ -122,20 +119,16 @@ export function modelOptions(cli: string, probe: CliProbe | null): string[] {
   return mergeModelOptions(curatedModels(cli), probe?.models ?? []);
 }
 
-/** The options a WORKFLOW BLOCK's picker offers, given what {@link modelOptions}
- *  merged for its CLI.
+/** The options a pane model picker offers when the model is optional, given what
+ *  {@link modelOptions} merged for its CLI.
  *
- *  One rule on top of the launcher's list, and it is a property of the FILE
- *  rather than of the CLI: a block's `model:` is optional, and leaving it out is
- *  a declared state — `workflow.rs`'s `model_of` resolves it to
- *  `default_model(cli, kind)`. The launcher has no equivalent, because every role
- *  there starts on a real default drawn from the curated row. So the blank row is
- *  offered on EVERY CLI here, not only on the one whose curated row carries it —
- *  without it, a block that declares no model would open on whatever happens to
- *  be first in the menu (`sonnet`, on claude), which reads as a choice somebody
- *  made and takes away the only way to say "leave it to loomux" once a model has
- *  been picked. That is a field NARROWER than the free text it replaces, which is
- *  the one thing #935 may not do.
+ *  Leaving the model blank is a declared state — "send no `--model`" — so the
+ *  blank row is offered on EVERY CLI, not only on the one whose curated row
+ *  carries it. Without it, a picker would open on whatever happens to be first in
+ *  the menu (`sonnet`, on claude), which reads as a choice somebody made and takes
+ *  away the only way to say "leave it to the CLI" once a model has been picked.
+ *  That is a field NARROWER than the free text it replaces, which is the one thing
+ *  #935 may not do.
  *
  *  But only when there is a menu to put it in front of. A CLI with no curated
  *  row and nothing back from its probe (`gemini`, today — it is probed like any
@@ -401,7 +394,7 @@ export class ModelCatalog {
    *  suggestion, so they lead, and the curated entries stay behind them rather
    *  than being replaced. Detection therefore only ever ADDS rows and re-orders
    *  them — a role's default is still on the menu afterwards, which is the
-   *  property `orchclis.test.ts` names. */
+   *  property `curatedmodels.test.ts` names. */
   models(cli: string): string[] {
     const base = modelOptions(cli, this.cached(cli));
     const detected = this.report(cli);

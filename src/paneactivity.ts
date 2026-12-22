@@ -8,9 +8,8 @@
 // WHAT THIS IS NOT. It reads no screen, opens no PTY probe and issues no IPC.
 // Every input is a signal the pane already receives: the output chunks
 // `acceptOutput` is already handed, the human-input mark `markFirstInput`
-// already makes, the attention reason `setAttention` is already told, and the
-// roster's own idleness reading off the tab-strip poll. Nothing here costs a
-// byte that was not already arriving.
+// already makes, and the attention reason `setAttention` is already told.
+// Nothing here costs a byte that was not already arriving.
 //
 // THE `atPrompt` LATCH IS THE DESIGN DECISION. The backend's `waiting`
 // attention reason already means "parked at a prompt": `attention_tick` /
@@ -108,12 +107,6 @@ export interface ActivitySnapshot {
   readonly lastHumanInputMs: number | null;
   /** The latch: this pane is believed parked at a prompt waiting on a human. */
   readonly atPrompt: boolean;
-  /** The roster's own reading for this pane's agent — "the reaper would call
-   *  this idle / it holds no assignment". `null` for a pane the roster does
-   *  not cover (every non-orchestration pane, and an orchestration pane before
-   *  the first strip poll lands). Explicitly NOT "at a prompt" (#2089): it
-   *  feeds the `idle` rung only, never `turn-done`. */
-  readonly rosterIdle: boolean | null;
 }
 
 /** Are two output timestamps close enough to be the same burst?
@@ -147,7 +140,6 @@ export class PaneActivity {
   private bytesSinceWindowStart = 0;
   private lastHumanInputMs: number | null = null;
   private atPrompt = false;
-  private rosterIdle: boolean | null = null;
 
   /** One arrived chunk of PTY output. Called per chunk from `acceptOutput` — a
    *  counter add and a comparison, on the hottest path in the app, which is why
@@ -189,13 +181,6 @@ export class PaneActivity {
     if (reason === "waiting") this.atPrompt = true;
   }
 
-  /** The roster's idleness reading for this pane's agent, from the tab-strip
-   *  poll (`StripViewPayload.groups[g].summary.agents[].idle_since_ms`). Pass
-   *  `null` for a pane the roster does not cover. */
-  noteRosterIdle(idle: boolean | null): void {
-    this.rosterIdle = idle;
-  }
-
   /** The reading at `nowMs`, with the window arithmetic already resolved. */
   snapshot(nowMs: number): ActivitySnapshot {
     // Same burst rule as `noteOutput`, through the same function — asking "is
@@ -207,7 +192,6 @@ export class PaneActivity {
       bytesInWindow: ended ? 0 : this.bytesSinceWindowStart,
       lastHumanInputMs: this.lastHumanInputMs,
       atPrompt: this.atPrompt,
-      rosterIdle: this.rosterIdle,
     };
   }
 }

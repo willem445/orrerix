@@ -21,11 +21,6 @@ export type ShortcutAction =
   | "open-todo"
   | "toggle-tasks"
   | "toggle-decisions"
-  | "toggle-audit"
-  | "toggle-timeline"
-  | "toggle-tokens"
-  | "toggle-group"
-  | "focus-compose"
   | "voice-ptt"
   | "maximize-pane"
   | "minimize-pane"
@@ -213,43 +208,6 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
       // UNVERIFIED rather than free; the `!e.shiftKey` guard on this whole
       // block is what keeps loomux from taking it.
       case "KeyQ": return "toggle-decisions";
-      case "KeyA": return "toggle-audit";
-      // Alt+W (#608) — the progress timeline, the audit log's chart sibling.
-      // Verified free before landing, per the agent-cli-reference discipline:
-      // Claude Code's interactive-mode reference documents Alt+V/M/P/T/O/Y/B/F
-      // and no Alt+W; Copilot CLI's command reference documents Alt+Enter,
-      // Alt+arrows and Alt+scroll and no Alt+W. Readline in this repo's bash
-      // leaves `\ew` unbound (`\eW` is only do-lowercase-version), and Alt+W
-      // is not a WebView2 accelerator the way Ctrl+W is.
-      case "KeyW": return "toggle-timeline";
-      // Alt+K (#2011) — the token charts, the audit log's cost sibling.
-      //
-      // CHECKED against every CLI this repo spawns, per the
-      // agent-cli-reference discipline, and this one is NOT free — it is the
-      // first loomux Alt binding to land on a documented collision, so the
-      // reasoning is recorded rather than left for a later reader to redo:
-      //   - Claude Code's interactive-mode reference documents Alt+B/D/F/M/
-      //     O/P/T/V/Y and the arrows; no Alt+K.
-      //   - Copilot CLI's command reference documents Alt+Enter and Alt+V
-      //     only; no Alt+K.
-      //   - opencode's keybinds reference spells its only `alt+k` as
-      //     `ctrl+alt+k` (which_key_toggle), which the `!e.ctrlKey` guard on
-      //     this block excludes.
-      //   - Readline in this repo's bash leaves `\ek` unbound (`\eK` is only
-      //     do-lowercase-version), the same shape Alt+W relies on, and Alt+K
-      //     is not a WebView2 accelerator.
-      //   - pi does NOT bind it by default. Its `tui.editor.cursorUp` default
-      //     is `up` alone; the `["up", "alt+k"]` spelling is in that page's
-      //     *Vim Example* custom-config block, which a user opts into by hand
-      //     (re-read at the reference, #3263 S4 — the earlier note here read
-      //     that example as a shipped default and called Alt+K a real
-      //     collision, which it is not).
-      // So Alt+K is free of documented defaults everywhere, and a pi user who
-      // copies the vim example costs themselves a REDUNDANT alias: pi binds the
-      // same action to plain `up`, which loomux does not intercept.
-      case "KeyK": return "toggle-tokens";
-      case "KeyO": return "toggle-group";
-      case "KeyP": return "focus-compose";
       // Alt+S (voice / "speak"). NOT Alt+V: that's Claude Code's paste-image
       // binding, and loomux intercepting it stole it inside agent panes. NOT
       // Alt+M either (that's minimize-pane). Alt+S is free in loomux, unused by

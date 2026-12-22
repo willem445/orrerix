@@ -1,7 +1,6 @@
-// The pane header's status chips, split out of pane.ts (#3498 F1): the role badge,
-// the attention chip and its dismiss, the watched mark (#3319), the fork crumb
-// (#3368), the delivery-held (#246), queue-depth (#814), unread-mail (#1161) and
-// prompt-cache-age (#3407) chips, and the cross-workspace channel chip (#271).
+// The pane header's status chips, split out of pane.ts (#3498 F1): the attention
+// chip and its dismiss, the watched mark (#3319), the fork crumb (#3368), the
+// prompt-cache-age chip (#3407), and the cross-workspace channel chip (#271).
 //
 // A satellite of `Pane`, not a model: it owns these chips' DOM and state and reads
 // the rest of the pane through `pane`. DOM glue, hand-validated like pane.ts
@@ -14,7 +13,7 @@ import { invoke } from "./transport.ts";
 import { showToast } from "./toast";
 import { attentionPresentation, attentionDismiss, attentionChanged } from "./attention";
 import { WATCHED_MARK, WATCHED_TITLE } from "./watchedpanes";
-import { dismissStranded, requestCompact } from "./orchestration";
+import { dismissStranded, requestCompact } from "./boardapi";
 import {
   CACHE_GAP_LABEL,
   cacheChipLabel,
@@ -34,12 +33,8 @@ import {
   type PromptCostEstimate,
   type PromptCostReading,
 } from "./promptcost";
-import { heldPresentation } from "./heldbadge";
-import { queuePresentation, type QueueDepthReading } from "./queuebadge";
-import { mailboxPresentation } from "./mailboxbadge";
-import type { QuickChipView } from "./quickchip.ts";
 import { showContextMenu, type MenuItem } from "./contextmenu";
-import type { PaneBadge, PaneChannelBadge, Pane } from "./pane";
+import type { PaneChannelBadge, Pane } from "./pane";
 
 export class PaneBadges {
   /** "needs attention" chip in the header (attention routing #6); hidden until
@@ -65,34 +60,6 @@ export class PaneBadges {
   private forkCrumb: HTMLButtonElement;
   private forkCrumbGo: (() => void) | null = null;
   private isWatched = false;
-  /** "delivery held" chip in the header (#246): the moment loomux is
-   *  withholding an outbound prompt to this pane because it believes the
-   *  human's own input occupies the CLI's box. Hidden until the backend
-   *  flags a hold in progress; cleared by its own paired event, never a
-   *  frontend timer. Purely informational — unlike attnChip, clicking it
-   *  does nothing to acknowledge/clear (only the backend resolving the hold
-   *  does). */
-  private heldChip: HTMLElement;
-  heldReason: string | null = null;
-  /** "delivery queue depth" chip in the header (#814): how many prompts are
-   *  waiting for this pane and how long the oldest has waited, so a stuck
-   *  queue is visible without hovering anything. Informational like
-   *  `heldChip`; driven by the backend's `orch-queue-depth` push and cleared
-   *  by this pane's absence from it, never by a frontend timer. */
-  private queueChip: HTMLElement;
-  private queueReading: QueueDepthReading | null = null;
-  /** "unread mail" chip in the header (#1161 M5): how many messages the
-   *  orchestrator has posted that this MANAGER pane has not read yet. Worn by no
-   *  other role — a group's mailbox belongs to exactly one pane (`MANAGER_MAX`
-   *  is 1, enforced at parse), and `mailboxPanes` is the single gate deciding
-   *  which pane that is. Informational like `queueChip`, and for a sharper
-   *  reason: nothing a click here could do would make the manager read its mail.
-   *  The thing that makes it read is the human speaking to it. */
-  private mailChip: HTMLElement;
-  /** The quick-run chip (#3679) — see `setQuick`. */
-  private quickChip: HTMLElement;
-  private quickLabel = "";
-  private mailUnread = 0;
   /** The prompt-cache age chip (#3407): `hot 3m` / `cooling 48m/60m` / `cold`,
    *  or `idle 12m` where no TTL is known. Header chrome like the chips beside
    *  it — it floats in the header and never touches the terminal's geometry, so
@@ -110,13 +77,6 @@ export class PaneBadges {
    *  that; null whenever it reads anything else or is hidden. Kept so the
    *  tooltip can be repainted when the estimate's inputs arrive after it. */
   private gapTitle: string | null = null;
-  /** Whether an `orch-mailbox-changed` PUSH has ever been applied to this pane.
-   *  The seed read (`applyMailSeed`) is asynchronous and a push can land while
-   *  it is in flight, so without this the seed's older number would overwrite a
-   *  newer one — including a push of 0, which is how an emptied mailbox is
-   *  reported. A push is always the fresher of the two, so once one has arrived
-   *  the seed has nothing left to contribute. */
-  private mailPushed = false;
   /** Cross-workspace channel chip (#271): shown when this pane is a live channel
    *  member. Clicking it disconnects — the "easy close from the indicator itself"
    *  requirement — separate from the pane-menu Disconnect item, same destination. */
@@ -190,53 +150,7 @@ export class PaneBadges {
     });
     header.appendChild(this.forkCrumb);
 
-    // "Delivery held" chip (#246): purely informational, no click handler —
-    // the hold only clears when the backend resolves it.
-    this.heldChip = document.createElement("span");
-    this.heldChip.className = "pane-held";
-    this.heldChip.hidden = true;
-    header.appendChild(this.heldChip);
-
-    // "Queue depth" chip (#814): header chrome beside the held chip, floating
-    // over nothing — it never touches the terminal's geometry, so constraint 1
-    // (never resize the PTY for a UI feature) holds trivially. No click
-    // handler: the queue drains when the pane is free, and there is nothing a
-    // click here could truthfully do about it.
-    this.queueChip = document.createElement("span");
-    // `chip-yields`: this chip declares a shrink weight of its own (100), and
-    // `styles.css`'s row-shrink rule must not overwrite it. A marker rather than
-    // a name in that rule's `:not()` list, because the third chip to want a
-    // heavy weight would otherwise be silently flattened to 1 (rev-final round 2
-    // finding 1, which is exactly what happened to `.pane-mail`).
-    this.queueChip.className = "pane-queue chip-yields";
-    this.queueChip.hidden = true;
-    header.appendChild(this.queueChip);
-
-    // "Unread mail" chip (#1161 M5): header chrome beside the queue chip, on
-    // the same terms — it floats in the header and never touches the terminal's
-    // geometry, so constraint 1 (never resize the PTY for a UI feature) holds
-    // trivially. No click handler, and here that is not a default: the manager
-    // reads its mail when its human speaks to it, so a click that "marked it
-    // read" would be the app answering for the human on the one pane whose
-    // whole contract is that it never does.
-    this.mailChip = document.createElement("span");
-    this.mailChip.className = "pane-mail chip-yields";
-    this.mailChip.hidden = true;
-    header.appendChild(this.mailChip);
-
-    // The quick-run chip (#3679): which step the run this pane belongs to is
-    // on, and whether it is waiting on the human. Header chrome on the same
-    // terms as the chips around it — it never touches the terminal's geometry
-    // (constraint 1) — and `chip-yields` so it gives up its room before the
-    // pane's name does. No click handler: the run's controls are on the pane
-    // menu, where each one says what it will do.
-    this.quickChip = document.createElement("span");
-    this.quickChip.className = "pane-quick chip-yields";
-    this.quickChip.hidden = true;
-    header.appendChild(this.quickChip);
-
-    // The prompt-cache age chip (#3407). `chip-yields`, like the queue and mail
-    // chips: it is informational, so it gives up its room before the title (the
+    // The prompt-cache age chip (#3407). `chip-yields`: it is informational, so it gives up its room before the title (the
     // pane's drag handle) does. A button, because it opens a menu — but the
     // menu is `showContextMenu`'s floating overlay, never header geometry.
     this.cacheChip = document.createElement("button");
@@ -262,18 +176,6 @@ export class PaneBadges {
       this.pane.events.onDisconnectChannel(this.pane);
     });
     header.appendChild(this.channelChip);
-  }
-
-  /** Mark this pane as part of an orchestration group: role chip before the
-   *  title plus a group-colored accent on the header. */
-  setBadge(badge: PaneBadge): void {
-    const chip = document.createElement("span");
-    chip.className = "pane-badge";
-    chip.textContent = badge.label;
-    if (badge.title) chip.title = badge.title;
-    this.pane.el.style.setProperty("--group-color", badge.color);
-    this.pane.el.classList.add("grouped");
-    this.pane.titleEl.before(chip);
   }
 
   /** Flag (or clear) this pane as needing the human — driven by the backend
@@ -314,7 +216,7 @@ export class PaneBadges {
     }
     // The dismiss control follows the chip (#825 M1) — see `attentionDismiss`
     // for why only the latched `stranded` reason gets one.
-    const dismiss = attentionDismiss(reason, this.pane.orchAgent);
+    const dismiss = attentionDismiss(reason, this.pane.channelAgentAgentId);
     this.attnDismiss.textContent = dismiss.label;
     this.attnDismiss.title = dismiss.title;
     this.attnDismiss.setAttribute("aria-label", dismiss.title);
@@ -360,175 +262,6 @@ export class PaneBadges {
    *  two gestures cannot drift apart on what "toggle" means. */
   toggleWatched(): boolean {
     return this.setWatched(!this.isWatched);
-  }
-
-  /** Flag (or clear) that loomux is currently withholding a prompt delivery
-   *  to this pane because it believes the human's own input occupies the
-   *  CLI's box (#246) — driven by the backend's paired
-   *  orch-delivery-held / orch-delivery-held-cleared events. `null` clears the
-   *  badge.
-   *
-   *  Idempotent on the REASON ALONE — deliberately unlike `setAttention` above,
-   *  which keys on `(reason, detail)` together. The two differ because their
-   *  details do: an attention detail is free text the scan can change under a
-   *  steady reason, while a held detail is `delivery_held_detail(agent_id,
-   *  reason)` (orchestration/holds.rs), a total function over a three-variant
-   *  enum that interpolates nothing but `agent_id`. So under a steady reason it
-   *  cannot move, and the cheaper check loses nothing.
-   *
-   *  Naming the input that is ASSUMED rather than proven, since this comment
-   *  exists because its predecessor over-claimed: that argument holds only
-   *  while `agent_id` is constant for the pane, which is a property of the
-   *  pane-to-agent binding, not of the function. The events dispatch by
-   *  `pty_id` (orchestration.ts), so a pane rebound to a different agent while
-   *  held, with the reason unchanged, would take the early return and keep the
-   *  previous agent's name. The blast radius is the chip's `title` tooltip and
-   *  nothing else — no state, no delivery — which is why the cheap check still
-   *  wins; if a rebind ever needs to repaint it, key on `(reason, detail)` like
-   *  `setAttention` rather than reaching for a rebind hook here. Copy `setAttention`'s rule
-   *  here only if that stops being true; copy this one to a NEW badge only
-   *  after checking its detail the same way (`setQueueDepth` below is the
-   *  other outcome — it keys on the whole reading).
-   *
-   *  Header chrome only: this never touches the pane's size, so the
-   *  no-PTY-resize invariant holds trivially. */
-  setHeld(reason: string | null, detail?: string): void {
-    if (reason === this.heldReason) return;
-    this.heldReason = reason;
-    if (!reason) {
-      this.heldChip.hidden = true;
-      delete this.heldChip.dataset.reason;
-    } else {
-      const { label } = heldPresentation(reason);
-      this.heldChip.textContent = label;
-      this.heldChip.title = detail ?? "Prompt delivery paused — human input occupies this pane's box";
-      this.heldChip.dataset.reason = reason;
-      this.heldChip.hidden = false;
-    }
-  }
-
-  /** Show (or clear) how deep this pane's delivery queue is (#814): the count,
-   *  the cap and how long the oldest queued prompt has been waiting, plus a
-   *  stalled cue once nothing has moved for the backend's stall threshold.
-   *  `null` clears it — which is how a drained queue is reported, since the
-   *  backend pushes the full set of panes that HAVE a queue and says nothing
-   *  about the rest.
-   *
-   *  Idempotent on the whole reading, not just the depth: this arrives on a 3 s
-   *  tick, so re-writing identical text would churn the DOM once per tick per
-   *  queued pane for as long as a pane is held. Header chrome only — never
-   *  touches the pane's size. */
-  setQueueDepth(reading: QueueDepthReading | null): void {
-    const same =
-      reading === null
-        ? this.queueReading === null
-        : this.queueReading !== null &&
-          this.queueReading.depth === reading.depth &&
-          this.queueReading.cap === reading.cap &&
-          this.queueReading.waiting_ms === reading.waiting_ms &&
-          this.queueReading.stalled === reading.stalled &&
-          this.queueReading.agent_id === reading.agent_id;
-    if (same) return;
-    this.queueReading = reading;
-    if (!reading) {
-      this.queueChip.hidden = true;
-      this.queueChip.textContent = "";
-      delete this.queueChip.dataset.stalled;
-    } else {
-      const { label, title, stalled } = queuePresentation(reading);
-      this.queueChip.textContent = label;
-      this.queueChip.title = title;
-      if (stalled) this.queueChip.dataset.stalled = "true";
-      else delete this.queueChip.dataset.stalled;
-      this.queueChip.hidden = false;
-    }
-    // A minimized pane's header is detached, so the chip above is invisible for
-    // exactly the panes that queue the most (delegate roles open minimized) —
-    // the grid mirrors this onto the dock chip. Same listener setAttention and
-    // setConnected use.
-    this.pane.dockSyncListener?.();
-  }
-
-  /** This pane's current queue reading, or null. Lets the grid put an equivalent
-   *  marker on the dock chip while the pane is minimized (`dockChipQueue`), the
-   *  same shape as the `attention` and `channelBadge` getters. */
-  get queueDepth(): QueueDepthReading | null {
-    return this.queueReading;
-  }
-
-  /** Set (or clear) the unread-mail count on a MANAGER pane's header (#1161 M5).
-   *
-   *  `0` hides the chip, which is how an emptied mailbox is reported: the
-   *  backend emits the whole current count on every write, so there is no paired
-   *  "cleared" event to miss and a dropped push self-corrects on the next one.
-   *
-   *  Idempotent on the count, like `setQueueDepth`: the seed read and the push
-   *  can both land on one pane in the same breath, and re-writing identical text
-   *  would churn the DOM for nothing. Header chrome only — never touches the
-   *  pane's size. */
-  setMailUnread(unread: number): void {
-    // Every caller of THIS method is the push (`orch-mailbox-changed`); the
-    // seed goes through `applyMailSeed` below, which defers to it.
-    this.mailPushed = true;
-    this.renderMailUnread(unread);
-  }
-
-  /** Apply the one-shot seed read taken when this pane learned it is the
-   *  manager — but only while no push has arrived. See `mailPushed`. */
-  applyMailSeed(unread: number): void {
-    if (this.mailPushed) return;
-    this.renderMailUnread(unread);
-  }
-
-  private renderMailUnread(unread: number): void {
-    const p = mailboxPresentation(unread);
-    const next = p ? unread : 0;
-    if (next === this.mailUnread) return;
-    this.mailUnread = next;
-    if (!p) {
-      this.mailChip.hidden = true;
-      this.mailChip.textContent = "";
-      this.mailChip.title = "";
-    } else {
-      this.mailChip.textContent = p.label;
-      this.mailChip.title = p.title;
-      this.mailChip.hidden = false;
-    }
-    // A minimized pane's header is detached, so the chip above is invisible —
-    // the grid mirrors this onto the dock chip. Same listener setAttention,
-    // setConnected and setQueueDepth use.
-    this.pane.dockSyncListener?.();
-  }
-
-  /** Show what the quick run this pane belongs to is doing (#3679), or hide the
-   *  chip with `null`. The view is `quickChipView`'s — every decision about
-   *  the words is made there, where it is tested.
-   *
-   *  Idempotent on the rendered state: the status poll re-applies an unchanged
-   *  view every few seconds, and re-writing identical text would churn the DOM
-   *  for nothing. Header chrome only — never touches the pane's size. */
-  setQuick(view: QuickChipView | null): void {
-    const key = view ? `${view.label}|${view.tone}|${view.onTurn}|${view.title}` : "";
-    if (key === this.quickLabel) return;
-    this.quickLabel = key;
-    if (!view) {
-      this.quickChip.hidden = true;
-      this.quickChip.textContent = "";
-      this.quickChip.title = "";
-      return;
-    }
-    this.quickChip.textContent = view.label;
-    this.quickChip.title = view.title;
-    this.quickChip.dataset.tone = view.tone;
-    this.quickChip.dataset.turn = view.onTurn ? "1" : "0";
-    this.quickChip.hidden = false;
-  }
-
-  /** This pane's unread-mail count (0 when there is none). Lets the grid put an
-   *  equivalent marker on the dock chip while the pane is minimized
-   *  (`dockChipMail`), the same shape as the `queueDepth` getter above. */
-  get mailUnreadCount(): number {
-    return this.mailUnread;
   }
 
   /** Hand this pane its prompt-cache reading (#3407), or `null` when the strip
@@ -593,8 +326,7 @@ export class PaneBadges {
 
   /** Hand this pane the next-prompt estimate's inputs (#3831), or `null` when
    *  the strip does not cover it. Called on every strip delivery, beside
-   *  `noteCacheAge`. The menu reads it when opened, and the compose strip's
-   *  line is refreshed by the pane right after. The one thing painted here is
+   *  `noteCacheAge`. The menu reads it when opened. The one thing painted here is
    *  the `cache —` chip's tooltip, which says whether a click opens the
    *  estimate and so depends on this reading, which arrives after the chip's. */
   notePromptCost(reading: PromptCostReading | null): void {
@@ -606,31 +338,27 @@ export class PaneBadges {
    *  the reading, the three figures, and what the surface showing them knows.
    *  `null` when there is no usage row, or nothing worth showing on one.
    *
-   *  One place builds this, for the chip's menu and the compose strip's line
-   *  both, so the two cannot be computed from different TTLs or different
-   *  typed text. Every decision is `costContextFor`'s, where it is tested; this
+   *  One place builds this, for the chip's menu and the chip's tooltip, so the
+   *  two cannot be computed from different TTLs. Every decision is `costContextFor`'s, where it is tested; this
    *  only gathers what the pane holds. The cache STATE is the chip's when the
    *  chip has a reading. When it reads `cache —` there is none, and the pane
    *  is still priced if its context is known, with no state claimed: that is a
    *  pane just restored, which is where the estimate is most wanted. The TTL is
-   *  the usage row's own resolved field, the one the chip reads. The typed text
-   *  and the queued images are the compose strip's, which only an orchestrator
-   *  pane has; everywhere else the text is not visible and the estimate is for
-   *  the history alone. */
+   *  the usage row's own resolved field, the one the chip reads. No typed text is
+   *  visible to the pane, so the estimate is for the history alone. */
   promptCostView(
     nowMs: number = Date.now()
   ): { reading: PromptCostReading; estimate: PromptCostEstimate; context: CostContext } | null {
     const reading = this.costReading;
     if (reading === null) return null;
     const cache = this.cacheReading;
-    const input = this.pane.compose.composeInput;
-    const promptChars = input === null ? 0 : input.value.length;
+    const promptChars = 0;
     const context = costContextFor({
       reading,
       chip: cache === null ? null : cacheState(cache, nowMs),
-      promptVisible: input !== null,
+      promptVisible: false,
       promptChars,
-      attachments: this.pane.compose.queuedImageCount,
+      attachments: 0,
     });
     if (context === null) return null;
     const estimate = estimatePromptCost(reading, { state: context.state, ttlMinutes: context.ttlMinutes }, promptChars);
@@ -678,11 +406,11 @@ export class PaneBadges {
       items.push(...costItems);
       items.push({ label: "", separator: true });
     }
-    const group = this.pane.orchGroup;
-    const agent = this.pane.orchAgent;
+    const group = this.pane.channelAgentGroupId;
+    const agent = this.pane.channelAgentAgentId;
     const why =
       group === null || agent === null
-        ? "Only an orchestration agent pane can be compacted from here."
+        ? "Only an agent pane with an Orrerix identity can be compacted from here."
         : !reading.compactSupported
           ? "This pane's CLI has no /compact that orrerix can type."
           : null;
@@ -773,14 +501,11 @@ export class PaneBadges {
 
   /** The human is now on this pane: acknowledge its attention backend-side so
    *  the badge drops and (for `waiting`) stays down until the prompt changes.
-   *  Agent panes ack by agent id; a plain pane (no agent identity) acks by its
-   *  pty id (#40). Public so restoring a docked pane clears it the same way
+   *  Acked by pty id (#40). Public so restoring a docked pane clears it the same way
    *  turning to a pane does. */
   acknowledgeAttention(): void {
     if (!this.attentionReason) return;
-    if (this.pane.orchAgent) {
-      invoke("orch_ack_attention", { agentId: this.pane.orchAgent }).catch(() => {});
-    } else if (this.pane.ptyId !== null) {
+    if (this.pane.ptyId !== null) {
       invoke("orch_ack_attention_pty", { ptyId: this.pane.ptyId }).catch(() => {});
     }
   }
@@ -803,7 +528,7 @@ export class PaneBadges {
    *  change. The chip would stay down on a pane still wedged, which is the one
    *  outcome this feature must never produce. */
   private dismissAttention(): void {
-    const agentId = this.pane.orchAgent;
+    const agentId = this.pane.channelAgentAgentId;
     const reason = this.attentionReason;
     if (!agentId || reason !== "stranded") return;
     const detail = this.attentionDetail ?? undefined;

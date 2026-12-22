@@ -1,8 +1,7 @@
 // Pure pane-setup core for the welcome screen (#194). DOM-free: the welcome
 // form (launcher.ts) collects raw control values into a PaneSetupInput, and this
 // module decides — per the chosen KIND — whether the setup is valid and what it
-// should spawn. Every "the orchestrator needs a repo", "a worktree needs a
-// repo", "a custom agent needs a command", count-clamping, and worktree fan-out
+// should spawn. Every "a worktree needs a repo", "a custom agent needs a command", count-clamping, and worktree fan-out
 // rule lives here so it is unit-tested without a DOM (test/panesetup.test.ts).
 //
 // Phase 2 (#194) wires all three shell kinds (PowerShell / cmd / Git Bash) to
@@ -25,13 +24,7 @@
 // git work tree for git — which is why the probe stays in the form and only the
 // "a path was given" rule lives here.
 
-// #222 adds a FOURTH content kind: `workflow` — the pane that makes
-// the workflow file (the user-defined agent workflow: blocks, edges, gates)
-// configurable. Its one input is the REPO the workflow file lives in, so it validates
-// exactly like its three siblings: the path is mandatory here, and whether it is a
-// readable directory is I/O the form probes.
-
-// #887 (slice S3) adds an EIGHTH kind: `ssh` — a pane whose process is a local
+// #887 (slice S3) adds the `ssh` kind — a pane whose process is a local
 // ssh.exe client connected to a remote host, optionally launching an agent CLI
 // there. Its declaration is an SSH PROFILE (sshprofile.ts, slice S1), and the
 // argv it spawns is built by the pure builder (sshcommand.ts, slice S2); this
@@ -40,7 +33,7 @@
 // chosen at all, and that the destination is still one ssh will read as a HOST
 // rather than as an option.
 
-// Explicit `.ts` on both (the convention promote.ts / sessionroute.ts document):
+// Explicit `.ts` on both (the convention modelcatalog.ts documents):
 // these are VALUE imports in a module `node --test` loads directly, so they have
 // to resolve without a bundler.
 import {
@@ -64,13 +57,10 @@ import { resumeWords, sshCanResumeRecordedId } from "./remotesessions.ts";
 
 export type PaneKind =
   | "agent"
-  | "orchestrator"
-  | "quick"
   | "terminal"
   | "files"
   | "editor"
   | "git"
-  | "workflow"
   | "todo"
   | "ssh";
 export type ShellKind = "powershell" | "gitbash" | "cmd";
@@ -78,17 +68,16 @@ export type ShellKind = "powershell" | "gitbash" | "cmd";
 const AGENT_MIN = 1;
 const AGENT_MAX = 8;
 
-/** The PTY-less CONTENT kinds (#214 files, #217 editor + git, #222 workflow): a pane that
+/** The PTY-less CONTENT kinds (#214 files, #217 editor + git, #3263 to-do): a pane that
  *  IS a surface rather than a process. They spawn nothing, pick no CLI, and take exactly
  *  one input — the folder / repo they are rooted at — which is why the welcome form
  *  can hide every other field off this one predicate instead of listing the kinds at
- *  each site (and forgetting one when a fifth arrives). */
+ *  each site (and forgetting one when another arrives). */
 export function isContentKind(kind: PaneKind): boolean {
   return (
     kind === "files" ||
     kind === "editor" ||
     kind === "git" ||
-    kind === "workflow" ||
     kind === "todo"
   );
 }
@@ -96,8 +85,8 @@ export function isContentKind(kind: PaneKind): boolean {
 /** The one content kind whose root is OPTIONAL (#3263 S4).
  *
  *  Every other content kind fails without a readable directory: a file tree, a
- *  code editor, a git view and a workflow editor all open ON something, and a
- *  rootless one has no content at all. A to-do pane does not — it opens on a
+ *  code editor and a git view all open ON something, and a rootless one has no
+ *  content at all. A to-do pane does not — it opens on a
  *  LIST, the backend keys that list off the root, and no root means the GLOBAL
  *  list, which is a first-class scope rather than a degraded one.
  *
@@ -129,7 +118,7 @@ export interface PaneSetupInput {
   customCommand: string;
   /** Requested agent pane count; clamped to [1, 8]. */
   count: number;
-  /** Repository / folder; "" = home for a terminal, invalid for an orchestrator. */
+  /** Repository / folder; "" = home for a terminal. */
   repo: string;
   /** Optional worktree name (agent kind); requires a repo. */
   worktree: string;
@@ -167,18 +156,6 @@ export interface AgentPlan {
   baseName: string;
   autopilot: boolean;
 }
-export interface OrchestratorPlan {
-  kind: "orchestrator";
-  repo: string;
-}
-/** A quick task (#3679): one short-lived plan → work → review run with no
- *  orchestrator pane. Only the repository is decided here — the task, the steps
- *  and the two bounds are `planQuickStart`'s (`quickmodel.ts`), which the form
- *  runs once this has answered ok. */
-export interface QuickTaskPlan {
-  kind: "quick";
-  repo: string;
-}
 /** A file-explorer pane (#214): a directory to root the manager at, and a name. No
  *  command, no shell, no PTY — the pane's content IS the file manager. */
 export interface FilesPlan {
@@ -205,16 +182,6 @@ export interface EditorPlan {
  *  way, so calling it `repo` here would buy a synonym and cost a special case. */
 export interface GitPlan {
   kind: "git";
-  root: string;
-  name: string;
-}
-/** A WORKFLOW pane (#222): the workflow file — the repo's agent workflow (blocks,
- *  advisory edges, enforced gates) — as an editable surface. `root` is the repo the file
- *  lives in; the pane derives the path from it, so the kind still takes exactly ONE input
- *  like its three siblings. A repo with no workflow file yet is not an error: the pane
- *  opens on an empty state that offers to create one. */
-export interface WorkflowPlan {
-  kind: "workflow";
   root: string;
   name: string;
 }
@@ -250,12 +217,9 @@ export interface SshPlan {
 export type PaneSetupPlan =
   | TerminalPlan
   | AgentPlan
-  | OrchestratorPlan
-  | QuickTaskPlan
   | FilesPlan
   | EditorPlan
   | GitPlan
-  | WorkflowPlan
   | TodoPlan
   | SshPlan;
 
@@ -263,16 +227,12 @@ export type PaneSetupPlan =
  *  the error, and what to fall back to when the human names the pane nothing. The
  *  RULE itself (the path is mandatory) is one branch below, not three. */
 const CONTENT_SETUP: Record<
-  "files" | "editor" | "git" | "workflow",
+  "files" | "editor" | "git",
   { missing: string; fallbackName: string }
 > = {
   files: { missing: "The file explorer needs a folder — pick one first.", fallbackName: "files" },
   editor: { missing: "The file editor needs a folder — pick one first.", fallbackName: "editor" },
   git: { missing: "The git view needs a repository — pick one first.", fallbackName: "git" },
-  workflow: {
-    missing: "The workflow pane needs a repository — pick one first.",
-    fallbackName: "workflow",
-  },
 };
 
 /** Which field to focus when validation fails, so the form can surface it. */
@@ -326,8 +286,8 @@ export class SubmitLatch {
   }
 
   /** Re-open a FINISHED latch after a downstream launch failed (#194 P4): the
-   *  result fired but the caller couldn't act on it (e.g. an orchestrator launch
-   *  threw), so the form stays and must accept a retry. Distinct from `release`,
+   *  result fired but the caller couldn't act on it (e.g. a launch threw), so
+   *  the form stays and must accept a retry. Distinct from `release`,
    *  which only covers a validation bounce that never finished. */
   reopen(): void {
     this.inFlight = false;
@@ -776,72 +736,6 @@ export function sshReconnectArgv(
   };
 }
 
-/** One side's view of what a pane is about to be: the options a spawn was handed,
- *  or the state the pane already carries. The two are the SAME SHAPE on purpose —
- *  see `sshOrchestrationRefusal`, which reads every field of both by one rule. */
-export interface SshSpawnIdentity {
-  /** Whether this side says the pane's process is a local ssh client. */
-  ssh?: boolean;
-  orchGroup?: string | null;
-  orchRole?: string | null;
-  orchAgent?: string | null;
-}
-
-/** The #887/#888 boundary, enforced rather than merely documented: an SSH pane
- *  can never be a member of an orchestration group.
- *
- *  Returns the refusal to throw, or null when the spawn is legitimate. The
- *  reasons are concrete and none of them degrade gracefully (plan part 4c):
- *  worktrees are local dirs made by local git; the MCP server is loopback-only
- *  and its per-agent config reaches only children loomux spawns itself; the gh
- *  shim reaches only locally-spawned children, so a remote `gh` would face NO
- *  merge gate at all — a security regression, and the reason this is a refusal
- *  instead of a best-effort degradation; and every brief a local orchestrator
- *  writes names local paths.
- *
- *  **Both inputs are read by one rule: the UNION of the two sides, field by
- *  field.** A pane spawn has two sources of truth — the `opts` describing what it
- *  is about to become, and the pane's own existing state — and a guard that read
- *  ssh-ness from both while reading the orchestration identity from only one
- *  would have a hole exactly the width of that asymmetry: an ALREADY-orchestrated
- *  pane relaunched with `ssh` in its options carries its group on the pane and
- *  nothing in the options, so an opts-only read of the identity would wave it
- *  through and spawn an ssh client inside a live group member (PR #921 review,
- *  rev-441). Neither side is authoritative alone, so neither is trusted alone.
- *  Doing the merge HERE rather than at the call sites is the other half of that:
- *  the rule is in the module that is unit-tested, not in two DOM call sites that
- *  can drift apart.
- *
- *  Nothing in the spawn path builds this combination today: the backend's spawn
- *  requests carry a role and a command, never a pane kind or an SSH profile, and
- *  the group surfaces never offer one. This exists so that stays true — a future
- *  edit that wires an SSH profile into a delegate spawn fails loudly at the pane,
- *  before any process starts, instead of quietly producing a group member whose
- *  merge gate isn't enforced. Fail-closed by construction: it refuses on ANY
- *  orchestration marker from EITHER side, so a spawn that carries only half an
- *  identity, on only one side, is refused too. */
-export function sshOrchestrationRefusal(
-  opts: SshSpawnIdentity,
-  pane: SshSpawnIdentity = {}
-): string | null {
-  const ssh = !!opts.ssh || !!pane.ssh;
-  if (!ssh) return null;
-  const identity =
-    opts.orchGroup ||
-    pane.orchGroup ||
-    opts.orchRole ||
-    pane.orchRole ||
-    opts.orchAgent ||
-    pane.orchAgent;
-  if (!identity) return null;
-  return (
-    "refusing to give an SSH pane an orchestration identity: SSH panes are solo panes in v1 " +
-    "(#887) — worktrees, the loopback MCP server and the gh merge gate all reach only " +
-    "locally-spawned children, so a remote group member would run with the merge gate " +
-    "unenforced. Remote orchestration is #888."
-  );
-}
-
 /** Validate + shape the chosen pane setup. Pure — no probes, no worktree
  *  creation, no autopilot-flag lookup; those async side effects stay in the form
  *  and run only after this returns `ok`. */
@@ -852,28 +746,6 @@ export function planPaneSetup(input: PaneSetupInput): PaneSetupResult {
     const cwd = repo || null;
     const name = input.name.trim() || pathTail(repo) || "terminal";
     return { ok: true, plan: { kind: "terminal", shellKind: input.shellKind, cwd, name } };
-  }
-
-  if (input.kind === "orchestrator") {
-    if (!repo) {
-      return {
-        ok: false,
-        error: "The orchestrator needs a repository — pick one first.",
-        focus: "repo",
-      };
-    }
-    return { ok: true, plan: { kind: "orchestrator", repo } };
-  }
-
-  if (input.kind === "quick") {
-    if (!repo) {
-      return {
-        ok: false,
-        error: "A quick task needs a repository — pick one first.",
-        focus: "repo",
-      };
-    }
-    return { ok: true, plan: { kind: "quick", repo } };
   }
 
   // SSH (#887 S3). Two rules, and they are the only two this module can decide:
@@ -915,7 +787,7 @@ export function planPaneSetup(input: PaneSetupInput): PaneSetupResult {
     return { ok: true, plan: { kind: "ssh", profile, name } };
   }
 
-  // The CONTENT kinds (#214 files, #217 editor + git, #222 workflow). ONE rule, because
+  // The CONTENT kinds (#214 files, #217 editor + git). ONE rule, because
   // they have one: the path is mandatory. Unlike a terminal, "" can't fall back to home —
   // a file tree over the whole home directory is never what the user meant, a rootless
   // content pane has no content at all, and "home" is not a repo. What differs per kind
@@ -941,7 +813,7 @@ export function planPaneSetup(input: PaneSetupInput): PaneSetupResult {
   }
 
   if (isContentKind(input.kind)) {
-    const kind = input.kind as "files" | "editor" | "git" | "workflow";
+    const kind = input.kind as "files" | "editor" | "git";
     const setup = CONTENT_SETUP[kind];
     if (!repo) return { ok: false, error: setup.missing, focus: "repo" };
     const name = input.name.trim() || pathTail(repo) || setup.fallbackName;

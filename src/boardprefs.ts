@@ -1,5 +1,5 @@
 // Durable task-board view preferences (#1270) — which containers the human has
-// collapsed and which filters they have armed, per orchestration group,
+// collapsed and which filters they have armed, per board group,
 // surviving a restart.
 //
 // Pure encode/decode + validation, DOM-free and unit-tested, modelled on
@@ -22,8 +22,8 @@
 // it out of my working set" is a human-authored decision about the WORK ITEM,
 // so it is board data by the same test `status` is. Collapse and filters are
 // not that. They are this human's view of the board, and putting them on the
-// task would make every chevron click an audited board write the orchestrator
-// is handed. #1160's own design note names `collapsed` explicitly as
+// task would make every chevron click an audited board write the agents
+// are handed. #1160's own design note names `collapsed` explicitly as
 // frontend-only for that reason; what #1270 changes is only that "frontend-only"
 // no longer has to mean "forgotten on restart".
 //
@@ -55,7 +55,7 @@ export const BOARD_PREFS_VERSION = 1;
 /** How many groups' view state to keep. Keyed by group, so without a cap this
  *  file grows forever — one record per group ever opened, long after the group
  *  itself is gone (nothing here can know that it is: this module never touches
- *  disk, and asking the orchestration registry would make a view preference
+ *  disk, and asking the backend registry would make a view preference
  *  depend on a live backend read at save time).
  *
  *  Fifty is far past any plausible working set and still a small file, and the

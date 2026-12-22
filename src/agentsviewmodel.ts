@@ -35,10 +35,8 @@ export const AGENT_STATE_LABEL: Record<AgentState, string> = {
   attention: "needs you",
   question: "question",
   // #2367: the header chip words the `report` reason "✓ reported", so the row
-  // uses the same word — it used to read "question", which counted a
-  // report-waiting-on-the-orchestrator as a decision owed by the human.
+  // uses the same word.
   reported: "reported",
-  held: "held",
   "turn-done": "turn done",
   working: "working",
   idle: "idle",
@@ -310,9 +308,8 @@ export function agentRowMark(row: AgentRow): AgentMarkView | null {
  *  reading changed, and that guard was still keyed on `harness` after round 2
  *  moved the mark's SOURCE to the wider `agentMarkInput`. `Pane.key` is
  *  `readonly` and survives `respawnFresh`, which rewrites `spawnCommand` and
- *  `spawnArgv` in place and repaints the HEADER — so promoting a `codex` pane
- *  to a `gemini` orchestrator (#407's door, `orchestration.ts` →
- *  `respawnFresh(promotePaneOptions(...))`) left `harness` null→null, the header
+ *  `spawnArgv` in place and repaints the HEADER — so a `codex` pane relaunched
+ *  as a `gemini` one (`respawnFresh`) left `harness` null→null, the header
  *  showing the new badge and the row showing the old one indefinitely. That is
  *  W1's divergence again, surviving in a cache rather than in a derivation.
  *
@@ -329,15 +326,10 @@ export function markKey(mark: AgentMarkInput): string {
   return JSON.stringify([mark.command ?? null, mark.argv ?? null, mark.knownCli ?? null, mark.remote ?? false]);
 }
 
-/** The quiet line under a row's name: which CLI, which role/block, which group
- *  — whichever of those this pane actually has.
- *
- *  Absent parts are OMITTED rather than placeheld, so a plain shell reads as a
- *  plain shell instead of "— · — · —", and the separator never leads or
- *  trails. `role` is printed VERBATIM: for a workflow group it is a declared
- *  block id (`rev-security`, #222), and mapping it through a table of known
- *  role names is the #722/#841 defect — a fourth thing showing up wearing a
- *  third thing's name. */
+/** The quiet line under a row's name: which CLI this pane runs. An unknown
+ *  CLI is omitted rather than placeheld, so a plain shell reads as a plain shell.
+ *  Printed VERBATIM: mapping it through a table of known names is the #722/#841
+ *  defect — a fourth thing showing up wearing a third thing's name. */
 export function agentIdentityLine(row: AgentRow): string {
-  return [row.harness, row.role, row.group].filter((p): p is string => p !== null && p !== "").join(" · ");
+  return row.harness ?? "";
 }

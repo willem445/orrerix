@@ -4,7 +4,7 @@
 // WHAT THE HOOK IS FOR. Two of a pane's embeds now cite each other: a NEEDS-YOU
 // card that names a board task (`t-7`) should take you to that row, and — once
 // #1091 slice G lands the board marker — a board row held by a question should
-// take you back to the card. Both are embeds on the SAME orchestrator pane, so
+// take you back to the card. Both are embeds on the SAME agent pane, so
 // neither direction is a backend round trip; it is one pane opening its own
 // other view and telling it which item the human asked for.
 //

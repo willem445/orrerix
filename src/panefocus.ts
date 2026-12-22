@@ -1,20 +1,20 @@
 // Pure focus-decision for a newly opened pane (issue #117) — no Tauri or DOM
-// imports, so it's unit-testable under `node --test` (mirrors spawnexpiry.ts).
+// imports, so it's unit-testable under `node --test` (mirrors layout.ts).
 // grid.ts imports this to decide whether a fresh pane should grab keyboard
 // focus and become active.
 //
-// The bug this guards: a programmatically spawned agent pane (orchestrator MCP
-// spawn_agent → orch-spawn-request → openPane) grabbed keyboard focus, yanking
+// The bug this guards: a programmatically spawned agent pane (a spawn request
+// handled by openPane) grabbed keyboard focus, yanking
 // the cursor away from whatever pane the human was typing in — jarring mid-type.
 // Focus should move to a new pane only when the human opened it directly (split
-// button, launcher, session restore, launching an orchestrator). An
-// orchestrator-driven spawn opens the pane in the background instead.
+// button, launcher, session restore). A
+// spawn the human did not ask for opens the pane in the background instead.
 
 /** Whether a newly opened pane should take keyboard focus (and become the
  *  active pane).
  *
  *  `humanInitiated` is true for panes the human opened directly and false for
- *  orchestrator-driven background spawns. `gridWasEmpty` is true when there was
+ *  background spawns. `gridWasEmpty` is true when there was
  *  no existing pane to leave focus on — then the new pane must take focus
  *  regardless of who opened it, or the app would be left with no focused
  *  terminal at all. */
@@ -51,7 +51,7 @@ export function shouldRestoreFocus(
 
 /** Whether an opening pane must PRESERVE the current fullscreen (#155).
  *
- *  A background (orchestrator-driven) spawn while the human has a pane maximized
+ *  A background (not human-driven) spawn while the human has a pane maximized
  *  used to collapse the fullscreen view: openPane exits maximize unconditionally
  *  before growing the split tree. It shouldn't — the human is watching one pane
  *  full-screen and an agent spawning in the background must not yank them back to
@@ -73,7 +73,7 @@ export function shouldPreserveMaximize(
 // Reveal, not focus (#2365)
 // ---------------------------------------------------------------------------
 //
-// The reported failure was "the orchestrator pane vanished and I could not get
+// The reported failure was "the agent pane vanished and I could not get
 // it back". Nothing removed it: the only mechanism in the app that hides a
 // pane while leaving its PTY bound is fullscreen — `Grid.toggleMaximize` lifts
 // the target under `.grid-root` and `styles.css`'s `.grid-root.has-maximized >
@@ -83,8 +83,8 @@ export function shouldPreserveMaximize(
 // What made it UNRECOVERABLE is that every "go to this pane" path was blind to
 // both states. `Grid.setActive` on a pane behind a maximized sibling flips a
 // class nobody can see, and `Pane.focus()` → `term.focus()` on a `display:none`
-// textarea is a browser no-op — so the pane's own Agents row, `orch-focus`, and
-// the Sessions tab's "focus its orchestrator pane instead" all did nothing
+// textarea is a browser no-op — so the pane's own Agents row and
+// the Sessions tab's focus button all did nothing
 // visible. `toggleMaximize` additionally refuses a docked pane outright, so a
 // pane the blind `setActive` had made active from the dock could not even be
 // maximized back into view.
@@ -117,8 +117,8 @@ export interface RevealState {
   docked: boolean;
   maximized: "self" | "other" | null;
   /** True when a HUMAN asked for this pane (an Agents row click, the Sessions
-   *  tab's Focus button), false when an AGENT did (`orch-focus`, emitted by
-   *  the orchestrator's `focus_agent` MCP tool).
+   *  tab's Focus button), false when an AGENT did (a focus request that
+   *  came from the backend).
    *
    *  This is the #155 bit, and it is here for the same reason it exists there:
    *  the two structural steps below are the ones that RESIZE A PTY, and
@@ -135,8 +135,7 @@ export interface RevealState {
  *  fit", and `restore`'s says re-attaching "triggers a single genuine fit" and
  *  makes its new siblings fit too. Constraint 1 permits that from a DISCRETE
  *  HUMAN CLICK and bars it from anything else, so both are gated on
- *  `humanInitiated`. An agent-initiated reveal — `orch-focus`, which the
- *  orchestrator's `focus_agent` MCP tool emits with no human anywhere on the
+ *  `humanInitiated`. An agent-initiated reveal — a focus request with no human anywhere on the
  *  path — gets `switch-tab` / `set-active` / `focus` and nothing structural: it
  *  can say which pane it wants attention on without dropping the human out of a
  *  fullscreen they chose or pulling a pane they docked back into the grid.
@@ -174,36 +173,4 @@ export function revealPlan(state: RevealState): RevealStep[] {
   plan.push("set-active");
   plan.push("focus");
   return plan;
-}
-
-/** What clicking a recorded orchestration session row should actually do. */
-export type LiveSessionAction = "reveal" | "resume" | "explain";
-
-/** The inputs to that decision.
- *
- *  `isOrchestratorRow` is not decoration: the backend refusal this stands in
- *  for is ROLE-GATED. `resume_orch_session` reads
- *  `if record.role == "orchestrator" { if record.group_live { return Err(…) } }`
- *  (`src-tauri/src/orchestration/commands/panes.rs`), so a worker or reviewer row in a
- *  live group is rejoined, not refused — short-circuiting it to a reveal of the
- *  group's orchestrator pane would answer a question the human did not ask. */
-export interface LiveSessionState {
-  groupLive: boolean;
-  /** Whether the group's orchestrator pane is open in THIS window. */
-  paneInWindow: boolean;
-  isOrchestratorRow: boolean;
-}
-
-/** Route a Sessions-tab click on a row that belongs to an orchestration group.
- *
- *  `explain` exists so the app never calls into a refusal it can already
- *  predict: with the group live and its orchestrator pane in another window (or
- *  no window at all), `resume_recorded_session` can only come back with
- *  "already has a live orchestrator — focus its pane instead", which is not an
- *  answer the human can act on. Saying so directly costs no IPC round-trip and
- *  names the real situation. */
-export function liveSessionAction(state: LiveSessionState): LiveSessionAction {
-  if (!state.groupLive) return "resume";
-  if (!state.isOrchestratorRow) return "resume";
-  return state.paneInWindow ? "reveal" : "explain";
 }

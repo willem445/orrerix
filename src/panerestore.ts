@@ -1,7 +1,7 @@
 // Pure per-pane restore policy for session restore (#194). DOM-free so the
 // hybrid decision (below) is unit-tested (test/panerestore.test.ts); the actual
-// grid rebuild — feeding these actions to grid.openPane / resumeOrchSession —
-// is main.ts wiring (Phase 4).
+// grid rebuild — feeding these actions to grid.openPane — is main.ts wiring
+// (Phase 4).
 //
 // THE ADOPTED HYBRID (issue #194, plan comment). Resuming a CLI session re-opens
 // its context but costs NOTHING until a prompt is sent, so:
@@ -13,17 +13,14 @@
 //                 state". NEVER replays a queued prompt. With no resumable id
 //                 (best-effort CLIs) it falls back to a DORMANT pane with a Start
 //                 button in the same cwd.
-//   - Orch      → NEVER auto-resumed. An orchestration pane (orchestrator /
-//                 worker / reviewer) restores DORMANT; the human resumes the
-//                 whole group via the existing resumeOrchSession path. This is
-//                 the ONE place a resume can actually burn credits — a resumed
-//                 autonomous orchestrator (#83) may idle-tick and spawn a worker
-//                 storm (#78) — so the credit-safety stance stays exactly here.
+//   - Legacy    → an `orch` or `workflow` leaf written by an earlier build. Neither
+//                 kind exists any more, so the slot comes back as the WELCOME form
+//                 (main.ts) and the decoder keeps the whole tab's other panes.
 //   - SSH       → NEVER auto-reconnected (#887 S4). An ssh pane restores DORMANT
 //                 with a Reconnect button, for two reasons that do not overlap:
 //                 the far end is an agent CLI on someone else's machine, so an
-//                 automatic reconnect spends REMOTE credits with no human present
-//                 (the orch-pane argument, one host removed); and a host that is
+//                 automatic reconnect spends REMOTE credits with no human present;
+//                 and a host that is
 //                 down, asleep, or behind a VPN that isn't up yet turns boot into
 //                 a wait on a TCP connect that may not fail for a minute. Neither
 //                 applies to a local shell, which is why "terminal" still comes
@@ -31,9 +28,8 @@
 //                 PROFILE (not a captured argv — see PersistedPane.sshProfileId),
 //                 resuming the remote session when one was recorded.
 //   - Content   → re-open the pane at its recorded root: the file MANAGER (#214),
-//                 the file EDITOR, the GIT view (#217), or the WORKFLOW pane (#222).
-//                 No process, no session,
-//                 nothing to resume — they're pure content, so they come straight
+//                 the file EDITOR, the GIT view (#217), or the TO-DO pane.
+//                 No process, no session, nothing to resume — they're pure content, so they come straight
 //                 back. Whether the root still exists (and, for git, is still a
 //                 repo) is I/O, which this pure module can't do: each action carries
 //                 the recorded root (possibly null) and the caller fails soft to the
@@ -42,7 +38,7 @@
 // Flip AUTO_RESUME_AGENTS to false to make EVERY agent restore dormant instead —
 // the plan's promised one-line switch, kept literally one line here.
 
-import type { PersistedPane, PersistedLayoutNode, PersistedEmbed } from "./tabstore";
+import type { PersistedPane, PersistedLayoutNode } from "./tabstore";
 // The CLIs loomux can scan sessions for (`SessionInfo["source"]`), imported
 // rather than re-spelled — see `sessionCliFromCommand` (#722).
 import type { Cli } from "./sessionreconcile";
@@ -50,12 +46,12 @@ import { AGY_CONVERSATION_FLAG, agyBareArgv, agyBareCommand, agyConversationId, 
 
 /** The adopted default (#194): auto-resume agent panes into their prior session.
  *  Set to false for the conservative all-dormant behavior (every agent gets a
- *  Start button; groups are dormant regardless). */
+ *  Start button). */
 export const AUTO_RESUME_AGENTS = true;
 
 /** What to do with one persisted pane on restore. `relaunch` carries the fields
  *  main.ts needs to open (or leave dormant) the pane; none of these actions ever
- *  replays a prompt or auto-resumes a group. */
+ *  replays a prompt. */
 export type RestoreAction =
   | { type: "spawn-terminal"; name: string; cwd: string | null; shellKind: PersistedPane["shellKind"] }
   | {
@@ -70,11 +66,9 @@ export type RestoreAction =
        *  The restore reads the record under this key before it builds the resume
        *  line, so the pane resumes the conversation it was on, not the one it saved. */
       agyHookKey?: string;
-      /** This pane was a LEAD (#2519): re-mint it a FRESH lead group before it
-       *  boots, instead of the channel-scoped solo identity an ordinary agent
-       *  pane re-mints. See `PersistedPane.lead` for why a lead is re-minted
-       *  rather than resumed, and docs/design/lead-pane.md for what does NOT
-       *  come back with it (its children are not restored). */
+      /** LEGACY: the snapshot says this pane was a lead (#2519). It restores as a
+       *  plain solo agent; the flag only tells the caller to shed the lead's
+       *  identity from the recorded command line. See `PersistedPane.lead`. */
       lead: boolean;
       /** This pane was FORKED from that session (#3318 F1) — carried through
        *  the restore so the pane it reopens is still marked as loomux's own
@@ -95,7 +89,7 @@ export type RestoreAction =
       command: string | null;
       argv: string[] | null;
       sessionId: string;
-      /** As `resume-agent`'s (#2519). */
+      /** As `resume-agent`'s. */
       lead: boolean;
       /** This pane was FORKED from that session (#3318 F1) — carried through
        *  the restore so the pane it reopens is still marked as loomux's own
@@ -110,9 +104,7 @@ export type RestoreAction =
       cwd: string | null;
       command: string | null;
       argv: string[] | null;
-      /** As `resume-agent`'s (#2519). Nothing is minted while the placeholder
-       *  sits there — a dormant pane has no process to hold a group — so this
-       *  is what the Start click reads when it finally spawns one. */
+      /** As `resume-agent`'s. Read when the Start click finally spawns a process. */
       lead: boolean;
       /** This pane was FORKED from that session (#3318 F1) — carried through
        *  the restore so the pane it reopens is still marked as loomux's own
@@ -122,27 +114,15 @@ export type RestoreAction =
       forkOf: string | null;
     }
   | {
-      // The orchestration pane's whole group stays dormant; the human resumes it
-      // via resumeOrchSession. main.ts does NOT spawn a pane for this action. The
-      // recorded session id + role ride along so the dormant placeholder carries
-      // the CAPTURED group member — the set a whole-group resume restores (#194.5).
-      type: "dormant-group";
+      // A pane kind this build no longer has — an `orch` or `workflow` leaf from an
+      // earlier build — comes back as the WELCOME form in its own slot, so the tab
+      // keeps its shape and the human picks what to open there. Nothing spawns.
+      // `legacy` names which kind it was, so the caller can say so once (an
+      // orchestration pane had a running group behind it; the workflow editor had
+      // only a file).
+      type: "welcome-legacy";
       name: string;
-      sessionId: string | null;
-      role: string | null;
-      /** The group this placeholder's own record names (#485) — null for a
-       *  pre-#485 snapshot. The Resume click resumes THIS group, and the
-       *  member set it plans is the tab's placeholders carrying the same
-       *  value, so a second group sharing the tab is neither swept into the
-       *  plan nor silently dropped from it. */
-      groupId: string | null;
-      /** Every orchestration-family view docked to this pane (#361) — up to
-       *  three, one per edge — carried the same way role and sessionId are:
-       *  main.ts's resumeDormantGroup matches this back to the member it
-       *  belongs to (by sessionId) and re-applies it to the freshly resumed
-       *  pane via Pane.restoreEmbeds — the ONE place a captured UI
-       *  preference is threaded through a whole-group resume today. */
-      embeds: PersistedEmbed[];
+      legacy: "orch" | "workflow";
     }
   | {
       // An SSH pane (#887 S4), back as a dormant Reconnect card. Nothing spawns
@@ -156,13 +136,6 @@ export type RestoreAction =
       // no longer exists, and a null one (a pre-S4 or hand-mangled record) names
       // none at all. Both land on the card's error state rather than on a guess.
       //
-      // Deliberately NO orchestration fields — not `role`, not `groupId`, not an
-      // agent id — even though the persisted leaf they come from has room for
-      // all three. An SSH pane can never be an orchestration group member (the
-      // #887/#888 boundary, refused at the pane in `sshOrchestrationRefusal`),
-      // and restore is the one path that could smuggle one in, since it builds
-      // a spawn out of a file on disk that a human can hand-edit. The boundary
-      // holds here by construction: there is no field to carry it through.
       type: "dormant-ssh";
       name: string;
       profileId: string | null;
@@ -215,18 +188,6 @@ export type RestoreAction =
       root: string | null;
     }
   | {
-      // A WORKFLOW pane (#222), back over its recorded repo, showing the workflow file it
-      // was showing. Same contract as open-editor — a root plus a path, never a buffer —
-      // and the same probe (is the root still a readable directory?), because the workflow
-      // file itself NOT existing is not a failure: the pane opens on its empty state and
-      // offers to create one. A repo that has been deleted or unmounted is a different
-      // matter, and fails soft to the welcome form in that slot.
-      type: "open-workflow";
-      name: string;
-      root: string | null;
-      file: string | null;
-    }
-  | {
       // A TO-DO pane (#3263 S4), back over the workspace it was pointed at.
       //
       // IT IS NOT PROBED, and that is the difference from every content action
@@ -260,23 +221,12 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
     case "terminal":
       return { type: "spawn-terminal", name: pane.name, cwd: pane.cwd, shellKind: pane.shellKind };
     case "orch":
-      // Never auto-resume a group — dormant, human-triggered Resume only. Carry
-      // the captured session id + role so the placeholder knows which group member
-      // it is (a whole-group resume reads these off the tab's placeholders), and
-      // the embed preference (#361) for the same reason.
-      return {
-        type: "dormant-group",
-        name: pane.name,
-        sessionId: pane.sessionId,
-        role: pane.role,
-        groupId: pane.groupId,
-        embeds: pane.embeds,
-      };
+    case "workflow":
+      // Legacy kinds (see `PersistedPaneKind`): the slot comes back as the welcome form.
+      return { type: "welcome-legacy", name: pane.name, legacy: pane.paneKind };
     case "ssh":
       // Dormant, human-triggered Reconnect only (#887 S4); the arguments are at
-      // the top of this file. `role`, `groupId` and `command`/`argv` are NOT read:
-      // the first two are the #887/#888 boundary (a hand-edited ssh leaf with
-      // `role: "worker"` restores as a plain dormant card), the last two are the
+      // the top of this file. `command`/`argv` are NOT read: that is the
       // profile-not-argv contract on `PersistedPane.sshProfileId`.
       return {
         type: "dormant-ssh",
@@ -301,12 +251,6 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
       // unlock that survived a restart would be the one piece of this pane's state
       // that could quietly cost you something.
       return { type: "open-git", name: pane.name, root: pane.cwd };
-    case "workflow":
-      // Same deal (#222): the pane comes back over the repo it was pointed at, on the
-      // workflow file it was editing — re-read from disk. The block SELECTION and the
-      // open tab are view state, not layout: a restored workflow pane opens on its roster
-      // exactly like a freshly opened one.
-      return { type: "open-workflow", name: pane.name, root: pane.cwd, file: pane.file };
     case "todo":
       // #3263 S4. The scope the human was on and which rows were expanded are
       // VIEW state, not layout — the scope is a per-viewer preference
@@ -329,7 +273,7 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
             command: pane.command,
             argv: pane.argv,
             sessionId: pane.sessionId,
-            lead: pane.lead,
+            lead: pane.lead === true,
             forkOf: pane.forkOf ?? null,
           };
         }
@@ -340,7 +284,7 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
           command: pane.command,
           argv: pane.argv,
           sessionId: pane.sessionId,
-          lead: pane.lead,
+          lead: pane.lead === true,
           forkOf: pane.forkOf ?? null,
           ...(pane.agyHookKey ? { agyHookKey: pane.agyHookKey } : {}),
         };
@@ -351,7 +295,7 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
         cwd: pane.cwd,
         command: pane.command,
         argv: pane.argv,
-        lead: pane.lead,
+        lead: pane.lead === true,
         forkOf: pane.forkOf ?? null,
       };
   }
@@ -946,36 +890,6 @@ const SOLO_MCP_CLI_SET: Record<SoloCli, true> = {
  *  identity, never a wrong grant. */
 export const SOLO_MCP_CLIS: readonly SoloCli[] = Object.keys(SOLO_MCP_CLI_SET) as SoloCli[];
 
-/** The CLIs a LEAD launch may be offered for (#2519 C2) — **narrower than
- *  `SOLO_MCP_CLIS` above, and the gap is codex.**
- *
- *  The two lists answer different questions. `SOLO_MCP_CLIS` asks whether a
- *  CLI's MCP config can ride its command line at all (`CliCaps::mcp_argv_seam`),
- *  and codex's can — the `-p <profile>` naming a file loomux wrote (#2515 C2).
- *  This one asks whether the LEAD launch path can serve it, and for codex the
- *  backend answers no twice over: `lead_mcp_args` has arms for claude, copilot
- *  and pi only, and `lead_prepare` refuses codex BY NAME before it ever reaches
- *  them — *"its MCP identity rides a profile file the lead path does not
- *  write"* — naming #2833 as the follow-up that lifts it (#2819).
- *
- *  So offering the toggle for codex would offer the human a checkbox whose only
- *  outcome is that refusal. It is hidden instead, and that is the whole of the
- *  difference: nothing else about a codex pane changes.
- *
- *  **Checked, not hand-maintained.** `test/panerestore.test.ts` reads the Rust
- *  and asserts this list is exactly `lead_mcp_args`'s own match arms, that the
- *  named refusal and that arm set agree about codex, and that this gate agrees
- *  with both. So #2833 landing reddens here rather than leaving the toggle
- *  hidden for a CLI that now works. */
-export const LEAD_CLIS: readonly SoloCli[] = ["claude", "copilot", "pi"];
-
-/** Whether a lead launch may be offered for `program` — the "orrerix
- *  subagents" toggle's CLI gate, the counterpart to `isSoloMcpCli`. */
-export function isLeadCli(program: string | null | undefined): program is SoloCli {
-  return (LEAD_CLIS as readonly string[]).includes(program ?? "");
-}
-
-
 /** Whether a solo launch of `program` can be handed a channel identity on its
  *  command line. Pure, so `test/panerestore.test.ts` can pin the set against
  *  `SoloCli` directly rather than through a DOM. */
@@ -1083,46 +997,33 @@ const CODEX_SOLO_PROFILE_RE = new RegExp(
   `(^|\\s)(?:-p|--profile)\\s+"?(?:${MCP_SERVERS.join("|")})-[^"\\s]*"?(?=\\s|$)`
 );
 
-/** The lead marker a claude line will carry beside its MCP block (#2519 C1):
- *  the lead launch path (#2519 slice B, #2677 — not yet on main as this strip
- *  ships) appends `--disallowedTools Agent` to solo's `mcp_args`, which
- *  disables the CLI's OWN Agent/subagent tool so the lead's children are
- *  loomux workers, never claude sub-agents (the no-recursion rule —
- *  `spawn_agent` refuses `kind: lead`, and so does the command line). On
- *  restore it must be excised beside the identity it shipped with, or the C2
- *  restore path's strip → re-prepare round trip would append a fresh copy and
- *  the relaunched lead line would carry the flag twice.
+/** The lead marker an OLD claude line carries beside its MCP block (#2519):
+ *  lead panes (removed) had `--disallowedTools Agent` appended to solo's
+ *  `mcp_args`, which disabled the CLI's own Agent/subagent tool. A snapshot
+ *  written by an earlier build can still hold such a line. On restore the flag
+ *  must be excised beside the identity it shipped with, or the strip →
+ *  re-prepare round trip would leave a plain solo pane with its own subagent
+ *  tool disabled.
  *
  *  Shape matches the anchored patterns above: the leading whitespace is part
  *  of the match (so the strip leaves no double space) and the trailing
  *  boundary is a lookahead (so the next flag's space is not consumed).
  *  The value grammar is the bare token `Agent` — the exact string that launch
- *  path emits — so a human's `--disallowedTools Edit` survives, and so does a
+ *  path emitted — so a human's `--disallowedTools Edit` survives, and so does a
  *  comma-list like `--disallowedTools Edit,Agent`, whose value token is not
  *  `Agent`.
  *
- *  **Gated on the MCP block having matched**, i.e. excised only from a line
- *  the CLAUDE_SOLO_MCP_RE arm has already identified as loomux-minted. The
- *  marker is only loomux's when it shipped with the minted identity; a plain
- *  `claude --disallowedTools Agent` is a human's own permission decision and
- *  comes back byte-identical (`cli: null`, the no-mutation contract above).
- *
- *  **C1's owned residual (review F2, #2678) is CLOSED here (#2519 C2).** The
- *  gate alone could not tell a minted lead line from a SOLO line a human gave
- *  their own `--disallowedTools Agent` to — byte-shape-identical, so the
- *  excision took the human's flag and the solo re-prepare re-appended none,
- *  silently re-enabling claude's own subagent tool. C1 named what would close
- *  it: "the persisted pane record's role". That record exists now
- *  (`PersistedPane.lead`), and `stripSoloMcpFlags` takes it as its `lead`
- *  argument, so the excision is gated on the block AND on the pane really
- *  having been a lead. A solo pane's own flag now survives the round trip. */
+ *  **Gated on the MCP block having matched** AND on the snapshot saying the pane
+ *  was a lead (`PersistedPane.lead`, passed as `stripSoloMcpFlags`'s `lead`
+ *  argument). A solo line a human gave their own `--disallowedTools Agent` to is
+ *  byte-shape-identical to a lead line, so the block alone could not tell them
+ *  apart. A solo pane's own flag survives the round trip. */
 export const LEAD_AGENT_DISALLOW_RE = /(^|\s)--disallowedTools\s+Agent(?=\s|$)/;
 
 /** Excise ONE `--disallowedTools Agent` pair from a claude command the MCP
- *  arm has already matched (#2519 C1). That launch path (#2519 slice B,
- *  #2677) mints exactly one, and the round-trip test pins that; a second
- *  occurrence would be the human's, and the same one-flag rule that keeps
- *  `Edit` safe keeps it safe too. */
+ *  arm has already matched. The old lead launch path minted exactly one; a
+ *  second occurrence would be the human's, and the same one-flag rule that
+ *  keeps `Edit` safe keeps it safe too. */
 function stripLeadAgentFlag(command: string): string {
   const m = LEAD_AGENT_DISALLOW_RE.exec(command);
   if (!m) return command;
@@ -1172,8 +1073,8 @@ function stripLeadAgentFlagArgv(argv: string[]): string[] {
 export function stripSoloMcpFlags(
   command: string | null | undefined,
   argv: string[] | null | undefined,
-  // #2519 C2: was this pane a LEAD? Defaulted `false`, so every pre-existing
-  // caller reads unchanged; the restore path passes `PersistedPane.lead`.
+  // Was this pane a (legacy) LEAD? Defaulted `false`, so a caller that has no
+  // snapshot reads unchanged; the restore path passes `PersistedPane.lead`.
   lead = false
 ): { cli: SoloCli | null; command?: string; argv?: string[] } {
   if (command) {
@@ -1295,10 +1196,9 @@ export function appendSoloMcpArgs(
 /** Extract the session id a spawn command carries via `--session-id <id>` or
  *  `--resume <id>` — plus, on a line this module has identified as opencode's,
  *  `--session <id>` (#1563 A1; opencode has no other spelling). Both the space
- *  and `=` forms. Used to populate an
- *  orchestration pane's recorded session id from its backend-built command
- *  (which embeds the id rather than passing it as a field), so `capture()` can
- *  persist it for a whole-group resume (#194.5). Null when the command carries no
+ *  and `=` forms. Used to read a
+ *  recorded session id from a backend-built command (which embeds the id
+ *  rather than passing it as a field), so `capture()` can persist it (#194.5). Null when the command carries no
  *  session flag. Prefers the string command; falls back to structured argv. */
 export function sessionIdFromCommand(command: string | null, argv: string[] | null): string | null {
   // WHICH flag names a session is a per-CLI question, answered exactly where
@@ -1430,8 +1330,7 @@ export const FORK_PREMINTS_CHILD_ID = true;
  *    the CLI's plain resume of the parent, opened as a NEW pane, and the
  *    command is typed into it after it boots (`orch_solo_fork_deliver`), so
  *    the source pane is never written to. Never pre-mints; the child is
- *    learned by its marker name (`forkMarker`). Solo only — a delegate fork of
- *    such a CLI is refused (`canForkDelegateCli`). */
+ *    learned by its marker name (`forkMarker`). */
 type ForkSpelling =
   | { kind: "flag"; flag: string; premintsChild: boolean }
   | { kind: "subcommand"; word: string }
@@ -1477,17 +1376,6 @@ function hasForkToken(seam: ForkSpelling, tokens: string[]): boolean {
  *  `CliCaps` row says why). */
 export function canForkCli(program: string | null | undefined): boolean {
   return forkSeamOf(program) !== null;
-}
-
-/** Can loomux fork a DELEGATE (worker, reviewer, planner) on this CLI? — the
- *  frontend mirror of the engine's `fork_delegate_refusal` (#3898). Every CLI
- *  `canForkCli` admits except a `slash` one: a delegate fork opens in a new
- *  worktree, and copilot's reference does not say whether a resumed session
- *  keeps the launch directory there or returns to the parent's — so the menu
- *  does not offer a row the backend would refuse. */
-export function canForkDelegateCli(program: string | null | undefined): boolean {
-  const seam = forkSeamOf(program);
-  return seam !== null && seam.kind !== "slash";
 }
 
 /** The command a fork of this CLI TYPES into its new pane, or null for a CLI
@@ -1797,9 +1685,8 @@ export function forkRecordCommand(
  *  <id>` or `claude --session-id <id>` line already names its own session, so
  *  loomux can learn it without minting anything or rewriting the line.
  *
- *  Unlike `sessionIdFromCommand` above (used UNGUARDED for orchestration
- *  capture, where the command line is backend-built and never carries
- *  `--fork-session`), this refuses to adopt when `--fork-session` is also
+ *  Unlike `sessionIdFromCommand` above (used UNGUARDED where the command
+ *  line is backend-built and never carries `--fork-session`), this refuses to adopt when `--fork-session` is also
  *  present: per the CLI reference (`--fork-session` — "When resuming, create a
  *  new session ID instead of reusing the original"), the id named on the line
  *  is NOT the id the running process ends up with, so adopting it would record
@@ -2015,37 +1902,4 @@ export function planLayoutRestore(
   };
   expand(layout, 0);
   return steps;
-}
-
-// ---------- #361 whole-group resume: locating the resumed pane ----------
-
-/** Just enough of a live pane to decide whether it's the one a just-resumed
- *  session id belongs to — a plain-data projection, not a live `Pane`, so the
- *  decision below can be unit-tested without a DOM or a grid. */
-export interface ResumedPaneCandidate {
-  isDormant: boolean;
-  sessionId: string | null;
-}
-
-/** Pick which candidate a just-resumed session id actually belongs to, among
- *  every pane currently in the tab (`main.ts`'s `resumeDormantGroup` maps
- *  `ws.grid.allPanes()` to this shape and calls it, once `resumeOrchSession`
- *  resolves — the pane itself isn't returned, only the group id, so it has to
- *  be located by scanning afterward).
- *
- *  MUST exclude dormant candidates. The tab's own dormant ORCH placeholder
- *  for this same member carries the IDENTICAL captured session id — that's
- *  the whole point of a captured record (`planPaneRestore`'s `dormant-group`
- *  case, above) — and it is still in the tree at the moment this runs (the
- *  placeholder cleanup happens later, after every member has been resumed).
- *  An unfiltered first-match would find that stale placeholder before the
- *  real, freshly-resumed pane; returning `-1` in that case (rather than the
- *  placeholder's index) is the one behavior this function exists to pin —
- *  see `test/panerestore.test.ts`'s dormant-shadow case, which fails on a
- *  version of this predicate that doesn't check `isDormant`. */
-export function findResumedPaneIndex(
-  candidates: readonly ResumedPaneCandidate[],
-  sessionId: string
-): number {
-  return candidates.findIndex((p) => !p.isDormant && p.sessionId === sessionId);
 }

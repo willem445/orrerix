@@ -1,9 +1,9 @@
 // The NEEDS-YOU panel (#1091 slice C, reworked by #1151 slice C): one surface,
-// one list, for everything in a group that is waiting on the human.
+// one list, for everything in a repository's board that is waiting on the human.
 //
 //   QUESTIONS — pending `ask_human` rows. The human picks an option, types a
 //   reply, or both, and the composed answer settles the row through
-//   `orch_question_answer` and arrives in the orchestrator's pane as an
+//   `orch_question_answer` and arrives in the asking agent's pane as an
 //   ordinary inbound notice. This panel is the TRUSTED answering surface: the
 //   backend hard-codes who answered, so no agent can settle a row by any path.
 //
@@ -30,7 +30,7 @@
 // care: this is an `EmbedKind`, and the embed engine only ever moves elements
 // between an overlay host and a flex slot — see docs/design/embedded-panels.md.
 // CONSTRAINT 5 holds too: every backend touch is a typed wrapper in
-// `orchestration.ts` or an `invoke` from `transport.ts`, never `@tauri-apps`.
+// `boardapi.ts` or an `invoke` from `transport.ts`, never `@tauri-apps`.
 
 import { invoke, listen, type UnlistenFn } from "./transport.ts";
 import {
@@ -41,7 +41,7 @@ import {
   needsYouList,
   questionsList,
   resolveNeedsYou,
-} from "./orchestration";
+} from "./boardapi";
 import { CoalescingRefresh } from "./refreshgate";
 import { WakeGate } from "./wakegate";
 import {
@@ -54,7 +54,6 @@ import {
   DISMISS_REASON_MAX,
   EMPTY_DRAFT,
   EMPTY_VIEW,
-  feedbackSubmitStep,
   freeTextAllowed,
   isDismissedRow,
   isPending,
@@ -73,7 +72,6 @@ import {
   submitBlock,
   toggleChoice,
   type AnswerDraft,
-  type FeedbackSubmitState,
   type LinkedTask,
   type NeedsYouItem,
   type NeedsYouView,
@@ -82,8 +80,6 @@ import {
   type SettledRow,
   type SubmitBlock,
 } from "./decisions";
-import { REQUEST_CHANGES_STATUS } from "./taskboard";
-import { boardAffordances, type BoardMode } from "./soloboard";
 
 function el(tag: string, cls: string, text?: string): HTMLElement {
   const e = document.createElement(tag);
@@ -175,9 +171,6 @@ export class DecisionsView {
        *  optional: an event-driven view that forgets it is the defect #1318
        *  fixed, and a default would let the next one forget it silently. */
       isVisible: () => boolean;
-      /** Whose inbox this is (#3968). On a `solo` pane's there is no orchestrator to
-       *  tell to build a prototype, so a card draws no Proceed. Default `orchestration`. */
-      mode?: BoardMode;
     }
   ) {
     this.el = el("div", "tasks-view decisions-view");
@@ -185,8 +178,8 @@ export class DecisionsView {
     const head = el("div", "tasks-head");
     head.append(el("span", "tasks-title", "needs you"));
     // The count rides IN the header, never hover-only: a panel whose whole job
-    // is "what is waiting on you" must say how much at a glance (the
-    // queuebadge.ts lesson).
+    // is "what is waiting on you" must say how much at a glance (a
+    // count badge).
     this.countEl = el("span", "decisions-count", "");
     this.countEl.hidden = true;
     head.append(this.countEl);
@@ -550,7 +543,7 @@ export class DecisionsView {
         b.append(el("span", "decisions-option-label", o.label));
         // The reasoning under a label is the whole point of the richer ask
         // shape (#1091 slice A) — showing only the labels would throw away
-        // what the orchestrator wrote to help the human choose.
+        // what the agent wrote to help the human choose.
         if (o.description) b.append(el("span", "decisions-option-desc", o.description));
         if (draft.chosen.includes(i)) b.classList.add("chosen");
         b.setAttribute("aria-pressed", String(draft.chosen.includes(i)));
@@ -690,7 +683,7 @@ export class DecisionsView {
    *
    *  **The join can be `null`, and the card still works.** A task can be pruned
    *  or renamed under an open item, and a `feedback` ask may name no task at
-   *  all — so the board affordances (path, PR, Proceed, Feedback) are the part
+   *  all — so the board affordances (path, PR, Feedback) are the part
    *  that disappears, never Resolve. An item the human can see but cannot clear
    *  would be a permanent row on their queue. */
   private itemCard(row: Extract<OpenRow, { source: "item" }>): HTMLElement {
@@ -736,32 +729,13 @@ export class DecisionsView {
 
     if (task) card.append(this.taskMeta(task));
 
-    // The board actions follow the JOINED ROW, not the item's kind: what a task
-    // in `prototype` admits is a fact about that task, so a feedback ask that
-    // names one offers the same Proceed a demo ask does. Gating them on `kind`
-    // instead would mean a human looking at a parked prototype could not
-    // promote it from here for a reason nothing on screen explains.
+    // The board action follows the JOINED ROW, not the item's kind: a feedback
+    // ask that names a row offers the same Feedback a demo ask does.
     const actions = el("div", "decisions-card-actions");
-    if (task?.canProceed && boardAffordances(this.opts.mode ?? "orchestration").proceed) {
-      // The SAME command the board's own Proceed button calls, guarded the
-      // same way — two surfaces, one gesture, so demo state cannot fork.
-      const go = el("button", "dlg-btn primary", "Proceed") as HTMLButtonElement;
-      go.title = "Promote this prototype — the board action, not a close-out";
-      go.addEventListener("click", () => {
-        go.disabled = true;
-        invoke("orch_proceed_task", { groupId: this.groupId, id: task.id }).catch((err) => {
-          go.disabled = false;
-          this.toast(String(err));
-        });
-      });
-      actions.append(go);
-    }
     if (task) {
-      // Always offered once there is a row to act on, on BOTH demo statuses —
-      // but not always the same call. A `prototype` is the #147 demo gate, so
-      // it is exactly the row where "I looked, and this is not right" must be
-      // sayable; what changes is the verb the backend will accept for it (see
-      // `feedbackRoute`).
+      // Always offered once there is a row to act on, on BOTH demo statuses: a
+      // `prototype` is the #147 demo gate, so it is exactly the row where "I
+      // looked, and this is not right" must be sayable.
       const changes = el("button", "dlg-btn", "Feedback") as HTMLButtonElement;
       changes.addEventListener("click", () => this.giveFeedback(task));
       actions.append(changes);
@@ -826,7 +800,7 @@ export class DecisionsView {
    *  dialog is where "this does not move the task" can be said in a sentence
    *  rather than only in a tooltip nobody hovers. An empty box sends `null`,
    *  which the backend treats as the quiet tidy it is — no pane notice — while
-   *  a note is delivered to the orchestrator (`resolveNote`).
+   *  a note is delivered to the agent (`resolveNote`).
    *
    *  There is no MCP resolve at all: this dialog is the only path, which is the
    *  same no-self-served-gate boundary answering a question has. */
@@ -848,7 +822,7 @@ export class DecisionsView {
 
     const ta = document.createElement("textarea");
     ta.className = "dlg-input tasks-dialog-text";
-    ta.placeholder = "Optional note back to the orchestrator — leave empty to just clear it.";
+    ta.placeholder = "Optional note back to the agent — leave empty to just clear it.";
     ta.spellcheck = false;
     ta.rows = 3;
 
@@ -911,15 +885,15 @@ export class DecisionsView {
    *  Routed through the shared dialog below rather than firing on the click,
    *  for `resolveItem`'s two reasons and one of its own: a dismissal is the
    *  one gesture here that throws a decision away unanswered, and the dialog
-   *  is where "this is not an answer, and the orchestrator will be told so"
+   *  is where "this is not an answer, and the agent will be told so"
    *  can be said in a sentence instead of only in a tooltip nobody hovers. */
   private dismissQuestionRow(q: OrchQuestion): void {
     const cited = citedTask(q);
     this.dismissDialog({
       title: `Dismiss ${q.id}`,
       hint: cited
-        ? `Settles this as dismissed — NOT as answered. The orchestrator is told nothing was decided, so it can release the hold on ${cited}; whether ${cited} moves is still its call.`
-        : "Settles this as dismissed — NOT as answered. The orchestrator is told nothing was decided, and re-asks only if it still needs the decision.",
+        ? `Settles this as dismissed — NOT as answered. The agent is told nothing was decided, so it can release the hold on ${cited}; whether ${cited} moves is still its call.`
+        : "Settles this as dismissed — NOT as answered. The agent is told nothing was decided, and re-asks only if it still needs the decision.",
       send: (reason) => dismissQuestion(this.groupId, q.id, reason),
     });
   }
@@ -933,8 +907,8 @@ export class DecisionsView {
     this.dismissDialog({
       title: `Dismiss ${item.id}`,
       hint: linked
-        ? `Clears this without looking at it, and tells the orchestrator not to raise it again. ${linked} keeps whatever status it has — dismissing is not a board move.`
-        : "Clears this without looking at it, and tells the orchestrator not to raise it again. Nothing else changes.",
+        ? `Clears this without looking at it, and tells the agent not to raise it again. ${linked} keeps whatever status it has — dismissing is not a board move.`
+        : "Clears this without looking at it, and tells the agent not to raise it again. Nothing else changes.",
       send: (reason) => dismissNeedsYou(this.groupId, item.id, reason),
     });
   }
@@ -1041,29 +1015,20 @@ export class DecisionsView {
     }
   }
 
-  /** Demo feedback, routed to the verb this row's status actually admits.
+  /** Demo feedback: a plain board note on the row.
    *
-   *  At the merge gate (`human-testing`) this is the board's own
-   *  request-changes gesture on the same two commands — record the findings,
-   *  then reopen the task as working so no surface keeps offering a gate
-   *  action on a row that just had changes asked of it.
+   *  A note rides `orch_upsert_task`, which has no status gate and still reaches
+   *  the agent (`notify_board_edit`) as the generic board-edit ping: the agent
+   *  sees `note_count` move and reads the text with `get_task`, identically to
+   *  every other human board note. It deliberately does not move the status: a
+   *  prototype that has had feedback is still a prototype until it is promoted or
+   *  re-dispatched, and flipping it here would silently consume the #147 demo
+   *  gate.
    *
-   *  On a `prototype` it is a plain board note instead, because
-   *  `orch_request_changes` REFUSES that status (`ensure_at_merge_gate`) and
-   *  sending it there would reject every time. The note reaches the
-   *  orchestrator all the same — but as the generic board-edit ping, NOT with
-   *  the findings inline the way the merge-gate verb delivers them: the
-   *  orchestrator sees `note_count` move and reads the text with `get_task`,
-   *  identically to every other human board note. It deliberately does not move
-   *  the status either: a
-   *  prototype that has had feedback is still a prototype until it is promoted
-   *  or re-dispatched, and flipping it here would silently consume the #147
-   *  demo gate.
-   *
-   *  **The dialog closes on SUCCESS, never before the write.** An earlier
-   *  shape closed first, so any rejection destroyed everything the human had
-   *  typed with no way back — the same shape the question-answer path already
-   *  avoids by restoring its draft on failure. */
+   *  **The dialog closes on SUCCESS, never before the write.** An earlier shape
+   *  closed first, so any rejection destroyed everything the human had typed
+   *  with no way back — the same shape the question-answer path already avoids by
+   *  restoring its draft on failure. */
   private giveFeedback(d: LinkedTask): void {
     if (this.el.querySelector(".tasks-dialog")) return; // one at a time
     const overlay = el("div", "tasks-dialog");
@@ -1072,10 +1037,7 @@ export class DecisionsView {
 
     const ta = document.createElement("textarea");
     ta.className = "dlg-input tasks-dialog-text";
-    ta.placeholder =
-      d.feedback === "merge-gate"
-        ? "What needs to change? These findings go to the orchestrator."
-        : "What did you find? This goes to the orchestrator as a note on the demo.";
+    ta.placeholder = "What did you find? This goes to the agent as a note on the demo.";
     ta.spellcheck = false;
     ta.rows = 4;
 
@@ -1087,53 +1049,26 @@ export class DecisionsView {
     overlay.append(box);
 
     const close = () => overlay.remove();
-    // Because the dialog now outlives its own write, `submit` is reachable more
-    // than once — the keydown path below calls it whatever state `send` is in.
-    // The state is held here; what a press MEANS is `feedbackSubmitStep`'s, so
-    // that the guard is pinned by `test/decisions.test.ts` rather than by this
-    // untested wiring.
-    //
-    // `state` is per-dialog by construction, which bounds what this closes: a
-    // second PRESS, not a second DIALOG. `close()` does not cancel an in-flight
-    // write, so dismissing mid-flight (Escape, or the overlay click below) and
-    // reopening mints fresh state, and a Send there is a real second write.
-    // Two deliberate gestures, not the habitual double-tap this fixes — see
-    // `feedbackSubmitStep`'s doc, which carries the same bound.
-    const state: FeedbackSubmitState = { inFlight: false, findingsLanded: false };
+    // The dialog outlives its own write, so `submit` is reachable more than once —
+    // the keydown path below calls it whatever state `send` is in. A second press
+    // while a write is outstanding would record the note twice.
+    let inFlight = false;
     const submit = () => {
       const findings = ta.value.trim();
       if (!findings) {
         ta.focus();
         return;
       }
-      const step = feedbackSubmitStep(d.feedback, state);
-      if (step === "ignore") return;
+      if (inFlight) return;
       // Disable rather than close: the text stays on screen and recoverable
       // until the write is known to have landed.
       send.disabled = true;
-      state.inFlight = true;
-      const flipStatus = () =>
-        invoke("orch_upsert_task", {
-          groupId: this.groupId,
-          id: d.id,
-          status: REQUEST_CHANGES_STATUS,
-        });
-      const write =
-        step === "note"
-          ? invoke("orch_upsert_task", { groupId: this.groupId, id: d.id, note: findings })
-          : step === "status-only"
-            ? flipStatus()
-            : invoke("orch_request_changes", { groupId: this.groupId, id: d.id, findings })
-                .then(() => {
-                  // Recorded — a retry after a failed flip must not say it twice.
-                  state.findingsLanded = true;
-                })
-                .then(flipStatus);
-      write
+      inFlight = true;
+      invoke("orch_upsert_task", { groupId: this.groupId, id: d.id, note: findings })
         .then(() => close())
         .catch((err) => {
           send.disabled = false;
-          state.inFlight = false;
+          inFlight = false;
           this.toast(String(err));
           ta.focus();
         });

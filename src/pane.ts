@@ -23,17 +23,13 @@ import { pathTail, type ShellKind } from "./panesetup";
 import type { SshRemoteLaunch } from "./remoteagent";
 import { noteRemotePaneGone, reportRemoteCwd } from "./remotecwd";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
-import { invoke } from "./transport.ts";
 import { createOrderedWriter } from "./ptywrite";
 import { recordedForkOf } from "./forklineage.ts";
 import { createHumanOriginLatch } from "./humanorigin";
 import { decideRefresh, REPO_SIGNAL_WINDOW_MS } from "./refreshthrottle";
-import { showToast } from "./toast";
-import { BACK_TO_LAUNCHER_GROUP_REASON } from "./panemenu";
-import { endGroup, notifyPaneDisposed, registerStructuredPane } from "./orchestration";
+import { notifyPaneDisposed } from "./channels";
 import { type CacheAgeLookup } from "./cacheage";
 import { type PromptCostReading } from "./promptcost";
-import { type QueueDepthReading } from "./queuebadge";
 import { makeRenameCommit } from "./panerename";
 import { shouldResizePty } from "./panefit";
 import { planFit, FIT_WINDOW_MS, FIT_MAX_WAIT_MS } from "./resizeburst";
@@ -50,7 +46,6 @@ import {
 import { swapEditor } from "./domutil";
 import { openInEditor, editorConfigDialog } from "./editor";
 import { GitView } from "./gitview";
-import { type EmbedSide } from "./embedsplit";
 import { CWD_DECLARING_VIEWS } from "./embedtoggle";
 import {
   exitDiagnosticLine,
@@ -64,12 +59,8 @@ import { FileEditView } from "./fileedit";
 import { FileExplorerView } from "./fileexplorer";
 import { icon } from "./icons.ts";
 import { agentMark, type AgentMarkInput } from "./agenticons.ts";
-import { WorkflowView } from "./workflowview";
 import { TodoPaneView } from "./todopane";
-import { StructuredPaneView } from "./structuredpane";
-import type { AnswerFn } from "./structuredpane";
-import { WORKFLOW_FILE, workflowNameOf } from "./workflowmodel";
-import { persistedKindFor, type PersistedPane, type PersistedPaneKind } from "./tabstore";
+import { persistedKindFor, type PersistedPane, type WrittenPaneKind } from "./tabstore";
 import type { TabPaneInfo } from "./tabcounts";
 import { hasForkSession, sessionCliFromCommand } from "./panerestore";
 // The reconciler's own CLI set, imported rather than re-spelled: `agentCli`
@@ -98,9 +89,6 @@ import { resetToastMessage, terminalModeResetSequence } from "./termmodes";
 const ICON_META_PX = 12;
 const FOLDER_ICON = icon("folder", ICON_META_PX);
 const BRANCH_ICON = icon("git-branch", ICON_META_PX);
-// Fold-group toggle (#46): chevrons collapsing toward each other — signals
-// "minimize every worker/reviewer pane to the dock at once".
-const GROUP_MIN_ICON = icon("chevrons-down-up", ICON_BTN_PX);
 // "Open in editor": code-brackets glyph. Opens the pane's workspace folder in
 // the user's configured external editor (VS Code, Zed, …).
 const EDITOR_ICON = icon("code-xml", ICON_BTN_PX);
@@ -217,19 +205,9 @@ function makeMetaItem(cls: string, icon: string): [HTMLElement, HTMLElement] {
   return [wrap, text];
 }
 
-/** Role/group chip shown before the pane title (orchestration panes). */
-export interface PaneBadge {
-  /** Short uppercase label, e.g. "ORCH", "W", "REV". */
-  label: string;
-  /** Group accent color; also tints the pane header. */
-  color: string;
-  title?: string;
-}
-
 /** What `setConnected` needs to render the cross-workspace channel chip/accent
  *  (#271). Built by channel.ts's `channelBadge` from the live `OrchChannel`/
- *  `orch-channel` payload — panebadges.ts stays a pure renderer of it, same division as
- *  `setBadge`/`PaneBadge` above. */
+ *  `orch-channel` payload — panebadges.ts stays a pure renderer of it. */
 export interface PaneChannelBadge {
   channelId: string;
   /** Per-channel accent, so two concurrently-active channels read as visually
@@ -251,7 +229,7 @@ export interface PaneChannelBadge {
   deliveryOnly: boolean;
   /** The channel's current sender — agent id/name — or null if unresolved.
    *  Used by panemenu.ts's join-compatibility rule ("Join as receiver —
-   *  driven by {sender}") and by `orchestration.ts` to fill
+   *  driven by {sender}") and by `channels.ts` to fill
    *  `PaneConnectState.senderId`/`senderName`. */
   senderId: string | null;
   senderName: string | null;
@@ -271,27 +249,17 @@ export interface PaneOptions {
    *  `LOOMUX_GROUP_DIR` here so the merge gate is enforced. Omitted for plain
    *  shells. Wire form: `[key, value]` pairs (the backend's `Vec<(String,String)>`). */
   env?: [string, string][];
-  badge?: PaneBadge;
-  /** Orchestration group this pane belongs to (enables the task board). */
-  orchGroup?: string;
-  /** "orchestrator" | "worker" | "reviewer". */
-  orchRole?: string;
-  /** Agent id, for attention acks (clearing a "needs attention" badge). */
-  orchAgent?: string;
   /** A STANDALONE pane's channel-scoped MCP identity (#271 W3 addendum, parts
    *  A/C): set by the launcher after `orch_solo_prepare`/`orch_solo_bind` for a
-   *  newly-spawned pane. Deliberately NOT `orchGroup`/`orchRole`/`orchAgent` —
-   *  those gate the full orchestration chrome (task board, audit button, group
-   *  badge, steering strip), which a plain standalone pane must never show just
-   *  because it can now join a channel. A pane with no identity at spawn time
-   *  (launched before this feature, or adopted later) gets one via
-   *  `setChannelAgent` post-construction instead. */
+   *  newly-spawned pane. A pane with no identity at spawn time (launched before
+   *  this feature, or adopted later) gets one via `setChannelAgent`
+   *  post-construction instead. */
   channelAgent?: { group: string; agentId: string; role: string; canSend: boolean };
-  /** Open without stealing keyboard focus (issue #117): an orchestrator-driven
-   *  spawn must not yank the cursor from the pane the human is typing in. The
-   *  human-initiated paths leave this unset (focus the new pane); only the
-   *  orch-spawn-request path sets it. Grid.openPane resolves the actual
-   *  decision — an empty grid still focuses regardless (see panefocus.ts). */
+  /** Open without stealing keyboard focus (issue #117): a pane opened on its own
+   *  account must not yank the cursor from the pane the human is typing in. The
+   *  human-initiated paths leave this unset (focus the new pane). Grid.openPane
+   *  resolves the actual decision — an empty grid still focuses regardless (see
+   *  panefocus.ts). */
   background?: boolean;
   /** #887 S3: present iff this pane's process is a local ssh client connected to
    *  a saved SSH profile — `argv` above is the ssh command line the launcher
@@ -314,7 +282,7 @@ export interface PaneOptions {
   /** Recorded resumable agent session id (#194): so a restored Agent pane can
    *  `--resume <id>` back into its prior context (resuming into an idle TUI
    *  costs nothing until a prompt is sent). Set by the launcher for
-   *  session-capable CLIs; absent for terminals/orchestration and best-effort
+   *  session-capable CLIs; absent for terminals and best-effort
    *  CLIs. Retained for the layout snapshot — never used to drive the PTY. */
   sessionId?: string;
   /** The PARENT session id this pane was FORKED from (#3318 F1), set by the
@@ -329,15 +297,13 @@ export interface PaneOptions {
 }
 
 /** The PTY-less CONTENT pane kinds. A pane of one of these kinds IS a surface —
- *  a file manager (#214), the file editor, the git view (#217), or the workflow
- *  builder (#222) — rather than a process. They share every pane mechanic (split,
+ *  a file manager (#214), the file editor, the git view (#217), or the to-do
+ *  list (#3263) — rather than a process. They share every pane mechanic (split,
  *  dock, drag, maximize, restore) and differ only in which view fills the content box. */
 export type ContentPaneKind =
   | "files"
   | "editor"
   | "git"
-  | "workflow"
-  | "structured"
   | "todo";
 
 /** What a content pane needs: which surface, the root it is pointed at, and a name.
@@ -353,29 +319,8 @@ export interface ContentPaneOptions {
   root: string;
   /** EDITOR kind: a root-relative file to open immediately. Set by the file browser's
    *  "Open in file editor pane" (#217); absent from the welcome flow, which opens the
-   *  editor on its tree with nothing selected.
-   *
-   *  WORKFLOW kind (#222): which workflow file to edit, root-relative. Defaults to
-   *  the repo's own workflow path when absent — the welcome flow's case — and is set
-   *  when the browser opens a *different* YAML as a workflow. */
+   *  editor on its tree with nothing selected. */
   file?: string;
-  /** STRUCTURED kind (#2891): which agent's event stream fills this pane. Both are
-   *  required for that kind and meaningless for the other four  a structured pane is a
-   *  view of ONE agent's log, and there is no default agent to fall back to.
-   *
-   *  They are optional in the TYPE rather than split into a second options interface
-   *  because every other field here (`name`, `root`, `background`) means exactly what it
-   *  already meant, and `startContent` refuses the kind without them rather than building
-   *  a pane around an agent it cannot name. */
-  groupId?: string;
-  agentId?: string;
-  /** Which agent program runs in this pane, for the header chip. Read off the source and
-   *  never derived by branching on one CLI's name; absent renders no chip. */
-  cli?: string | null;
-  /** How an answered dialog leaves the pane (�3.5's trusted path). Supplied by the
-   *  caller so `pane.ts` never imports the orchestration bridge  and so a fixture
-   *  replay can hand in a local one. */
-  answer?: AnswerFn;
   /** Open without stealing keyboard focus (same contract as PaneOptions). */
   background?: boolean;
 }
@@ -401,20 +346,6 @@ export interface PaneEvents {
   onMinimize: (pane: Pane) => void;
   /** Toggle this pane to/from fullscreen over the grid. */
   onMaximize: (pane: Pane) => void;
-  /** How many LIVE children a lead pane's group currently holds (#2519), for
-   *  the close confirm's "this ends N subagents". Asked of the host for the
-   *  same reason `onOpenEditorPane` is: the answer is a walk over every tab's
-   *  panes, and a `Pane` holds no back-reference to the tab it is in.
-   *
-   *  OPTIONAL, and `null` is a real answer distinct from `0`: a host that does
-   *  not implement it (the grid's own test doubles) leaves the confirm saying
-   *  what it is about to do without a count, which is still the truth. `0` is
-   *  the different statement "a lead with no children right now" — the close
-   *  still ends its group. */
-  leadChildCount?: (pane: Pane) => number | null;
-  /** Minimize (or restore) this pane's whole orchestration group's
-   *  worker/reviewer panes at once (#46). No-op off an orchestrator pane. */
-  onToggleGroupMinimize: (pane: Pane) => void;
   /** The pane's PERSISTED identity changed without any grid mutation, so the saved
    *  layout is now stale: a content pane was re-rooted, or a pane was renamed (#214).
    *  Nothing opened or closed, so no grid event fires and nothing would otherwise
@@ -425,14 +356,6 @@ export interface PaneEvents {
    *  editor pane". The pane can't reach the grid itself (it doesn't know which tab
    *  it is in), so it asks its host, exactly as `onSplit` does for a welcome pane. */
   onOpenEditorPane: (pane: Pane, opts: { name: string; root: string; file?: string }) => void;
-  /** Open a WORKFLOW pane beside `pane` (#222) — the file browser's "Open in workflow
-   *  pane" on a YAML row. Same shape, same reason, as `onOpenEditorPane`.
-   *
-   *  `file` is optional since #1689 slice D2: the group header's *Edit…* sends none
-   *  for `default`, which is what keeps the pane's own default path AND its ability
-   *  to CREATE a workflow in a repo that has none — the launcher's button already
-   *  relies on both. The browser's row always sends one. */
-  onOpenWorkflowPane: (pane: Pane, opts: { name: string; root: string; file?: string }) => void;
   /** Right-click on the pane header (#271): the pane can't build/show its own connect
    *  menu — that needs the cross-tab armed-connect state and the backend wrappers,
    *  neither of which a Pane knows about — so, like `onOpenEditorPane`, it asks its
@@ -476,11 +399,7 @@ export type EmbedKind =
   | "tasks"
   | "git"
   | "issues"
-  | "audit"
-  | "group"
   | "editor"
-  | "timeline"
-  | "tokens"
   | "decisions"
   | "transfer";
 
@@ -535,14 +454,8 @@ export class Pane implements VoiceTargetPane {
    *  last `setNotesCount`. Kept only to render the button's title; the store
    *  is the truth and this pane never reads it. */
   private notesCount = 0;
-  /** Fold-group toggle (orchestrator panes only, #46): minimizes every
-   *  worker/reviewer pane in the group to the dock, or restores them all. */
-  groupMinBtn: HTMLButtonElement;
   /** Fullscreen toggle; its glyph flips to a restore affordance when active. */
   private maximizeBtn: HTMLButtonElement;
-  orchGroup: string | null = null;
-  orchRoleName: string | null = null;
-  orchAgent: string | null = null;
   /** #887 S3: the SSH profile this pane's ssh client was launched from, or null
    *  for every other pane. Non-null IS "this pane is an SSH pane" — the single
    *  fact every local-filesystem suppression below reads, so a ninth pane kind
@@ -556,16 +469,10 @@ export class Pane implements VoiceTargetPane {
   sshRemote: SshRemoteLaunch | null = null;
   /** Where this SSH pane is on the REMOTE machine, as a POSIX path (#3953). Never a local path. */
   remoteCwd: string | null = null;
-  /** Standalone pane's channel-scoped identity (#271 W3 addendum) — a carrier
-   *  DELIBERATELY separate from orchGroup/orchAgent/orchRoleName (those gate
-   *  the full orchestration chrome; a plain standalone pane must never show
-   *  it just because it can now join a channel). Set at construction
-   *  (`opts.channelAgent`) or later via `setChannelAgent` (adopt-on-connect). */
+  /** Standalone pane's channel-scoped identity (#271 W3 addendum). Set at
+   *  construction (`opts.channelAgent`) or later via `setChannelAgent`
+   *  (adopt-on-connect). */
   channelAgentInfo: { group: string; agentId: string; role: string; canSend: boolean } | null = null;
-  /** The orchestrator's CLI, learned from the save-attachment response; decides
-   *  how image paths are referenced in the steer text (#72). Defaults to the
-   *  Claude form until a save reports otherwise. */
-  orchCli = "claude";
   /** Notified when something the dock chip shows changes (attention state or
    *  the pane name); the grid uses it to keep a minimized pane's chip in sync,
    *  since a docked pane's header is out of the DOM (#6, #95r). */
@@ -698,22 +605,14 @@ export class Pane implements VoiceTargetPane {
    *  of the four views below is non-null on such a pane; all are null elsewhere. */
   contentKind: ContentPaneKind | null = null;
   private contentRoot: string | null = null;
-  /** The file a content pane opened ON: the editor's open file, or the workflow pane's
-   *  workflow file (#222). Null for the kinds whose only input is a root. */
-  private contentFile: string | null = null;
   private filesView: FileExplorerView | null = null;
   editorPaneView: FileEditView | null = null;
   private gitPaneView: GitView | null = null;
-  workflowPaneView: WorkflowView | null = null;
-  private structuredPaneView: StructuredPaneView | null = null;
   private todoPaneView: TodoPaneView | null = null;
   /** True once the pane's process has exited but the pane was kept open to show
    *  its output (notifyExited). The counter must not count a dead agent as live
    *  (#194 P4 LOW-7). */
   exited = false;
-  /** #407: true between "loomux killed this pane's process on purpose" and "the
-   *  replacement is spawned" — see `isRelaunching`. */
-  private relaunching = false;
   /** Ordered input pipe to the PTY: serializes every keystroke/paste so the
    *  async IPC writes can't reorder (a bracketed-paste terminator overtaking
    *  its body wedges the target app — #65). Buffers input produced before the
@@ -746,9 +645,8 @@ export class Pane implements VoiceTargetPane {
     header.className = "pane-header";
     this.headerEl = header;
 
-    // The agent-type mark (#992). Appended BEFORE the title so that `setBadge`, which
-    // inserts the role chip immediately before the title, lands between the two: the
-    // header reads mark → role → name, i.e. what program, which agent, what it's called.
+    // The agent-type mark (#992). Appended BEFORE the title, so the header reads
+    // mark → name, i.e. what program and what it's called.
     // Pure header chrome — it floats in the header row and never touches the terminal's
     // geometry, so CLAUDE.md constraint 1 (never resize the PTY for a UI feature) holds
     // trivially.
@@ -802,23 +700,9 @@ export class Pane implements VoiceTargetPane {
     header.appendChild(meta);
     this.metaEl = meta;
 
-    // The orchestration view toggles (tasks, decisions, audit, timeline, tokens, group)
-    // are built, appended and owned by PaneViews (paneviews.ts).
+    // The view toggles (tasks, decisions, issues, git, file edit, transfer) are built,
+    // appended and owned by PaneViews (paneviews.ts).
     this.views = new PaneViews(this, header);
-
-    // Fold the whole group's worker/reviewer panes to the dock in one click
-    // (or restore them). Orchestrator panes only; the group's real-estate
-    // control when it grows large (#46).
-    this.groupMinBtn = document.createElement("button");
-    this.groupMinBtn.className = "pane-btn";
-    this.groupMinBtn.innerHTML = GROUP_MIN_ICON;
-    this.groupMinBtn.title = "Minimize / restore all group panes";
-    this.groupMinBtn.hidden = true; // shown for orchestrator panes in start()
-    this.groupMinBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.events.onToggleGroupMinimize(this);
-    });
-    header.appendChild(this.groupMinBtn);
 
     // Open the pane's workspace folder in the configured external editor.
     // Left-click opens (prompting for the editor on first use); right-click
@@ -950,11 +834,6 @@ export class Pane implements VoiceTargetPane {
     this.headerControls = [
       { id: "tasks", el: this.views.tasksBtn, priority: false },
       { id: "decisions", el: this.views.decisionsBtn, priority: false },
-      { id: "audit", el: this.views.auditBtn, priority: false },
-      { id: "timeline", el: this.views.timelineBtn, priority: false },
-      { id: "tokens", el: this.views.tokensBtn, priority: false },
-      { id: "group", el: this.views.groupBtn, priority: false },
-      { id: "group-min", el: this.groupMinBtn, priority: false },
       { id: "editor", el: editorBtn, priority: false },
       { id: "issues", el: this.views.issuesBtn, priority: false },
       { id: "git", el: this.views.gitBtn, priority: false },
@@ -1106,8 +985,8 @@ export class Pane implements VoiceTargetPane {
 
     // The early return is against the PLACEMENT, not against the fold flag, and
     // the difference is a real case: a control the pane un-hides while the
-    // header is ALREADY folded (`start()` revealing an orchestrator pane's six
-    // toggles, a promotion) was not in the control set when the fold ran, so it
+    // header is ALREADY folded (`start()` revealing a solo pane's board
+    // toggles) was not in the control set when the fold ran, so it
     // is sitting inline in a folded header. The flag has not moved, so a
     // flag-keyed check would leave it there — visible, non-priority, beside the
     // ⋯ that is supposed to stand for it. These are parent reads, not layout.
@@ -1470,25 +1349,6 @@ export class Pane implements VoiceTargetPane {
   // Delegated to PaneLifecycle (panelifecycle.ts), which carries the doc (#3498 F1).
   respawnFresh(opts: PaneOptions = {}): Promise<void> { return this.lifecycle.respawnFresh(opts); }
 
-  /** True while an in-place relaunch (#407's promotion) is deliberately tearing
-   *  this pane's process down and starting another in the same terminal.
-   *
-   *  The exit that follows the kill is loomux's OWN — `kill_pty` marks it
-   *  expected, which is precisely the shape main.ts's `onPtyExit` reaper reads as
-   *  "the human's process ended, retire the pane". Without this flag the reaper
-   *  would close the pane mid-promotion, taking the conversation the whole
-   *  gesture exists to preserve with it. */
-  get isRelaunching(): boolean {
-    return this.relaunching;
-  }
-
-  /** Mark the start/end of an in-place relaunch (#407). Always paired via
-   *  `try/finally` by the caller (orchestration.ts's promote flow) so a failed
-   *  promotion can't leave a pane permanently immune to its own exit. */
-  setRelaunching(active: boolean): void {
-    this.relaunching = active;
-  }
-
   /** Render the welcome / pane-setup surface in this pane instead of a terminal
    *  (#194). No terminal is opened and no PTY is spawned — the pane is inert
    *  content until the user submits, so nothing can trigger a ConPTY resize
@@ -1570,7 +1430,6 @@ export class Pane implements VoiceTargetPane {
     // A per-kind class would be a hook with nothing on the other end of it.
     this.el.classList.add("is-content");
     this.contentKind = opts.kind;
-    this.contentFile = opts.file ?? null;
     this.setContentRoot(opts.root);
     this.setName(opts.name);
 
@@ -1625,15 +1484,6 @@ export class Pane implements VoiceTargetPane {
             root: req.root,
             file: req.file ?? undefined,
           }),
-        // Right-click a .yml → "Open in workflow pane" (#222). Named after the FILE, like
-        // the editor pane is: a pane called "workflow.yml" says what it is showing, while
-        // one called after the repo would collide with every other pane in it.
-        onOpenWorkflowPane: (req) =>
-          this.events.onOpenWorkflowPane(this, {
-            name: pathTail(req.file) || "workflow",
-            root: req.root,
-            file: req.file,
-          }),
       });
       return this.filesView;
     }
@@ -1648,37 +1498,6 @@ export class Pane implements VoiceTargetPane {
         onRootChanged: adoptRoot,
       });
       return this.editorPaneView;
-    }
-
-    if (opts.kind === "structured") {
-      // #2891: the pane cell holds a DOM transcript rather than a terminal. There is no
-      // PTY behind it, so constraint 1 holds by construction  nothing in this view
-      // measures or resizes one, and `.is-content` already hides the chrome that floats
-      // over a terminal.
-      //
-      // The two ids are required rather than defaulted: a structured pane is a view of ONE
-      // agent's event log, and a pane built around an agent nobody named would silently
-      // render an empty transcript forever.
-      if (!opts.groupId || !opts.agentId) {
-        throw new Error("a structured pane needs both groupId and agentId");
-      }
-      const view = new StructuredPaneView({
-        groupId: opts.groupId,
-        agentId: opts.agentId,
-        cli: opts.cli ?? null,
-        // �3.5: every agent may be asked and NO AGENT MAY EVER ANSWER. The caller supplies
-        // the trusted path; refusing outright beats a silent no-op, which would look to
-        // the human exactly like an answer that went nowhere.
-        answer:
-          opts.answer ??
-          (() => Promise.reject(new Error("this structured pane has no answer channel"))),
-      });
-      this.structuredPaneView = view;
-      // Bind the view to its agent so `orch-pane-event` can reach it in O(1). The
-      // matching unregister rides `notifyPaneDisposed`, which `dispose()` already
-      // calls — one lifecycle, not two.
-      registerStructuredPane(opts.agentId, view);
-      return view;
     }
 
     if (opts.kind === "todo") {
@@ -1699,50 +1518,6 @@ export class Pane implements VoiceTargetPane {
         embedded: true,
       });
       return this.todoPaneView;
-    }
-
-    if (opts.kind === "workflow") {
-      // The workflow file rides in `file`, exactly as the editor's open file does, so the
-      // capture/restore path needed no new field (tabstore.ts). Absent = the repo's
-      // default workflow path, which is what the welcome form creates.
-      this.workflowPaneView = new WorkflowView({
-        getRoot: () => this.contentRoot,
-        getFile: () => this.contentFile ?? WORKFLOW_FILE,
-        // The pane's own in-header picker moved to another workflow (#2944). Three things
-        // follow the file and none of them follows on its own: `contentFile` (what a
-        // re-`show()` re-opens), the pane's NAME (which is the file's tail, exactly as the
-        // file browser's "Open in workflow pane" set it), and the persisted record — which
-        // reads `openPathRel` and so is already right, but only gets WRITTEN when something
-        // says the record changed. Renaming is conditional on the name still being the one
-        // we gave it, the same `autoNamed` rule a re-root obeys: a pane the human has
-        // renamed keeps the name they chose.
-        onFileChanged: (rel) => {
-          // "Did WE name this pane, or did the human?" — the same question `adoptRoot` asks
-          // before renaming on a re-root, and it has to be asked against every derivation a
-          // workflow pane's name has ever come from, not just the one this pane happened to
-          // take: the launcher names a `default` pane after the REPO and a named one after
-          // the WORKFLOW, and the file browser names it after the FILE. Checking only the
-          // last would leave the other two stuck on a name for the file they left.
-          const auto = new Set(
-            [
-              pathTail(this.contentFile ?? ""),
-              workflowNameOf(this.contentFile ?? ""),
-              this.defaultContentName(this.contentRoot),
-              "workflow",
-            ].filter((n): n is string => !!n)
-          );
-          const autoNamed = auto.has(this.name);
-          this.contentFile = rel;
-          // Named after the WORKFLOW where the file is one of the repo's — the launcher's own
-          // convention, and the thing a human is looking for in a tab strip — and after the
-          // file otherwise, which is all an arbitrary `.yml` has.
-          if (autoNamed) this.setName(workflowNameOf(rel) || pathTail(rel) || "workflow");
-          this.events.onRecordChanged(this);
-        },
-        onClose: () => {}, // never called — see the editor's note above
-        embedded: true,
-      });
-      return this.workflowPaneView;
     }
 
     this.gitPaneView = new GitView({
@@ -1774,17 +1549,8 @@ export class Pane implements VoiceTargetPane {
     return this.todoPaneView;
   }
 
-  /** This pane's structured transcript view (#2891), or null on every other kind.
-   *  Exposed for ONE reader — `orchestration.ts`'s registry, which drops its entry
-   *  by identity when the pane is disposed. The kind itself stays private, as
-   *  `isContent`'s note below says it must: nothing else needs to know WHICH
-   *  surface this is. */
-  get structuredView(): StructuredPaneView | null {
-    return this.structuredPaneView;
-  }
-
   /** True when this pane is a PTY-less content pane (#214 files, #217 editor / git,
-   *  #2891 structured) — no PTY, ever. The kind itself stays private: nothing outside
+   *  #3263 to-do) — no PTY, ever. The kind itself stays private: nothing outside
    *  needs to know WHICH surface it is, and the moment something does, it should ask a
    *  question about the behavior it cares about rather than switch on the kind. */
   get isContent(): boolean {
@@ -1817,21 +1583,8 @@ export class Pane implements VoiceTargetPane {
     // Every ✕ click (the header button and the dock chip) asks twice: the first
     // click arms, and a second click after a short delay closes. A fast
     // accidental double-click is ignored (closearm.ts). The keyboard shortcut
-    // and the command palette are deliberate gestures and close at once, except
-    // on a lead pane, which always arms (below).
-    // A LEAD pane (#2519) asks first, and asks the way this app already asks
-    // about something irreversible: ARM, then confirm. Closing one ends its
-    // whole group — every child pane it spawned, their agents killed — and that
-    // is not what "close this pane" means anywhere else in the app.
-    //
-    // Arm-and-confirm rather than the modal `confirmClose` uses, matching
-    // `tabbar.ts`'s destructive tab close and `groupview.ts`'s "End
-    // orchestration": the human has met this affordance, it is synchronous, and
-    // it says what is at stake in the button's own tooltip. The unsaved-edits
-    // modal still runs underneath — `confirmClose` is asked below either way,
-    // so a lead pane holding a dirty Alt+F buffer asks both questions, in the
-    // order the human meets them (the cheap one first).
-    if (this.isLead || opts.fromButton) {
+    // and the command palette are deliberate gestures and close at once.
+    if (opts.fromButton) {
       const step = closeClickStep(this.closeArmedAt, Date.now());
       if (step === "arm") {
         this.armClose();
@@ -1845,10 +1598,6 @@ export class Pane implements VoiceTargetPane {
       (ok) => {
         this.closing = false;
         if (!ok || this.disposed) return;
-        if (this.isLead) {
-          this.endLeadGroup();
-          return;
-        }
         this.events.onCloseRequest(this);
       },
       () => {
@@ -1863,15 +1612,10 @@ export class Pane implements VoiceTargetPane {
    *  the one closing does (the PTY is killed), and the unsaved-edits guard runs
    *  first, as it does for the ✕.
    *
-   *  An orchestration member is refused: its group still counts on the agent in
-   *  it. `backToLauncherItem` disables the menu item for the same reason; this
-   *  is the check the menu cannot be relied on for. */
+   *  `backToLauncherItem` offers the menu item; a welcome pane has nothing to go
+   *  back from. */
   async backToLauncher(): Promise<void> {
     if (this.isWelcome || this.closing || this.disposed) return;
-    if (this.orchGroup !== null || this.isLead) {
-      showToast(BACK_TO_LAUNCHER_GROUP_REASON, "error");
-      return;
-    }
     this.closing = true;
     try {
       if (!(await this.confirmClose()) || this.disposed) return;
@@ -1884,8 +1628,8 @@ export class Pane implements VoiceTargetPane {
   /** True while a close request is waiting on the human's answer. */
   private closing = false;
 
-  /** The pane's own ✕ button, retained so the close confirm (#2519) can
-   *  repaint it into its armed state. */
+  /** The pane's own ✕ button, retained so the close confirm can repaint it
+   *  into its armed state. */
   private closeBtn: HTMLButtonElement | null = null;
   /** When the close was armed, or null when it is not armed. A timestamp
    *  rather than a boolean because `closeClickStep` reads the time since the
@@ -1900,17 +1644,7 @@ export class Pane implements VoiceTargetPane {
   }
 
   /** Arm the close: repaint the ✕ button as a confirm and start the
-   *  auto-disarm (`CLOSE_ARM_WINDOW_MS`, the window `tabbar.ts` and
-   *  `groupview.ts` use).
-   *
-   *  On a LEAD pane the tooltip says what the confirm ends.
-   *
-   *  The COUNT is read at arm time and named in the tooltip, because "end 3
-   *  subagents" is the fact the human is actually deciding about and a bare
-   *  "are you sure" is not. It is a reading, not a subscription: a child that
-   *  spawns during the 4 s window is not re-counted, and the confirm still ends
-   *  the whole group — the tooltip is what the human was told, and `endGroup`
-   *  is what happens. */
+   *  auto-disarm (`CLOSE_ARM_WINDOW_MS`, the window `tabbar.ts` uses). */
   private armClose(): void {
     this.disarmClose();
     this.closeArmedAt = Date.now();
@@ -1925,13 +1659,7 @@ export class Pane implements VoiceTargetPane {
 
   /** The armed ✕'s tooltip. Read at arm time; the dock chip reads it too. */
   closeConfirmTitle(): string {
-    if (!this.isLead) return "Click again to close this pane";
-    const n = this.events.leadChildCount?.(this) ?? null;
-    return n === null || n === 0
-      ? "Click again to close this lead pane and end its group"
-      : n === 1
-        ? "Click again — this ends 1 subagent"
-        : `Click again — this ends ${n} subagents`;
+    return "Click again to close this pane";
   }
 
   /** Put the ✕ button back. Safe to call when nothing is armed (the ordinary
@@ -1951,51 +1679,12 @@ export class Pane implements VoiceTargetPane {
     this.dockSyncListener?.();
   }
 
-  /** End the group this lead owns, which is what closes its panes — this one
-   *  included. The `orch-group-ended` event the backend emits is the ONE
-   *  teardown path (`orchestration.ts`'s listener closes every pane in the
-   *  group), so this deliberately does not also call `onCloseRequest` on the
-   *  way in: two teardowns for one gesture is how a pane gets disposed twice.
-   *
-   *  `cleanupWorktrees: false` — the children's worktrees hold their work, and
-   *  a human closing the pane they were helping in has not asked for that to be
-   *  deleted. The Git view and `git worktree list` still find them.
-   *
-   *  **A FAILED end still closes the pane, and SAYS SO** (review round 1, B2).
-   *  The pane closes because the human said close and the alternative is a pane
-   *  that refuses to — but what is left behind when `orch_end_group` rejects is
-   *  a group whose child agents are still running, with the pane that could
-   *  steer them gone. On this feature's own default guardrails (`0 = off` for
-   *  idle-kill and spawn rate) those helpers run unbounded, so a silent swallow
-   *  here would strand live processes with nothing anywhere saying it happened.
-   *  The toast names the group, which is what a human needs to end it by hand
-   *  from another pane. Same standard, and the same channel, as a failed mint on
-   *  the launch and restore paths. */
-  private endLeadGroup(): void {
-    const group = this.orchGroup;
-    if (!group) {
-      this.events.onCloseRequest(this);
-      return;
-    }
-    void endGroup(group, false).catch((err) => {
-      showToast(
-        `Couldn't end group ${group}: ${String(err)}. Its agents may still be running — end it from another pane.`,
-        "error"
-      );
-    }).finally(() => {
-      // The group-ended event normally disposed this pane already; this is the
-      // path where it did not (the call failed, or the event was lost).
-      if (!this.disposed) this.events.onCloseRequest(this);
-    });
-  }
-
   /** The view in this pane that owns unsaved work, if any — asked ONCE, here, so every
    *  guard (close, tab-close, app-quit, a dead process) sees the same set of holders and
    *  a new one cannot be wired into two of the four and forgotten in the others.
    *
-   *  THREE can hold a buffer: the editor PANE (#217 — the pane IS the buffer), the
-   *  WORKFLOW pane (#222 — same, over the workflow file), and the Alt+F OVERLAY
-   *  inside any terminal/agent pane (#174) — the likeliest one, because it is the one you
+   *  TWO can hold a buffer: the editor PANE (#217 — the pane IS the buffer) and
+   *  the Alt+F OVERLAY inside any terminal/agent pane (#174) — the likeliest one, because it is the one you
    *  forget you left open. They share the contract (`dirty` / `canDiscard` / `bufferReport`)
    *  rather than a base class: it is three methods, and the shared gate that matters is
    *  the pure one in dirtystate.ts. */
@@ -2004,7 +1693,7 @@ export class Pane implements VoiceTargetPane {
     canDiscard(): Promise<boolean>;
     bufferReport(): { file: string | null; dirty: boolean } | null;
   } | null {
-    return this.editorPaneView ?? this.workflowPaneView ?? this.views.fileEditView;
+    return this.editorPaneView ?? this.views.fileEditView;
   }
 
   /** May the human close this pane right now? True unless it holds unsaved work they
@@ -2017,7 +1706,7 @@ export class Pane implements VoiceTargetPane {
   /** Does this pane hold unsaved edits RIGHT NOW — without asking the human anything?
    *  `confirmClose` prompts; this only reports. The tab-close path needs the fact
    *  before it can decide how to ask (a tab holding unsaved work closes behind the
-   *  same arm-and-confirm an orchestration tab does — tabbar.ts), and a question that
+   *  same arm-and-confirm — tabbar.ts), and a question that
    *  pops its own modal is no use to a synchronous bulk teardown. */
   hasUnsavedWork(): boolean {
     return this.unsavedHolder()?.dirty ?? false;
@@ -2051,7 +1740,6 @@ export class Pane implements VoiceTargetPane {
   }
   get isDormant(): boolean { return this.lifecycle.isDormant; }
   showReconnectCard(el: HTMLElement): () => void { return this.lifecycle.showReconnectCard(el); }
-  get dormantKind(): PersistedPaneKind | null { return this.lifecycle.dormantKind; }
   startFromDormant(opts: PaneOptions = {}): Promise<void> { return this.lifecycle.startFromDormant(opts); }
   setHidden(hidden: boolean): void { this.lifecycle.setHidden(hidden); }
   serializeViewportHtml(): string { return this.lifecycle.serializeViewportHtml(); }
@@ -2163,11 +1851,6 @@ export class Pane implements VoiceTargetPane {
       overlay.style.height = `${this.embeds.overlayClamp(overlay.offsetHeight)}px`;
       this.updateTermShift();
     }
-    // The steer box wraps to the strip's width, so a width change alters how
-    // many lines the placeholder/draft occupies. growCompose only ran on input
-    // events, so a widened pane never re-measured and the box stayed tall
-    // (#163). Re-measure here; it's a no-op on panes without a compose strip.
-    this.compose.growCompose();
   }
 
   /** The write-queue-serialized half of a fit: actually resizes xterm's
@@ -2228,8 +1911,8 @@ export class Pane implements VoiceTargetPane {
     // The menu's stand-in carries the same name, so a rename performed at the
     // narrowest width shows up where the name currently lives (#2335).
     if (this.renameEntry) this.syncRenameEntry();
-    // A docked pane's header is detached, so refresh its dock chip too — else an
-    // orchestrator/human rename leaves the chip showing the stale name (#95r).
+    // A docked pane's header is detached, so refresh its dock chip too — else a
+    // rename from elsewhere leaves the chip showing the stale name (#95r).
     this.dockSyncListener?.();
   }
 
@@ -2316,7 +1999,6 @@ export class Pane implements VoiceTargetPane {
   }
 
   // Delegated to PaneBadges (panebadges.ts), which carries the doc (#3498 F1).
-  setBadge(badge: PaneBadge): void { this.badges.setBadge(badge); }
   setAttention(reason: string | null, detail?: string): void { this.badges.setAttention(reason, detail); }
   get watched(): boolean { return this.badges.watched; }
   setWatched(watched: boolean): boolean { return this.badges.setWatched(watched); }
@@ -2337,29 +2019,21 @@ export class Pane implements VoiceTargetPane {
     this.term.write(terminalModeResetSequence());
     return message;
   }
-  setHeld(reason: string | null, detail?: string): void { this.badges.setHeld(reason, detail); }
-  setQueueDepth(reading: QueueDepthReading | null): void { this.badges.setQueueDepth(reading); }
-  get queueDepth(): QueueDepthReading | null { return this.badges.queueDepth; }
-  setMailUnread(unread: number): void { this.badges.setMailUnread(unread); }
-  applyMailSeed(unread: number): void { this.badges.applyMailSeed(unread); }
-  get mailUnreadCount(): number { return this.badges.mailUnreadCount; }
-  setQuick(view: import("./quickchip.ts").QuickChipView | null): void { this.badges.setQuick(view); }
   noteCacheAge(lookup: CacheAgeLookup, nowMs: number = Date.now()): void {
     this.badges.noteCacheAge(lookup, nowMs);
   }
   /** Hand this pane the next-prompt estimate's inputs (#3831) on a strip
    *  delivery, AFTER `noteCacheAge` — the estimate takes its cache state from
-   *  the chip's reading — and redraw the compose strip's line from them. */
+   *  the chip's reading. */
   notePromptCost(reading: PromptCostReading | null): void {
     this.badges.notePromptCost(reading);
-    this.compose.refreshCostLine();
   }
   setConnected(info: PaneChannelBadge | null): void { this.badges.setConnected(info); }
   get channelId(): string | null { return this.badges.channelId; }
   get channelBadge(): PaneChannelBadge | null { return this.badges.channelBadge; }
   setPendingConnect(pending: boolean): void { this.badges.setPendingConnect(pending); }
 
-  /** Has `dispose()` already run? (#271 review finding 1.) Orchestration.ts's
+  /** Has `dispose()` already run? (#271 review finding 1.) Channels.ts's
    *  module-level "armed connect source" reference has no dispose hook of its
    *  own — it's a plain `Pane` object reference, so a closed pane doesn't
    *  un-arm itself — so the connect-menu wiring checks this lazily, on the
@@ -2470,15 +2144,8 @@ export class Pane implements VoiceTargetPane {
 
   // Delegated to PaneEmbeds (paneembeds.ts), which carries the doc (#3498 F1).
   requestEmbedFocus(kind: EmbedKind, target: string): boolean { return this.embeds.requestEmbedFocus(kind, target); }
-  restoreEmbeds(embeds: readonly { view: EmbedKind; side: EmbedSide; share: number }[]): void {
-    this.embeds.restoreEmbeds(embeds);
-  }
 
   // Delegated to PaneViews (paneviews.ts), which carries the doc (#3498 F1).
-  toggleAuditView(): void { this.views.toggleAuditView(); }
-  toggleTimelineView(): void { this.views.toggleTimelineView(); }
-  toggleTokensView(): void { this.views.toggleTokensView(); }
-  toggleGroupView(): void { this.views.toggleGroupView(); }
   toggleFileEditView(): void { this.views.toggleFileEditView(); }
 
   /** Open this pane's workspace folder in the configured external editor.
@@ -2489,33 +2156,11 @@ export class Pane implements VoiceTargetPane {
     this.focus(); // return focus to the terminal after any dialog
   }
 
-  /** The orchestration group this pane belongs to, if any (for group-wide
-   *  actions like end-orchestration closing every pane in the group). */
-  get orchGroupId(): string | null {
-    return this.orchGroup;
-  }
-
-  /** The orchestration agent id this pane hosts, if any. Lets a cancelled
-   *  spawn (#106) find and close the pane it opened before the bind timed out. */
-  get orchAgentId(): string | null {
-    return this.orchAgent;
-  }
-
-  /** This pane's orchestration role ("orchestrator" | "worker" | "reviewer"),
-   *  or null for a non-orchestration pane. Lets group-wide actions (#46) tell
-   *  the orchestrator's own pane apart from its workers/reviewers. */
-  get orchRole(): string | null {
-    return this.orchRoleName;
-  }
-
   /** Bind (or clear) this pane's standalone channel identity after
    *  construction (#271 W3 addendum, part A3) — used by the Connect
    *  gesture's adopt-on-connect path (`orch_solo_adopt`) for a pane that had
    *  none at spawn time (launched before this feature, or on a CLI the human
-   *  didn't opt into channel tools for at launch). Never touches
-   *  orchGroup/orchAgent/orchRoleName — this carrier stays deliberately
-   *  separate so a plain standalone pane never lights up the orchestration
-   *  chrome. */
+   *  didn't opt into channel tools for at launch). */
   setChannelAgent(info: { group: string; agentId: string; role: string; canSend: boolean } | null): void {
     this.channelAgentInfo = info;
     this.views.syncSoloBoardBtns(); // a repo board comes with the identity (#3968)
@@ -2721,62 +2366,27 @@ export class Pane implements VoiceTargetPane {
   capture(): PersistedPane | null { return capturePane(this); }
 
   /** The persisted record a dormant restore placeholder stands in for, or null
-   *  when this pane isn't dormant. Lets a whole-group resume read the CAPTURED
-   *  group members (session id + role) straight off the tab's dormant orch
-   *  placeholders — the set that was live at close — rather than the backend's
-   *  full historical roster (#194.5). */
+   *  when this pane isn't dormant. */
   get restoreRecord(): PersistedPane | null {
     return this.dormantRecord;
   }
 
   /** This pane's persisted kind from its live launch state — a CONTENT kind
-   *  (#214/#217, no PTY at all) > ssh (#887) > lead (#2519) > orch > agent >
-   *  plain terminal. `capture()`'s per-kind ternaries above then null every
-   *  field that kind doesn't have, leaving exactly what it needs to come back.
+   *  (#214/#217, no PTY at all) > ssh (#887) > agent > plain terminal.
+   *  `capture()`'s per-kind ternaries then null every field that kind doesn't
+   *  have, leaving exactly what it needs to come back.
    *
    *  THE LADDER ITSELF LIVES IN `persistedKindFor` (`tabstore.ts`), which is
-   *  pure and carries the argument for each rung's position — including the one
-   *  that decides a lead's whole restore contract. It was extracted there
-   *  (#2519 C2) rather than left here because this method reads six private
-   *  fields off a live pane, so nothing could pin it without a DOM, and "an ssh
-   *  pane must not fall through to terminal" is exactly the kind of claim that
-   *  should not rest on someone re-reading the order. This method is now the
+   *  pure and carries the argument for each rung's position. This method is the
    *  READING of those fields, which is all a `Pane` is the authority on. */
-  liveKind(): PersistedPaneKind {
+  liveKind(): WrittenPaneKind {
     return persistedKindFor({
-      // A structured pane goes in as the flag, not as a content kind: it has no PTY but
-      // it is an agent, and a root alone cannot restore one. See the ladder's own note.
-      contentKind: this.contentKind === "structured" ? null : this.contentKind,
-      structured: this.contentKind === "structured",
+      contentKind: this.contentKind,
       ssh: this.isSshPane,
-      orchRole: this.orchRoleName,
-      orchGroup: this.orchGroup,
       launchedCommand: this.launchedCommand,
     });
   }
 
-
-  /** Is this pane a LEAD (#2519) — a human's agent pane that owns a lightweight
-   *  orchestration group and spawns orrerix panes as its helpers?
-   *
-   *  Read off the orchestration ROLE, which is the backend's own word for the
-   *  capability class (`Role::Lead`), and never off the toggle that launched it
-   *  or the CLI it runs: the role is what the registry, the audit log and the
-   *  Agents tab all key on, so anything else here would be a second answer to
-   *  one question. */
-  get isLead(): boolean {
-    return this.orchRoleName === "lead";
-  }
-
-  /** Hand this pane the roster's own idleness reading for its agent (#2122
-   *  slice A2) — "the reaper would call this idle / it holds no assignment",
-   *  from `idle_since_ms` on the tab-strip poll's summary. `null` for a pane
-   *  the roster does not cover, and for an orchestration pane before the first
-   *  poll lands. Explicitly NOT "parked at a prompt" (#2089): it feeds the
-   *  `idle` rung of `deriveAgentState` and nothing else. */
-  noteRosterIdle(idle: boolean | null): void {
-    this.activity.noteRosterIdle(idle);
-  }
 
   /** This pane's whole state as plain data (#2122 slice A1) — the one thing the
    *  Agents tab (#2122) and the pane Notes rows (#2116) read, so neither view
@@ -2798,7 +2408,7 @@ export class Pane implements VoiceTargetPane {
   facts(tab: TabRef | null = null): PaneFacts {
     // ONE reading of `tabPaneInfo()`, for `kind` and for `alive` both. `alive`
     // is deliberately NOT `ptyId !== null && !exited`: a CONTENT pane (files,
-    // editor, git, workflow) has no PTY by design and is fully functional the
+    // editor, git, to-do) has no PTY by design and is fully functional the
     // moment it exists, so that expression calls every one of them dead —
     // `tabPaneInfo()` already owns the one answer to "is this pane live", and
     // asking it twice by two rules is how the two drift apart.
@@ -2821,9 +2431,6 @@ export class Pane implements VoiceTargetPane {
       // ONE reading, shared with the pane header (`refreshAgentMark`), so the
       // two surfaces cannot disagree about which program a pane is running.
       mark: this.agentMarkInput,
-      orch: this.orchGroup
-        ? { group: this.orchGroup, agentId: this.orchAgent, role: this.orchRoleName }
-        : null,
       sessionId: this.agentSessionId,
       alive: info.live,
       dormant: this.isDormant,
@@ -2831,7 +2438,6 @@ export class Pane implements VoiceTargetPane {
       attention: this.badges.attentionReason
         ? { reason: this.badges.attentionReason, detail: this.badges.attentionDetail }
         : null,
-      held: this.badges.heldReason,
       // The human's mark (#3319), beside the agent's reading and never folded
       // into it: a listing surface shows both, and a consumer that wanted
       // "does this pane want me" must not be able to get a human's bookmark by
@@ -2854,23 +2460,17 @@ export class Pane implements VoiceTargetPane {
     if (this.isWelcome) return { kind: "terminal", live: false };
     if (this.dormantRecord) {
       // A dormant placeholder reports the kind it stands in for, not "some
-      // pane". `orch` and `ssh` say so; everything else collapses to "agent",
-      // which is the historical bucket for a Start card.
-      //
-      // #887 S4 / PR #926 review NB1: an SSH placeholder used to land in that
-      // bucket too. Nothing counts it today (`live: false`, and `dormantOrch`
-      // keys off `"orch"`), but tabcounts.ts now DOCUMENTS that an ssh pane is
-      // neither an agent nor an orchestration member — a property the dormant
-      // path didn't have, and the first consumer to count dormant panes would
+      // pane". `ssh` says so; everything else collapses to "agent", which is the
+      // historical bucket for a Start card. An SSH placeholder must not land in
+      // that bucket (#887 S4): tabcounts.ts documents that an ssh pane is not an
+      // agent, and the first consumer to count dormant panes would otherwise
       // have counted Reconnect cards as agents.
       const kind = this.dormantRecord.paneKind;
-      return { kind: kind === "orch" || kind === "ssh" ? kind : "agent", live: false };
+      return { kind: kind === "ssh" ? kind : "agent", live: false };
     }
     // A content pane has no PTY by design, so `live` can't be derived from one; it is
-    // fully functional the moment it exists. Routed through `liveKind` rather than
-    // reporting `contentKind` raw, so a structured pane counts as the AGENT it is
-    // (#2891) — the four PTY-less surfaces still report themselves, unchanged, because
-    // that is the ladder's first rung.
+    // fully functional the moment it exists. Routed through `liveKind`, which reports a
+    // PTY-less surface as itself because that is the ladder's first rung.
     if (this.contentKind !== null) return { kind: this.liveKind(), live: true };
     const kind = this.liveKind();
     return { kind, live: this.ptyId !== null && !this.exited, connectedChannel: this.channelId };
@@ -2984,7 +2584,7 @@ export class Pane implements VoiceTargetPane {
     // back, and detaching the focused input itself fires blur → a second commit.
     // makeRenameCommit is idempotent so that redundant call is a no-op, Escape
     // (save=false) beats the trailing blur-save, and — for #113 — a blur caused
-    // by an orchestrator-driven grid/dock move (input no longer connected) is
+    // by a grid/dock move (input no longer connected) is
     // treated as a cancel rather than saving a half-typed name (see isConnected).
     const commit = makeRenameCommit({
       value: () => input.value,
@@ -2992,14 +2592,6 @@ export class Pane implements VoiceTargetPane {
       save: (name) => {
         const changed = name !== this.name;
         this.name = name;
-        // Sync a human rename to the backend so the roster name matches the
-        // pane title and the human's choice takes precedence over any later
-        // orchestrator rename_agent (#95r). Best-effort: the title is already
-        // updated locally, so a backend hiccup is non-fatal. Skip the round-trip
-        // when nothing changed so a no-op Enter/blur doesn't re-broadcast a rename.
-        if (this.orchAgent && changed) {
-          invoke("orch_agent_renamed", { agentId: this.orchAgent, name }).catch(() => {});
-        }
         // The pane's persisted name just changed with no grid mutation — same
         // stale-snapshot class as a files-pane re-root, so re-persist here too.
         // (persistTabs dedups on identical bytes, so a no-op rename costs nothing.)
@@ -3096,10 +2688,10 @@ export class Pane implements VoiceTargetPane {
     // work is: a content pane is visibly what it is; an Alt+F overlay is tucked inside a
     // terminal that looks like any other; a DOCKED Alt+F editor looks like a permanent
     // fixture of the pane rather than something someone opened — `sideOf` only applies
-    // when the holder actually IS `fileEditView` (the `editorPaneView`/`workflowPaneView`
-    // branch above already took the "pane" case, so reaching here means it is).
+    // when the holder actually IS `fileEditView` (the `editorPaneView` branch
+    // above already took the "pane" case, so reaching here means it is).
     const host: DirtyHost =
-      this.editorPaneView || this.workflowPaneView
+      this.editorPaneView
         ? "pane"
         : this.embeds.sideOf("editor") !== null
           ? "docked"
@@ -3126,12 +2718,6 @@ export class Pane implements VoiceTargetPane {
     this.el.classList.toggle("maximized", on);
     this.maximizeBtn.textContent = on ? "⤡" : "⤢";
     this.maximizeBtn.title = on ? "Restore (Ctrl+Shift+M)" : "Maximize (Ctrl+Shift+M)";
-  }
-
-  /** Group accent color, if this pane carries an orchestration badge — used to
-   *  tint its chip in the minimize dock. */
-  get accentColor(): string | null {
-    return this.el.style.getPropertyValue("--group-color").trim() || null;
   }
 
   focus(): void {
@@ -3161,10 +2747,6 @@ export class Pane implements VoiceTargetPane {
       this.editorPaneView.el.focus();
       return;
     }
-    if (this.workflowPaneView) {
-      this.workflowPaneView.focus();
-      return;
-    }
     if (this.gitPaneView) {
       this.gitPaneView.el.focus();
       // NOT a refresh. Refreshing on focus is the obvious idea and it is wrong: the
@@ -3181,10 +2763,6 @@ export class Pane implements VoiceTargetPane {
     this.term.focus();
   }
 
-  // Delegated to PaneCompose (panecompose.ts), which carries the doc (#3498 F1).
-  focusCompose(): void { this.compose.focusCompose(); }
-  isComposeFocused(): boolean { return this.compose.isComposeFocused(); }
-
   /** Does this pane have an OPEN terminal? `term.element` is set by `term.open()`,
    *  which only the PTY-backed start paths call — so this is false for a files pane
    *  (#214, never), and for a welcome or dormant pane (not yet). The single honest
@@ -3196,10 +2774,8 @@ export class Pane implements VoiceTargetPane {
   }
 
   // Delegated to PaneCompose (panecompose.ts), which carries the doc (#3498 F1).
-  setVoicePhase(kind: "compose" | "terminal", phase: VoicePhase): void { this.compose.setVoicePhase(kind, phase); }
+  setVoicePhase(phase: VoicePhase): void { this.compose.setVoicePhase(phase); }
   pasteToTerminal(text: string): void { this.compose.pasteToTerminal(text); }
-  showVoiceStatus(msg: string): void { this.compose.showVoiceStatus(msg); }
-  insertTranscript(text: string): void { this.compose.insertTranscript(text); }
 
   /** Tear down DOM + terminal. Kills the PTY unless it already exited. */
   dispose(killBackend = true): void {
@@ -3213,8 +2789,6 @@ export class Pane implements VoiceTargetPane {
     clearTimeout(this.overflowCloseTimer);
     clearTimeout(this.fitTimer);
     clearTimeout(this.shiftTimer);
-    clearTimeout(this.compose.composeStatusTimer);
-    this.compose.cancelCostFrame(); // #3831: a pending cost-line redraw
     clearTimeout(this.lifecycle.flushTimer); // #720 output throttle
     clearTimeout(this.dirRefreshTimer); // #743 repo-signal throttle
     if (this.closeArmTimer !== null) clearTimeout(this.closeArmTimer); // two-click close
@@ -3225,7 +2799,6 @@ export class Pane implements VoiceTargetPane {
     // connect keeps a reference to its source pane (#1301).
     notifyPaneDisposed(this);
     this.compose.voiceIndicator?.remove();
-    this.compose.clearAttachments(); // revoke any lingering thumbnail object URLs
     this.views.dispose();
     // Drop any focus request parked for a view that will never render again,
     // so it cannot be picked up by a later instance of that view (#1091 slice
@@ -3235,8 +2808,6 @@ export class Pane implements VoiceTargetPane {
     this.filesView?.dispose();
     this.editorPaneView?.dispose();
     this.gitPaneView?.dispose();
-    this.workflowPaneView?.dispose();
-    this.structuredPaneView?.dispose();
     this.todoPaneView?.dispose();
     // Drop anything the #720 throttle was holding. Cheap on its own, and it
     // matters exactly when something else has gone wrong: a pane that is still

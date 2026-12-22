@@ -11,7 +11,6 @@ import type { Pane, PaneEvents, PaneOptions } from "./pane";
 import { SessionBrowser, timeAgo } from "./sessions";
 import { LeftPanel } from "./leftpanel";
 import { AgentsView } from "./agentsview";
-import { rosterIdleFor } from "./rosteridle";
 import { cacheAgeFor, cacheIdentityOfPane } from "./cacheage";
 import { reportHumanSession } from "./humansession";
 import { promptCostFor } from "./promptcost";
@@ -29,24 +28,13 @@ import {
   type SessionInfo,
 } from "./pty";
 import { decodeSettings, encodeSettings, setSettings, DEFAULT_SETTINGS } from "./settings";
-import { modal, confirmModal } from "./modal";
-import {
-  QUICK_BIND_TIMEOUT_S,
-  QUICK_OPENING_TRIES,
-  QUICK_OPENING_WAIT_MS,
-  quickChipView,
-  quickLaunchVerdict,
-  type QuickLaunchVerdict,
-  type QuickStatus,
-} from "./quickchip.ts";
-import { QuickRuns } from "./quickruns.ts";
+import { modal } from "./modal";
 import { SubmitLatch, SSH_PROFILE_GONE } from "./panesetup";
 import { reconnectSshPane } from "./sshreconnect";
 import {
   dirtyBuffers,
   dirtyBufferLines,
   quitDecision,
-  isDoaRevival,
   withDeadline,
   QUIT_FLUSH_TIMEOUT_MS,
   type DirtyBuffer,
@@ -63,37 +51,20 @@ import { initStatusBar } from "./statusbar";
 import { startModelDetection } from "./modelprobe";
 import { initHintBar } from "./hintbar";
 import { WelcomeForm, type WelcomeResult, type AgentLaunchSpec } from "./launcher";
+import { initBackendEvents, type BackendWiring } from "./backendevents";
+import { showPaneConnectMenu, disconnectPaneChannel, cancelPendingConnect } from "./channels";
 import {
-  initOrchestration,
-  launchOrchestrator,
-  orchListRecorded,
-  orchSessionRoles,
-  resumeOrchSession,
-  showPaneConnectMenu,
-  disconnectPaneChannel,
-  cancelPendingConnect,
   soloPrepare,
   soloBind,
   soloAdopt,
   adoptIfEligible,
-  leadPrepare,
-  leadBind,
-  quickStart,
-  quickStatus,
-  quickControl,
-  setQuickRuns,
-  badgeFor,
   confirmSoloCopilotAutopilot,
   SOLO_GROUP,
-  type OrchWiring,
-  type OrchTarget,
-  type OrchestratorConfig,
-  type AttentionItem,
-} from "./orchestration";
-import { LEAD_RESTORE_GUARDRAILS } from "./agents";
+} from "./solo";
+import type { AttentionItem } from "./boardapi";
 import { typeForkInto } from "./forkopen";
 import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
-import { tabAttention, sameAttention, findPaneByPty, orchestratorLaunchTarget } from "./tabroute";
+import { tabAttention, sameAttention, findPaneByPty } from "./tabroute";
 import { AttentionGate } from "./attentiongate";
 import {
   encodeTabs,
@@ -101,10 +72,8 @@ import {
   type PersistedTabs,
   type PersistedLayoutNode,
   type PersistedPane,
-  type PersistedEmbed,
 } from "./tabstore";
 import { decideRestore } from "./restoredecision";
-import { resumeFailureKind, offersStartFresh, resumeFailureReason } from "./resumeerror";
 import {
   planLayoutRestore,
   planPaneRestore,
@@ -113,14 +82,13 @@ import {
   stripSoloMcpFlags,
   appendSoloMcpArgs,
   shouldRespawnFresh,
-  findResumedPaneIndex,
   hasForkSession,
   shouldWatchCopilotOnRestore,
   sessionCliFromCommand,
   type RestoreAction,
   type SessionResumable,
 } from "./panerestore";
-import { sessionBadgeLabel } from "./sessionmeta";
+import { restoredPaneName, sessionBadgeLabel } from "./sessionmeta";
 import { showRestoreSplash } from "./restoresplash";
 import {
   planSessionAdoption,
@@ -128,9 +96,6 @@ import {
   type ReconcilePane,
   type SessionRecord,
 } from "./sessionreconcile";
-import { sessionRestoreRoute } from "./sessionroute";
-import { liveSessionAction } from "./panefocus";
-import { planGroupResume, partitionByGroup } from "./groupresume";
 import { startLiveness } from "./liveness";
 import {
   IDLE_RESTORE_CARD_STATE,
@@ -452,7 +417,7 @@ sideDock = new SideDock(workspaceEl, document.getElementById("grid-area")!, {
 //
 // `tabs.onChange` is the only subscription available, and it is a tab-SET
 // listener, not an active-tab one — it also fires on rename, colour, reorder,
-// close, an attention flip in any background tab, and orch-channel traffic.
+// close, an attention flip in any background tab, and channel traffic.
 // Following it unfiltered was a real defect (#1097 rev-767 B1): the dock re-reads
 // the active pane's LIVE cwd, so a `cd` the human typed minutes ago and that was
 // correctly ignored at the time would be adopted later, at whatever unrelated
@@ -475,23 +440,6 @@ tabs.onChange(() => {
 // over-firing that made the dock's own subscription a defect costs this one a
 // walk over open panes and a diff.
 tabs.onChange(() => refreshAgents());
-// #3679: a quick run is shown on the panes of the tab its group is bound to.
-// When that tab closes there is nothing left in this window to paint its
-// status onto, so it stops being polled here. The run is not ended by that —
-// the engine parks it when the pane that held the turn is gone — and it stays
-// reachable from the Quick task form's list of unfinished runs.
-//
-// "Shown" is asked of the panes as well as of the binding: a pane dragged to
-// another tab is still on screen after the tab its group was bound to closes,
-// and a run with a pane on screen is still painted, so it is still read.
-tabs.onChange(() =>
-  quickRuns.retain(
-    (group) =>
-      tabs.workspaceForGroup(group) !== undefined ||
-      tabs.tabs.some((ws) => ws.grid.allPanes().some((p) => p.orchGroupId === group))
-  )
-);
-
 // Voice push-to-talk (#58, Alt+S): the global capture controller finds its
 // insertion target via the active pane (of the active tab).
 voiceController.init(() => activeGrid().activePane);
@@ -607,20 +555,6 @@ function eventsFor(ws: Workspace): PaneEvents {
     // close it. Every human-initiated single-pane close — header ✕, dock chip ✕,
     // Ctrl+Shift+W — arrives through that one path.
     onCloseRequest: (pane) => ws.grid.closePane(pane),
-    // #2519: how many LIVE children a lead's close is about to end, for its
-    // arm-and-confirm tooltip. Counted over EVERY tab, not just this one: a
-    // child is routed into the lead's tab (`bindLeadTab`), but a human can drag
-    // a pane to another tab, and a confirm that under-reports what it destroys
-    // is worse than one that offers no number at all. The lead itself is
-    // excluded — it is the pane being closed, not one of its helpers — and so
-    // are dead panes, whose agents are already gone.
-    leadChildCount: (pane) => {
-      const group = pane.facts().orch?.group ?? null;
-      if (group === null) return null;
-      return tabs.tabs
-        .flatMap((t) => t.grid.allPanes())
-        .filter((p) => p !== pane && p.facts().orch?.group === group && p.facts().alive).length;
-    },
     // A pane header's ◫/⬓ — a human split gesture, so the pane being split is
     // the one that pays for the new one (#885 `halve`).
     onSplit: (pane, dir) => openWelcomeIn(ws, dir, pane, "halve"),
@@ -635,22 +569,8 @@ function eventsFor(ws: Workspace): PaneEvents {
         pane
       );
     },
-    // The file browser's "Open in workflow pane" (#222), on a .yml/.yaml row: the same
-    // call, one kind over. `openContentPane` was already generic — it needed nothing.
-    onOpenWorkflowPane: (pane, opts) => {
-      ws.grid.openContentPane(
-        eventsFor(ws),
-        { kind: "workflow", name: opts.name, root: opts.root, file: opts.file },
-        "row",
-        pane
-      );
-    },
     onMinimize: (pane) => ws.grid.minimize(pane),
     onMaximize: (pane) => ws.grid.toggleMaximize(pane),
-    onToggleGroupMinimize: (pane) => {
-      const groupId = pane.orchGroupId;
-      if (groupId) ws.grid.toggleGroupMinimize(groupId);
-    },
     // A content pane re-rooted, or a pane was renamed: the persisted layout is stale
     // but no grid event fired, so nothing else would save it (#214).
     onRecordChanged: (pane) => {
@@ -717,30 +637,10 @@ function findPaneAcrossTabs(ptyId: number): { ws: Workspace; pane: Pane } | null
 /** The tab a pane lives in, or null if it is in none (a disposed pane).
  *  A `Pane` holds no back-reference to its `Workspace` (see `TabRef` in
  *  `agentrows.ts`), so the answer is a walk, and this is the one place that
- *  walks it by pane IDENTITY rather than by pty — the lead paths below need it
- *  for a pane whose pty is being replaced. */
+ *  walks it by pane IDENTITY rather than by pty — a fork needs it for the pane
+ *  it was asked on. */
 function workspaceOfPane(pane: Pane): Workspace | null {
   return tabs.tabs.find((ws) => ws.grid.allPanes().includes(pane)) ?? null;
-}
-
-/** Register a freshly-minted lead group against the tab its pane opened in
- *  (#2519), which is what routes the lead's CHILDREN into that same tab.
- *
- *  `spawn_agent` from a lead produces an ordinary `OrchSpawnRequest` carrying
- *  the lead's group id, and the router (`orchWiring.targetForGroup`) opens it
- *  in `tabs.workspaceForGroup(group)` — or, finding none, in a NEW background
- *  tab it names after the repo. So without this binding a lead's helpers would
- *  scatter into a tab of their own, away from the human who asked for them,
- *  and `parentKey`'s (same group, same tab) rule would correctly refuse to nest
- *  any of them. This is that rule's other half, and it is the same
- *  `tabs.bindGroup` the orchestrator launch path calls for the same reason.
- *
- *  A no-op when the re-mint or the prepare produced no group (best-effort
- *  failure) or the pane's tab could not be found. */
-function bindLeadTab(ws: Workspace | null, remint: { orch?: { group: string } }): void {
-  if (!ws || !remint.orch) return;
-  tabs.bindGroup(remint.orch.group, ws.id);
-  persistTabs();
 }
 
 /** Make a pane VISIBLE and focused, wherever it is (#2365).
@@ -749,9 +649,8 @@ function bindLeadTab(ws: Workspace | null, remint: { orch?: { group: string } })
  * `switchTo`, `setActive`, `focus` — were maximize-blind and dock-blind:
  * `setActive` on a pane behind a maximized sibling flips a class under
  * `display:none`, and `focus()` on a hidden textarea is a browser no-op. So
- * an orchestrator pane could be hidden with its PTY still bound while the
- * Agents row, `orch-focus` and the Sessions tab all claimed to focus it and
- * did nothing the human could see.
+ * a pane could be hidden with its PTY still bound while the Agents row and
+ * the Sessions tab claimed to focus it and did nothing the human could see.
  *
  * One function, so those surfaces cannot drift apart again. The tab step is
  * here because `main.ts` is the only holder of `tabs`; the structural steps
@@ -766,35 +665,16 @@ function bindLeadTab(ws: Workspace | null, remint: { orch?: { group: string } })
  *
  * `humanInitiated` is the #155 bit and it is REQUIRED, not defaulted (#2365
  * review round 2, B1). True for a human gesture — an Agents row click, the
- * Sessions tab's Focus button. False for `orch-focus`, which the orchestrator's
- * `focus_agent` MCP tool emits with no human anywhere on the path: an agent may
- * say which pane it wants attention on, but it may not drop the human out of a
- * fullscreen they chose or pull a pane they docked back into the grid, because
- * both of those resize a PTY and constraint 1 bars an agent from doing that. */
+ * Sessions tab's Focus button. A path with no human on it must pass false: it may
+ * not drop the human out of a fullscreen they chose or pull a pane they docked
+ * back into the grid, because both of those resize a PTY and constraint 1 bars
+ * that. */
 function revealPane(ws: Workspace, pane: Pane, humanInitiated: boolean): void {
   tabs.switchTo(ws.id); // the pane's TAB first — a background tab hides everything in it…
   ws.grid.reveal(pane, humanInitiated); // …then whatever the asker is allowed to change, ending on the focus.
 }
 
-/** The live orchestrator pane of a group, in whichever tab of this window
- *  holds it (#2365).
- *
- *  A live scan over the panes that exist, never a maintained group→pane
- *  side-map — the discipline `tabroute.ts`'s `findPaneByPty` argues for: a
- *  pane close, a promotion or a tab teardown leaves a side-map stale with
- *  nothing to notice it, and the answer here is only ever wanted at the
- *  moment of a click. `allPanes()` so a DOCKED orchestrator is found — being
- *  unreachable is the whole case this exists for. */
-function findOrchestratorPane(groupId: string): { ws: Workspace; pane: Pane } | null {
-  for (const ws of tabs.tabs) {
-    for (const pane of ws.grid.allPanes()) {
-      if (pane.orchGroupId === groupId && pane.orchRole === "orchestrator") return { ws, pane };
-    }
-  }
-  return null;
-}
-
-// ---------- project tabs: orchestration routing (#63) ----------
+// ---------- project tabs (#63) ----------
 
 /** Open a new tab the way the user expects (#63): create + activate it, then
  *  present the welcome / pane-setup surface — the SAME starting surface a fresh
@@ -803,32 +683,6 @@ function findOrchestratorPane(groupId: string): { ws: Workspace; pane: Pane } | 
 function openUserTab(): void {
   const ws = tabs.newTab();
   openWelcomeIn(ws);
-  persistTabs();
-}
-
-/** A short project name for a tab, from a repo/worktree path's last segment. */
-function projectName(path: string): string {
-  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
-  return parts[parts.length - 1] || "project";
-}
-
-/** Launch an orchestrator into its OWN project tab (created + activated + named
- *  from the repo), then bind the group→tab routing so its workers land here and
- *  focus/attention resolve to this tab (#63). */
-async function launchOrchestratorTab(config: OrchestratorConfig): Promise<void> {
-  const ws = tabs.newTab();
-  tabs.renameTab(ws.id, projectName(config.repo));
-  try {
-    const { groupId } = await launchOrchestrator(ws.grid, eventsFor(ws), config);
-    tabs.bindGroup(groupId, ws.id);
-  } catch (err) {
-    // The tab was created + activated before the launch could fail; don't leave
-    // the human staring at a stranded empty tab (and don't leak one per retry) —
-    // tear it down before propagating (#194 P4 MED-5). The caller re-focuses the
-    // form's own tab and re-enables it.
-    tabs.closeTab(ws.id);
-    throw err;
-  }
   persistTabs();
 }
 
@@ -878,35 +732,8 @@ function applyAttention(items: AttentionItem[]): void {
   refreshAgents();
 }
 
-/** The quick runs this window is showing (#3679). `apply` paints a run's status
- *  onto every pane of its group, in whichever tab they are — header chrome
- *  only, so nothing here can reach a terminal's size. */
-const quickRuns = new QuickRuns({
-  status: quickStatus,
-  apply(group, status) {
-    for (const ws of tabs.tabs) {
-      for (const pane of ws.grid.allPanes()) {
-        if (pane.orchGroup === group) pane.setQuick(quickChipView(status, pane.orchAgent));
-      }
-    }
-  },
-});
-setQuickRuns(quickRuns);
-
-/** The tab layer as the orchestration event router sees it (OrchWiring). */
-const orchWiring: OrchWiring = {
-  targetForGroup(req): OrchTarget {
-    let ws = tabs.workspaceForGroup(req.group_id);
-    if (!ws) {
-      // First sight of a group with no tab (e.g. a rejoin before its
-      // orchestrator restored) — open a background project tab for it.
-      ws = tabs.newTab(false);
-      tabs.renameTab(ws.id, projectName(req.cwd || req.name));
-      tabs.bindGroup(req.group_id, ws.id);
-      persistTabs();
-    }
-    return { grid: ws.grid, paneEvents: eventsFor(ws) };
-  },
+/** The tab layer as the backend event router sees it (BackendWiring). */
+const backendWiring: BackendWiring = {
   async openForkedPane(source, opts): Promise<boolean> {
     // The fork opens BESIDE its source, in the same tab: a side quest on the
     // same work belongs next to the work, and the human right-clicked here.
@@ -926,20 +753,7 @@ const orchWiring: OrchWiring = {
     // the child its own, best-effort exactly as every other path treats it:
     // a failed mint opens a delivery-only pane, adoptable later via Connect,
     // rather than failing a fork the human asked for.
-    //
-    // `lead: false` unconditionally: a fork is never a lead, whatever its
-    // source was (the one-root invariant). What a LEAD source does change
-    // (#3318 F2) is the STRIP — its line carries loomux's lead marker beside
-    // the identity, and a plain Solo re-mint must not inherit it — so the
-    // marker is shed while the identity re-minted is a solo one.
-    const remint = await remintSoloIdentity(
-      opts.name,
-      opts.cwd,
-      opts.command,
-      opts.argv,
-      false,
-      opts.sourceWasLead === true
-    );
+    const remint = await remintSoloIdentity(opts.name, opts.cwd, opts.command, opts.argv);
     const pane = await ws.grid.openPane(
       {
         name: opts.name,
@@ -965,47 +779,10 @@ const orchWiring: OrchWiring = {
     if (typed === "confirmed") showToast(`Forked “${source.name}” — the original is untouched.`, "info");
     return true;
   },
-  findByPty(ptyId): Pane | undefined {
-    return findPaneAcrossTabs(ptyId)?.pane;
-  },
   allGrids(): Grid[] {
     return tabs.tabs.map((ws) => ws.grid);
   },
-  focusPty(ptyId): void {
-    const found = findPaneAcrossTabs(ptyId);
-    if (!found) return;
-    // #2365: a REVEAL, not a focus. This used to be its own copy of switchTo
-    // + setActive + focus, which did nothing visible for a pane behind a
-    // maximized sibling or in the dock.
-    //
-    // `false` — and this is the whole of B1 (#2365 review round 2). The only
-    // caller of `focusPty` is the `orch-focus` listener, and `orch-focus` is
-    // emitted from exactly one place: `Registry::focus_agent`, reached only
-    // from the `focus_agent` MCP tool, which every orchestrator is told about
-    // in its template and which no human gates. So this is an UNPROMPTED AGENT
-    // ACTION, and a reveal that exited fullscreen or un-docked a pane here
-    // would resize a PTY on an agent's say-so — exactly the class constraint 1
-    // bars and #155 already closed for the spawn path. The agent still gets
-    // the tab switch, the active pane and the focus; it does not get to
-    // rearrange the human's layout.
-    revealPane(found.ws, found.pane, false);
-  },
   applyAttention,
-  bindGroupForPane(pane, groupId): void {
-    // #407: the promoted pane never moved, so its group belongs to the tab it is
-    // already in. Silent no-op if the pane isn't in any grid (it was closed
-    // mid-promotion) — there is no tab to bind, and the group is durable either way.
-    const ws = tabs.tabs.find((t) => t.grid.allPanes().includes(pane));
-    if (!ws) return;
-    tabs.bindGroup(groupId, ws.id);
-    persistTabs();
-  },
-  forgetGroup(groupId): void {
-    tabs.forgetGroup(groupId);
-    // A group that has ended is not a run to keep polling or painting (#3679).
-    quickRuns.forget(groupId);
-    persistTabs();
-  },
   refreshTabBar(): void {
     tabs.touch();
   },
@@ -1082,22 +859,19 @@ async function loadPersistedTabs(): Promise<string | null> {
 }
 
 /** Is there prior state worth a restore prompt? Requires at least one tab AND
- *  something to bring back — a captured pane layout, a bound orchestration group,
- *  or simply more than one tab. A lone plain tab with no layout isn't worth
+ *  something to bring back — a captured pane layout, or simply more than one tab. A lone plain tab with no layout isn't worth
  *  prompting over ("restore" would just re-open a blank tab), so we go fresh —
  *  this is the `hasSnapshot` input to decideRestore (restoredecision.ts). */
 function hasRestorableContent(saved: PersistedTabs | null): boolean {
   if (!saved || saved.tabs.length === 0) return false;
-  return saved.tabs.some((t) => t.layout != null || t.groupId != null) || saved.tabs.length > 1;
+  return saved.tabs.some((t) => t.layout != null) || saved.tabs.length > 1;
 }
 
-/** Rebuild the saved tab set on boot: every tab's name/color/order/group binding
- *  AND its captured pane layout (#194 P4). Terminals re-spawn (right shell + cwd),
- *  agent panes auto-resume their recorded session (no prompt) or fall to a dormant
- *  Start placeholder, and orchestration panes come back DORMANT with a Resume
- *  button — the whole group is revived only by the human via resumeOrchSession, so
- *  nothing here spawns a group (the no-double-spawn contract). Group→tab bindings
- *  survive so a later resume/rejoin still routes into the right tab. */
+/** Rebuild the saved tab set on boot: every tab's name/color/order AND its
+ *  captured pane layout (#194 P4). Terminals re-spawn (right shell + cwd), agent
+ *  panes auto-resume their recorded session (no prompt) or fall to a dormant
+ *  Start placeholder, and a pane kind this build no longer has comes back as the
+ *  welcome form. */
 async function restoreSessionTabs(saved: PersistedTabs, resumable?: SessionResumable): Promise<void> {
   // Track the tabs WE create so activeIndex resolves against them, not against
   // tabs.tabs — the pre-splash seed tab sits at index 0 and would offset it (BUG-2).
@@ -1107,20 +881,15 @@ async function restoreSessionTabs(saved: PersistedTabs, resumable?: SessionResum
     restored.push(ws);
     tabs.renameTab(ws.id, t.name);
     tabs.setColor(ws.id, t.color);
-    // EVERY group this tab owned (#485), not just the first: a tab can hold two
-    // orchestration groups, and binding only one left the second group's
-    // rejoined panes routing into a freshly minted background tab instead of
-    // back here. `groupIds` decodes to `[groupId]` for a pre-#485 snapshot, so
-    // a single-group tab binds exactly what it always did.
-    for (const g of t.groupIds ?? (t.groupId ? [t.groupId] : [])) tabs.bindGroup(g, ws.id);
     if (t.layout) await rebuildLayout(ws, t.layout, resumable);
     if (t.docked?.length) await restoreDocked(ws, t.docked, resumable);
-    // #3679: after the panes exist, so the chip has something to land on. A
-    // group with no quick run answers `exists: false` and is simply not kept.
-    for (const g of t.groupIds ?? (t.groupId ? [t.groupId] : [])) void quickRuns.refresh(g);
   }
   const activeWs = restored[saved.activeIndex];
   if (activeWs) tabs.switchTo(activeWs.id);
+  if (legacyOrchSeen) {
+    legacyOrchSeen = false;
+    showToast("An orchestration pane from an earlier Orrerix version was not restored.", "info");
+  }
 }
 
 /** Replay a persisted layout tree into a tab's grid via panerestore's ordered
@@ -1201,32 +970,20 @@ async function remintSoloIdentity(
   cwd: string | undefined,
   command: string | undefined,
   argv: string[] | undefined,
-  // #2519: this pane was a LEAD, so what gets re-minted is a whole lead GROUP
-  // rather than a channel identity. Defaulted so every pre-existing caller
-  // reads unchanged; only the three agent-restore arms pass it.
-  lead = false,
-  // #3318 F2: strip the lead marker WITHOUT re-minting a lead — a fork of a
-  // lead pane is a Solo pane. Defaults to `lead`, so every other caller's
-  // strip is exactly what it was.
-  stripLeadMarker = lead
+  // The snapshot says this pane was a (legacy) lead. It restores as a plain solo
+  // agent: the flag only tells the strip to shed the lead marker.
+  wasLead = false
 ): Promise<{
   command?: string;
   argv?: string[];
   channelAgent?: { group: string; agentId: string; role: string; canSend: boolean };
-  /** The orchestration identity a re-minted LEAD pane must open with (#2519)
-   *  — `PaneOptions.orchGroup`/`orchRole`/`orchAgent`, not `channelAgent`:
-   *  those are what give the pane its role badge, its audit button and (through
-   *  `PaneFacts.orch`) its Agents-tab children. Absent for every non-lead
-   *  restore, and for a lead whose re-mint failed. */
-  orch?: { group: string; agentId: string };
   bind: (ptyId: number) => void;
 }> {
-  // `lead` reaches the STRIP as well as the branch below it (#2519 C2): the
-  // claude arm excises loomux's `--disallowedTools Agent` marker only for a pane
-  // that really was a lead, so a SOLO pane whose human typed that same flag
-  // themselves keeps it across a restore (C1 review F2, closed here).
-  const stripped = stripSoloMcpFlags(command, argv, stripLeadMarker);
-  if (lead) return remintLeadIdentity(name, cwd, stripped);
+  // `wasLead` reaches the STRIP: the claude arm excises loomux's
+  // `--disallowedTools Agent` marker only for a pane that really was a lead, so a
+  // SOLO pane whose human typed that same flag themselves keeps it across a
+  // restore.
+  const stripped = stripSoloMcpFlags(command, argv, wasLead);
   // The pane's own launch recorded whether it had Orrerix tools: its command carries the
   // flags or it does not (#3968). The launcher's checkbox only seeds a NEW pane.
   if (!stripped.cli) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
@@ -1250,84 +1007,9 @@ async function remintSoloIdentity(
   }
 }
 
-/** Re-mint a restored LEAD pane's group (#2519) — `remintSoloIdentity`'s lead
- *  arm, split out because almost nothing about it is the same question.
- *
- *  A lead group is RE-MINTED, never resumed: its children's worktrees and
- *  sessions are gone, their panes are not restored, and the backend refuses a
- *  resume of one outright. So this mints a FRESH group for the same pane, on the
- *  same command line, and hands back the orchestration identity the pane opens
- *  with — the shape a live launch produces, arrived at by a different road.
- *
- *  `stripSoloMcpFlags` has already run on the recorded command: it removes the
- *  dead `--mcp-config` pointing at a config the last exit deleted AND the lead
- *  marker beside it (`--disallowedTools Agent`, #2519 C1), so the fresh
- *  `mcp_args` are appended to a clean line rather than duplicated onto a stale
- *  one. It reports a `cli` for any line carrying loomux's own MCP identity;
- *  a lead line always does, since the backend refuses to prepare one for a CLI
- *  with no command-line MCP seam.
- *
- *  BEST-EFFORT, like every other re-mint on this path: a failed prepare leaves
- *  the pane booting on the stripped line as an ORDINARY agent pane — no group,
- *  no tools, no badge — which is legible and recoverable (close it, launch a
- *  new one), where replaying a dead group's flags would not be. */
-async function remintLeadIdentity(
-  name: string,
-  cwd: string | undefined,
-  stripped: { cli: string | null; command?: string; argv?: string[] }
-): Promise<{
-  command?: string;
-  argv?: string[];
-  orch?: { group: string; agentId: string };
-  bind: (ptyId: number) => void;
-}> {
-  if (!stripped.cli) return { command: stripped.command, argv: stripped.argv, bind: () => {} };
-  try {
-    const prepared = await leadPrepare(stripped.cli, cwd ?? "", name, LEAD_RESTORE_GUARDRAILS);
-    const withArgs = appendSoloMcpArgs(stripped.command, stripped.argv, prepared.mcp_args);
-    return {
-      command: withArgs.command,
-      argv: withArgs.argv,
-      orch: { group: prepared.group_id, agentId: prepared.agent_id },
-      bind: (ptyId: number) => {
-        void leadBind(prepared.agent_id, ptyId).catch((err) => {
-          // The pane is open and typable, so this is not a launch failure — but
-          // the kickoff is what tells a lead it IS one, so a swallowed failure
-          // here leaves a pane holding a live group and fleet tools with no idea
-          // it has them (review round 1, premortem). Said, not silent, on the
-          // same channel the launch path uses.
-          showToast(`"${name}" restored as a lead, but its briefing didn't arrive: ${String(err)}`, "error");
-        });
-      },
-    };
-  } catch (err) {
-    // SURFACED, unlike the solo re-mint's silent fallback beside it, and for the
-    // reason the launch path gives: a pane that was a lead comes back as an
-    // ordinary agent pane, which is a capability the human had and no longer
-    // has. It still BOOTS — the alternative is a pane that refuses to open on a
-    // restart — but it does not do so quietly.
-    showToast(`"${name}" restored without its orrerix subagents: ${String(err)}`, "error");
-    return { command: stripped.command, argv: stripped.argv, bind: () => {} };
-  }
-}
-
-/** The `PaneOptions` a re-minted lead identity contributes (#2519), or nothing
- *  at all when there is none — spread into the three agent-restore arms so each
- *  one states the lead case once, in the same place it states the solo case.
- *
- *  The BADGE is built here rather than by the pane, from `badgeFor`, which is
- *  the same function the orchestrator-driven spawn path uses: one definition of
- *  what a role chip says, so a lead's "LEAD 1" and its children's "W 3" are
- *  minted by the same code and carry the same group colour. */
-function leadPaneOptions(remint: { orch?: { group: string; agentId: string } }) {
-  if (!remint.orch) return {};
-  return {
-    orchGroup: remint.orch.group,
-    orchRole: "lead",
-    orchAgent: remint.orch.agentId,
-    badge: badgeFor({ group_id: remint.orch.group, agent_id: remint.orch.agentId, role: "lead" }),
-  };
-}
+/** Set when a restore met an orchestration pane from an earlier build, so the
+ *  restore can say once that it was not brought back. */
+let legacyOrchSeen = false;
 
 /** Open the ONE pane a restore action describes, per the adopted hybrid. Shared
  *  by the layout replay (with the step's dir/anchor) and docked restore (default
@@ -1382,7 +1064,6 @@ async function openActionPane(
           // its next capture discharges the flag idempotently rather than
           // reading as an ordinary pane whose line happens to say --fork-session.
           forkOf: a.forkOf ?? undefined,
-          ...leadPaneOptions(remint),
           background: true,
         },
         events,
@@ -1392,7 +1073,6 @@ async function openActionPane(
       if (pane.ptyId !== null) remint.bind(pane.ptyId);
       if (pane.agentCli !== null) await adoptIfEligible(pane);
       reportHumanSession(pane);
-      bindLeadTab(ws, remint);
       // #456: a restored kickoff is trusted no differently than a fresh one
       // (#364's own precedent for the group path) — checked against the
       // FINAL command (post `remintSoloIdentity` — the MCP re-mint above
@@ -1449,7 +1129,6 @@ async function openActionPane(
           // its next capture discharges the flag idempotently rather than
           // reading as an ordinary pane whose line happens to say --fork-session.
           forkOf: a.forkOf ?? undefined,
-          ...leadPaneOptions(remint),
           background: true,
         },
         events,
@@ -1459,7 +1138,6 @@ async function openActionPane(
       if (pane.ptyId !== null) remint.bind(pane.ptyId);
       if (pane.agentCli !== null) await adoptIfEligible(pane);
       reportHumanSession(pane);
-      bindLeadTab(ws, remint);
       // #456: see the identical guard in "resume-agent" above.
       if (shouldWatchCopilotOnRestore(remint.command ?? null, remint.argv ?? null) && pane.ptyId !== null) {
         void confirmSoloCopilotAutopilot(pane.ptyId, "copilot").catch(() => {
@@ -1479,23 +1157,14 @@ async function openActionPane(
         argv: a.argv,
         shellKind: null,
         sessionId: null,
-        role: null,
-        groupId: null, // an agent pane belongs to no orchestration group (#485)
         // #3319: a placeholder the human just asked for is not one they
         // have marked — a watch is only ever set by the gesture that sets it.
         watched: false,
         file: null,
         sshProfileId: null, // …nor to an SSH connection (#887 S4)
-        // #2519: carried through so a dormant LEAD placeholder that is never
-        // started still captures as a lead on the next quit — `Pane.capture`
-        // returns this record verbatim for a pane that stayed dormant, so a
-        // `false` here would silently demote the pane one boot later.
-        lead: a.lead,
-        // #3318 F1: same carry-through as `lead` above, and for the same
-        // reason — `Pane.capture` returns a dormant record verbatim, so a
+        // #3318 F1: `Pane.capture` returns a dormant record verbatim, so a
         // `null` here would silently un-mark a forked pane one boot later.
         forkOf: a.forkOf,
-        embeds: [],
       };
       let pane: Pane;
       // #479 B: this card's whole reason for existing IS "no resumable
@@ -1543,13 +1212,11 @@ async function openActionPane(
               channelAgent: remint.channelAgent,
               // #3318 F1 — as the resume/fresh arms above.
               forkOf: a.forkOf ?? undefined,
-              ...leadPaneOptions(remint),
-            });
+                });
             if (pane.ptyId !== null) remint.bind(pane.ptyId);
             if (pane.agentCli !== null) await adoptIfEligible(pane);
             reportHumanSession(pane);
-            bindLeadTab(ws, remint);
-            // #456: today's most-reachable copilot restore path — copilot
+                  // #456: today's most-reachable copilot restore path — copilot
             // never carries a tracked session id on this build, so it always
             // restores dormant (see panerestore.ts's `decide()`). Same guard
             // as "resume-agent"/"fresh-agent" above.
@@ -1645,9 +1312,6 @@ async function openActionPane(
         command: null,
         argv: null,
         shellKind: null,
-        // #2519, and the same boundary the fields below restate: an SSH pane can
-        // never be an orchestration member, so it can never have been a lead.
-        lead: false,
         // #3319: a placeholder the human just asked for is not one they
         // have marked — a watch is only ever set by the gesture that sets it.
         watched: false,
@@ -1655,17 +1319,9 @@ async function openActionPane(
         // the gesture is not offered on an SSH pane at all.
         forkOf: null,
         sessionId: a.sessionId,
-        // The #887/#888 boundary, restated where the placeholder is built: an
-        // SSH pane is never an orchestration member, so this record carries no
-        // role, no group, and no docked orchestration views. The restore ACTION
-        // has no field to carry one either (panerestore.ts) — this is the second
-        // half of the same guarantee, at the only other place a record is made.
-        role: null,
-        groupId: null,
         file: null,
         sshProfileId: a.profileId,
         ...(a.remote ? { sshRemote: a.remote } : {}),
-        embeds: [],
       };
       let pane: Pane;
       /** One reconnect attempt. `useRecordedSession: false` forces the fresh
@@ -1740,23 +1396,15 @@ async function openActionPane(
       );
     }
     case "open-files":
-    case "open-editor":
-    case "open-workflow": {
-      // A file explorer / file editor / workflow pane comes straight back — no process,
+    case "open-editor": {
+      // A file explorer / file editor pane comes straight back — no process,
       // no session, no credits. The one thing that can have changed under it is the
       // folder: deleted, renamed, or on a drive that isn't mounted this boot. A pane
       // rooted at a vanished directory would render an empty tree and a mystery, so fail
       // SOFT to the welcome form in that slot with a message — the human re-points it in
-      // two clicks, and the rest of the layout restores around it (#214, #217, #222).
-      //
-      // The WORKFLOW pane probes the same way (is the root a readable directory?) and
-      // deliberately does NOT probe the workflow FILE: a repo whose workflow file
-      // has been deleted is not a broken pane, it is a pane with nothing in it yet — and
-      // it opens on the empty state that offers to create one.
-      const kind =
-        a.type === "open-files" ? "files" : a.type === "open-editor" ? "editor" : "workflow";
-      const what =
-        kind === "files" ? "File explorer" : kind === "editor" ? "File editor" : "Workflow pane";
+      // two clicks, and the rest of the layout restores around it (#214, #217).
+      const kind = a.type === "open-files" ? "files" : "editor";
+      const what = kind === "files" ? "File explorer" : "File editor";
       const root = a.root;
       // #1042: the trusted webview re-declaring its OWN persisted state — the
       // same authority that admitted this root when the human first pointed the
@@ -1785,8 +1433,7 @@ async function openActionPane(
           root,
           // The editor reopens the file it was showing (a path — never a buffer; see
           // panerestore). A file deleted since just fails to open with a toast, in a
-          // pane that is otherwise back exactly as it was. The workflow pane's file rides
-          // the same field, and an ABSENT one means the default workflow path.
+          // pane that is otherwise back exactly as it was.
           file: a.type === "open-files" ? undefined : a.file ?? undefined,
           background: true,
         },
@@ -1838,62 +1485,13 @@ async function openActionPane(
       );
       return openWelcomeIn(ws, dir, anchor);
     }
-    case "dormant-group": {
-      // The one credit/process-storm-sensitive case: keep the WHOLE group dormant.
-      // The Resume button revives it via resumeOrchSession — the only path that
-      // spawns it — so this placeholder itself spawns nothing (no double-spawn).
-      const record: PersistedPane = {
-        paneKind: "orch",
-        name: a.name,
-        cwd: null,
-        command: null,
-        argv: null,
-        shellKind: null,
-        // #2519: an `orch` placeholder is a member of a RESUMABLE group, which
-        // is the one thing a lead pane is not — a lead persists as `agent`
-        // (`Pane.liveKind`), so this arm can never be reached for one.
-        lead: false,
-        // #3319: a placeholder the human just asked for is not one they
-        // have marked — a watch is only ever set by the gesture that sets it.
-        watched: false,
-        // #3318 F1: and for the same reason it can never be a fork — a forked
-        // pane persists as `agent`, never as an `orch` placeholder.
-        forkOf: null,
-        // Carry the captured member identity so a group resume restores exactly
-        // the panes that were live at close (#194.5) and re-capture is exact.
-        sessionId: a.sessionId,
-        role: a.role,
-        // …including WHICH group it belongs to (#485): the click below resumes
-        // this placeholder's own group, not whatever group the tab is bound to.
-        groupId: a.groupId,
-        file: null,
-        // An orchestration pane is never an SSH pane — the #887/#888 boundary
-        // refuses that combination before any process starts.
-        sshProfileId: null,
-        // The docked-view preferences (#361) ride along too, so re-capturing
-        // a still-dormant tab (Resume never clicked) reproduces them byte
-        // for byte, and resumeDormantGroup can reapply them once the pane
-        // they belong to is actually resumed.
-        embeds: a.embeds,
-      };
-      const content = dormantCard({
-        action: "Resume group",
-        pendingLabel: "Resuming…",
-        errorTitle: "Couldn't resume this group",
-        title: a.name,
-        body: "Orchestration group — dormant. Resume brings the whole group back; no agents run until you do.",
-        // In-flight guard (#194 P4 MED-3): resumeDormantGroup awaits, and the
-        // card's own state machine holds "pending" until it settles — a second
-        // click while it's running is a no-op (nextRestoreCardState), not a
-        // double-create of the group (two orchestrator PTYs), the exact
-        // double-spawn the contract forbids. #479: unlike the old bare
-        // disable/re-enable, a genuine failure now lands on the card's error
-        // state (red, the diagnostic message from resumeDormantGroup) instead
-        // of silently reverting to the same neutral "Resume group" card with
-        // only a toast to show for it.
-        onClick: () => resumeDormantGroup(ws, record),
-      });
-      return ws.grid.openDormantPane(events, record, content, dir, anchor);
+    case "welcome-legacy": {
+      // A pane kind this build no longer has (an orchestration pane, or the
+      // workflow editor). The slot comes back as the welcome form so the tab
+      // keeps its shape. One toast per restore says so for an orchestration
+      // pane; the caller raises it (`restoreSessionTabs`).
+      if (a.legacy === "orch") legacyOrchSeen = true;
+      return openWelcomeIn(ws, dir, anchor);
     }
   }
 }
@@ -2083,267 +1681,6 @@ function addDormantCardAction(
   card.appendChild(btn);
 }
 
-/** Groups with a resume in flight (#194 P4). A restored group tab renders one
- *  Resume card per persisted orch pane, so two DIFFERENT buttons of the same
- *  group can race — each button's own guard can't see the other. The backend
- *  already refuses a double-create (safe either way), but this per-group latch
- *  suppresses the redundant error toast the loser would otherwise raise. */
-const resumingGroups = new Set<string>();
-
-/** Revive the dormant orchestration group bound to `ws` (the Resume button on a
- *  dormant-group placeholder). ONE click restores exactly the panes that were LIVE
- *  at close — no more (demo round 4). The member set is the tab's CAPTURED dormant
- *  ORCH placeholders (one per orch pane open at close), NOT the backend's full
- *  historical roster (which lists every worker the group ever had — resuming that
- *  over-restores). The orchestrator relaunches the control plane (MCP identity,
- *  task board) via resumeOrchSession, then every captured worker/reviewer/planner
- *  with a resumable session REJOINS — the backend re-registers each into the
- *  now-live group (so the orchestrator can message it) and its pane arrives in this
- *  tab via the group→tab routing. Sequential, orchestrator first (a delegate can't
- *  rejoin a group that isn't live yet). The per-group latch covers the whole set,
- *  so it's one atomic restore — no double-spawn of any member. The dormant ORCH
- *  placeholders are cleared afterward, replaced by the resumed panes.
- *
- *  WHAT DOESN'T re-attach: a captured delegate whose session was never prompted has
- *  no transcript, so `--resume` would fail and strand a dead pane, and the frontend
- *  can't spawn a fresh GROUP-registered worker (only the orchestrator does). Such
- *  members are reported and skipped; the orchestrator can respawn them on demand.
- *  Members of the group that were NOT open at close stay dead — they remain
- *  resumable later from the session browser (out of scope here, by design). */
-async function resumeDormantGroup(
-  ws: Workspace,
-  clicked: PersistedPane
-): Promise<RestoreCardResult> {
-  // WHICH GROUP THIS CLICK RESUMES (#485): the clicked placeholder's own
-  // recorded group. Reading it off the TAB is what let a two-group tab resume
-  // group A, drop B's orchestrator without a word, and rejoin B's delegates
-  // into A. The tab binding is only the fallback for a pre-#485 snapshot,
-  // where no placeholder recorded a group at all.
-  const groupId = clicked.groupId ?? tabs.groupForWorkspace(ws.id);
-  if (!groupId) {
-    leftPanel.toggle("sessions"); // no binding to resume from — let the human pick a session
-    return { ok: true };
-  }
-  // Another card of this same group is already resuming — the whole group comes
-  // back at once, so ignore the duplicate rather than re-run the multi-pane resume.
-  if (resumingGroups.has(groupId)) return { ok: true };
-  resumingGroups.add(groupId);
-  try {
-    // The member set is the CAPTURED orch panes — the tab's dormant ORCH
-    // placeholders, one per orch pane that was live at close, each carrying its own
-    // session id + role. This is the fix for the over-restore regression: the set
-    // comes from what was captured, NEVER expanded by session_roles().
-    //
-    // …and only the placeholders belonging to THIS group (#485). A second
-    // group's placeholders in the same tab are not members of this plan, are
-    // not rejoined by it, and (step 4) are not cleared by it — they keep their
-    // own Resume card, which resumes their own group.
-    const myPanes = partitionByGroup(
-      ws.grid
-        .allPanes()
-        .filter((p) => p.isDormant && p.dormantKind === "orch" && p.restoreRecord !== null)
-        .map((p) => ({ pane: p, groupId: p.restoreRecord!.groupId })),
-      clicked.groupId
-    ).mine;
-    const orchRecords = myPanes.map((m) => m.pane.restoreRecord as PersistedPane);
-    const captured = orchRecords
-      .filter((r) => r.sessionId !== null)
-      .map((r) => ({
-        sessionId: r.sessionId as string,
-        role: r.role ?? "worker",
-        // Each member's OWN group travels into the plan (#485), so the plan
-        // itself — not this wiring — is what refuses a foreign member.
-        groupId: r.groupId,
-      }));
-    // The docked-view preferences (#361) aren't part of the resume plan
-    // itself (planGroupResume only orders/gates on session id + role) —
-    // they're captured UI preferences, reapplied below once each member's
-    // pane actually comes back, by matching sessionId the same way the plan
-    // itself does.
-    const embedsBySession = new Map<string, PersistedEmbed[]>();
-    for (const r of orchRecords) {
-      if (r.sessionId && r.embeds.length) embedsBySession.set(r.sessionId, r.embeds);
-    }
-    // resumeOrchSession only returns the group id — "the pane itself is located
-    // later by scanning live panes" (orchestration.ts) — so this does the same,
-    // matching on the session id we just asked it to resume. The dormant-
-    // exclusion DECISION (a stale placeholder for this same member carries the
-    // identical captured session id and must never shadow the real match) is
-    // the pure, tested `findResumedPaneIndex` (panerestore.ts); only the live
-    // pane traversal itself is wiring, hand-validated like the rest of this
-    // function's grid access.
-    const findResumedPane = (sessionId: string): Pane | undefined => {
-      const panes = ws.grid.allPanes();
-      const idx = findResumedPaneIndex(
-        panes.map((p) => ({ isDormant: p.isDormant, sessionId: p.capture()?.sessionId ?? null })),
-        sessionId
-      );
-      return idx === -1 ? undefined : panes[idx];
-    };
-    // Captured members with no resumable id (e.g. a copilot delegate — copilot
-    // mints its own session id after boot, so there's nothing to --resume). They
-    // can't be brought back, but they WERE live at close, so they're counted in the
-    // skip toast below rather than silently dropped from the tally.
-    const idlessCount = orchRecords.length - captured.length;
-
-    if (captured.length === 0) {
-      // No captured orch session ids (a group captured before per-pane session
-      // capture, or a copilot-only group with no resumable ids) — let the human
-      // resume it from the session browser instead of guessing at the roster.
-      showToast(
-        "This restored group has no captured agent sessions — resume it from the session browser.",
-        "info"
-      );
-      leftPanel.toggle("sessions");
-      return { ok: true };
-    }
-
-    let resumableIds = new Set<string>();
-    try {
-      // #493: the SHARED session list, not a scan of this path's own. This line
-      // used to call `listSessions()` directly, and the breadcrumb log caught
-      // what that cost: a restore click ~4s into boot issued a second, fully
-      // concurrent scan of the same 826 files while the sidebar's boot prefetch
-      // was still running (12.9s + 16.7s, contending), and the group restore
-      // then waited on it — the second, unfixed half of #479's restore lag.
-      // `ensureLoaded()` reuses the prefetch's rows, or joins the prefetch if
-      // it's still in flight, and only scans if neither can answer. Freshness
-      // isn't what this check needs: it asks whether ids CAPTURED AT CLOSE still
-      // have transcripts, and a transcript the newest read already saw hasn't
-      // stopped existing since.
-      resumableIds = new Set((await sessions.ensureLoaded()).map((s) => s.id));
-    } catch {
-      /* empty → assume resumable below */
-    }
-    const seenAny = resumableIds.size > 0;
-    const plan = planGroupResume(
-      captured,
-      (sid) => (seenAny ? resumableIds.has(sid) : true),
-      clicked.groupId
-    );
-
-    if (plan.ambiguous) {
-      // Two orchestrators in one tab and no recorded group to tell them apart
-      // — a snapshot written before #485. Refusing is the whole point: the old
-      // behavior kept one, dropped the other silently, and rejoined the
-      // dropped group's delegates into the survivor. The session browser knows
-      // each session's real group, so send the human there.
-      const message =
-        "This tab's saved layout holds more than one orchestrator and doesn't record which group each belongs to (saved by an older build) — resume each group from the session browser.";
-      showToast(message, "error");
-      leftPanel.toggle("sessions");
-      return { ok: false, message };
-    }
-    if (!plan.orchestrator) {
-      // A stale orchestrator (transcript gone) is gated the same way delegates are:
-      // fall back to the browser rather than relaunch into a dead orchestrator pane.
-      // #479 B: this IS a "no resumable session" outcome for this card's own
-      // action — the error state is warranted, not just a toast + redirect.
-      const message = plan.orchestratorUnresumable
-        ? "This group's orchestrator session has no saved conversation to resume — open the session browser."
-        : "No captured orchestrator session for this group — open the session browser.";
-      showToast(message, "info");
-      leftPanel.toggle("sessions");
-      return { ok: false, message };
-    }
-
-    const preexisting = ws.grid.allPanes();
-    // 1. Orchestrator first — relaunches the group and makes it live so delegates
-    //    can rejoin. A failure here aborts the whole restore (nothing to rejoin into).
-    try {
-      const restored = await resumeOrchSession(ws.grid, eventsFor(ws), plan.orchestrator.sessionId, {
-        group: groupId,
-        role: "orchestrator",
-      });
-      if (restored) {
-        tabs.bindGroup(restored.groupId, ws.id);
-        const embeds = embedsBySession.get(plan.orchestrator.sessionId);
-        if (embeds) findResumedPane(plan.orchestrator.sessionId)?.restoreEmbeds(embeds);
-      }
-    } catch (err) {
-      // Recoverable (retry the button) — a toast, not the app-crash banner (MED-3).
-      // #479: the card itself now also lands on its error state carrying this
-      // same message, so the failure is still visible after the toast fades.
-      const message = String(err);
-      showToast(`Couldn't resume group: ${message}`, "error");
-      return { ok: false, message };
-    }
-    // 2. Rejoin each resumable delegate INTO the now-live group. Sequential (not
-    //    concurrent) so the group settles live before each rejoin and we don't
-    //    fan out a spawn burst; a single member's failure doesn't sink the rest.
-    //
-    //    #412 review N5: this is a BATCH restore, not the single-session-browser
-    //    click `restoreSession` handles — a confirm dialog per failed member (one
-    //    click could pop several in a row) would be worse UX than the session
-    //    browser's single-target "Start fresh?", so this stays a toast rather than
-    //    reusing that dialog. It DOES reuse resumeerror.ts's classification so the
-    //    toast is specific about what happened and points at the fix (the session
-    //    browser) instead of a raw error string — a `not-found`/`workspace-missing`
-    //    member is dropped for good this pass (its whole point is that resuming it
-    //    would have failed anyway); it's still resumable/start-freshable later from
-    //    the session browser, same as any other unresolvable session.
-    for (const member of plan.rejoin) {
-      try {
-        await resumeOrchSession(ws.grid, eventsFor(ws), member.sessionId, {
-          group: groupId,
-          role: member.role,
-        });
-        const embeds = embedsBySession.get(member.sessionId);
-        if (embeds) findResumedPane(member.sessionId)?.restoreEmbeds(embeds);
-      } catch (err) {
-        const message = String(err);
-        const kind = resumeFailureKind(message);
-        // The two GROUP refusals (#485) get the same treatment the
-        // start-freshable kinds already got: the classified sentence from
-        // resumeerror.ts rather than the raw `resume-<tag>: …` string, which
-        // leaks the wire tag into a human's toast. They are NOT start-freshable
-        // (a fresh session would land in the same unverified/wrong group), so
-        // they say what to do instead of offering that. Everything else still
-        // shows the raw message — for an unclassified failure the diagnostic
-        // detail IS the value (#440), and inventing prose for it would lose
-        // that.
-        const groupRefusal = kind === "group-mismatch" || kind === "group-unknown";
-        const reason = offersStartFresh(kind)
-          ? `${resumeFailureReason(kind)} Resumable from the session browser.`
-          : groupRefusal
-            ? resumeFailureReason(kind)
-            : message;
-        // A group refusal is a correctness stop, not an "FYI" — it is the one
-        // failure in this loop that means something was PREVENTED rather than
-        // merely unavailable, so it doesn't share the informational styling.
-        showToast(`Couldn't rejoin a ${member.role}: ${reason}`, groupRefusal ? "error" : "info");
-      }
-    }
-    // 3. Report members we can't bring back — a captured delegate with no
-    //    transcript (would be a dead pane) OR one with no resumable id at all (a
-    //    copilot delegate). Both were live at close; count them together so the
-    //    tally reflects every captured member left behind, not a silent subset.
-    const notRestored = plan.skipped.length + idlessCount;
-    if (notRestored > 0) {
-      showToast(
-        `${notRestored} idle agent${notRestored === 1 ? "" : "s"} had no saved conversation and ${notRestored === 1 ? "was" : "were"} not restored — the orchestrator can respawn ${notRestored === 1 ? "it" : "them"}.`,
-        "info"
-      );
-    }
-    // 4. Drop the dormant ORCH placeholders that predated the resume (a mixed tab's
-    //    dormant AGENT placeholders and live panes stay). The orchestrator resume
-    //    already added a real pane, so this can't empty the grid.
-    //
-    //    ONLY THIS GROUP'S placeholders (#485) — literally the panes the member
-    //    set was read off (`myPanes`), so the two can't drift apart. A second
-    //    group sharing the tab keeps its own dormant card: clearing it here is
-    //    how the old sweep made the drop invisible — the tab came back looking
-    //    fully restored with one group missing from it.
-    for (const { pane } of myPanes) {
-      if (preexisting.includes(pane)) ws.grid.closePane(pane, false);
-    }
-    persistTabs();
-    return { ok: true };
-  } finally {
-    resumingGroups.delete(groupId);
-  }
-}
-
 // PTYs whose exit event arrived before their pane finished starting.
 const earlyExits = new Map<number, PtyExit>();
 
@@ -2390,36 +1727,21 @@ function tryResumeFallback(pane: Pane, exit: PtyExit): boolean {
   // "just in case" would leak an orphan solo-N config for every successful resume.
   // respawnFresh does NOT apply opts.channelAgent (unlike Pane.start), so the
   // channel identity is set explicitly via setChannelAgent once it's spawned.
-  //
-  // #2519: a LEAD pane re-mints a lead GROUP here, not a channel identity, and
-  // the group it held is already gone — this fires on the pty EXIT, and the
-  // backend's exit path marks a dead lead's group down with it. So the fresh
-  // group is the only live one, and `respawnFresh` re-applies the identity
-  // (badge, audit button, `PaneFacts.orch`) exactly as an in-place promotion
-  // does. `pane.isLead` is the question because the pane is what survived the
-  // failed resume; the recorded action is long out of scope here.
-  const wasLead = pane.isLead;
-  const leadWs = wasLead ? workspaceOfPane(pane) : null;
-  void remintSoloIdentity(fb.opts.name ?? pane.name, fb.opts.cwd, fb.opts.command, fb.opts.argv, wasLead).then(
-    (remint) =>
-      pane
-        .respawnFresh({ ...fb.opts, command: remint.command, argv: remint.argv, ...leadPaneOptions(remint) })
-        .then(async () => {
-          if (!wasLead) pane.setChannelAgent(remint.channelAgent ?? null);
-          if (pane.ptyId !== null) remint.bind(pane.ptyId);
-          if (pane.agentCli !== null) await adoptIfEligible(pane);
-          reportHumanSession(pane);
-          bindLeadTab(leadWs, remint);
-          onGridChanged();
-        })
+  void remintSoloIdentity(fb.opts.name ?? pane.name, fb.opts.cwd, fb.opts.command, fb.opts.argv).then((remint) =>
+    pane.respawnFresh({ ...fb.opts, command: remint.command, argv: remint.argv }).then(async () => {
+      pane.setChannelAgent(remint.channelAgent ?? null);
+      if (pane.ptyId !== null) remint.bind(pane.ptyId);
+      if (pane.agentCli !== null) await adoptIfEligible(pane);
+      reportHumanSession(pane);
+      onGridChanged();
+    })
   );
   return true;
 }
 
 // ---------- welcome / pane-setup surface (#194) ----------
 // There is no global "agent mode" anymore: every pane opens as the welcome /
-// pane-setup surface, where the user declares its kind (Agent / Orchestrator /
-// Terminal). The setup pane has no PTY until the user submits — so nothing can
+// pane-setup surface, where the user declares its kind (Agent / Terminal / …). The setup pane has no PTY until the user submits — so nothing can
 // resize a ConPTY before then (constraint 1).
 
 /** Open a welcome / pane-setup pane in `ws`, wiring its submit to spawn the
@@ -2440,54 +1762,18 @@ function openWelcomeIn(
   policy: SplitPolicy | "replace" = "share"
 ): Pane {
   const context = relativeTo ?? ws.grid.activePane;
-  // #2519: one tab owns at most one orchestration group, and a lead pane mints
-  // one — so the toggle that would mint it is disabled, with a reason, on a tab
-  // that already has one. Read here rather than inside the form: `tabs` is the
-  // host's, and the form is a DOM component that knows nothing about tabs.
-  const form = new WelcomeForm(context?.workdir ?? undefined, {
-    tabOwnsGroup: () => tabs.groupForWorkspace(ws.id) !== null,
-  });
+  const form = new WelcomeForm(context?.workdir ?? undefined);
   const pane = ws.grid.openWelcomePane(eventsFor(ws), form.el, dir, relativeTo, policy);
-  form.onSubmit = (result) => void handleWelcomeSubmit(ws, pane, form, result);
+  form.onSubmit = (result) => void handleWelcomeSubmit(ws, pane, result);
   return pane;
-}
-
-/** What the form says when a quick run's pane has still not opened after the
- *  whole wait. By then the backend's own bind deadline has passed, so this is
- *  a failure to show rather than a state to wait in — but the run is NOT
- *  stopped: a step is still holding its group, and stopping a run under a
- *  spawn leaves the pane to arrive on a cancelled run (#3681 review W4). It is
- *  left as it is and the human is told where to find it. */
-const QUICK_STILL_OPENING =
-  `its pane did not open within ${QUICK_BIND_TIMEOUT_S + 10} seconds. The run was left as it is — ` +
-  "it is listed under Unfinished runs in this form, where you can resume or stop it.";
-
-/** Wait for a quick run's pane to open after a verb that opens one, and say how
- *  it went (`quickLaunchVerdict`).
- *
- *  `busy` on the answer means another step holds the group and is opening the
- *  pane itself — the poll tick got there first. That answer was read mid-spawn,
- *  so it is asked again rather than judged; a step is idempotent, and the one
- *  that is not busy sees the pane or the reason there is none. The wait
- *  outlasts the backend's bind deadline (`QUICK_OPENING_TRIES`), because a
- *  pane that never binds is not known to have failed until then. */
-async function quickFirstPane(group: string, first: QuickStatus): Promise<QuickLaunchVerdict> {
-  let status = first;
-  for (let i = 0; i < QUICK_OPENING_TRIES && quickLaunchVerdict(status).kind === "opening"; i++) {
-    await new Promise((resolve) => setTimeout(resolve, QUICK_OPENING_WAIT_MS));
-    status = await quickControl(group, "step");
-  }
-  quickRuns.accept(group, status);
-  return quickLaunchVerdict(status);
 }
 
 /** Act on a welcome submission: convert the setup pane into the chosen kind.
  *  Terminal → a shell in place; Agent → the first pane in place, the rest fanned
- *  out beside it; Orchestrator → its own project tab (the setup pane retires). */
+ *  out beside it. */
 async function handleWelcomeSubmit(
   ws: Workspace,
   pane: Pane,
-  form: WelcomeForm,
   result: WelcomeResult
 ): Promise<void> {
   if (result.kind === "terminal") {
@@ -2511,9 +1797,7 @@ async function handleWelcomeSubmit(
     // the pane's child process, so pty.rs needs no SSH anything (plan part 4a).
     //
     // No `cwd` and no `env`, both deliberate: the pane's LOCAL directory stays
-    // home (the repo is on the far end, and no local path stands for it), and the
-    // gh-shim/`LOOMUX_GROUP_DIR` env is an ORCHESTRATION pane's, which an SSH
-    // pane can never be (the #888 boundary, enforced in `Pane.start`).
+    // home (the repo is on the far end, and no local path stands for it).
     await pane.startFromWelcome({
       name: result.name,
       argv: result.argv,
@@ -2533,151 +1817,20 @@ async function handleWelcomeSubmit(
     result.kind === "files" ||
     result.kind === "editor" ||
     result.kind === "git" ||
-    result.kind === "workflow" ||
     result.kind === "todo"
   ) {
     // Convert the setup pane into a CONTENT pane in place (#214 files, #217 editor /
-    // git, #222 workflow). Synchronous — there is no process to start, so no await, no
+    // git, #3263 to-do). Synchronous — there is no process to start, so no await, no
     // PTY, nothing to reap. The root was confirmed for real by the form before it fired
-    // this: a readable directory for files/editor/workflow, a git work tree for git. The
-    // workflow pane's `file` (#1689) says WHICH workflow — absent, for every other kind
-    // and for the repo's default workflow, means the pane's own default path.
+    // this: a readable directory for files/editor, a git work tree for git.
     pane.startContent({
       kind: result.kind,
       name: result.name,
       root: result.root,
-      ...(result.kind === "workflow" && result.file ? { file: result.file } : {}),
     });
     // Converted in place — no grid open/close fired, so notify explicitly (this is
     // what re-renders the tab strip and re-persists the layout), same as terminal.
     onGridChanged();
-    return;
-  }
-
-  if (result.kind === "quick") {
-    // #3679. Three calls, in an order that is the design: start the run (which
-    // mints its group and opens nothing), bind THIS tab to that group, then ask
-    // for the first step. A spawned pane is placed by the group its tab is
-    // bound to, so binding has to come before the pane does — and the setup
-    // pane stays until that first pane is in, so a tab holding only the form
-    // is never left empty.
-    try {
-      const started = await quickStart(result.request);
-      tabs.bindGroup(started.group_id, ws.id);
-      persistTabs();
-      const verdict = await quickFirstPane(started.group_id, await quickControl(started.group_id, "step"));
-      if (verdict.kind === "failed") {
-        // The run exists and its first pane did not open. A run nobody can see
-        // is not one to leave behind: stop it, and say why the pane failed.
-        await quickControl(started.group_id, "stop")
-          .then((s) => quickRuns.accept(started.group_id, s))
-          .catch(() => {});
-        // The run is over and no pane of it ever opened here, so this tab is
-        // not that group's tab after all.
-        tabs.forgetGroup(started.group_id);
-        persistTabs();
-        throw new Error(verdict.why);
-      }
-      if (verdict.kind === "opening") throw new Error(QUICK_STILL_OPENING);
-      ws.grid.closePane(pane, false);
-      onGridChanged();
-    } catch (err) {
-      showToast(`Couldn't start the quick task: ${String(err)}`, "error");
-      form.reopenAfterLaunchFailure(String(err));
-    }
-    return;
-  }
-
-  if (result.kind === "quick-resume") {
-    // #3679: a run picked from the form's list of unfinished runs — one whose
-    // panes are all gone, so there was no pane menu to resume it from. This
-    // tab becomes the run's tab, exactly as it does for a new run, and for the
-    // same reason: the pane Resume re-opens is placed by that binding.
-    try {
-      tabs.bindGroup(result.groupId, ws.id);
-      persistTabs();
-      const verdict = await quickFirstPane(result.groupId, await quickControl(result.groupId, "resume"));
-      // Nothing is stopped on a failure here. The run was parked before and is
-      // parked again, with the reason on its row in the same list.
-      if (verdict.kind === "failed") {
-        // No pane opened, so the binding made above is undone: a tab bound to
-        // a group it shows nothing of would read as that group's tab.
-        tabs.forgetGroup(result.groupId);
-        persistTabs();
-        throw new Error(verdict.why);
-      }
-      if (verdict.kind === "opening") throw new Error(QUICK_STILL_OPENING);
-      ws.grid.closePane(pane, false);
-      onGridChanged();
-    } catch (err) {
-      showToast(`Couldn't resume the quick task: ${String(err)}`, "error");
-      form.reopenAfterLaunchFailure(String(err));
-    }
-    return;
-  }
-
-  if (result.kind === "orchestrator") {
-    // #478: decided from `paneCount` read synchronously HERE, before the
-    // `create_orchestration` await below — deliberate, not an oversight (the
-    // pre-#478 code re-read live state AFTER its own await instead). The
-    // cost: if the human splits THIS tab again while the launch is in
-    // flight, `paneCount` is already stale and the own-tab arm's
-    // `tabs.closeTab(ws.id)` would destroy that just-made second split
-    // instead of leaving it — a millisecond-scale, human-initiated race,
-    // called out in review and left as-is (not asked to be fixed here).
-    if (orchestratorLaunchTarget(ws.grid.paneCount) === "split") {
-      // This setup pane arrived via a genuine split into an
-      // already-populated tab — honour that spatial gesture and convert it
-      // in place (openAgentPane → existingPane.startFromWelcome), instead of
-      // falling into launchOrchestratorTab below, which always mints its own
-      // dedicated project tab and would silently relocate the result. Not
-      // renamed to the launched repo's project name and not (re)bound away
-      // from whatever this tab already represents — a split target's tab may
-      // hold panes for an entirely different project, so only the new
-      // orchestrator group is bound to it, same precedent `restoreSession`
-      // already establishes for binding a group into a tab that wasn't
-      // minted for it (`owning ?? tabs.activeWorkspace` fallback, below) —
-      // NOT `orchWiring.targetForGroup`, which mints a fresh tab per unseen
-      // group and never shares one.
-      try {
-        const { groupId } = await launchOrchestrator(ws.grid, eventsFor(ws), result.config, pane);
-        tabs.bindGroup(groupId, ws.id);
-        // The in-place conversion (existingPane.startFromWelcome) fired no
-        // grid open/close, so nothing else would notify — same "notify
-        // explicitly" requirement startFromWelcome's other callers document
-        // (terminal/content/agent above): re-renders the tab strip's live
-        // agent counter and re-persists the layout (persistTabs is a
-        // tabs.onChange listener, main.ts boot wiring).
-        onGridChanged();
-      } catch (err) {
-        // Same "don't strand a disabled form" contract as the own-tab catch
-        // below — but there is no stray tab to tear down here since nothing
-        // but this tab's own setup pane was ever touched.
-        showToast(`Couldn't start orchestrator: ${String(err)}`, "error");
-        form.reopenAfterLaunchFailure(String(err));
-      }
-      return;
-    }
-    try {
-      await launchOrchestratorTab(result.config);
-    } catch (err) {
-      // The group launch failed AFTER the form fired its result — without this the
-      // welcome form would sit stranded with a disabled "Working…" button (#194 P1
-      // review debt). launchOrchestratorTab already tore down its stranded tab
-      // (MED-5); switch back to the form's own tab, surface the error, and re-enable
-      // the still-mounted form so the human can fix the cause and retry.
-      if (tabs.get(ws.id)) tabs.switchTo(ws.id);
-      showToast(`Couldn't start orchestrator: ${String(err)}`, "error");
-      form.reopenAfterLaunchFailure(String(err));
-      return;
-    }
-    // The setup pane has served its purpose, and (orchestratorLaunchTarget
-    // above having taken the "split" branch when it wasn't) it was this tab's
-    // ONLY pane — a dedicated welcome tab (fresh start / Ctrl+T) closes
-    // entirely so we don't strand a blank tab beside the new orchestrator
-    // tab. (The sole-pane / sole-tab case can't happen here —
-    // launchOrchestratorTab just added a tab, so tabs.count is at least 2.)
-    if (tabs.count > 1) tabs.closeTab(ws.id);
     return;
   }
 
@@ -2692,10 +1845,8 @@ async function handleWelcomeSubmit(
     command: first.command,
     sessionId: first.sessionId,
     channelAgent: channelAgentFor(first),
-    ...leadSpecOptions(first),
   });
   await bindSoloIfNeeded(pane, first);
-  await bindLeadIfNeeded(ws, pane, first);
   watchCopilotAutopilotIfNeeded(pane, first);
   recordCopilotPostureIfNeeded(first);
   recordClaudePostureIfNeeded(first);
@@ -2714,7 +1865,6 @@ async function handleWelcomeSubmit(
         command: spec.command,
         sessionId: spec.sessionId,
         channelAgent: channelAgentFor(spec),
-        ...leadSpecOptions(spec),
       },
       eventsFor(ws),
       d,
@@ -2727,7 +1877,6 @@ async function handleWelcomeSubmit(
       "share"
     );
     await bindSoloIfNeeded(p, spec);
-    await bindLeadIfNeeded(ws, p, spec);
     watchCopilotAutopilotIfNeeded(p, spec);
     recordCopilotPostureIfNeeded(spec);
     recordClaudePostureIfNeeded(spec);
@@ -2748,56 +1897,9 @@ function channelAgentFor(spec: AgentLaunchSpec) {
 }
 
 /** Bind the just-spawned pane's pty to the `AgentEntry` `orch_solo_prepare`
- *  minted for it (#271 W3 addendum, part A2) — the launcher's counterpart to
- *  the orchestration group's `bind_agent` round trip. Best-effort: a failed
+ *  minted for it (#271 W3 addendum, part A2). Best-effort: a failed
  *  bind just leaves the pane without a live channel identity, same as any
  *  other mint failure. */
-/** The orchestration identity a freshly-launched LEAD pane opens with (#2519),
- *  or nothing at all for every other launch — the live-launch twin of
- *  `leadPaneOptions`, reading the launcher's spec instead of a re-mint. */
-function leadSpecOptions(spec: AgentLaunchSpec) {
-  if (!spec.lead) return {};
-  return {
-    orchGroup: spec.lead.group,
-    orchRole: "lead",
-    orchAgent: spec.lead.agentId,
-    badge: badgeFor({ group_id: spec.lead.group, agent_id: spec.lead.agentId, role: "lead" }),
-  };
-}
-
-/** Bind a just-spawned LEAD pane's pty to the identity `orch_lead_prepare`
- *  minted, register its group against the tab, and report a mint that failed
- *  (#2519) — the lead's counterpart to `bindSoloIfNeeded`.
- *
- *  Three differences from that function, each deliberate:
- *
- *   - the bind DELIVERS. `lead_bind` types the pane's kickoff, which is how it
- *     learns it is a lead at all, so a bind that never lands leaves a pane
- *     holding fleet tools and no idea it has them. Still best-effort — the
- *     backend audits a kickoff it could not deliver, and a launch that plainly
- *     happened must not be reported as a failure — but not silent: the toast
- *     says the pane opened without its briefing.
- *   - the TAB is bound to the group, which is what makes the children this pane
- *     spawns open beside it (`bindLeadTab`).
- *   - a mint that failed in the launcher is SURFACED here (`spec.leadError`),
- *     because the human ticked a box and did not get what it said. */
-async function bindLeadIfNeeded(ws: Workspace, pane: Pane, spec: AgentLaunchSpec): Promise<void> {
-  if (spec.leadError) {
-    showToast(`Couldn't give "${spec.name}" orrerix subagents: ${spec.leadError}`, "error");
-    return;
-  }
-  if (!spec.lead) return;
-  bindLeadTab(ws, { orch: { group: spec.lead.group } });
-  if (pane.ptyId === null) return;
-  try {
-    await leadBind(spec.lead.agentId, pane.ptyId);
-  } catch (err) {
-    showToast(`"${spec.name}" opened, but its lead briefing didn't arrive: ${String(err)}`, "error");
-  }
-  // #3831: the lead's session, so its cache-age chip reads its own transcript.
-  reportHumanSession(pane);
-}
-
 async function bindSoloIfNeeded(pane: Pane, spec: AgentLaunchSpec): Promise<void> {
   if (pane.ptyId === null) return;
   if (spec.channelAgent) {
@@ -2814,10 +1916,10 @@ async function bindSoloIfNeeded(pane: Pane, spec: AgentLaunchSpec): Promise<void
     return;
   }
   // #3831: every other harness agent pane is adopted at spawn, so the cache-age
-  // chip has an identity to read. A lead has its own (`bindLeadIfNeeded`), and a
-  // pane whose CLI the frontend does not know has no harness to read.
+  // chip has an identity to read; a pane whose CLI the frontend does not know has
+  // no harness to read.
   const cli = pane.agentCli;
-  if (spec.lead || cli === null) return;
+  if (cli === null) return;
   try {
     const adopted = await soloAdopt(pane.ptyId, spec.name, spec.cwd ?? "", cli, pane.sessionId);
     pane.setChannelAgent({ group: SOLO_GROUP, agentId: adopted.agent_id, role: "solo", canSend: false });
@@ -2878,33 +1980,9 @@ const openPane = (dir: "row" | "column" = "row", relativeTo?: Pane): void => {
   openWelcomeIn(tabs.activeWorkspace, dir, relativeTo, "halve");
 };
 
-/** Dispose or keep a just-dead pane per `keepOpenOnExit`, with one override
- *  (#280): a DOA orchestration-delegate revival — a worker/reviewer/planner
- *  pane that crashed having produced no output at all — is closed with a
- *  brief toast instead of left open with nothing to read. The generic
- *  "output" rule exists to protect a real crash's output; there is none here. */
+/** Dispose or keep a just-dead pane per `keepOpenOnExit`. */
 function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenReason | null): void {
   readAgyRecordAtExit(pane); // #3927: the record written before this exit, kept open or closed
-  if (
-    isDoaRevival({
-      orchRole: pane.orchRole,
-      keep,
-      receivedOutput: pane.hasReceivedOutput,
-      hasUnsavedWork: pane.hasUnsavedWork(),
-    })
-  ) {
-    // The auto-close skips notifyExited, so the in-pane [orrerix] diagnostic
-    // (#281) never gets written here — the toast is the only pointer the
-    // human gets, so it has to say WHERE the actual evidence lives (the
-    // orchestrator's own pane got the same exit notice; the audit log is
-    // durable) rather than just announcing that something was closed.
-    showToast(
-      `${pane.name} exited before producing any output — closed (see the orchestrator's pane or the audit log for why)`,
-      "info"
-    );
-    ws.grid.closePane(pane, false);
-    return;
-  }
   if (keep) {
     pane.notifyExited(exit.exit_code, keep);
     onGridChanged(); // a kept-open pane is now dead → drop it from the live count
@@ -3077,32 +2155,6 @@ const sessions = new SessionBrowser(
   (s: SessionInfo) => {
     void restoreSession(s);
   },
-  orchSessionRoles,
-  // #1563: loomux's own record of every orchestration group. The section it
-  // feeds is the ONLY route into an opencode group's orchestrator, whose
-  // session lives in <group>/opencode/opencode.db and is deliberately absent
-  // from the session scan above (docs/design/opencode.md).
-  orchListRecorded,
-  (groupId: string, sessionId: string) => {
-    // Always "orchestrator": the section lists groups, and a group is
-    // brought back by its orchestrator session — the same route (and the
-    // same tab binding and start-fresh affordance) as clicking its ORCH row
-    // in the session list.
-    //
-    // Re-read the list once the attempt SETTLES, either way (#1568 review
-    // N5). On success the group is now live, and a row still offering Resume
-    // is a button whose second click reaches `resume_recorded_session`'s
-    // live-group refusal — which carries no `resume-` tag, so
-    // `resumeFailureKind` returns null, `offersStartFresh` is false, and the
-    // human gets a fatal banner instead of the graceful copy this section
-    // exists for. It also stops the button being clickable repeatedly into
-    // the #799 liveness race the resume path documents. On FAILURE the
-    // refresh is equally right: whatever made the resume fail (a store that
-    // lost the session) is exactly what `resumable` should now report.
-    void restoreRecordedSession(groupId, "orchestrator", sessionId).finally(() => {
-      void sessions.refresh();
-    });
-  },
   // #2116 slice E2: the sessions log, as a READ port plus the one gesture.
   // Deliberately not the store itself — `sessionLog` is the window's single
   // handle on a multi-tenant file, and a second thing able to publish it is
@@ -3127,21 +2179,6 @@ const sessions = new SessionBrowser(
     // belong to for as long as the dialog is open.
     openNotes: (session, title) =>
       openNotes({ target: () => ({ sessionId: session.id }), title, store: sessionLog }),
-  },
-  // #2365: the Focus button on a live Orchestrations row. The row's own copy
-  // has always said "focus its orchestrator pane instead of resuming it";
-  // this is what finally makes that sentence actionable. A group whose pane
-  // is not in this window says so rather than doing nothing — the same
-  // answer the Mine-row click gives for the same state.
-  (groupId) => {
-    const found = findOrchestratorPane(groupId);
-    if (!found) {
-      showToast(
-        `Group ${groupId} is running, but its orchestrator pane is not open in this window.`
-      );
-      return;
-    }
-    revealPane(found.ws, found.pane, true); // a button the human pressed
   },
   // #3368: the fork tree. The pointers only this module can see — each open or
   // dormant pane's `forkOf` and the sessions log's durable `fork_of` — the
@@ -3190,9 +2227,8 @@ agentsView = new AgentsView(leftPanel.agentsBody, {
     for (const ws of tabs.tabs) {
       for (const pane of ws.grid.allPanes()) {
         if (pane.facts().key !== key) continue;
-        // The same reveal `orch-focus` takes — one function, so the two can
-        // never come to disagree about what 'go to this pane' means (#2365) —
-        // but `true`: this one IS the discrete human click, so it may exit a
+        // The one reveal every 'go to this pane' surface shares (#2365), with
+        // `true`: this one IS the discrete human click, so it may exit a
         // fullscreen or bring the pane back from the dock.
         revealPane(ws, pane, true);
         return;
@@ -3227,7 +2263,7 @@ leftPanel.attach("agents", {
 // Prefetch the session list in the background at boot (live-test feedback:
 // the first click into the sidebar felt slow because nothing had been
 // fetched yet — scanning ~/.claude/projects + ~/.copilot/session-state and
-// resolving each orchestration session's roster/board metadata is real I/O,
+// resolving each session's metadata is real I/O,
 // none of it started until that first click). `refresh()` populates and
 // renders into the (still-hidden) sidebar DOM regardless of visibility, so
 // by the time the human opens it the list is already there; `toggle()`
@@ -3398,124 +2434,10 @@ setInterval(() => void reconcileSessionIds(), 20_000);
 // stamps, and what the backend does with a stamp that says so.
 startLiveness();
 
-/** Bring a recorded orchestration session back into its group — MCP identity,
- *  badges and task board included — instead of a powerless plain `--resume`.
- *
- *  Extracted from `restoreSession` for #1563: the Orchestrations section
- *  (`sessions.ts`) resumes a group through exactly this route, and the
- *  tab-binding rule and the start-fresh affordance below must not exist in two
- *  places. `role` is the RECORDED role of `sessionId` — always "orchestrator"
- *  for an Orchestrations row, any role for a session-list click. */
-async function restoreRecordedSession(
-  groupId: string,
-  role: string,
-  sessionId: string
-): Promise<void> {
-  // Route a restored group into the tab that OWNS it, if one exists — a
-  // persisted tab (its shell restored on boot) whose group binding survived,
-  // or a tab already hosting that group this session. This is the real
-  // persistence↔restore integration (#63): the group re-inhabits its own tab
-  // through the resume machinery, not whatever tab happens to be active. Only
-  // when no tab owns the group does it land in the active tab.
-  const owning = tabs.workspaceForGroup(groupId);
-  const ws = owning ?? tabs.activeWorkspace;
-  if (owning && owning.id !== tabs.activeTabId) tabs.switchTo(owning.id);
-  const hint = { group: groupId, role };
-  // #412: the resume/rejoin machinery never opens a pane speculatively — a
-  // failure throws BEFORE anything is spawned (see `resolve_worker_resume_cwd`
-  // in the backend), so there is never a degraded plain pane to clean up
-  // here; there is only "opened" or "didn't, with a reason". A tagged
-  // not-found/workspace-missing failure gets an actionable choice instead of
-  // just a fatal banner: retry as a FRESH session, reusing the same
-  // recorded group/role/block/task brief the resume would have rejoined.
-  const attempt = (startFresh: boolean) =>
-    resumeOrchSession(ws.grid, eventsFor(ws), sessionId, hint, startFresh);
-  try {
-    const restored = await attempt(false);
-    // Bind the restored group to this tab so its rejoined workers spawn here
-    // and focus/attention resolve here (#63); idempotent when the tab already
-    // owned it. Pane lookups scan live panes, so there's no per-pty binding.
-    if (restored) {
-      tabs.bindGroup(restored.groupId, ws.id);
-      persistTabs();
-    }
-  } catch (err) {
-    const message = String(err);
-    const kind = resumeFailureKind(message);
-    if (!offersStartFresh(kind)) {
-      showFatal(message);
-      return;
-    }
-    // #412 rev-17 NB4: an orchestrator has no task brief to "keep the same" —
-    // start-fresh re-boots its control plane on the group's EXISTING board/
-    // roster/gate (never a re-read of the repo's workflow file — see
-    // create_orchestration_group's Launch::Resume contract), a worker/
-    // reviewer's start-fresh reuses its recorded task in a NEW worktree.
-    const whatItDoes =
-      role === "orchestrator"
-        ? "Start a fresh orchestrator session instead? It reattaches to this group's existing board and roster."
-        : "Start a fresh session instead, with the same task, in a new worktree?";
-    const startFresh = await confirmModal(
-      "Session not resumable",
-      `${resumeFailureReason(kind)} ${whatItDoes}`,
-      "Start fresh"
-    );
-    if (!startFresh) return;
-    try {
-      const restored = await attempt(true);
-      if (restored) {
-        tabs.bindGroup(restored.groupId, ws.id);
-        persistTabs();
-      }
-    } catch (err2) {
-      showFatal(String(err2));
-    }
-  }
-}
-
 async function restoreSession(s: SessionInfo): Promise<void> {
-  // Recorded orchestration sessions restore into their group — MCP identity,
-  // badges, and task board included — instead of a powerless plain `--resume`.
-  // The route is decided by RECORDED MEMBERSHIP alone (`sessionroute.ts`, #781):
-  // this used to gate on `s.source === "claude"`, which silently demoted every
-  // copilot orchestration session to a bare `--resume` the chip beside it
-  // promised it would not be.
-  const recorded = sessions.roleFor(s);
-  const route = sessionRestoreRoute(s, recorded);
-  if (route.kind === "orchestration") {
-    // #2365: a LIVE group's orchestrator cannot be resumed — the backend
-    // refuses with "already has a live orchestrator — focus its pane
-    // instead" (resume_orch_session). Until now the app called into that
-    // refusal and showed its error, which is advice the human had no way to
-    // act on. Decide it here instead; the rule is pure and pinned across all
-    // eight crossings in test/panefocus.test.ts.
-    const found = findOrchestratorPane(route.groupId);
-    const action = liveSessionAction({
-      groupLive: recorded?.group_live ?? false,
-      paneInWindow: found !== null,
-      // The refusal is role-gated (`if record.role == "orchestrator"`), so a
-      // worker or reviewer row in a live group still REJOINS. Revealing the
-      // orchestrator for it would answer a question nobody asked.
-      isOrchestratorRow: route.role === "orchestrator",
-    });
-    if (action === "reveal" && found) {
-      revealPane(found.ws, found.pane, true); // a row the human clicked
-      return;
-    }
-    if (action === "explain") {
-      showToast(
-        `Group ${route.groupId} is running, but its orchestrator pane is not open in this window.`
-      );
-      return;
-    }
-    await restoreRecordedSession(route.groupId, route.role, s.id);
-    return;
-  }
-  // Plain (non-orchestration) sessions restore into the active tab. A row with
-  // no recorded membership genuinely IS a plain session — it carries no chip
-  // claiming otherwise — so this is the honest route, not a degraded one.
+  // A session-list click restores into the active tab.
   const ws = tabs.activeWorkspace;
-  const name = route.paneName;
+  const name = restoredPaneName(s.source, s.title);
   const pane = await ws.grid.openPane(
     // #440 D1c: pass the id we're already holding. Without this, a session
     // restored by hand from the Sessions sidebar came back DORMANT on the
@@ -3558,20 +2480,6 @@ void onPtyExit((exit) => {
     return;
   }
   const { ws, pane } = found;
-  // #407: loomux killed this process itself, mid-promotion, and is about to spawn
-  // its replacement in the same terminal. `kill_pty` marks the exit expected,
-  // which is exactly the shape `closeOrKeep` reads as "retire the pane" — so
-  // without this the reaper would close the pane and take the conversation the
-  // promotion exists to preserve with it.
-  //
-  // The flag stays up across the bind that follows the respawn, so this also
-  // swallows an exit of the NEW pty in those few milliseconds (a `--resume` that
-  // dies instantly) — no banner, and the pane still counts as live until the next
-  // exit. Deliberate, and the safer direction of the two: the alternative is
-  // `tryResumeFallback` respawning that pane FRESH, which is precisely the silent
-  // discard of the promoted conversation the whole flow refuses to do. A promotion
-  // that lands in that window reports through its own recovery note instead.
-  if (pane.isRelaunching) return;
   if (tryResumeFallback(pane, exit)) return; // resume failed → fresh respawn in place
   closeOrKeep(ws, pane, exit, pane.keepOpenOnExit(exit));
 });
@@ -3698,8 +2606,8 @@ document.addEventListener(
         void openUserTab();
         break;
       case "close-tab":
-        // Route through the strip's two-step confirm (destructive if the tab
-        // owns a group), same as clicking its ✕ (LOW-1).
+        // Route through the strip's two-step confirm (destructive with unsaved
+        // edits), same as clicking its ✕ (LOW-1).
         if (tabs.activeTabId) tabBar?.requestClose(tabs.activeTabId);
         break;
       case "next-tab":
@@ -3743,21 +2651,6 @@ document.addEventListener(
         break;
       case "toggle-decisions":
         activeGrid().activePane?.toggleDecisionsView();
-        break;
-      case "toggle-audit":
-        activeGrid().activePane?.toggleAuditView();
-        break;
-      case "toggle-timeline":
-        activeGrid().activePane?.toggleTimelineView();
-        break;
-      case "toggle-tokens":
-        activeGrid().activePane?.toggleTokensView();
-        break;
-      case "toggle-group":
-        activeGrid().activePane?.toggleGroupView();
-        break;
-      case "focus-compose":
-        activeGrid().activePane?.focusCompose();
         break;
       case "voice-ptt":
         voiceController.toggleFromHotkey();
@@ -3874,12 +2767,10 @@ startModelDetection();
 // overflows a narrow window.
 initHintBar();
 
-// Orchestration is tab-aware (#63): spawns land in their group's tab (created on
-// first sight), focus switches tab then pane, group-end closes the owning tab's
-// panes, and attention badges hidden tabs' strip entries. The router
-// (orchWiring) is implemented over the TabManager above. Wired before any
-// orchestrator can launch (below), so no spawn event races an unready router.
-initOrchestration(orchWiring);
+// Backend events (attention, channels, learned session ids) route across every
+// tab through the TabManager above. Wired before any pane can open, so no event
+// races an unready router.
+initBackendEvents(backendWiring);
 
 // Load durable app settings (#370) — independent of the tab layer below, so
 // it's its own boot IIFE rather than threaded through the restore flow. Any
@@ -3955,7 +2846,7 @@ void (async () => {
     // transcript, so an id absent from it (never prompted / deleted) could
     // restore FRESH instead of attempting a doomed `--resume` (BUG-1). But that
     // list comes from a full scan of EVERY historical Claude/Copilot session file
-    // on disk — on a machine with a long orchestration history (many past
+    // on disk — on a machine with a long session history (many past
     // projects, each accumulating session transcripts) that scan can itself take
     // seconds, and it gated opening even the first restored pane. `sessions.ts`'s
     // own sidebar prefetch (below, unawaited) already runs the identical scan in
@@ -3974,8 +2865,7 @@ void (async () => {
   // else: the seed tab IS the fresh/decline welcome tab — keep it.
 
   // Empty-tab fill (#194): any tab still empty after restore — a restored tab whose
-  // layout was null (old file / group-only), a group-bound tab whose orchestrator
-  // hasn't resumed, or the kept seed (fresh/decline) — opens the welcome surface.
+  // layout was null (old file), or the kept seed (fresh/decline) — opens the welcome surface.
   // In-pane content (no PTY until submit), so filling a background tab is safe.
   // Still under the `booting` guard so it doesn't persist (which would clobber the
   // saved session in the non-committal case).
@@ -3995,24 +2885,18 @@ void (async () => {
   tabs.onChange(persistTabs);
   // The "+" button opens a real starting surface, same as the shortcut.
   tabBar = new TabBar(tabBarEl, tabs, () => void openUserTab());
-  // The Agents tab's `idle` rung reads the ROSTER (#2122): `idle_since_ms` off
-  // the strip poll's own summary. Subscribing to the read the strip already
-  // makes rather than adding a second one is docs/design/polled-views.md's rule
-  // (one read per strip) — the number is on the wire either way.
+  // The pane cache-age chips and the next-prompt estimate read the strip poll's
+  // usage rows. Subscribing to the read the strip already makes, rather than
+  // adding a second one, is docs/design/polled-views.md's rule (one read per
+  // strip).
   //
-  // Every pane is told, including the ones with no orchestration identity:
-  // `rosterIdleFor` answers null for those, which is "the roster does not cover
-  // this pane" and is what `deriveAgentState` reads as no evidence. Telling only
-  // SOME panes would leave a pane that lost its group binding wearing its last
-  // reading forever.
+  // Every pane is told, including the ones with no identity: a pane that lost its
+  // identity must drop its chip rather than wear its last reading forever.
   tabBar.onStrip((strip) => {
     for (const ws of tabs.tabs) {
       for (const pane of ws.grid.allPanes()) {
-        pane.noteRosterIdle(rosterIdleFor(strip, pane.orchGroupId, pane.orchAgentId));
-        // #3407: the cache-age chip rides the same read. Every pane is told, for
-        // the reason above — a pane that lost its binding must drop its chip.
-        // One identity for both lookups: a pane's orchestration identity, else
-        // its channel-agent one, which is how a solo pane is found (#3831).
+        // One identity for both lookups: the pane's channel-agent one, which is how
+        // a solo pane is found (#3831).
         const identity = cacheIdentityOfPane(pane);
         pane.noteCacheAge(cacheAgeFor(strip, identity));
         // #3831: the next-prompt estimate's inputs are fields on the same usage

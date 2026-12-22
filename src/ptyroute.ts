@@ -13,7 +13,7 @@
 // cols × 12 B, so tens of MB for a pane an agent has been printing into for
 // hours), its DOM subtree and every view hanging off it. An entry nobody
 // removes is therefore not a leaked number. It is a leaked pane, and a
-// many-hour orchestration session that spawns and kills ~40 of them leaks
+// many-hour session that spawns and kills ~40 of them leaks
 // them by the hundred-MB (#1301).
 //
 // Two things went wrong under the old flat `Map<number, Handler>`, and this

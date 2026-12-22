@@ -52,22 +52,6 @@ thread_local! {
     static ROTATE_CHECK_PAUSE: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
-/// Widen this thread's rotation check-to-rename window. Test-only (see
-/// `ROTATE_CHECK_PAUSE`); production never calls it, so the window stays as
-/// narrow as the code makes it.
-#[doc(hidden)] // pub for integration tests
-pub fn set_rotate_check_pause_for_test(pause: Duration) {
-    ROTATE_CHECK_PAUSE.with(|p| p.set(pause));
-}
-
-/// Roll `audit.jsonl` over to `audit.1.jsonl` once it exceeds `cap`.
-/// Factored out so the threshold behavior is testable with a tiny cap.
-#[doc(hidden)] // pub for integration tests
-pub fn rotate_audit_if_needed(dir: &Path, cap: u64) {
-    let _guard = audit_lock().lock_safe();
-    rotate_audit_locked(dir, cap);
-}
-
 /// Rotation body. Callers must already hold `AUDIT_LOCK` — `append_audit` takes
 /// it once and covers rotate+append with a single acquisition (the lock is not
 /// reentrant).
@@ -209,33 +193,6 @@ pub(in crate::orchestration) fn append_ledger_line(path: &Path, line: &str) -> s
 /// still be right.
 pub const USAGE_SERIES_FILE: &str = "usage-series.jsonl";
 
-/// The size at which reading `usage-series.jsonl` whole stops being obviously
-/// cheap, and the read starts saying so (#2941 review).
-///
-/// **A revisit trigger, not a limit.** Nothing rotates or compacts this file,
-/// so it grows with the calendar: at roughly 288 rows per day per moving key
-/// and ~300 bytes a row, a busy group is single-digit MB per month — fine at a
-/// 30 s poll — and a group left open for a year is not. The failure mode of
-/// leaving that unstated is that nobody can tell when it has arrived, because
-/// the read gets gradually slower and never says anything.
-///
-/// 32 MB is deliberately well past where anything hurts (it is four times the
-/// `AUDIT_ROTATE_BYTES` the audit log rotates at) and well short of where a
-/// 30 s poll would stall. Crossing it sets `oversize` on the payload; it never
-/// shortens the answer. When it does start firing, the fix is one of the two
-/// this slice consciously deferred: seek to `since_ms` rather than filter, or
-/// compact. See `docs/design/token-charts.md`.
-pub const SERIES_REVISIT_BYTES: u64 = 32 * 1024 * 1024;
-
-/// The hard ceiling on a `usage-series.jsonl` read (#3469): four times the
-/// revisit trigger above. Unlike that trigger this one **is** a refusal — past
-/// it the chart read returns its degrade (`Null`, a skipped tick) and audits
-/// `poll-read-failed` rather than buffering the file — because a file four
-/// times past "revisit this" is the case where holding it whole on a 30 s poll
-/// is the hazard, not the answer. The fail-soft mechanism for every size under
-/// it is the fallible reservation in [`loomux_engine::boundedread`].
-pub const SERIES_READ_LIMIT_BYTES: u64 = 4 * SERIES_REVISIT_BYTES;
-
 /// Append one row to a group's `usage-series.jsonl`.
 ///
 /// Delegates to [`append_ledger_line`] rather than reimplementing its
@@ -258,35 +215,6 @@ pub struct AuditEntry {
     pub actor: String,
     pub action: String,
     pub detail: Value,
-}
-
-/// Parse audit JSONL text into entries, in file order (oldest first), skipping
-/// malformed lines. Pure so ordering/robustness is testable without touching
-/// the filesystem or a registry.
-#[doc(hidden)] // pub for integration tests
-pub fn parse_audit_lines(text: &str) -> Vec<AuditEntry> {
-    parse_audit_lines_counted(text).0
-}
-
-/// Same, but also reports how many non-blank lines failed to parse. Skipping
-/// silently is how #240 stayed invisible for so long: a corrupt log read as a
-/// slightly shorter timeline, with nothing anywhere saying lines had been
-/// dropped. Blank lines don't count — a torn tail or a trailing newline is
-/// normal; unparseable *content* is not.
-#[doc(hidden)] // pub for integration tests
-pub fn parse_audit_lines_counted(text: &str) -> (Vec<AuditEntry>, usize) {
-    let mut skipped = 0usize;
-    let entries = text
-        .lines()
-        .filter_map(|line| match parse_audit_line(line)? {
-            Ok(e) => Some(e),
-            Err(()) => {
-                skipped += 1;
-                None
-            }
-        })
-        .collect();
-    (entries, skipped)
 }
 
 /// One audit line: `None` for a blank one (not a fault — a trailing newline is

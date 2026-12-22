@@ -91,17 +91,6 @@ pub const NEEDS_YOU_FILE: &str = "needs-you.json";
 /// items a human has not seen yet.
 pub const CLEARED_MARKER: &str = "needs-you-cleared";
 
-/// The per-group marker that says the one-shot upgrade migration has run.
-///
-/// **Its presence is the whole of the once-ever guarantee**, and that guarantee
-/// is load-bearing rather than tidy: the migration synthesizes demo items for a
-/// board that predates the registry, so a second run has nothing to recover and
-/// everything to break — it would re-raise a row the human had already resolved,
-/// under a new id, on a task still sitting in its demo status. Written even when
-/// the migration added nothing, because "already considered" and "found nothing
-/// to do" are the same answer for every run after the first.
-pub const MIGRATED_MARKER: &str = "needs-you-migrated";
-
 /// Longest item body. [`super::humanq::QUESTION_TEXT_MAX`]'s budget, for the
 /// same reason: generous, because a self-contained ask is the point, but bounded
 /// because this text is rendered into a panel row and delivered into a pane.

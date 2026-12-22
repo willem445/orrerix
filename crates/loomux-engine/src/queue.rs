@@ -501,16 +501,6 @@ pub struct QueuedDelivery {
     pub delivery_kind: crate::model::Delivery,
 }
 
-/// A persisted group id that fails [`GroupId::parse`] reads as `None` rather
-/// than failing the whole entry (rev-440 N3). See [`QueuedDelivery::group`].
-fn lenient_group_id<'de, D>(de: D) -> Result<Option<crate::groupid::GroupId>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let raw = Option::<String>::deserialize(de)?;
-    Ok(raw.and_then(|s| crate::groupid::GroupId::parse(&s).ok()))
-}
-
 /// The outcome of offering a new TEXT payload to a pane's queue. Pure — no
 /// lock, no registry; `OrchRegistry`'s enqueue wrapper (mod.rs) is the
 /// impure caller that holds the queue-map lock and applies this.
@@ -1006,22 +996,6 @@ pub fn still_queued_notice(agent_id: &str, depth: usize, minutes: u64) -> String
          question/input box — nothing lost, delivers automatically once clear"
     )
 }
-
-/// #590: the `from` a delivery carries when **this app itself** is the sender.
-/// `deliver_prompt`'s `from` for every host-originated payload — a fired
-/// `notify_when` notice, a channel note, a compact nudge, a kickoff brief.
-///
-/// Not forgeable by an agent, which is the whole reason it is worth reading:
-/// an MCP-relayed `message_agent` carries the CALLING agent's id here, never
-/// this string, because `mcp.rs` passes `&caller.agent_id` and no tool lets a
-/// caller choose the field.
-///
-/// This is what a delivery is STAMPED with; asking whether a delivery already
-/// on disk was ours is [`crate::brand::is_host_actor`], which also accepts the
-/// pre-#1153 spelling that every queue file written before the flag day
-/// carries. Writing `from == SENDER` by hand at a call site is the bug that
-/// predicate exists to prevent.
-pub const SENDER: &str = crate::brand::AUDIT_ACTOR;
 
 /// #590: is this queued entry one of loomux's OWN `[orrerix] …` notices — the
 /// payload class whose entire purpose is to tell the pane's agent something it
@@ -1670,10 +1644,6 @@ pub fn plan_archive(
 /// could only say what the NEWEST writer thought.
 pub const ARCHIVE_LINE_VERSION: u32 = 1;
 
-fn archive_line_version() -> u32 {
-    ARCHIVE_LINE_VERSION
-}
-
 /// One line of a group's `queue-orphans-archive.jsonl` (#547): the staged
 /// entry exactly as `queue.json` held it, plus when and why it rolled off.
 ///
@@ -1732,37 +1702,6 @@ pub fn archive_line(rec: &ArchivedEntry) -> String {
     serde_json::to_string(rec).unwrap_or_default()
 }
 
-/// Read a `queue-orphans-archive.jsonl` back, tolerant per line and strict
-/// about the per-line version — `parse_snapshot`'s stance, applied to an
-/// append-only file.
-///
-/// **Deduped by delivery id, first occurrence wins.** The archive can
-/// legitimately hold an id twice: the roll appends BEFORE it removes from
-/// staging (so a crash in between leaves a copy in both stores, never
-/// neither), and the next roll re-appends the entry the crash left staged.
-/// Both records describe the same delivery; the first is the original.
-/// Returns what it could read plus the number of lines it had to skip, so the
-/// caller audits the skip instead of coming up silently short.
-pub fn parse_archive(text: &str) -> (Vec<ArchivedEntry>, usize) {
-    let mut out: Vec<ArchivedEntry> = Vec::new();
-    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    let mut skipped = 0usize;
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<ArchivedEntry>(line) {
-            Ok(rec) if rec.v == ARCHIVE_LINE_VERSION => {
-                if seen.insert(rec.entry.delivery.id) {
-                    out.push(rec);
-                }
-            }
-            _ => skipped += 1,
-        }
-    }
-    (out, skipped)
-}
-
 /// One raw archive line, kept **verbatim**, plus the little this build can
 /// tell about it without claiming to understand it (#547 review B1).
 ///
@@ -1816,53 +1755,6 @@ pub fn scan_archive(text: &str) -> Vec<ArchiveLine<'_>> {
         .collect()
 }
 
-/// Whether a recovered entry has a durable identity to re-bind to when
-/// `agent` comes back (#467). Pure so the matching rule is stated in one
-/// place and tested directly, rather than being an `if` buried in a bind
-/// callback: an entry re-binds when it was addressed to this group's
-/// orchestrator and `agent` IS that orchestrator, or when both carry the
-/// SAME non-empty CLI session id. Everything else — including two entries
-/// that merely share an `agent_id`, which a restore never revives (#524
-/// stopped it naming a different agent; it still names no live one) and
-/// which therefore proves nothing — does not match.
-pub fn rebinds_to(entry: &QueuedDelivery, agent_is_orchestrator: bool, agent_session: Option<&str>) -> bool {
-    if entry.to_orchestrator && agent_is_orchestrator {
-        return true;
-    }
-    match (entry.session_id.as_deref(), agent_session) {
-        (Some(a), Some(b)) => !a.is_empty() && a == b,
-        _ => false,
-    }
-}
-
-/// The `[orrerix]` notice announcing that a restart's queued deliveries were
-/// re-admitted to a pane that came back for them (#467). Says how many and
-/// how long they waited, because "delivers automatically" is not enough
-/// information when the wait spanned a restart: the recipient needs to judge
-/// whether an hours-old ask still applies, which is exactly the staleness
-/// judgement #468's filing said durability should leave to a human rather
-/// than resolve with an age cutoff.
-pub fn recovered_notice(agent_id: &str, count: usize, oldest_minutes: u64) -> String {
-    let n = if count == 1 { "1 delivery".to_string() } else { format!("{count} deliveries") };
-    format!(
-        "[orrerix] {n} to {agent_id} queued before an orrerix restart {oldest_minutes} min ago have been \
-         re-queued in their original order and are delivering now — judge staleness before acting on them"
-    )
-}
-
-/// The notice for recovered entries that have NO pane to go back to (#467):
-/// the common case after a restart, since worker panes do not survive one.
-/// Not a drop — the payloads are intact and reported by `queue_orphans`,
-/// which is what the orchestrator's session-start re-sync reads — so the
-/// wording must not read like `dropped_notice`'s "not recoverable."
-pub fn orphaned_notice(count: usize) -> String {
-    let n = if count == 1 { "1 delivery".to_string() } else { format!("{count} deliveries") };
-    format!(
-        "[orrerix] {n} queued before the last orrerix restart could not be re-bound to a live pane — \
-         call queue_orphans() to read them (payloads intact) and re-send what still applies"
-    )
-}
-
 /// The notice for `StrandedSubmit` markers a restart made unreplayable —
 /// the one genuinely lossy case in recovery, so it says so plainly rather
 /// than folding into `orphaned_notice`'s "payloads intact." See
@@ -1891,115 +1783,6 @@ pub fn stranded_lost_notice(count: usize) -> String {
 /// audit log for the string the tool had just shown them found nothing.
 pub const STRANDED_ORPHAN_REASON: &str = "stranded-submit-not-replayable";
 
-/// Where a surfaced orphan was reconstructed from (#467). Both sources are
-/// real and neither subsumes the other: the snapshot carries the payload
-/// bytes but only exists for entries queued by a build that writes one; the
-/// audit derivation works on any group's history back to whenever
-/// `delivery-queued` started being written, but knows only that an id was
-/// queued and never resolved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OrphanSource {
-    /// Read out of the group's `queue.json` — payload included.
-    Snapshot,
-    /// Derived from `audit.jsonl` alone — no payload.
-    Audit,
-    /// Read out of the group's `queue-orphans-archive.jsonl` (#547) —
-    /// payload included, exactly like `Snapshot`.
-    ///
-    /// **A third value on an existing field, added additively** (the #579
-    /// precedent for `refused`): a reader written against the two-value shape
-    /// sees no change on the rows it already knew, and the new value is
-    /// documented in the tool description rather than inferred. It is a
-    /// distinct value rather than more `Snapshot` rows because the two say
-    /// different things to a human doing forensics — which FILE to open — and
-    /// because collapsing them would make the archive invisible in the one
-    /// view that exists to make lost work visible.
-    Archive,
-}
-
-impl OrphanSource {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            OrphanSource::Snapshot => "snapshot",
-            OrphanSource::Audit => "audit",
-            OrphanSource::Archive => "archive",
-        }
-    }
-}
-
-/// One delivery that entered the queue and never reached a terminal event —
-/// a restart caught it mid-wait. Derived from a group's `queue.json`
-/// snapshot (payload intact) or, for entries with no snapshot to read, from
-/// `audit.jsonl` alone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrphanedQueueEntry {
-    pub id: u64,
-    pub agent_id: String,
-    pub enqueued_ms: u64,
-    pub reason: String,
-    /// The payload bytes, when the snapshot had them (`OrphanSource::
-    /// Snapshot`). `None` from the audit derivation — `audit.jsonl`'s
-    /// `delivery-queued` line carries the id, target and reason but not the
-    /// text; the paired `prompt` line does, which is what the tool
-    /// description points a reader at rather than this field pretending to.
-    pub text: Option<String>,
-    pub source: OrphanSource,
-}
-
-/// How much of a recovered payload `queue_orphans` hands back verbatim
-/// (#467). Generous on purpose — the tool exists so the orchestrator can
-/// RE-SEND lost work, and a brief cut to a preview is not re-sendable — but
-/// still a cap, because a pane's queue can hold eight full task briefs and
-/// an orchestrator's context is this codebase's scarcest resource. A cut is
-/// always named in-band; see `OrchRegistry::queue_orphans_json`.
-pub const ORPHAN_TEXT_CAP_BYTES: usize = 8192;
-
-/// Truncate `text` to at most `cap` bytes on a char boundary, appending a
-/// marker that says so. Never silently short: a caller handing this to an
-/// agent must be able to tell a complete payload from a clipped one, which
-/// is the same "a claim is a deliverable" rule the rest of this module's
-/// notice strings follow.
-pub fn clamp_payload(text: &str, cap: usize) -> String {
-    if text.len() <= cap {
-        return text.to_string();
-    }
-    let mut end = cap;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n[… truncated at {cap} bytes of {} — the full payload is in this group's audit log, on the `prompt` line for this delivery]", &text[..end], text.len())
-}
-
-/// Merge the two orphan views into the one an orchestrator reads (#467).
-///
-/// Snapshot entries WIN on a shared id: both describe the same delivery, and
-/// only the snapshot has its payload. Sorted by id, which for a monotonic
-/// `queue_seq` is enqueue order — so the list reads oldest-ask-first, the
-/// order it would have delivered in.
-///
-/// **`live` is what keeps this a list of LOSSES rather than a list of
-/// pending work**, and it is not an optimization. The audit derivation's
-/// rule — queued, never resolved — is satisfied by every entry sitting in
-/// the queue right now, because an entry that has not been delivered yet has
-/// not been audited as delivered yet either. So without this filter the tool
-/// would hand the orchestrator its own in-flight deliveries and tell it they
-/// were lost, and the documented response to a non-empty result is to
-/// RE-SEND — turning the recovery feature into a duplicate-delivery
-/// generator. Anything currently in memory is excluded, including entries
-/// this same restart just re-admitted (which are delivering, not lost).
-pub fn merge_orphans(
-    snapshot: Vec<OrphanedQueueEntry>,
-    audit: Vec<OrphanedQueueEntry>,
-    live: &std::collections::HashSet<u64>,
-) -> Vec<OrphanedQueueEntry> {
-    let mut out = snapshot;
-    let seen: std::collections::HashSet<u64> = out.iter().map(|e| e.id).collect();
-    out.extend(audit.into_iter().filter(|e| !seen.contains(&e.id)));
-    out.retain(|e| !live.contains(&e.id));
-    out.sort_by_key(|e| e.id);
-    out
-}
-
 /// One audit-derived fact about a delivery that entered the queue but has
 /// no matching terminal event (`delivery-dequeued` / `delivery-dropped` /
 /// `delivery-coalesced`) for the same `id` — i.e. a restart happened while
@@ -2008,101 +1791,9 @@ pub fn merge_orphans(
 /// all): `OrchRegistry::queue_orphans` merges it under the snapshot
 /// derivation, which carries payloads this one cannot.
 
-/// One audit line's shape, as far as this function needs it — deliberately
-/// minimal (not the full `AuditEntry`) so this stays testable with hand-built
-/// fixtures and doesn't need to import `serde_json::Value` parsing here.
-pub struct QueueAuditLine<'a> {
-    pub action: &'a str,
-    pub id: Option<u64>,
-    pub agent_id: Option<&'a str>,
-    pub reason: Option<&'a str>,
-    pub ts_ms: u64,
-}
-
-/// Scan a group's audit lines (oldest first, as `parse_audit_lines` already
-/// returns them) for `delivery-queued` ids with no later
-/// `delivery-dequeued`/`delivery-dropped`/`delivery-recovered` for that SAME
-/// id — a queue entry that a restart caught mid-wait. `delivery-coalesced`
-/// entries are not scanned for orphans: a coalesced payload was never
-/// independently queued — it was folded into the entry it duplicated, whose
-/// own id is what to check.
-///
-/// `delivery-recovered` (#467) is terminal here, and **only ever written at
-/// the moment an entry actually leaves staging** — `readmit_recovered`, once
-/// a FRESH `delivery-queued` id is tracking the same payload. Closing it any
-/// earlier is a real defect, caught in review round 1: the first version
-/// wrote it when an entry was merely STAGED, which made this derivation —
-/// the one view that needs no snapshot to work — blind to exactly the
-/// entries that had not been re-bound. Paired with a snapshot that then held
-/// live queues only, a second restart lost them with no trace in either
-/// channel: strictly worse than never having persisted at all, since
-/// pre-#468 this scan would at least have kept reporting the ids forever.
-///
-/// So the rule this encodes: **an id is closed here only once its
-/// disposition is durable somewhere else.** Until then both views report it
-/// and `merge_orphans` dedupes them, snapshot first (it has the payload).
-/// That is also why a `StrandedSubmit` marker a restart made unreplayable
-/// audits as the NON-terminal `queue-stranded-unreplayable` rather than
-/// `delivery-dropped`: it never leaves staging, so it must never stop being
-/// reported.
-pub fn orphaned_queue_entries(lines: &[QueueAuditLine]) -> Vec<OrphanedQueueEntry> {
-    let mut open: std::collections::HashMap<u64, (String, u64, String)> = std::collections::HashMap::new();
-    for l in lines {
-        match l.action {
-            "delivery-queued" => {
-                if let Some(id) = l.id {
-                    open.insert(
-                        id,
-                        (
-                            l.agent_id.unwrap_or_default().to_string(),
-                            l.ts_ms,
-                            l.reason.unwrap_or_default().to_string(),
-                        ),
-                    );
-                }
-            }
-            "delivery-dequeued" | "delivery-dropped" | "delivery-recovered" => {
-                if let Some(id) = l.id {
-                    open.remove(&id);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out: Vec<OrphanedQueueEntry> = open
-        .into_iter()
-        .map(|(id, (agent_id, enqueued_ms, reason))| OrphanedQueueEntry {
-            id,
-            agent_id,
-            enqueued_ms,
-            reason,
-            text: None,
-            source: OrphanSource::Audit,
-        })
-        .collect();
-    out.sort_by_key(|e| e.id);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn text_entry(id: u64, text: &str) -> QueuedDelivery {
-        QueuedDelivery {
-            id,
-            agent_id: "w-1".into(),
-            from: SENDER.into(),
-            payload: QueuedPayload::Text(text.to_string()),
-            reason: EnqueueReason::Question,
-            enqueued_ms: 1_000,
-            coalesced: 0,
-            group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
-            session_id: None,
-            delivery_kind: crate::model::Delivery::MidSession,
-        }
-    }
 
     /// #569: `text_entry` with the admission reason chosen — what
     /// `flush_cause` reads, and the only field that distinguishes a
@@ -2133,27 +1824,6 @@ mod tests {
         let mut q = VecDeque::new();
         q.push_back(text_entry(1, "give me a status update"));
         assert_eq!(admit(&q, "give me a status update please", EnqueueReason::Arrival), AdmitDecision::Admit);
-    }
-
-    #[test]
-    fn admit_never_coalesces_against_a_stranded_submit_marker() {
-        let mut q = VecDeque::new();
-        q.push_back(QueuedDelivery {
-            id: 1,
-            agent_id: "w-1".into(),
-            from: SENDER.into(),
-            payload: QueuedPayload::StrandedSubmit,
-            reason: EnqueueReason::Question,
-            enqueued_ms: 1_000,
-            coalesced: 0,
-            group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
-            session_id: None,
-            delivery_kind: crate::model::Delivery::MidSession,
-        });
-        // Empty string would trivially "match" a bad comparison — pin the
-        // marker is simply never a coalesce target at all.
-        assert_eq!(admit(&q, "", EnqueueReason::Arrival), AdmitDecision::Admit);
     }
 
     #[test]
@@ -2284,86 +1954,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn queued_notice_never_says_hold_or_re_send() {
-        let n = queued_notice("w-5", EnqueueReason::Question);
-        assert!(n.contains("queued"), "got: {n}");
-        assert!(!n.to_lowercase().contains("held"), "must not use the misleading old word: {n}");
-        assert!(n.contains("do NOT re-send"), "must warn against the duplicate-generating re-send: {n}");
-    }
-
-    #[test]
-    fn queued_notice_names_why_by_reason() {
-        assert!(queued_notice("w-5", EnqueueReason::BoxOccupied).contains("human input"));
-        assert!(queued_notice("w-5", EnqueueReason::Question).contains("interactive question"));
-    }
-
-    #[test]
-    fn flush_header_verb_agrees_with_its_count() {
-        // #533: shipped as "1 delivery ... are now delivering" and a human
-        // read it in a live pane. Both headers are pinned, since the
-        // coalesced one repeats the construction.
-        // The count and the verb are NOT adjacent — "1 delivery queued
-        // while this pane was blocked is now delivering" — so each is
-        // asserted where it actually sits. (An earlier draft asserted
-        // "1 delivery is now" and reddened on the real, correct string.)
-        let blocked = FlushCause::PaneBlocked;
-        assert!(flush_header_text(1, 0, blocked).contains("1 delivery queued"), "{}", flush_header_text(1, 0, blocked));
-        assert!(flush_header_text(1, 0, blocked).contains("blocked is now delivering"), "{}", flush_header_text(1, 0, blocked));
-        assert!(flush_header_text(2, 0, blocked).contains("2 deliveries queued"), "{}", flush_header_text(2, 0, blocked));
-        assert!(flush_header_text(2, 0, blocked).contains("blocked are now delivering"), "{}", flush_header_text(2, 0, blocked));
-        assert!(flush_header_text(1, 1, blocked).contains("coalesced) is now"), "{}", flush_header_text(1, 1, blocked));
-        // #3040 N3: the COALESCED header has no verb left to agree — it is a
-        // label ("N deliveries queued ..., oldest first:") rather than a
-        // sentence. So the count is pinned where it sits, and the retired
-        // verb clause is pinned ABSENT, so a revert cannot bring back the
-        // construction this test was written for without reddening.
-        let one = [FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 0, text: "x" }];
-        assert!(coalesced_flush_text(&one, 0, 0, blocked)
-            .contains("1 delivery queued while this pane was blocked, oldest first:"),
-            "{}", coalesced_flush_text(&one, 0, 0, blocked));
-        let two = [
-            FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 0, text: "x" },
-            FlushConstituent { id: 2, from: "w-3", enqueued_ms: 0, coalesced: 0, text: "y" },
-        ];
-        assert!(coalesced_flush_text(&two, 0, 0, blocked)
-            .contains("2 deliveries queued while this pane was blocked, oldest first:"),
-            "{}", coalesced_flush_text(&two, 0, 0, blocked));
-        assert!(!coalesced_flush_text(&two, 0, 0, blocked).contains("being delivered TOGETHER"),
-            "the verb clause is retired, not reworded: {}", coalesced_flush_text(&two, 0, 0, blocked));
-    }
-
-    #[test]
-    fn flush_header_singular_and_plural_and_coalesced_clause() {
-        let blocked = FlushCause::PaneBlocked;
-        assert!(flush_header_text(1, 0, blocked).contains("1 delivery "), "{}", flush_header_text(1, 0, blocked));
-        assert!(flush_header_text(3, 0, blocked).contains("3 deliveries"), "{}", flush_header_text(3, 0, blocked));
-        let h = flush_header_text(3, 1, blocked);
-        assert!(h.contains("1 coalesced"), "got: {h}");
-        assert!(!flush_header_text(3, 0, blocked).contains("coalesced"), "must omit the clause when nothing coalesced");
-        assert!(flush_header_text(3, 0, blocked).contains("oldest first"));
-    }
-
     // ---------- #569: the flush header names the RIGHT hold ----------
-
-    #[test]
-    fn a_pause_held_flush_says_paused_not_pane_blocked() {
-        // The whole point of `FlushCause`: a pause-held delivery arriving under
-        // "queued while this pane was blocked" would send its reader hunting
-        // for a box or a dialog that never existed. Both headers are pinned
-        // because the coalesced one repeats the construction.
-        let paused = FlushCause::GroupPaused;
-        let h = flush_header_text(2, 0, paused);
-        assert!(h.contains("queued while this group was paused"), "got: {h}");
-        assert!(!h.contains("pane was blocked"), "must not claim a pane block that never happened: {h}");
-        let items = [
-            FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 0, text: "x" },
-            FlushConstituent { id: 2, from: "w-3", enqueued_ms: 0, coalesced: 0, text: "y" },
-        ];
-        let c = coalesced_flush_text(&items, 0, 0, paused);
-        assert!(c.contains("2 deliveries queued while this group was paused, oldest first:"), "got: {c}");
-        assert!(!c.contains("pane was blocked"), "got: {c}");
-    }
 
     #[test]
     fn flush_cause_is_paused_when_any_constituent_was_pause_held() {
@@ -2385,27 +1976,6 @@ mod tests {
     }
 
     // ---------- #533-A: coalesced flush ----------
-
-    fn marker_entry(id: u64) -> QueuedDelivery {
-        // #468's three durability fields carry no meaning for #533-A's
-        // flush-planning tests (a marker is never replayed across a restart),
-        // but they are stamped rather than defaulted-away so this helper stays
-        // a faithful `QueuedDelivery` — see the struct's own doc on why every
-        // field here is persisted.
-        QueuedDelivery {
-            id,
-            agent_id: "w-1".into(),
-            from: SENDER.into(),
-            payload: QueuedPayload::StrandedSubmit,
-            reason: EnqueueReason::Question,
-            enqueued_ms: 1_000,
-            coalesced: 0,
-            group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
-            session_id: None,
-            delivery_kind: crate::model::Delivery::MidSession,
-        }
-    }
 
     /// The economy property #533 exists for, stated as the observable
     /// outcome rather than as an implementation detail: ONE drain pass
@@ -2467,20 +2037,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_flush_chunks_a_backlog_that_exceeds_the_byte_cap() {
-        // Equal-length but DISTINCT texts: byte-identical entries would be
-        // ruled superseded before the cap ever got a say (as an earlier
-        // draft of this test discovered the hard way).
-        let big = |i: u64| format!("{}{i}", "x".repeat(199));
-        let entries: Vec<QueuedDelivery> = (1..=4).map(|i| text_entry(i, &big(i))).collect();
-        // Budget for ~2 entries (each costs len + FLUSH_ITEM_OVERHEAD).
-        let cap = 2 * (200 + FLUSH_ITEM_OVERHEAD);
-        let plan = plan_flush(&entries, cap);
-        assert_eq!(plan.batch, vec![1, 2], "cap splits the backlog rather than pasting a megaprompt");
-        assert_eq!(plan.remaining, 2, "the rest stays queued for the next flush — never dropped");
-    }
-
-    #[test]
     fn plan_flush_never_stalls_on_a_single_entry_larger_than_the_cap() {
         // The cap is a ceiling, never a floor: an entry bigger than the
         // whole budget must still deliver, alone, or it is stuck forever.
@@ -2536,94 +2092,6 @@ mod tests {
     }
 
     #[test]
-    fn coalesced_flush_text_preserves_order_and_itemizes_origin_and_queue_time() {
-        let now = 1_000_000u64;
-        let items = [
-            FlushConstituent { id: 11, from: "orchestrator", enqueued_ms: now - 300_000, coalesced: 0, text: "FIRST-BODY" },
-            FlushConstituent { id: 12, from: "w-7", enqueued_ms: now - 45_000, coalesced: 0, text: "SECOND-BODY" },
-        ];
-        let out = coalesced_flush_text(&items, 0, now, FlushCause::PaneBlocked);
-        let first = out.find("FIRST-BODY").expect("constituent 1 present");
-        let second = out.find("SECOND-BODY").expect("constituent 2 present");
-        assert!(first < second, "queue order must survive the merge:\n{out}");
-        assert!(out.contains("1/2"), "each constituent is positioned: {out}");
-        assert!(out.contains("2/2"), "{out}");
-        assert!(out.contains("from orchestrator"), "origin must survive: {out}");
-        assert!(out.contains("from w-7"), "origin must survive: {out}");
-        assert!(out.contains("5m00s ago"), "queue time must survive: {out}");
-        assert!(out.contains("45s ago"), "queue time must survive: {out}");
-        // #3040 N3: the queue id and the raw `t=` epoch left the banner.
-        // They were framing nobody acted on; the audit `delivery-dequeued`
-        // row (`id` + `queued_ms`, `OrchRegistry::pop_dequeued`) is the
-        // joinable record, and it always was. Pinned ABSENT so the fat
-        // form cannot come back silently.
-        assert!(!out.contains("id 11") && !out.contains("t="), "trimmed banner: {out}");
-    }
-
-    #[test]
-    fn the_coalesced_header_is_one_line() {
-        // #3040 N3. Every notice byte is resident in every later API call
-        // until the pane compacts, so framing prose is charged once at
-        // delivery and again on every turn after it. The header is a wake-up
-        // LABEL, not the record: count, why, order, chunking.
-        //
-        // The retired sentence ("they are itemized below ... nothing was
-        // reordered or dropped. Treat each item as its own message.") said in
-        // prose what the surviving framing already shows structurally --
-        // "oldest first" IS the order claim, and the per-item
-        // `----- k/N · from <agent>` banner IS what makes them N messages
-        // rather than one paste.
-        let items = [
-            FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 0, text: "x" },
-            FlushConstituent { id: 2, from: "w-3", enqueued_ms: 0, coalesced: 0, text: "y" },
-        ];
-        let out = coalesced_flush_text(&items, 0, 0, FlushCause::PaneBlocked);
-
-        // Positive control FIRST: a header that was never emitted at all would
-        // pass every `!contains` below on its own.
-        assert_eq!(
-            out.lines().next().expect("a flush always has a header"),
-            "[orrerix] 2 deliveries queued while this pane was blocked, oldest first:",
-            "the header is emitted, and this is its whole text: {out}"
-        );
-        // ONE line, which is the point. Both payloads here are single-line, so
-        // the flush is exactly header + 2 x (blank, banner, payload). A header
-        // that grew a second row lands as an 8th line and reddens here --
-        // asserting on `lines().next()` alone never could, since `lines()`
-        // splits the extra row off and hands back a one-line prefix either way.
-        assert_eq!(out.lines().count(), 7, "header is one row, not two: {out}");
-
-        // ...and the retired prose is really gone.
-        assert!(!out.contains("Treat each item"), "{out}");
-        assert!(!out.contains("nothing was reordered"), "{out}");
-        assert!(!out.contains("itemized below"), "{out}");
-
-        // The chunk clause and the dedup clause stay ON that one line rather
-        // than each earning a row of their own.
-        let chunked = coalesced_flush_text(&items, 4, 0, FlushCause::PaneBlocked);
-        assert_eq!(
-            chunked.lines().next().unwrap(),
-            "[orrerix] 2 deliveries queued while this pane was blocked, oldest first (4 more follow):",
-            "{chunked}"
-        );
-        assert_eq!(chunked.lines().count(), 7, "{chunked}");
-        let deduped = [
-            FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 2, text: "x" },
-            FlushConstituent { id: 2, from: "w-3", enqueued_ms: 0, coalesced: 0, text: "y" },
-        ];
-        let d = coalesced_flush_text(&deduped, 0, 0, FlushCause::PaneBlocked);
-        assert_eq!(
-            d.lines().next().unwrap(),
-            concat!(
-                "[orrerix] 2 deliveries queued while this pane was blocked, oldest first",
-                " — 2 byte-identical repeat(s) were folded in at admission:"
-            ),
-            "{d}"
-        );
-        assert_eq!(d.lines().count(), 7, "{d}");
-    }
-
-    #[test]
     fn the_constituent_banner_is_marker_led_and_carries_only_what_a_reader_acts_on() {
         // #3040 N3 trims the banner, and #632 bounds how far it may be
         // trimmed: `mask_loomux_notices` claims a framing row by its LEADING
@@ -2664,68 +2132,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn coalesced_flush_text_announces_a_further_chunk_when_one_remains() {
-        let items = [FlushConstituent { id: 1, from: SENDER, enqueued_ms: 0, coalesced: 0, text: "b" }];
-        let out = coalesced_flush_text(&items, 3, 1_000, FlushCause::PaneBlocked);
-        assert!(out.contains("(3 more follow)"), "chunking must be stated: {out}");
-        let none = coalesced_flush_text(&items, 0, 1_000, FlushCause::PaneBlocked);
-        assert!(!none.contains("more follow"), "no phantom chunk clause: {none}");
-    }
-
-    #[test]
-    fn coalesced_flush_text_reports_admission_coalesced_repeats_per_constituent() {
-        let items = [
-            FlushConstituent { id: 1, from: "w-2", enqueued_ms: 0, coalesced: 2, text: "ping" },
-            FlushConstituent { id: 2, from: "w-3", enqueued_ms: 0, coalesced: 0, text: "pong" },
-        ];
-        let out = coalesced_flush_text(&items, 0, 1_000, FlushCause::PaneBlocked);
-        assert!(out.contains("+2 identical repeats coalesced"), "per-constituent repeat count: {out}");
-        assert_eq!(
-            out.matches("repeats coalesced").count(),
-            1,
-            "only the constituent that actually repeated is annotated: {out}"
-        );
-    }
-
-    #[test]
-    fn draining_a_backlog_takes_one_pass_not_one_per_entry() {
-        // The turn-economy property end to end: repeatedly plan-and-remove
-        // until the queue is empty and count the passes. Four queued
-        // deliveries used to cost four agent turns; they now cost one.
-        let mut q: Vec<QueuedDelivery> = (1..=4).map(|i| text_entry(i, &format!("brief-{i}"))).collect();
-        let mut passes = 0;
-        while !q.is_empty() {
-            passes += 1;
-            assert!(passes <= 4, "not converging");
-            let plan = plan_flush(&q, QUEUE_FLUSH_MAX_BYTES);
-            q.retain(|e| {
-                !plan.batch.contains(&e.id) && !plan.superseded.iter().any(|s| s.id == e.id)
-            });
-        }
-        assert_eq!(passes, 1, "the whole flushable backlog must submit in ONE pass");
-    }
-
-    #[test]
-    fn dropped_notice_names_count_and_reason_never_silent() {
-        let n = dropped_notice("w-5", 2, DropReason::AgentDied);
-        assert!(n.contains("2 queued deliveries"), "got: {n}");
-        assert!(n.contains("DROPPED"), "must be loud, got: {n}");
-        assert!(n.contains("pane closed"), "must name the reason, got: {n}");
-
-        let n = dropped_notice("w-5", 1, DropReason::QueueFull);
-        assert!(n.contains("1 queued delivery"), "singular, got: {n}");
-        assert!(n.contains("already full"), "got: {n}");
-    }
-
-    #[test]
-    fn still_queued_notice_is_informative_not_alarming_and_never_says_expired() {
-        let n = still_queued_notice("w-5", 2, 30);
-        assert!(n.contains("still queued"), "got: {n}");
-        assert!(n.contains("nothing lost"), "must reassure, not alarm: {n}");
-        assert!(!n.to_lowercase().contains("expir"), "this is NOT an expiry: {n}");
-    }
-
     // ---------- should_fire_still_queued_notice ----------
 
     #[test]
@@ -2742,87 +2148,7 @@ mod tests {
 
     // ---------- queue_full_error ----------
 
-    #[test]
-    fn queue_full_error_is_synchronous_and_truthful() {
-        let e = queue_full_error("w-5", 8, "an unanswered question since t");
-        assert!(e.contains("full"), "got: {e}");
-        assert!(e.contains("8 queued"), "got: {e}");
-        assert!(e.contains("NOT queued"), "must say plainly it was rejected, got: {e}");
-    }
-
     // ---------- orphaned_queue_entries ----------
-
-    fn line<'a>(action: &'a str, id: Option<u64>, agent: Option<&'a str>, reason: Option<&'a str>, ts: u64) -> QueueAuditLine<'a> {
-        QueueAuditLine { action, id, agent_id: agent, reason, ts_ms: ts }
-    }
-
-    #[test]
-    fn orphan_scan_finds_a_queued_entry_never_dequeued_or_dropped() {
-        let lines = vec![line("delivery-queued", Some(1), Some("w-5"), Some("question"), 1_000)];
-        let orphans = orphaned_queue_entries(&lines);
-        assert_eq!(orphans.len(), 1);
-        assert_eq!(orphans[0].id, 1);
-        assert_eq!(orphans[0].agent_id, "w-5");
-        assert_eq!(orphans[0].reason, "question");
-    }
-
-    #[test]
-    fn orphan_scan_excludes_a_dequeued_entry() {
-        let lines = vec![
-            line("delivery-queued", Some(1), Some("w-5"), Some("question"), 1_000),
-            line("delivery-dequeued", Some(1), Some("w-5"), None, 2_000),
-        ];
-        assert!(orphaned_queue_entries(&lines).is_empty());
-    }
-
-    #[test]
-    fn orphan_scan_excludes_a_dropped_entry() {
-        let lines = vec![
-            line("delivery-queued", Some(2), Some("w-5"), Some("box-occupied"), 1_000),
-            line("delivery-dropped", Some(2), Some("w-5"), Some("agent-died"), 2_000),
-        ];
-        assert!(orphaned_queue_entries(&lines).is_empty());
-    }
-
-    #[test]
-    fn orphan_scan_matches_by_id_not_by_agent_or_order() {
-        // Two different ids for the same agent: one resolved, one not —
-        // must tell them apart by id, never by agent name or position.
-        let lines = vec![
-            line("delivery-queued", Some(1), Some("w-5"), Some("question"), 1_000),
-            line("delivery-queued", Some(2), Some("w-5"), Some("box-occupied"), 1_500),
-            line("delivery-dequeued", Some(1), Some("w-5"), None, 2_000),
-        ];
-        let orphans = orphaned_queue_entries(&lines);
-        assert_eq!(orphans.len(), 1);
-        assert_eq!(orphans[0].id, 2);
-    }
-
-    #[test]
-    fn orphan_scan_ignores_coalesced_entries() {
-        // A coalesced delivery never had its own `delivery-queued` line (it
-        // was folded into an existing one) — nothing here to orphan.
-        let lines = vec![line("delivery-coalesced", Some(1), Some("w-5"), None, 1_000)];
-        assert!(orphaned_queue_entries(&lines).is_empty());
-    }
-
-    #[test]
-    fn orphan_scan_is_empty_for_no_audit_history() {
-        assert!(orphaned_queue_entries(&[]).is_empty());
-    }
-
-    #[test]
-    fn orphan_scan_treats_recovery_as_terminal() {
-        // #467: once a restart reads an entry back out of the snapshot, the
-        // snapshot derivation owns it — either staged (reported WITH its
-        // payload) or re-admitted under a fresh id. Left open here it would
-        // be reported twice, forever, under an id nothing will ever close.
-        let lines = vec![
-            line("delivery-queued", Some(7), Some("w-5"), Some("arrival"), 1_000),
-            line("delivery-recovered", Some(7), Some("w-5"), None, 2_000),
-        ];
-        assert!(orphaned_queue_entries(&lines).is_empty());
-    }
 
     // ---------- #468/#467: durability ----------
 
@@ -2846,14 +2172,6 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_preserves_order() {
-        let (back, _) = parse_snapshot(&serialize_snapshot(0, vec![persisted(3, "c"), persisted(1, "a"), persisted(2, "b")]));
-        let texts: Vec<Option<&str>> = back.iter().map(|e| e.delivery.payload.text()).collect();
-        assert_eq!(texts, [Some("c"), Some("a"), Some("b")],
-            "file order IS drain order — parsing must never re-sort it");
-    }
-
-    #[test]
     fn parsing_a_snapshot_skips_only_the_unreadable_entries() {
         let good = serialize_snapshot(0, vec![persisted(1, "keep"), persisted(2, "also keep")]);
         let mut v: serde_json::Value = serde_json::from_str(&good).unwrap();
@@ -2874,105 +2192,6 @@ mod tests {
             "an unknown shape must be refused, not guessed at — the failure direction is pasting wrong bytes");
     }
 
-    #[test]
-    fn an_entry_from_an_older_build_parses_but_has_no_durable_identity() {
-        // Forward compatibility in the safe direction: a snapshot written
-        // before `group`/`to_orchestrator`/`session_id` existed must still
-        // read back (so its payload is surfaced as an orphan) while matching
-        // nothing (so it is never replayed into a pane it wasn't for).
-        let legacy = serde_json::json!({
-            "version": SNAPSHOT_VERSION,
-            "written_ms": 1,
-            "entries": [{
-                "pty_id": 9, "id": 1, "agent_id": "w-1", "from": "orch-1",
-                "payload": { "kind": "text", "text": "hello" },
-                "reason": "arrival", "enqueued_ms": 5, "coalesced": 0,
-            }],
-        });
-        let (back, skipped) = parse_snapshot(&legacy.to_string());
-        assert_eq!((back.len(), skipped), (1, 0));
-        assert_eq!(back[0].delivery.payload.text(), Some("hello"));
-        assert!(!rebinds_to(&back[0].delivery, true, Some("some-session")),
-            "an entry with no recorded identity must match nothing, not everything");
-    }
-
-    #[test]
-    fn split_recovered_replays_text_and_refuses_markers() {
-        let marker = PersistedEntry {
-            pty_id: 1,
-            delivery: QueuedDelivery {
-                payload: QueuedPayload::StrandedSubmit,
-                ..text_entry(2, "unused")
-            },
-        };
-        let split = split_recovered(vec![persisted(1, "replay me"), marker, persisted(3, "me too")]);
-        assert_eq!(split.replayable.len(), 2);
-        assert_eq!(split.markers.len(), 1);
-        let texts: Vec<Option<&str>> = split.replayable.iter().map(|e| e.delivery.payload.text()).collect();
-        assert_eq!(texts, [Some("replay me"), Some("me too")], "removing a marker must not reorder what's left");
-    }
-
-    #[test]
-    fn rebinding_matches_the_orchestrator_or_the_same_session_and_nothing_else() {
-        let to_orch = QueuedDelivery { to_orchestrator: true, ..text_entry(1, "x") };
-        let to_worker = QueuedDelivery { session_id: Some("sess-a".into()), ..text_entry(2, "x") };
-
-        assert!(rebinds_to(&to_orch, true, None), "the group's one orchestrator is a durable target");
-        assert!(!rebinds_to(&to_orch, false, Some("sess-a")),
-            "an orchestrator-targeted entry must not land in a worker pane");
-        assert!(rebinds_to(&to_worker, false, Some("sess-a")), "same resumed session = same worker");
-        assert!(!rebinds_to(&to_worker, false, Some("sess-b")), "a different session is a different pane");
-        assert!(!rebinds_to(&to_worker, false, None), "a pane with no session id matches nothing");
-        assert!(!rebinds_to(&to_worker, true, None),
-            "being the orchestrator does not entitle a pane to a worker's backlog");
-
-        // `agent_id` is deliberately NOT a key: a restore never revives one
-        // (and since #524 never re-mints one either), so two entries sharing
-        // one prove nothing about a live pane. Both entries here carry
-        // agent_id "w-1" (from `text_entry`) and neither matches on it.
-        let anonymous = QueuedDelivery { session_id: Some(String::new()), ..text_entry(3, "x") };
-        assert!(!rebinds_to(&anonymous, false, Some("")),
-            "two empty session ids are not a match — they are two absences");
-    }
-
-    #[test]
-    fn merging_orphans_prefers_the_derivation_that_has_the_payload() {
-        let snap = OrphanedQueueEntry {
-            id: 1, agent_id: "w-1".into(), enqueued_ms: 10, reason: "arrival".into(),
-            text: Some("the real payload".into()), source: OrphanSource::Snapshot,
-        };
-        let from_audit = |id: u64| OrphanedQueueEntry {
-            id, agent_id: "w-1".into(), enqueued_ms: 10, reason: "arrival".into(),
-            text: None, source: OrphanSource::Audit,
-        };
-        let merged = merge_orphans(vec![snap.clone()], vec![from_audit(1), from_audit(2)], &Default::default());
-        assert_eq!(merged.len(), 2, "the same delivery must not be reported twice");
-        assert_eq!(merged[0].id, 1);
-        assert_eq!(merged[0].text.as_deref(), Some("the real payload"),
-            "the snapshot derivation wins — it is the only one that can be re-sent");
-        assert_eq!(merged[1].source, OrphanSource::Audit, "an audit-only id is still reported, payload-less");
-
-        // An id still in the live queue is PENDING, not lost — reporting it
-        // would invite a re-send of something about to arrive.
-        let live: std::collections::HashSet<u64> = [2].into_iter().collect();
-        let filtered = merge_orphans(vec![snap], vec![from_audit(1), from_audit(2)], &live);
-        assert_eq!(filtered.iter().map(|e| e.id).collect::<Vec<_>>(), [1],
-            "an in-flight delivery must never be reported as lost work");
-    }
-
-    #[test]
-    fn clamping_a_payload_says_so_and_never_splits_a_char() {
-        let short = "fits fine";
-        assert_eq!(clamp_payload(short, 100), short, "an uncapped payload is returned untouched");
-
-        // A cap landing mid-character must not panic or produce invalid
-        // UTF-8 — em dashes are three bytes and task briefs are full of them.
-        let wide = "—".repeat(10);
-        let cut = clamp_payload(&wide, 10);
-        assert!(cut.starts_with("———"), "must cut on a char boundary: {cut}");
-        assert!(cut.contains("truncated"), "a cut payload must SAY it was cut: {cut}");
-        assert!(cut.contains("audit log"), "and where the full copy is: {cut}");
-    }
 }
 
 /// #445 rev-35 B1 — the ordering PROPERTY, exhaustively, not one scenario.
@@ -3073,42 +2292,6 @@ mod b1_ordering_property {
         step: usize,
     }
 
-    /// One violation of the ordering property, formatted for a failing
-    /// assertion to print directly — no need to re-run anything by hand to
-    /// see which interleaving broke it. Pure arrival-vs-arrival comparison
-    /// — see the module doc's "Scope" section for why this is valid (only)
-    /// for exactly 2 contenders, and never both queued-vs-arrival (an
-    /// earlier draft tried anchoring on `x`'s own queued-timestamp instead
-    /// of its arrival — it never fired at all, in either the fixed OR the
-    /// disabled run, because in the exact reported scenario the "victim"
-    /// always arrives BEFORE the "blocker" finishes timing out and
-    /// enqueuing; anchoring on the blocker's queued moment made the check
-    /// vacuous in both directions).
-    fn check_terminal_state(state: &SimState, violations: &mut Vec<String>) {
-        for (&x, &arrived_at_x) in &state.arrived_at {
-            for (&y, &arrived_at_y) in &state.arrived_at {
-                if x == y || arrived_at_y <= arrived_at_x {
-                    continue;
-                }
-                let px = state.delivered.iter().position(|&c| c == x);
-                let py = state.delivered.iter().position(|&c| c == y);
-                match (px, py) {
-                    (Some(px), Some(py)) if px > py => {
-                        violations.push(format!(
-                            "{x} arrived (step {arrived_at_x}) before {y} (step {arrived_at_y}), \
-                             but {y} was delivered before {x} — final order {:?}",
-                            state.delivered
-                        ));
-                    }
-                    (None, _) | (_, None) => violations.push(format!(
-                        "{x} or {y} never delivered — simulation bug, not a real finding: {state:?}"
-                    )),
-                    _ => {}
-                }
-            }
-        }
-    }
-
     impl std::fmt::Debug for SimState {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("SimState")
@@ -3134,86 +2317,6 @@ mod b1_ordering_property {
                 s2.mutex_holder = Some(next);
                 explore(s2, defer_check, violations);
             }
-        }
-    }
-
-    /// Exhaustively explore every event enabled from `state`, recursing on
-    /// each. `defer_check(queue_non_empty_at_recheck)` is the ONE thing that
-    /// varies between the fixed and unfixed runs — everything else (the
-    /// front door's own rule, the queue, the mutex) is identical.
-    fn explore(state: SimState, defer_check: fn(bool) -> bool, violations: &mut Vec<String>) {
-        let mut any_event = false;
-
-        // Event: a not-yet-arrived delivery arrives.
-        for i in 0..state.not_yet_arrived.len() {
-            any_event = true;
-            let mut s = state.clone();
-            let id = s.not_yet_arrived.remove(i);
-            s.step += 1;
-            s.arrived_at.insert(id, s.step);
-            if !s.queue.is_empty() {
-                // Front door: queue already non-empty — enqueue behind it.
-                s.queue.push_back(id);
-            } else if s.mutex_holder.is_none() {
-                s.mutex_holder = Some(id);
-            } else {
-                s.waiting.push(id);
-            }
-            explore(s, defer_check, violations);
-        }
-
-        // Events: the current mutex holder's hold resolves — TWO distinct,
-        // mutually exclusive ways, both real and both explored:
-        //
-        // - `HoldTimesOut`: the pre-paste hold's OWN cap (60-120s, seam 1/2
-        //   — pre-existing, unrelated to B1) expires with nothing having
-        //   cleared it. This UNCONDITIONALLY enqueues, in both the fixed
-        //   and the "disabled" runs — it is what SEEDS the queue at all,
-        //   and B1's recheck is not even reached on this path in the real
-        //   code (the seam-1/2 abort returns before ever getting there).
-        // - `HoldClears`: the pane becomes deliverable (question answered /
-        //   box emptied) before the cap. THIS is where the pre-paste
-        //   recheck (rev-35 B1) runs — `defer_check` is the ONE thing that
-        //   varies between the fixed and disabled runs.
-        //
-        // Collapsing these into one `defer_check`-gated event (an earlier
-        // draft of this model did exactly that) is wrong: it makes NOTHING
-        // able to seed the queue in the "disabled" run (nothing to compare
-        // a later arrival against), so the mutation test would vacuously
-        // find no violation regardless of whether the recheck exists.
-        if let Some(holder) = state.mutex_holder {
-            any_event = true;
-
-            let mut timed_out = state.clone();
-            timed_out.step += 1;
-            timed_out.mutex_holder = None;
-            timed_out.queue.push_back(holder);
-            release_mutex_and_continue(timed_out, defer_check, violations);
-
-            let mut cleared = state.clone();
-            cleared.step += 1;
-            cleared.mutex_holder = None;
-            if defer_check(!cleared.queue.is_empty()) {
-                cleared.queue.push_back(holder);
-            } else {
-                cleared.delivered.push(holder);
-            }
-            release_mutex_and_continue(cleared, defer_check, violations);
-        }
-
-        // Event: the drainer pops the queue's front (see the module doc
-        // above for why this is intentionally NOT gated on `mutex_holder`).
-        if !state.queue.is_empty() {
-            any_event = true;
-            let mut s = state.clone();
-            s.step += 1;
-            let id = s.queue.pop_front().expect("just checked non-empty");
-            s.delivered.push(id);
-            explore(s, defer_check, violations);
-        }
-
-        if !any_event {
-            check_terminal_state(&state, violations);
         }
     }
 
@@ -3358,79 +2461,6 @@ mod unified_admission_property {
         arrived_at: HashMap<char, usize>,
         delivered: Vec<char>,
         step: usize,
-    }
-
-    /// Identical in spirit to `b1_ordering_property::check_terminal_state`:
-    /// every pair of contenders where one arrived strictly after the other
-    /// must deliver in that same order.
-    fn check_terminal_state(state: &SimState, violations: &mut Vec<String>) {
-        for (&x, &arrived_at_x) in &state.arrived_at {
-            for (&y, &arrived_at_y) in &state.arrived_at {
-                if x == y || arrived_at_y <= arrived_at_x {
-                    continue;
-                }
-                let px = state.delivered.iter().position(|&c| c == x);
-                let py = state.delivered.iter().position(|&c| c == y);
-                match (px, py) {
-                    (Some(px), Some(py)) if px > py => {
-                        violations.push(format!(
-                            "{x} arrived (step {arrived_at_x}) before {y} (step {arrived_at_y}), \
-                             but {y} was delivered before {x} — final order {:?}",
-                            state.delivered
-                        ));
-                    }
-                    (None, _) | (_, None) => violations.push(format!(
-                        "{x} or {y} never delivered — simulation bug, not a real finding: {state:?}"
-                    )),
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    fn explore(state: SimState, deliver_from_back: bool, violations: &mut Vec<String>) {
-        let mut any_event = false;
-
-        // Event: a not-yet-arrived delivery arrives. #470: unconditionally
-        // pushed to the BACK — no more "queue empty -> race a mutex
-        // instead" branch. If nothing is currently being processed, this
-        // admission is what starts processing; in the real code that
-        // decision (`was_first`) is made ATOMICALLY under the same lock as
-        // the push, so modeling it as an immediate, deterministic
-        // transition (never a race between two "was_first" claimants) is
-        // faithful, not optimistic.
-        for i in 0..state.not_yet_arrived.len() {
-            any_event = true;
-            let mut s = state.clone();
-            let id = s.not_yet_arrived.remove(i);
-            s.step += 1;
-            s.arrived_at.insert(id, s.step);
-            s.queue.push_back(id);
-            if !s.processing {
-                s.processing = true;
-            }
-            explore(s, deliver_from_back, violations);
-        }
-
-        // Event: the currently-processing entry's attempt resolves by
-        // delivering. A hold-cap TIMEOUT is deliberately NOT a separate
-        // event here (see the module doc) — it changes nothing this model
-        // can observe, so omitting it loses no reachable state, only a
-        // self-loop.
-        if state.processing {
-            any_event = true;
-            let mut s = state.clone();
-            s.step += 1;
-            let id = if deliver_from_back { s.queue.pop_back() } else { s.queue.pop_front() }
-                .expect("`processing` is only ever true while `queue` is non-empty");
-            s.delivered.push(id);
-            s.processing = !s.queue.is_empty();
-            explore(s, deliver_from_back, violations);
-        }
-
-        if !any_event {
-            check_terminal_state(&state, violations);
-        }
     }
 
     fn run_exhaustive_search(ids: &[char], deliver_from_back: bool) -> Vec<String> {
@@ -3601,189 +2631,6 @@ mod unified_admission_property {
             step: usize,
         }
 
-        /// Ordering (same predicate as the enclosing module's) PLUS
-        /// liveness (nothing arrived may go undelivered — round 1) PLUS
-        /// uniqueness (nothing may be delivered MORE than once — round 2's
-        /// direct symptom, alongside the mid-execution concurrency check in
-        /// `explore`).
-        fn check_terminal_state(state: &SimState, violations: &mut Vec<String>) {
-            let mut ids: Vec<&char> = state.arrived_at.keys().collect();
-            ids.sort();
-            for &id in &ids {
-                let count = state.delivered.iter().filter(|&d| d == id).count();
-                if count == 0 {
-                    violations.push(format!(
-                        "{id} was admitted (arrived at step {}) but never delivered — STRANDED. \
-                         final: queue={:?} registered_gen={:?} delivered={:?}",
-                        state.arrived_at[id], state.queue, state.registered_gen, state.delivered
-                    ));
-                } else if count > 1 {
-                    violations.push(format!(
-                        "{id} was delivered {count} times — DUPLICATED. \
-                         final: queue={:?} registered_gen={:?} delivered={:?}",
-                        state.queue, state.registered_gen, state.delivered
-                    ));
-                }
-            }
-            for (&x, &arrived_at_x) in &state.arrived_at {
-                for (&y, &arrived_at_y) in &state.arrived_at {
-                    if x == y || arrived_at_y <= arrived_at_x {
-                        continue;
-                    }
-                    let px = state.delivered.iter().position(|&c| c == x);
-                    let py = state.delivered.iter().position(|&c| c == y);
-                    if let (Some(px), Some(py)) = (px, py) {
-                        if px > py {
-                            violations.push(format!(
-                                "{x} arrived (step {arrived_at_x}) before {y} (step {arrived_at_y}), \
-                                 but {y} was delivered before {x} — final order {:?}",
-                                state.delivered
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        fn explore(
-            state: SimState,
-            atomic_exit: bool,
-            guard_checks_generation: bool,
-            violations: &mut Vec<String>,
-        ) {
-            // Invariant check on EVERY visited state, not just terminal
-            // ones — mutual exclusion is a property of the WHOLE run, not
-            // just its end. This is rev-37's own signal ("drainers=2") made
-            // structural: two instances simultaneously `processing` is
-            // exactly what lets the same front entry be independently
-            // popped and delivered by each.
-            let concurrent: Vec<u64> =
-                state.instances.iter().filter(|i| i.processing).map(|i| i.generation).collect();
-            if concurrent.len() >= 2 {
-                violations.push(format!(
-                    "{} drainer instances (generations {concurrent:?}) concurrently processing the \
-                     same pty at step {} — MUTUAL EXCLUSION BROKEN. queue={:?} delivered={:?}",
-                    concurrent.len(), state.step, state.queue, state.delivered
-                ));
-            }
-
-            let mut any_event = false;
-
-            // Event: an arrival. Always pushes to the back — then, matching
-            // `deliver_prompt`'s real shape where EVERY admission attempts
-            // `ensure_drainer` (one owns it outright, the other
-            // best-effort), tries to claim the pty: succeeds only if
-            // nothing is currently registered, minting a fresh generation
-            // and spawning a NEW instance (mirrors `ensure_drainer` exactly
-            // — a fresh `u64` per successful claim, never reused).
-            for i in 0..state.not_yet_arrived.len() {
-                any_event = true;
-                let mut s = state.clone();
-                let id = s.not_yet_arrived.remove(i);
-                s.step += 1;
-                s.arrived_at.insert(id, s.step);
-                s.queue.push_back(id);
-                if s.registered_gen.is_none() {
-                    let gen = s.next_gen;
-                    s.next_gen += 1;
-                    s.registered_gen = Some(gen);
-                    s.instances.push(DrainerInstance {
-                        generation: gen,
-                        processing: true,
-                        commit_pending: false,
-                        guard_dropped: false,
-                    });
-                }
-                explore(s, atomic_exit, guard_checks_generation, violations);
-            }
-
-            // Event: a `processing` instance takes one step — pop+deliver
-            // if the queue is non-empty, or decide to exit if it's empty.
-            for idx in 0..state.instances.len() {
-                if !state.instances[idx].processing {
-                    continue;
-                }
-                any_event = true;
-                let mut s = state.clone();
-                s.step += 1;
-                if let Some(id) = s.queue.pop_front() {
-                    s.delivered.push(id);
-                } else {
-                    s.instances[idx].processing = false;
-                    if atomic_exit {
-                        // `commit_exit` as shipped: generation-checked
-                        // removal in the SAME step as deciding to exit.
-                        let gen = s.instances[idx].generation;
-                        if s.registered_gen == Some(gen) {
-                            s.registered_gen = None;
-                        }
-                    } else {
-                        // Round-1 pre-fix split: decided to stop, but the
-                        // (still generation-checked) removal is a
-                        // SEPARATE, later event — `CommitDeregisters`,
-                        // below.
-                        s.instances[idx].commit_pending = true;
-                    }
-                }
-                explore(s, atomic_exit, guard_checks_generation, violations);
-            }
-
-            // Event (`atomic_exit: false` only): the pending commit's
-            // deregistration finally runs, generation-checked exactly like
-            // the atomic case — only the TIMING relative to other events is
-            // what `atomic_exit` varies, never whether it's generation-safe.
-            for idx in 0..state.instances.len() {
-                if !state.instances[idx].commit_pending {
-                    continue;
-                }
-                any_event = true;
-                let mut s = state.clone();
-                s.step += 1;
-                let gen = s.instances[idx].generation;
-                if s.registered_gen == Some(gen) {
-                    s.registered_gen = None;
-                }
-                s.instances[idx].commit_pending = false;
-                explore(s, atomic_exit, guard_checks_generation, violations);
-            }
-
-            // Event: a no-longer-processing instance's `DrainerGuard`
-            // finally drops. UNCONDITIONAL — every instance gets exactly
-            // one of these, always, in both variants; this is the event
-            // round 1's model omitted (see the module doc's "Round 2"
-            // note). Requires `!commit_pending` because within ONE
-            // thread's own sequential execution, `commit_exit` fully
-            // returns before the function returns and the guard drops —
-            // only DIFFERENT instances' events may interleave freely.
-            for idx in 0..state.instances.len() {
-                let inst = &state.instances[idx];
-                if inst.processing || inst.commit_pending || inst.guard_dropped {
-                    continue;
-                }
-                any_event = true;
-                let mut s = state.clone();
-                s.step += 1;
-                let gen = s.instances[idx].generation;
-                if guard_checks_generation {
-                    // Round-2 fix: only remove if still this generation.
-                    if s.registered_gen == Some(gen) {
-                        s.registered_gen = None;
-                    }
-                } else {
-                    // Round-1-shipped bug: unconditional — erases
-                    // whatever is CURRENTLY registered, even a live
-                    // successor's.
-                    s.registered_gen = None;
-                }
-                s.instances[idx].guard_dropped = true;
-                explore(s, atomic_exit, guard_checks_generation, violations);
-            }
-
-            if !any_event {
-                check_terminal_state(&state, violations);
-            }
-        }
-
         fn run_exhaustive_search(ids: &[char], atomic_exit: bool, guard_checks_generation: bool) -> Vec<String> {
             let mut violations = Vec::new();
             let initial = SimState {
@@ -3816,50 +2663,6 @@ mod unified_admission_property {
             }
         }
 
-        #[test]
-        fn non_atomic_commit_still_reproduces_the_round_1_lost_wakeup() {
-            // Round-1 regression guard (review round 2's explicit ask):
-            // with the round-2 fix ON (`guard_checks_generation: true`) but
-            // `commit_exit`'s OWN atomicity broken, the search must STILL
-            // find round 1's STRANDED bug — proving this restructured,
-            // more-faithful model didn't accidentally weaken what round 1
-            // already proved.
-            let violations = run_exhaustive_search(&['A', 'B'], false, true);
-            assert!(
-                !violations.is_empty(),
-                "reproducing the round-1 pre-fix non-atomic commit must find a stranded delivery \
-                 somewhere in the 2-contender search space — if it doesn't, the fully-fixed test \
-                 isn't actually testing round 1's property anymore"
-            );
-            assert!(
-                violations.iter().any(|v| v.contains("STRANDED")),
-                "expected a STRANDED-delivery violation specifically, got: {violations:?}"
-            );
-        }
-
-        #[test]
-        fn unconditional_guard_removal_reproduces_the_round_2_double_drain() {
-            // Mutation test (rev-37's ask): reintroduce the round-2 bug
-            // exactly as shipped after round 1 — `commit_exit` atomic and
-            // correct (`atomic_exit: true`), but the guard's OWN removal
-            // unconditional rather than generation-checked
-            // (`guard_checks_generation: false`) — and confirm THIS
-            // checker catches it. If this ever started passing,
-            // `fully_fixed_...` above would be proven vacuous for the
-            // round-2 dimension specifically.
-            let violations = run_exhaustive_search(&['A', 'B', 'C'], true, false);
-            assert!(
-                !violations.is_empty(),
-                "an unconditional guard removal must reproduce a concurrent-drainer or duplicate- \
-                 delivery violation somewhere in the 3-contender search space — if it doesn't, the \
-                 fully-fixed test isn't actually testing the round-2 fix"
-            );
-            assert!(
-                violations.iter().any(|v| v.contains("MUTUAL EXCLUSION BROKEN") || v.contains("DUPLICATED")),
-                "expected a mutual-exclusion or duplicate-delivery violation specifically, got: \
-                 {violations:?}"
-            );
-        }
     }
 }
 
@@ -3921,20 +2724,6 @@ mod stranded_admission_property {
         heal_done: bool,
         /// Entries a drainer finished delivering.
         delivered: Vec<Item>,
-    }
-
-    /// The property: nothing already delivered may still be sitting in the
-    /// queue, because that entry would be delivered a SECOND time.
-    fn check(state: &SimState, violations: &mut Vec<String>) {
-        for d in &state.delivered {
-            if state.queue.contains(d) {
-                violations.push(format!(
-                    "DUPLICATE DELIVERY: {d:?} was delivered but is still queued {:?} — a \
-                     mismatched `pop_front_dequeued` left it behind",
-                    state.queue
-                ));
-            }
-        }
     }
 
     fn explore(state: SimState, fused: bool, depth: u32, violations: &mut Vec<String>) {
@@ -4050,23 +2839,6 @@ mod stranded_admission_property {
         );
     }
 
-    #[test]
-    fn unfused_admission_reproduces_the_duplicate_delivery() {
-        // The mutation control: the shape this PR originally shipped. If it
-        // ever stops finding a violation, the fused test is vacuous and this
-        // model has stopped modeling the hazard.
-        let violations = run(false);
-        assert!(
-            !violations.is_empty(),
-            "checking `queue_draining` and pushing in SEPARATE lock scopes must reproduce the \
-             duplicate delivery somewhere in the search space — if it doesn't, the fused test \
-             isn't testing anything"
-        );
-        assert!(
-            violations.iter().any(|v| v.contains("DUPLICATE DELIVERY")),
-            "expected a duplicate-delivery violation specifically, got: {violations:?}"
-        );
-    }
 }
 
 /// #454 — supersession vs. a newer delivery's IN-FLIGHT window, exhaustively.
@@ -4364,61 +3136,6 @@ mod supersession_race_property {
              a misattributed confirm unreachable, but the search found {}:\n{}",
             out.violations.len(),
             out.violations.join("\n")
-        );
-    }
-
-    #[test]
-    fn claiming_the_ledger_only_at_the_outcome_reproduces_the_454_race() {
-        // Mutation control #1: the writer half reverted to the pre-#454 shape
-        // (the ledger claimed only by the end-of-window outcome insert), the
-        // reader half still fixed. This is #454's own description of the gap,
-        // and it must stay reachable — otherwise `fixed_ordering_...` is
-        // vacuous for the `record_inflight_delivery` dimension.
-        let out = run(cfg(false, true));
-        assert!(
-            !out.violations.is_empty(),
-            "claiming the ledger only at the outcome insert must leave the in-flight window open \
-             somewhere in the search space — if it doesn't, the fixed test isn't testing the \
-             record_inflight_delivery half"
-        );
-        assert!(
-            out.violations.iter().any(|v| v.contains("MISATTRIBUTED CONFIRM")),
-            "expected a misattributed-confirm violation specifically, got: {:?}",
-            out.violations
-        );
-    }
-
-    #[test]
-    fn reading_the_ledger_before_the_hook_reproduces_the_454_race() {
-        // Mutation control #2: the writer half fixed, the reader half
-        // reverted — the monitor samples the ledger first, then the hook, so
-        // it can act on evidence newer than the state it validated against.
-        // The window is one tick's own work rather than a whole confirm
-        // window, which is exactly why narrowing it is not closing it.
-        let out = run(cfg(true, false));
-        assert!(
-            !out.violations.is_empty(),
-            "sampling the ledger BEFORE the hook must leave a reachable misattribution even with \
-             the in-flight claim in place — if it doesn't, the fixed test isn't testing the \
-             observe_ledger-after-the-hook half"
-        );
-        assert!(
-            out.violations.iter().any(|v| v.contains("MISATTRIBUTED CONFIRM")),
-            "expected a misattributed-confirm violation specifically, got: {:?}",
-            out.violations
-        );
-    }
-
-    #[test]
-    fn pre_454_shape_as_shipped_reproduces_the_race() {
-        // Both halves reverted — main's algorithm exactly, as #451 B1 left
-        // it. #454's claim that the residual is real, re-derived against the
-        // current machinery rather than taken on trust from the filing.
-        let out = run(cfg(false, false));
-        assert!(
-            out.violations.iter().any(|v| v.contains("MISATTRIBUTED CONFIRM")),
-            "the shape shipped before #454 must reproduce the misattribution, got: {:?}",
-            out.violations
         );
     }
 

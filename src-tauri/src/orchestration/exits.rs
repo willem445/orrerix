@@ -9,28 +9,6 @@
 
 use super::*;
 
-/// Cap for the `task` field in a `list_agents` roster row (#851): a spawn
-/// brief can run multiple hundred words, and a roster with a dozen dead
-/// agents each carrying its full brief verbatim pushed one group's
-/// `list_agents` response to ~4k tokens. The full brief stays retrievable
-/// where it already lives (the audit log, the task board) — this is only
-/// the roster excerpt, so the orchestrator can tell what a row is about
-/// without paying for the whole text on every call.
-pub(in crate::orchestration) const TASK_EXCERPT_CHARS: usize = 140;
-
-/// First `n` **chars** (not bytes) of `s`, with `…` appended when something
-/// was dropped. Counting chars rather than bytes keeps the cap UTF-8-safe
-/// by construction — `s.chars().take(n)` can never land mid-codepoint, so
-/// there is no boundary search to get wrong, unlike a byte-offset cut.
-pub(in crate::orchestration) fn task_excerpt(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(n).collect();
-    out.push('…');
-    out
-}
-
 /// The diagnostic clause `on_pty_exit` puts in its orchestrator notice (#281):
 /// a bare exit code can't distinguish "produced real output, then failed" from
 /// "exited before printing a single byte" (the resume-CLI-boots-and-

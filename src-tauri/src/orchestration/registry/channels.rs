@@ -591,25 +591,6 @@ impl OrchRegistry {
         })
     }
 
-    /// Every live channel — id, created time, sender, members — for the
-    /// frontend's cross-tab indicators (tab switch, reconnect). Tauri-only
-    /// (trusted webview); an agent only ever sees its own via `channel_status`.
-    pub fn channel_list(&self) -> Value {
-        let channels = self.channels.lock_safe();
-        let mut list: Vec<&Channel> = channels.values().collect();
-        list.sort_by_key(|c| c.created_ms);
-        json!(list
-            .iter()
-            .map(|c| json!({
-                "id": c.id,
-                "created_ms": c.created_ms,
-                "sender": c.sender,
-                "display_number": c.display_number,
-                "members": self.channel_members_json(&c.sender, &c.members),
-            }))
-            .collect::<Vec<_>>())
-    }
-
     /// The channel `agent` (in `group`) belongs to, or `null`. Tauri-only,
     /// for a single pane's header chip. `group` is checked against the
     /// agent's actual group so a stale frontend reference reads as

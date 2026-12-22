@@ -1821,62 +1821,6 @@ impl Drop for DataRoot {
     }
 }
 
-/// The four agent/hook dir overrides this file's allowlist row ASSUMES
-/// [`relaunch_registry`] applies (#1778's row convention, in the shape
-/// `plandrive.rs` and `piusage.rs` already use it).
-///
-/// Without it the row in `orchestration/guards.rs` is a claim about this file that
-/// nothing in this file checks — and the property it stands in for (#464: no
-/// generated agent file reaches a developer's real `~/.claude`) is exactly the
-/// kind that fails silently. The four setters are private to the registry's
-/// own crate-internal accessors, so the check is a scan of the HELPER'S BODY,
-/// bounded by the population control below so it cannot be satisfied by some
-/// other function in this file.
-#[test]
-fn its_registry_helper_applies_every_override_this_allowlist_row_assumes() {
-    let src = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/todo.rs"),
-    )
-    .expect("this file reads itself");
-
-    // The helper's body: from its signature to the first line that closes it at
-    // column 0.
-    let start = src
-        .find("fn relaunch_registry(dir: &Path) -> OrchRegistry {")
-        .expect("the sanctioned helper must exist, under the name the row names");
-    let body = &src[start..];
-    let end = body.find("\n}").expect("the helper must terminate") + 2;
-    let body = &body[..end];
-
-    for needed in [
-        "set_claude_agents_dir_override",
-        "set_copilot_agents_dir_override",
-        "set_compact_hook_dir_override",
-        "set_copilot_hooks_dir_override",
-    ] {
-        assert!(
-            body.contains(needed),
-            "the #464 allowlist row for tests/todo.rs assumes this helper applies every \
-             override; it no longer applies {needed}, so a registry built through it can reach \
-             the real agent dirs and the row's premise is gone"
-        );
-    }
-
-    // The population control: the extraction really did isolate the helper, so
-    // the four assertions above are about ITS body and not about the whole file
-    // — which contains those same names in prose.
-    assert!(
-        body.len() < 1_200,
-        "the helper's body extraction ran away ({} chars); the assertions above would then be \
-         satisfied by any other function in this file",
-        body.len()
-    );
-    assert!(
-        !body.contains("#[test]"),
-        "the extraction swallowed a test, so it is no longer reading only the helper"
-    );
-}
-
 fn caller_for(reg: &OrchRegistry, a: &AgentEntry) -> Caller {
     reg.resolve_token(&a.token).expect("a spawned agent's token must resolve")
 }

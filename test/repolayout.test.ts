@@ -110,7 +110,6 @@ const ROOT_ALLOWLIST: ReadonlyArray<{ entry: string; reason: string }> = [
   { entry: "test", reason: "the frontend unit suite; `package.json`'s test script globs `test/**/*.test.ts`, a sibling of `src/`." },
   { entry: "e2e", reason: "the Playwright WebView2 specs; `playwright.config.ts` points at it and that job is separate from the unit suite." },
   { entry: "scripts", reason: "repo tooling run by CI and by agents (`code-metrics.cjs`, `pr-body-check.cjs`); shipped in no artifact." },
-  { entry: "dev", reason: "browser entry pages (HTML + its module) served by the root vite dev server for hand-validating DOM wiring. Not `scripts/`, which is headless repo tooling run by CI and by agents; these are pages a human opens, and a vite entry has to sit under the vite root, which `vite.config.ts` leaves at the repo root." },
   { entry: "npm", reason: "the published `orrerix` launcher package, with its own `package.json`. Deliberately outside the root manifest's scope: CLAUDE.md's `\"type\"`-resolution note turns on `npm/` resolving to CJS." },
 
   // Documentation. ONE root, by #3315.
@@ -353,7 +352,6 @@ const CITATION_ALLOWLIST: ReadonlyArray<{ file: string; reason: string }> = [
   { file: "docs/design/rebrand-external.md", reason: "a by-root census explicitly labelled \"at analysis time\"; the figures are a measurement of a past tree, not a pointer into this one." },
   { file: "test/prbodycheck.test.ts", reason: "the assertion over `test/fixtures/prbodycheck/diff.txt`, a CAPTURED real diff. It must keep the captured spelling, and the assertion says so inline." },
   { file: "test/filematch.test.ts", reason: "synthetic path literals in a ranking fixture (`doc/restore.md`). They are test data standing for any path, not references to this repo's tree." },
-  { file: "test/fixtures/tokenscorecard/audit.jsonl", reason: "cut verbatim from the real group log (see that directory's README). A capture's value is being faithful; rewriting a path inside one falsifies it." },
   { file: "src-tauri/tests/orchestration/tasks.rs", reason: "a synthetic Windows path literal (`C:\\Projects\\demo/`) in a path-fixture test — a test path, not a reference. #3315 exempts it explicitly." },
   { file: "src/todopane.ts", reason: "names `demo/todo-pane` as the tree PR #3271 carried and #3315 removed — a citation of history, phrased as history." },
   { file: ".claude/skills/agent-cli-reference/SKILL.md", reason: "the English phrase \"a demo/live check\", not a path. Matched because the guard reads shape, not meaning." },

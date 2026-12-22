@@ -475,7 +475,7 @@ test("a hand-edited record cannot smuggle host fields or a bad launch onto a lea
 test("a picked machine forces one pane and hides every control that needs this PC", () => {
   const picked = runOnFormState(true);
   assert.equal(picked.forceCount, 1);
-  for (const control of ["count", "repo", "worktree", "channelTools", "subagents", "guardrails"] as const) {
+  for (const control of ["count", "repo", "worktree", "channelTools"] as const) {
     assert.ok(picked.hide.includes(control), control);
   }
   // Control: "This PC" takes nothing away and forces nothing.

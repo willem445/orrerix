@@ -35,7 +35,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseWorkflow } from '../src/workflowmodel.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
@@ -162,6 +161,38 @@ test('every worker persona keeps the receipt-check step, not just its name', () 
     assert.match(text, /--list-claims/, `${f} must name the --list-claims twin sweep`);
   }
 });
+
+// The roster's blocks, read straight off the workflow file's `blocks:` list: each
+// item's `id`, `kind` and `profile` are the only keys this tie needs. A line scan
+// rather than a YAML parse, because the app's own workflow parser is gone and a
+// persona pin must not pull a parser into the test suite.
+function parseWorkflow(text: string): {
+  workflow: { blocks: Array<{ id: string; kind: string; profile?: string }> };
+  findings: Array<{ severity: string; code: string; message: string }>;
+} {
+  const blocks: Array<{ id: string; kind: string; profile?: string }> = [];
+  let inBlocks = false;
+  let cur: { id: string; kind: string; profile?: string } | null = null;
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    if (/^blocks:\s*$/.test(line)) {
+      inBlocks = true;
+      continue;
+    }
+    if (!inBlocks) continue;
+    if (/^\S/.test(line)) break; // the next top-level key ends the list
+    const id = /^ {2}- id:\s*(\S+)/.exec(line);
+    if (id) {
+      cur = { id: id[1], kind: '' };
+      blocks.push(cur);
+      continue;
+    }
+    const kind = /^ {4}kind:\s*(\S+)/.exec(line);
+    if (kind && cur) cur.kind = kind[1];
+    const profile = /^ {4}profile:\s*(\S+)/.exec(line);
+    if (profile && cur) cur.profile = profile[1];
+  }
+  return { workflow: { blocks }, findings: [] };
+}
 
 // The tie logic, extracted so its TEETH have a permanent positive control:
 // the roster-tie test below asserts the real roster is clean, and the test

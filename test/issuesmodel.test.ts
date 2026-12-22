@@ -77,7 +77,7 @@ test("a veto colliding with a go-signal renders one button, not two", () => {
 });
 
 test("the veto is NOT a go-signal — holding an issue never reads as queueing it", () => {
-  // The row highlight means "an orchestrator will pull this on". A hold is the
+  // The row highlight means "an agent will pull this on". A hold is the
   // opposite instruction, so it must never light that up on its own.
   assert.equal(isLabeledForAgents(issue({ labels: [DEFAULT_HOLD] })), false);
   // Including under a repo's own spelling: the highlight is driven by the go
@@ -88,7 +88,7 @@ test("the veto is NOT a go-signal — holding an issue never reads as queueing i
 test("holding an issue that is already agent-ready touches only the hold label", () => {
   // The two labels coexist deliberately: labelDelta only ever moves the label it
   // was asked about, so vetoing an issue can never silently strip the go-signal a
-  // human (or an orchestrator) put there — the funnel resolution is contract-side.
+  // human (or an agent) put there — the funnel resolution is contract-side.
   const held = labelDelta([AGENT_READY, AGENT_MANAGED], DEFAULT_HOLD, true);
   assert.deepEqual(held, { add: [DEFAULT_HOLD], remove: [] });
   // Lifting the veto likewise leaves everything else alone.
@@ -111,7 +111,7 @@ test("holding an issue that is already agent-ready touches only the hold label",
 test("isLabeledForAgents is true only for go-signal labels", () => {
   assert.equal(isLabeledForAgents(issue({ labels: [AGENT_READY] })), true);
   assert.equal(isLabeledForAgents(issue({ labels: [AGENT_INVESTIGATE] })), true);
-  // agent-managed alone is an orchestrator-owned marker, not a go-signal.
+  // agent-managed alone is an agent-owned marker, not a go-signal.
   assert.equal(isLabeledForAgents(issue({ labels: [AGENT_MANAGED] })), false);
   assert.equal(isLabeledForAgents(issue({ labels: ["bug", "docs"] })), false);
   assert.equal(isLabeledForAgents(issue({ labels: [] })), false);

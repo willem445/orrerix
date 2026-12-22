@@ -9,7 +9,7 @@ test("scopeChanged sees a repo move and a group move independently", () => {
   assert.equal(scopeChanged(S("/r", "g1"), S("/other", "g1")), true, "repo moved");
   assert.equal(scopeChanged(S("/r", "g1"), S("/r", "g2")), true, "group moved");
   // The two shapes #407's in-place promotion actually produces: a pane with no
-  // group gains one, and (on a fresh respawn into a different orchestration) a
+  // group gains one, and (on a fresh respawn into a different group) a
   // pane's group is replaced. Both must read as a change, because the cached
   // spelling is now about a scope that is not this one.
   assert.equal(scopeChanged(S("/r", null), S("/r", "g1")), true, "plain pane promoted");

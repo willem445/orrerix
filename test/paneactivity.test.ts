@@ -227,31 +227,7 @@ test("a fresh reducer knows nothing", () => {
     bytesInWindow: 0,
     lastHumanInputMs: null,
     atPrompt: false,
-    rosterIdle: null,
   });
-});
-
-test("roster idleness is carried through unchanged, including its null", () => {
-  const a = new PaneActivity();
-  assert.equal(a.snapshot(T0).rosterIdle, null, "a pane the roster does not cover reads null, not false");
-  a.noteRosterIdle(true);
-  assert.equal(a.snapshot(T0).rosterIdle, true);
-  a.noteRosterIdle(false);
-  assert.equal(a.snapshot(T0).rosterIdle, false);
-  a.noteRosterIdle(null);
-  assert.equal(a.snapshot(T0).rosterIdle, null);
-});
-
-test("roster idleness does not touch the latch in either direction", () => {
-  // #2089: `idle_since_ms` means "the reaper would call this idle", NOT "parked
-  // at a prompt". The two must stay separable or the Agents tab reports a
-  // finished turn on a pane that merely holds no assignment.
-  const parkedPane = parked();
-  parkedPane.noteRosterIdle(false);
-  assert.equal(parkedPane.snapshot(T0).atPrompt, true);
-  const busy = new PaneActivity();
-  busy.noteRosterIdle(true);
-  assert.equal(busy.snapshot(T0).atPrompt, false);
 });
 
 // ---------------------------------------------------------------------------

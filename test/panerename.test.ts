@@ -80,7 +80,7 @@ test("the value is trimmed before saving", () => {
   assert.equal(state.name, "spaced");
 });
 
-// ---- #113: an orchestrator-driven grid move detaches the input mid-edit ----
+// ---- #113: a grid move detaches the input mid-edit ----
 //
 // The grid reuses the pane element and moves its subtree on spawn/kill/reorder,
 // which blurs the open rename input WHILE it is off the document. That blur fires

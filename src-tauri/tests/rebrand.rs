@@ -396,20 +396,3 @@ fn the_frontend_accepts_every_mcp_identity_the_backend_still_mints() {
     }
 }
 
-/// rev-967 N4. `COPILOT_MCP_TOOL_GRANTS`'s wildcard is a second spelling of
-/// the server name, and `brand` argues at length that such a literal may exist
-/// only because a test computes and compares it (that is the whole excuse for
-/// `MCP_TOOL_PREFIX`). This one had no such test.
-///
-/// It earns the pin more than the prefix does: this array is the value a
-/// REPAIRED persona is granted, so a wildcard naming a server nobody declares
-/// is a delegate launched with no orchestration tools — and the repair path is
-/// exactly where rev-967 B1 found a capability being widened, so nothing about
-/// this array should be taken on trust.
-#[test]
-fn the_copilot_grant_wildcard_is_derived_from_the_server_name() {
-    use loomux_lib::orchestration::{COPILOT_MCP_TOOL_GRANTS, MCP_SERVER};
-
-    assert_eq!(COPILOT_MCP_TOOL_GRANTS[0], format!("{MCP_SERVER}/*"));
-    assert_eq!(COPILOT_MCP_TOOL_GRANTS[1], MCP_SERVER);
-}

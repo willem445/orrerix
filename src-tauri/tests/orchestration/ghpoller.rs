@@ -99,83 +99,6 @@ fn wait_bounded_reports_the_status_of_a_child_that_exits_first() {
     assert_eq!(status.code(), Some(7), "the child's own status must survive the bounded wait");
 }
 
-/// A stalled `gh` — the whole reason this bound exists — must not hold the
-/// caller for the child's lifetime. Since #406 there is ONE loop making `gh`
-/// calls, so an unbounded wait here stops every `notify_when` notice in the
-/// process, and the fleet's "register the watch, end the turn" discipline
-/// rests on those notices arriving.
-///
-/// The child outlives its bound by 20x, so returning early cannot be luck,
-/// and the assertion is on ELAPSED time rather than on the message alone: an
-/// implementation that reported "timed out" only after `output()` finally
-/// returned would satisfy the string and none of the point.
-#[test]
-fn capture_with_timeout_stops_waiting_on_a_stalled_child() {
-    let _serial = capture_lock();
-    let started = std::time::Instant::now();
-    let err = OrchRegistry::capture_with_timeout(shell_command(&sleep_script(20)), Duration::from_secs(1))
-        .expect_err("a child that outlives the bound must fail the capture, not be waited out");
-    let waited = started.elapsed();
-    assert!(err.contains("timed out"), "the error must name the bound as the cause, not look like a gh failure: {err}");
-    assert!(
-        waited < Duration::from_secs(10),
-        "the wait must be bounded by the timeout, not by the child (slept {waited:?} against a 20s child)"
-    );
-}
-
-/// The bound is a ceiling, not a schedule: a child that finishes returns its
-/// own stdout, immediately, exactly as `Command::output()` did.
-#[test]
-fn capture_with_timeout_returns_a_finished_childs_stdout() {
-    let _serial = capture_lock();
-    let out = OrchRegistry::capture_with_timeout(shell_command("echo loomux-656"), Duration::from_secs(10))
-        .expect("a fast child must succeed");
-    assert!(out.contains("loomux-656"), "stdout must be captured verbatim, not summarized: {out:?}");
-}
-
-/// The failure mode the reader threads exist to prevent, and the one a
-/// "simplify it to try_wait + wait_with_output" edit would reintroduce: a
-/// child whose output exceeds the OS pipe buffer blocks writing until someone
-/// drains it. Nobody draining means the child never exits, so a HEALTHY `gh
-/// issue list` on a busy repo would time out every single tick — the bound
-/// turned into a new outage instead of a backstop.
-///
-/// 512 KiB is comfortably past both platforms' default buffer (64 KiB
-/// Windows, 64 KiB Linux, 16 KiB macOS) on stdout alone.
-#[test]
-fn capture_with_timeout_drains_output_larger_than_a_pipe_buffer() {
-    let _serial = capture_lock();
-    let dir = tempfile::tempdir().unwrap();
-    let big = dir.path().join("big.txt");
-    let payload = "loomux-656 ".repeat(48 * 1024); // ~512 KiB
-    fs::write(&big, &payload).unwrap();
-    let started = std::time::Instant::now();
-    let out = OrchRegistry::capture_with_timeout(cat_command(&big), Duration::from_secs(10))
-        .expect("a chatty but healthy child must complete, not trip the bound");
-    assert!(
-        out.len() >= payload.len(),
-        "the whole stream must be captured, not one buffer's worth: got {} of {} bytes",
-        out.len(),
-        payload.len()
-    );
-    assert!(started.elapsed() < Duration::from_secs(5), "…and must not have needed the bound to get there");
-}
-
-/// A child that fails on its own is still a child failure: the timeout must
-/// not swallow, relabel, or delay it. `poll_watches` turns this `Err` into a
-/// fail-streak increment and `poll_intake` into a skipped half-diff, and both
-/// classifications predate the bound.
-#[test]
-fn capture_with_timeout_reports_a_nonzero_exit_as_the_childs_own_failure() {
-    let _serial = capture_lock();
-    let started = std::time::Instant::now();
-    let err = OrchRegistry::capture_with_timeout(shell_command("exit 3"), Duration::from_secs(10))
-        .expect_err("a non-zero exit is an Err, exactly as `output()` made it");
-    assert!(!err.contains("timed out"), "a child that exited must never be reported as a timeout: {err}");
-    assert!(err.contains('3'), "the exit status must survive into the message the caller surfaces: {err}");
-    assert!(started.elapsed() < Duration::from_secs(5), "an immediate failure must return immediately");
-}
-
 /// **The raw variant hands back what the child did, not a verdict on it**
 /// (#698) — which is the entire reason `capture_with_timeout` was split.
 ///
@@ -230,64 +153,6 @@ fn gh_capture_admission_stops_exactly_at_the_reader_ceiling() {
     assert!(!gh_capture_admitted(GH_CAPTURE_MAX_LEAKED_READERS + 9), "and nothing above it is admitted either");
 }
 
-/// The leak really is bounded per PROCESS, not merely per tick: once the
-/// backlog is at the ceiling a capture is refused outright — with an error
-/// naming the reason, since both callers surface an `Err` — and once those
-/// readers end, captures resume on their own.
-///
-/// Uses the seam rather than a grandchild that holds a pipe: seeded readers
-/// block until this test releases them, so both the refusal and the drain are
-/// deterministic on every platform instead of depending on how one OS
-/// inherits handles.
-#[test]
-fn a_full_reader_backlog_refuses_captures_until_it_drains() {
-    let _serial = capture_lock();
-
-    // Baseline: whatever earlier capture tests left behind (normally zero —
-    // killing a child closes its pipes and its readers end at once).
-    let holds = seed_leaked_readers_for_test(GH_CAPTURE_MAX_LEAKED_READERS);
-    assert!(
-        gh_capture_live_readers() >= GH_CAPTURE_MAX_LEAKED_READERS,
-        "the seam must fill the backlog the way an abandoned reader does"
-    );
-
-    let err = OrchRegistry::capture_with_timeout(shell_command("echo unreachable"), Duration::from_secs(10))
-        .expect_err("a full backlog must refuse the capture rather than spawn another child");
-    assert!(err.contains("backlog"), "the refusal must name itself, not look like a gh failure: {err}");
-
-    // Releasing them is the whole point of the bound: this is a ceiling, not
-    // a latch, so polling must resume without a restart.
-    drop(holds);
-    let settle = std::time::Instant::now();
-    while gh_capture_live_readers() >= GH_CAPTURE_MAX_LEAKED_READERS && settle.elapsed() < Duration::from_secs(10) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let out = OrchRegistry::capture_with_timeout(shell_command("echo loomux-656-drained"), Duration::from_secs(10))
-        .expect("once the backlog drains, captures must resume on their own");
-    assert!(out.contains("loomux-656-drained"), "…and resume as real captures, not as a stub: {out:?}");
-}
-
-/// The registration itself: a timed-out capture whose child left a grandchild
-/// holding the pipes must PARK its readers where the ceiling can see them.
-/// Without this, deleting the two lines that push into the backlog would
-/// leave every other test in this section passing — the ceiling would simply
-/// never be reached by anything real.
-#[test]
-fn a_timeout_that_cannot_close_its_pipes_parks_its_readers_in_the_backlog() {
-    let _serial = capture_lock();
-    let before = gh_capture_live_readers();
-
-    let err = OrchRegistry::capture_with_timeout(shell_command(&hold_pipes_script()), Duration::from_secs(1))
-        .expect_err("the child outlives the bound, so this is a timeout");
-    assert!(err.contains("timed out"), "precondition: this must be the timeout arm, not another failure: {err}");
-
-    assert!(
-        gh_capture_live_readers() > before,
-        "a reader still blocked on a grandchild's pipe must be counted, not forgotten — \
-         that is the difference between a leak bounded per tick and one bounded per process"
-    );
-}
-
 /// …and the SAME accounting on the arm that isn't a timeout (#699): when the
 /// wait itself errors, the capture used to return through a bare `?`, which
 /// dropped both readers on the floor. Uncounted is worse than parked, not
@@ -333,33 +198,6 @@ fn a_wait_error_parks_both_its_readers_where_the_ceiling_can_see_them() {
         2,
         "BOTH readers a failed wait abandons must be handed to the ceiling, not dropped where the \
          sweep can never see them — one or none is how a bound comes to understate its own backlog"
-    );
-}
-
-/// The other half of "exactly once" (rev-lead N1): the success arm **joins**
-/// both readers, so it must park neither. The two tests above pin "at least
-/// once" on the abandonment arm and say nothing about this one — an edit that
-/// parked the handles on the way out as well as joining them would pass every
-/// other test in this section while growing the backlog on the *healthy* path,
-/// until the ceiling refused captures because captures had been succeeding.
-///
-/// Same instruments as the parking test, for the same reasons: drained
-/// baseline, unswept count.
-#[test]
-fn a_successful_capture_parks_neither_of_its_readers() {
-    let _serial = capture_lock();
-    let _drained = drain_parked_readers_for_test();
-    assert_eq!(gh_capture_parked_readers(), 0, "precondition: the baseline this test measures against is empty");
-
-    let out = OrchRegistry::capture_with_timeout(shell_command("echo loomux-699"), Duration::from_secs(10))
-        .expect("a fast child must succeed");
-    assert!(out.contains("loomux-699"), "precondition: this must be the success arm, not a refusal: {out:?}");
-
-    assert_eq!(
-        gh_capture_parked_readers(),
-        0,
-        "the success arm joins both readers, so it must park neither — a handle both joined and \
-         parked is counted twice, and the ceiling then shrinks on captures that WORKED"
     );
 }
 

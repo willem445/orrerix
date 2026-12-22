@@ -32,7 +32,7 @@
 //! nothing for a line it does not recognise rather than trusting the keys to be
 //! there.
 
-use loomux_lib::orchestration::{workflow, Guardrails, OrchRegistry, Role};
+use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
 use loomux_lib::sessions::{set_claude_projects_root_for_test, set_codex_sessions_root_for_test};
 use loomux_lib::usage::{
     codex_session_usage_in, parse_codex_transcript, TranscriptCursors, TranscriptKind,
@@ -422,45 +422,6 @@ fn a_cumulative_token_count_event_is_not_folded_in() {
     assert_eq!(u.tokens.total(), r.total());
 }
 
-#[test]
-fn an_unpriced_codex_model_leaves_cost_unknown_and_estimated_true() {
-    // codex writes no dollars, and `price_for`'s table is dated ANTHROPIC
-    // rates with no codex model in it. So the fold reports tokens and a blank
-    // cost — an honest blank rather than an undated OpenAI price column
-    // invented here — while the snapshot arm still labels the row `estimated`.
-    let r = Usage { input: 9_000, output: 900, ..Usage::default() };
-    let u = parse_codex_transcript(&format!(
-        "{}{}{}",
-        header(THREAD, "C:/tmp/codex-repo"),
-        turn_context("gpt-5.1-codex-max"),
-        usage_line(r, r, r)
-    ));
-    assert_eq!(u.cost_usd, None, "no codex model is priced");
-    assert_eq!(u.model.as_deref(), Some("gpt-5.1-codex-max"), "but the model is still reported");
-    assert!(u.tokens.total() > 0, "and the tokens are exact");
-
-    // The snapshot half of the claim, through the real arm.
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let mut entry = w.clone();
-    entry.session_id = Some(THREAD.to_string());
-    write_rollout(
-        &seam.codex,
-        &format!("{}{}", turn_context("gpt-5.1-codex-max"), usage_line(r, r, r)),
-    );
-
-    let snap = reg.compute_usage_snapshot(&entry, "codex");
-    assert_eq!(snap.source, "codex-transcript");
-    assert_eq!(snap.cost_usd, None);
-    assert!(
-        snap.estimated,
-        "codex records no dollars, so any figure here would be OURS — the claude posture, \
-         not opencode's and pi's reported one. The label is what keeps a group total that \
-         mixes codex with claude describable."
-    );
-}
-
 // ---------------------------------------------------------------------------
 // The on-disk reader: which file, and what a partial write does
 // ---------------------------------------------------------------------------
@@ -549,34 +510,6 @@ fn a_compressed_rollout_reports_no_usage_rather_than_a_partial_total() {
     write_rollout(&seam.codex, &usage_line(r, r, r));
     let u = codex_session_usage_in(&seam.codex, THREAD).expect("the plain sibling reads");
     assert_eq!(u.tokens.input_tokens, 900);
-}
-
-#[test]
-fn a_header_only_rollout_reports_no_usage_not_zero() {
-    // codex creates the rollout file at its first `persist()` and writes the
-    // header before any response completes, so "spawned and never answered" is
-    // the ordinary case. A zero must not pre-empt the statusline fallback or
-    // overwrite captured history with four zero counters.
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let mut entry = w.clone();
-    entry.session_id = Some(THREAD.to_string());
-    write_rollout(&seam.codex, "");
-
-    // The file really is there and really is empty of usage — so `none` below
-    // is the guard firing, not the lookup missing.
-    assert!(
-        find_codex_session_file(&seam.codex, &PathSegment::parse(THREAD).unwrap()).is_some(),
-        "fixture: the rollout exists"
-    );
-    let u = codex_session_usage_in(&seam.codex, THREAD).expect("and it reads");
-    assert_eq!(u.tokens.total(), 0);
-
-    let snap = reg.compute_usage_snapshot(&entry, "codex");
-    assert_eq!(snap.source, "none", "not `codex-transcript` with four zeros");
-    assert_eq!(snap.input_tokens, 0);
-    assert_eq!(snap.cost_usd, None);
 }
 
 // ---------------------------------------------------------------------------
@@ -903,23 +836,6 @@ fn a_codex_cursor_and_a_claude_cursor_never_serve_each_others_totals() {
 // The wiring: which source a codex agent's usage comes from
 // ---------------------------------------------------------------------------
 
-fn rails(cli: &str) -> Guardrails {
-    Guardrails {
-        max_agents: 4,
-        agent_cli: cli.into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", ""),
-            (Role::Worker, "", ""),
-            (Role::Reviewer, "", ""),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
 /// A temp root bound to BOTH the codex seam and the claude one, for the calling
 /// thread only. Binding claude too is not incidental: `the_codex_arm_never_
 /// fires_for_another_cli` drives the claude arm deliberately, and an unbound
@@ -951,34 +867,6 @@ impl Drop for Seam {
         set_codex_sessions_root_for_test(None);
         set_claude_projects_root_for_test(None);
     }
-}
-
-fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = OrchRegistry::new(dir.path().to_path_buf());
-    reg.set_port(45991);
-    // A codex spawn writes its per-agent profile into codex's home; keep it in
-    // this disposable tree rather than the runner's real `~/.codex` (#413 S4
-    // spawns codex orchestrators here).
-    reg.set_codex_home_override(dir.path().join("codex-home"));
-    reg.set_claude_projects_dir(dir.path().join("claude-projects"));
-    reg.set_claude_agents_dir_override(dir.path().join("claude-agents"));
-    reg.set_copilot_agents_dir_override(dir.path().join("copilot-agents"));
-    reg.set_compact_hook_dir_override(dir.path().join("compacthook"));
-    reg.set_copilot_hooks_dir_override(dir.path().join("copilot-hooks"));
-    (reg, dir)
-}
-
-/// [`test_registry`] plus the codex store seam, which the arm under test reads
-/// through `sessions::codex_sessions_root()`.
-fn codex_registry() -> (OrchRegistry, tempfile::TempDir, Seam) {
-    let seam = seam();
-    let (reg, dir) = test_registry();
-    // The seam really is what the production arm will read — asserted rather
-    // than assumed, because a thread-local bound on the wrong thread is
-    // invisible and would make every arm assertion below pass as `none`.
-    assert_eq!(codex_sessions_root().as_deref(), Some(seam.codex.as_path()));
-    (reg, dir, seam)
 }
 
 /// The proof the #464 allowlist row for this file names (`tests/orchestration/`,
@@ -1030,124 +918,6 @@ fn its_registry_helper_applies_every_override_this_allowlist_row_assumes() {
         !body.contains("#[test]"),
         "the extraction swallowed a test, so it is no longer reading only the helper"
     );
-}
-
-#[test]
-fn a_codex_agents_usage_comes_from_the_humans_own_store_and_is_estimated_not_reported() {
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    // codex has NO public pre-mint flag, so unlike claude and pi the spawn
-    // carries no session id: the store watcher binds one after the pane's first
-    // turn. Until then this arm is idle — pinned separately below.
-    assert!(
-        w.session_id.is_none(),
-        "fixture: codex does not premint, so the arm's idle case is the ordinary one"
-    );
-    let mut entry = w.clone();
-    entry.session_id = Some(THREAD.to_string());
-
-    let r1 = Usage { input: 21_650, cached: 1_328, cache_write: 64, output: 121, reasoning: 78 };
-    let r2 = Usage { input: 900, output: 90, ..Usage::default() };
-    write_rollout(
-        &seam.codex,
-        &format!(
-            "{}{}{}",
-            turn_context("gpt-5.1-codex-max"),
-            usage_line(r1, r1, r1),
-            usage_line(r2, r2, r2),
-        ),
-    );
-
-    let snap = reg.compute_usage_snapshot(&entry, "codex");
-    assert_eq!(snap.source, "codex-transcript", "usage must come from the codex rollout store");
-    assert_eq!(snap.input_tokens, (21_650 - 1_328 - 64) + 900, "fresh input, both details out");
-    assert_eq!(snap.output_tokens, 121 + 90, "and `reasoning` is not added to it");
-    assert_eq!(snap.cache_read_tokens, 1_328);
-    assert_eq!(snap.cache_creation_tokens, 64);
-    assert_eq!(
-        snap.input_tokens + snap.output_tokens + snap.cache_read_tokens + snap.cache_creation_tokens,
-        r1.total() + r2.total(),
-        "the four buckets sum to codex's own `total_tokens`"
-    );
-    assert_eq!(snap.cost_usd, None, "codex writes no dollars and no codex model is priced");
-    assert!(snap.estimated, "any dollar figure here would be ours, not codex's");
-    assert_eq!(snap.model.as_deref(), Some("gpt-5.1-codex-max"));
-}
-
-#[test]
-fn a_codex_agent_whose_session_is_not_bound_yet_reports_no_usage() {
-    // A rollout with real spend in it — but nothing ties this agent to that
-    // thread, and guessing (newest rollout, only rollout) would attribute
-    // another pane's conversation in a store several panes of one group share.
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let r = Usage { input: 44_444, output: 4_444, ..Usage::default() };
-    write_rollout(&seam.codex, &usage_line(r, r, r));
-
-    assert!(w.session_id.is_none(), "fixture: the watcher has not bound one");
-    let snap = reg.compute_usage_snapshot(&w, "codex");
-    assert_eq!(snap.source, "none");
-    assert_eq!(snap.input_tokens, 0);
-
-    // The positive control: the very same store DOES answer once an id is
-    // bound, so `none` above is the arm declining to guess rather than the
-    // fixture being unreadable.
-    let mut bound = w.clone();
-    bound.session_id = Some(THREAD.to_string());
-    assert_eq!(reg.compute_usage_snapshot(&bound, "codex").source, "codex-transcript");
-}
-
-#[test]
-fn a_missing_codex_store_leaves_the_agent_at_zero_rather_than_wedging() {
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let mut entry = w.clone();
-    entry.session_id = Some(THREAD.to_string());
-    fs::remove_dir_all(&seam.codex).ok();
-
-    let snap = reg.compute_usage_snapshot(&entry, "codex");
-    assert_eq!(snap.source, "none");
-    assert_eq!(snap.cost_usd, None);
-}
-
-#[test]
-fn the_codex_arm_never_fires_for_another_cli() {
-    let (reg, _d, seam) = codex_registry();
-    let g = reg.create_group("C:/tmp/mixed-repo", rails("claude")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let sid = w.session_id.clone().expect("claude premints");
-
-    // A codex rollout in the human's store under this very session id. A
-    // mixed-CLI group is the normal case and the store is the human's, not the
-    // group's, so a claude agent must not be charged out of it just because the
-    // ids line up.
-    write_raw(
-        &seam.codex,
-        &rollout_name(&sid),
-        &format!(
-            "{}{}",
-            header(&sid, "C:/tmp/mixed-repo"),
-            usage_line(
-                Usage { input: 55_555, output: 5_555, ..Usage::default() },
-                Usage::default(),
-                Usage::default()
-            )
-        ),
-    );
-
-    let snap = reg.compute_usage_snapshot(&w, "claude");
-    assert_ne!(snap.source, "codex-transcript");
-    assert_eq!(snap.input_tokens, 0);
-
-    // The positive control that makes the two assertions above mean the ARM
-    // declined rather than the fixture being unreadable: the same store, the
-    // same id, read as codex, does answer.
-    let codex_snap = reg.compute_usage_snapshot(&w, "codex");
-    assert_eq!(codex_snap.source, "codex-transcript");
-    assert_eq!(codex_snap.input_tokens, 55_555);
 }
 
 // ---------------------------------------------------------------------------

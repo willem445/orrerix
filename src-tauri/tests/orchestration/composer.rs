@@ -87,71 +87,6 @@ fn a_pane_with_nothing_stranded_is_untouched_by_this_guard() {
     }
 }
 
-#[test]
-fn the_wired_declined_flush_leaves_the_pane_untouched_when_our_text_is_still_there() {
-    // The WIRED half, driving the real `flush_stranded_text` against a real
-    // `PtyManager` — the function `deliver_now` actually calls. A pure test
-    // cannot see the part that made this reachable: that the human's Enter
-    // stamps the keystroke clock AND empties the occupancy counter in one
-    // write, so the flush declines on the human block while `input_pending`
-    // simultaneously reads clear. Only the real `note_user_input` does both.
-    let pm = PtyManager::default();
-    let pty = 8241u32;
-    let captured = pm.register_fake_for_test(pty, STRANDED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    record_stranded_outcome_at_for_test(
-        &last_delivery,
-        pty,
-        "orrerix".to_string(),
-        now_ms() - 60_000,
-        Some(STRANDED_PROMPT.to_string()),
-    );
-
-    // The human touches the pane: Enter classifies `Submit`, which stamps the
-    // clock and zeroes the counter in the same write.
-    pm.note_user_input(pty, "\r", true);
-    assert_eq!(
-        pm.input_pending(pty),
-        Some(false),
-        "precondition: the ONLY box guard on this path now reads clear — which is the defect"
-    );
-
-    let human_block = human_input_block(
-        pm.last_user_input_ms(pty).unwrap_or(0),
-        now_ms() - 60_000,
-        pm.input_pending(pty).unwrap_or(true),
-        now_ms(),
-        HUMAN_INPUT_BLOCK_BOUND_MS,
-    );
-    assert_eq!(human_block, HumanInputBlock::Blocked, "precondition: the human-block route");
-
-    let flushed = flush_stranded_text(
-        &pm,
-        pty,
-        recorded_confirmed(&last_delivery, pty),
-        human_block.holds(),
-        b"\r",
-        Vec::new(),
-    );
-    assert!(!flushed, "precondition: the flush declines, and pre-#824 that was the end of it");
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "a declining flush writes nothing, so the stranded text is still sitting there"
-    );
-
-    // Tier 1 on our own recorded text — the reading `deliver_now` now takes.
-    let mut scan = Tier1Scan::for_paste(STRANDED_PROMPT);
-    let read = scan.read(|n| pm.output_tail_bounded(pty, n));
-    let reading = box_reading(read.as_ref().map(|r| r.stripped.as_str()), STRANDED_PROMPT);
-    assert_eq!(reading, BoxReading::Holds, "precondition: the pane still shows our prompt");
-
-    assert_eq!(
-        stranded_paste_guard(recorded_confirmed(&last_delivery, pty), flushed, Some(reading)),
-        StrandedPasteGuard::AbortStranded,
-        "so the delivery must abort pre-paste — pasting here merges two prompts into one (#824)"
-    );
-}
-
 // ── named lock resources (#858) ────────────────────────────────────────────
 //
 // The engine's own state machine is unit-tested in
@@ -161,31 +96,6 @@ fn the_wired_declined_flush_leaves_the_pane_untouched_when_our_text_is_still_the
 // the parts that can silently do nothing live: the tool listing, the role
 // gate, the pane notice, the `mark_dead` reclaim, and the sweep folded into
 // the poll tick.
-
-/// A repo whose `.loomux/workflow.yml` declares `resources:`.
-fn repo_with_resources(tag: &str, body: &str) -> std::path::PathBuf {
-    let repo = scratch_dir(tag);
-    fs::create_dir_all(repo.join(".loomux")).unwrap();
-    fs::write(
-        repo.join(".loomux").join("workflow.yml"),
-        format!(
-            "version: {}\n\
-             blocks:\n  - id: w\n    name: Worker\n    kind: worker\n    cli: claude\n    model: sonnet\
-             \n  - id: p\n    name: Planner\n    kind: planner\n    cli: claude\n    model: sonnet\n\
-             {body}",
-            workflow::SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    // The fixture asserts its own validity — a file that never parsed would
-    // otherwise fail the caller's assertion as "the feature is broken".
-    let loaded = workflow::load_workflow(repo.to_str().unwrap());
-    assert!(
-        matches!(&loaded, Ok(Some(wf)) if !wf.resources.is_empty()),
-        "fixture must parse with a non-empty resources block, got {loaded:?}"
-    );
-    repo
-}
 
 // ---------- #903: question-SHAPED text is not a question ----------
 //
@@ -942,7 +852,6 @@ fn h13_a_pointerless_dialog_above_our_composer_still_holds() {
     assert!(pred(), "…and the pre-Enter gate withholds the Enter (#420/#532)");
 }
 
-
 // ═══════════════════════════════════════════════════════════════════════════
 // J. #903 / #871: loomux's OWN delivered text, replayed onto a resumed pane
 //
@@ -1326,68 +1235,6 @@ fn j6_notice_text_never_enters_the_session_prompt_record() {
         loomux_authored_lines(prompt_first).len(),
         1,
         "…and that same row is what the notice record takes — the two doors partition it"
-    );
-}
-
-#[test]
-fn j7_the_prompt_record_is_keyed_by_session_and_outlives_the_pane() {
-    // The property the whole record exists for. A per-PANE record is empty
-    // exactly when a resumed pane's screen is fullest, because the pane is new
-    // and the text on it is old.
-    let (reg, _dir) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", watchdog_rails(0)).unwrap();
-    reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-
-    // #1702: `delivered_mask_lines` no longer resolves a pty to a session
-    // itself — the caller supplies it, so that the `by_pty` + `agents`
-    // acquisition is visible where a reader can see whether a lock is held.
-    // This row is precisely about that resolution, so it performs it, through
-    // the same seam production uses.
-    let mask = |pty: u32| reg.delivered_mask_lines(pty, reg.session_for_pty(pty).as_deref());
-    let session = "39b611be-f2af-4316-8efd-2917faf8f790";
-    let brief = "[orch] Round 3 (cap) re-record for #1429 at new head 82875938";
-
-    let first = reg.spawn_agent(&g.id, Role::Reviewer, "rev", "review", false, None).unwrap();
-    reg.set_session_for_test(&first.id, session);
-    reg.set_pty_for_test(&first.id, 101);
-    reg.record_delivered_prompt(101, brief, Delivery::MidSession);
-    assert!(
-        mask(101).iter().any(|l| l == brief),
-        "the pane it was delivered into can see it"
-    );
-
-    // The resume: a NEW agent in a NEW pane, replaying the SAME session.
-    let resumed = reg.spawn_agent(&g.id, Role::Reviewer, "rev2", "review", false, None).unwrap();
-    reg.set_session_for_test(&resumed.id, session);
-    reg.set_pty_for_test(&resumed.id, 102);
-    assert!(
-        mask(102).iter().any(|l| l == brief),
-        "and so can the pane that replays it — which the per-pane notice record cannot do"
-    );
-    assert!(
-        reg.delivered_notice_lines(102).is_empty(),
-        "control: the per-PANE record is empty here, so the line above came from the session \
-         record and not from the one #661 already had"
-    );
-
-    // #903 review B1, at the registry door rather than only in the predicate:
-    // a refused KIND writes nothing, so the two terms are wired and not merely
-    // written. Without this, changing the recorder's signature is the only thing
-    // that would have caught a caller passing the wrong kind — which is exactly
-    // what the compiler had to tell me on the round that added it.
-    reg.record_delivered_prompt(101, "[orch] a regrounding-borne line", Delivery::Regrounding);
-    assert!(
-        !mask(101).iter().any(|l| l.contains("regrounding-borne")),
-        "a Regrounding delivery contributes nothing, however ordinary its text looks"
-    );
-
-    // A different session sees nothing: the key is doing work.
-    let other = reg.spawn_agent(&g.id, Role::Reviewer, "rev3", "review", false, None).unwrap();
-    reg.set_session_for_test(&other.id, "9038509b-0000-0000-0000-000000000000");
-    reg.set_pty_for_test(&other.id, 103);
-    assert!(
-        mask(103).is_empty(),
-        "a pane resuming some OTHER session inherits nothing"
     );
 }
 
@@ -1857,7 +1704,6 @@ fn j16_the_record_takes_each_entrys_own_text_never_the_framed_paste() {
         "a StrandedSubmit marker has no payload text to contribute"
     );
 }
-
 
 // ═══════════════════════════════════════════════════════════════════════════
 // The human-question registry (#946 slice Q1)

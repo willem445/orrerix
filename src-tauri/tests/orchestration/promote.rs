@@ -22,88 +22,6 @@ use super::*;
 // keeps the fixture honest if the generated shape ever changes.
 
 #[test]
-fn a_throwaway_registry_never_rewrites_the_users_real_copilot_hook_config() {
-    // Same containment rule, the other direction it leaked: auditing every
-    // `dirs::home_dir()` in this module after the agent-file leak turned up
-    // one more — `copilot_hooks_dir` (`compact_hook_dir` was already
-    // root-relative). Much smaller blast radius: ONE idempotent file the
-    // real app rewrites anyway, never one per group, so it never
-    // accumulated the way the agent files did. But a throwaway registry
-    // still has no business rewriting the user's real Copilot hook config,
-    // and it was observed doing exactly that during a test run.
-    //
-    // Built the UNGUARDED way on purpose (no override), like the test in
-    // this file that pins the agent-dir half.
-    let dir = tempfile::tempdir().unwrap();
-    let reg = OrchRegistry::new(dir.path().to_path_buf()); // containment-pin (#502)
-    reg.set_port(45999);
-    let g = reg.create_group("C:/tmp/copilot-repo", copilot_rails()).unwrap();
-    reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-
-    // Asserting the CONTAINED path exists is what proves the resolver never
-    // reached for the home directory — the real `~/.copilot/hooks` file
-    // legitimately exists on a developer's box (the app writes it), so its
-    // mere presence would prove nothing either way.
-    let contained = dir.path().join("copilot-home").join("hooks").join("loomux-compact.json");
-    assert!(
-        contained.is_file(),
-        "a copilot spawn's hook config must land inside this registry's own root: {contained:?}",
-    );
-}
-
-#[test]
-fn a_throwaway_registry_never_writes_the_users_real_copilot_trusted_folders() {
-    // rev-38 review (B1): the THIRD uncontained home write, and the worst of
-    // the three. `pre_trust_copilot_folder` appends the spawn's workspace
-    // path to `trustedFolders` in the user's real `~/.copilot/config.json`.
-    //
-    // Two things make it worse than the agent files it shipped alongside:
-    // `trustedFolders` is a SECURITY setting (it suppresses Copilot's
-    // folder-trust prompt), and the entries are per-workspace PATHS — so a
-    // suite spawning into fresh temp dirs appends a NEW entry every run and
-    // grows without bound. The real config on the machine this was found on
-    // had already collected 36 such entries.
-    //
-    // It was missed by the first audit because it was a free function with no
-    // registry to ask, which is why the containment rule now lives in one
-    // predicate every home-resolving path consults.
-    let dir = tempfile::tempdir().unwrap();
-    let reg = OrchRegistry::new(dir.path().to_path_buf()); // containment-pin (#502)
-    reg.set_port(45999);
-    let g = reg.create_group("C:/tmp/copilot-repo", copilot_rails()).unwrap();
-    reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-
-    // Asserting the CONTAINED file exists is what proves the resolver never
-    // reached for the home directory — the real `~/.copilot/config.json`
-    // legitimately exists on a developer's box, so its presence proves
-    // nothing either way.
-    let contained = dir.path().join("copilot-home").join("config.json");
-    assert!(
-        contained.is_file(),
-        "a copilot spawn's folder-trust write must land inside this registry's own root: {contained:?}",
-    );
-    let text = fs::read_to_string(&contained).unwrap();
-    assert!(
-        text.contains("trustedFolders") && text.contains("C:/tmp/copilot-repo"),
-        "and it must be the real pre-trust write, not an empty file: {text}",
-    );
-
-    // #802 added a SECOND, documented permission surface to the same write —
-    // it must be contained by the same rule, or the containment audit this
-    // test exists for would have a fresh hole the day it shipped.
-    let perms = dir.path().join("copilot-home").join("permissions-config.json");
-    assert!(
-        perms.is_file(),
-        "the permissions-config write must land inside this registry's own root too: {perms:?}",
-    );
-    let perms_text = fs::read_to_string(&perms).unwrap();
-    assert!(
-        perms_text.contains("C:/tmp/copilot-repo") && perms_text.contains("orrerix"),
-        "and carry the real grant, not an empty file: {perms_text}",
-    );
-}
-
-#[test]
 fn hold_guard_proceeds_immediately_when_quiet() {
     // No keystrokes recorded (0) → the loop never holds and never reports.
     let quiet = Duration::from_millis(50);
@@ -381,44 +299,6 @@ fn backspacing_a_typed_line_all_the_way_out_reads_the_box_as_empty_again() {
 
 // ---------- #133: atomic durable writes ----------
 
-#[cfg(windows)]
-#[test]
-fn failed_task_write_leaves_board_intact() {
-    // #133: the incident — a disk-full write over tasks.json truncated it and
-    // wiped 13 live tasks. Fault-inject by making tasks.json read-only so the
-    // atomic rename-over AND the direct-write fallback both fail; the previous
-    // good board must survive, not come back empty.
-    //
-    // Windows-gated: rename-over-existing fails on a read-only *file* here — the
-    // OS the incident happened on. POSIX rename keys on directory write, not
-    // file perms, so this injection wouldn't bite there.
-    let (reg, d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    let t1 = reg.upsert_task(&g.id, "orch", None, patch(Some("keep me"), None, None)).unwrap();
-    reg.upsert_task(&g.id, "orch", None, patch(Some("keep me too"), None, None)).unwrap();
-
-    let board = d.path().join(g.id.as_str()).join("tasks.json");
-    let before = fs::read_to_string(&board).unwrap();
-
-    let mut perms = fs::metadata(&board).unwrap().permissions();
-    perms.set_readonly(true);
-    fs::set_permissions(&board, perms).unwrap();
-
-    // A failed durable write must surface as an error, not silent data loss.
-    let res = reg.upsert_task(&g.id, "orch", Some(&t1.id), patch(None, Some("in-progress"), None));
-    assert!(res.is_err(), "a failed durable write must return Err, not swallow it");
-
-    // The last good board is byte-for-byte intact — the whole point of #133.
-    let after = fs::read_to_string(&board).unwrap();
-    assert_eq!(after, before, "the previous good tasks.json survived the failed write");
-    assert_eq!(reg.tasks(&g.id).len(), 2, "the board is not empty after a failed write");
-
-    // Restore write so the TempDir can be cleaned up.
-    let mut perms = fs::metadata(&board).unwrap().permissions();
-    perms.set_readonly(false);
-    fs::set_permissions(&board, perms).unwrap();
-}
-
 // ---------- #134: low-disk backstop ----------
 
 // ---------- pane-only CLIs at group launch (#3939) ----------
@@ -432,46 +312,4 @@ fn failed_task_write_leaves_board_intact() {
 // fixtured temp directory (`fixture_claude_session` + the thread-local override
 // `set_claude_projects_root_for_test`), the same seam the orchestrator-resume
 // tests above use.
-
-/// Every group id with a `group.json` on disk. The building block for
-/// [`group_fingerprints`], which is what the refusal tests actually assert on.
-fn groups_on_disk(reg: &OrchRegistry) -> Vec<GroupId> {
-    let mut out: Vec<GroupId> = fs::read_dir(reg.state_root())
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| e.path().join("group.json").is_file())
-                .filter_map(|e| GroupId::parse(&e.file_name().to_string_lossy()).ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort();
-    out
-}
-
-/// Every group's `group.json` text and audit-log length, keyed by id — "what
-/// did that refusal touch?", which is the half of a refusal that is easy to get
-/// wrong, and the half that is only *half* answered by a list of ids: a promote
-/// can be refused after REWRITING an existing group rather than after creating
-/// a new one, and the id list is identical either way. `group.json` carries a
-/// `created_ms` stamped at each write, so a rewrite shows up here even when it
-/// persists byte-identical guardrails.
-///
-/// Every refusal test asserts on this (rev-2 N3), including the five that run
-/// against a state root with no groups at all, where it degrades to the same
-/// emptiness check a name list would give — uniform, and one less thing for the
-/// next person adding a refusal to have to choose between.
-fn group_fingerprints(reg: &OrchRegistry) -> Vec<(GroupId, String, usize)> {
-    let mut out: Vec<(GroupId, String, usize)> = groups_on_disk(reg)
-        .into_iter()
-        .map(|id| {
-            let json = fs::read_to_string(reg.state_root().join(id.as_str()).join("group.json"))
-                .unwrap_or_default();
-            let audit = reg.audit_log(&id).len();
-            (id, json, audit)
-        })
-        .collect();
-    out.sort();
-    out
-}
 

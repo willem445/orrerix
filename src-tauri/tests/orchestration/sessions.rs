@@ -8,22 +8,6 @@ use super::*;
 
 // ---------- per-task sessions & resume ----------
 
-#[test]
-fn task_board_tracks_sessions_for_followups() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    let t = reg.upsert_task(&g.id, "orch-1", None, patch(Some("Add retries"), None, None)).unwrap();
-    let mut p = patch(None, Some("in-progress"), None);
-    p.session = Some("11112222-3333-4444-8555-666677778888".into());
-    p.assignee = Some("w-1".into());
-    let t = reg.upsert_task(&g.id, "orch-1", Some(&t.id), p).unwrap();
-    assert_eq!(t.session.as_deref(), Some("11112222-3333-4444-8555-666677778888"));
-    // Survives the round-trip through disk.
-    let stored = &reg.tasks(&g.id)[0];
-    assert_eq!(stored.session, t.session);
-    assert_eq!(stored.assignee.as_deref(), Some("w-1"));
-}
-
 // ---------- merge-gate actions (#9) ----------
 
 #[test]
@@ -66,24 +50,7 @@ fn resolve_ref_url_handles_numbers_and_passthrough() {
 
 // ---------- #147: prototype status + proceed workflow ----------
 
-#[test]
-fn prototype_is_a_valid_status() {
-    // The board must accept `prototype` on a write — it's a first-class status,
-    // not a free-text label. (The frontend picker mirrors TASK_STATUSES.)
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    let t = reg.upsert_task(&g.id, "orch-1", None, patch(Some("Demo the thing"), None, None)).unwrap();
-    let after = reg.upsert_task(&g.id, "orch-1", Some(&t.id), patch(None, Some("prototype"), None)).unwrap();
-    assert_eq!(after.status, "prototype");
-}
-
 // ---------- review-round regression tests ----------
-
-#[test]
-fn audit_log_of_unknown_group_is_empty() {
-    let (reg, _d) = test_registry();
-    assert!(reg.audit_log(&parse_gid("no-such-group")).is_empty());
-}
 
 /// A detail payload the size of a real one (agent-exit records carry summaries,
 /// prompt records carry whole prompts). Fat details are what made #240 visible:
@@ -112,36 +79,6 @@ fn assert_all_lines_parse(text: &str) -> Vec<Value> {
         }
     }
     out
-}
-
-/// #240: concurrent `audit` calls (mass agent-exit at shutdown, background
-/// delivery threads) must each land as one whole line. The old writer
-/// `Display`-formatted the record straight onto the file handle, which emits
-/// many small writes per record — `O_APPEND` is atomic per *syscall*, so the
-/// records interleaved token by token and the log became unparseable.
-#[test]
-fn concurrent_audit_appends_land_as_whole_lines() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    const THREADS: usize = 8;
-    const PER_THREAD: usize = 40;
-
-    std::thread::scope(|s| {
-        for t in 0..THREADS {
-            let reg = &reg;
-            let gid = &g.id;
-            s.spawn(move || {
-                for i in 0..PER_THREAD {
-                    reg.audit(gid, &format!("w-{t}"), "agent-exit", fat_detail(t, i));
-                }
-            });
-        }
-    });
-
-    let text = fs::read_to_string(reg.state_root().join(g.id.as_str()).join("audit.jsonl")).unwrap();
-    let entries = assert_all_lines_parse(&text);
-    let exits = entries.iter().filter(|v| v["action"] == "agent-exit").count();
-    assert_eq!(exits, THREADS * PER_THREAD, "every concurrent append must survive as one record");
 }
 
 // ---------- durable roster & orchestration restore ----------

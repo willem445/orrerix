@@ -181,7 +181,7 @@ Two things to know:
   the previous build is still running, the same reason as the bullet above — and
   on macOS it is not moved at all, so those settings start fresh there and macOS
   asks for microphone permission again the first time you use voice input. Your
-  groups, tasks, tabs and logs are somewhere else entirely and are not affected.
+  tasks, tabs and logs are somewhere else entirely and are not affected.
   [Troubleshooting](troubleshooting.html) has the details.
 - **Re-pin your taskbar shortcut.** A shortcut you pinned yourself points at the
   old executable and stops working. The Start-menu and desktop shortcuts the
@@ -236,22 +236,14 @@ its dropdown (newest first) instead of browsing again. The field still accepts
 any path — type one, or use **Browse…** — and every launch or Browse… pick is
 recorded for the dropdown's list (the most recent 8 are kept).
 
-The **orrerix subagents** checkbox (off by default) makes this pane a **lead**:
-its helpers open as orrerix panes, in their own worktrees, where you can read and
-steer them, instead of running invisibly inside the CLI's own process. Ticking it
-also shows the four guardrail numbers that will govern those helpers. It is
-offered for claude, copilot and pi, and only on a tab that does not already run
-an orchestration project — [orrerix subagents](features/orrerix-subagents.html)
-has the whole story, including what a restart does and does not bring back.
-
-For one task that deserves a plan and a review but not a whole orchestration,
-pick **Quick task** under **Kind** instead — [Quick tasks](features/quick-orchestration.html)
-covers the form and what the run does.
+The **Orrerix tools** checkbox (off by default) gives the agent a task board, a
+decision inbox, your to-do list and channel tools, shared by every pane in the
+same repository. See [Orrerix tools](features/orrerix-tools.html).
 
 The **Autopilot — pre-approve all tools** checkbox (on by default) launches the
 agent with tools pre-approved so it stops prompting you to approve each edit or
 command — Claude Code's native Auto mode plus pre-approved `git`/`gh`, or, for
-Copilot, the same true autopilot mode an orchestration worker gets (`--autopilot
+Copilot, true autopilot mode (`--autopilot
 --allow-all-tools --allow-all-paths`). Copilot only opens its blocking "Enable
 autopilot mode" dialog on the pane's first submit, which for a lone pane is your
 own first Enter — so orrerix runs a watcher that answers it for you rather than
@@ -266,8 +258,7 @@ Your last choice is remembered for next time.
 
 A Solo Antigravity (`agy`) pane also has a Model field and a Thinking level field. Leave either
 on CLI default and the launch adds no flag for it. The model list fills in once
-`agy models` answers. Antigravity runs in agent panes only: it takes no role in a
-workflow and cannot join a channel.
+`agy models` answers. Antigravity runs in agent panes only and cannot join a channel.
 
 To let Orrerix record each agy pane's conversation, install Orrerix's plugin once. When a
 new agy pane does not report its conversation, the app offers a Copy button for the line to run:
@@ -290,18 +281,16 @@ no restore-posture record yet, so a restored OpenCode pane always comes back
 plain — same `Shift+Tab` fallback.
 
 Want more than one agent? Set **Panes** above 1 on the Agent kind to spawn *N*
-independent agent panes at once. And when you're ready to hand a whole queue of
-work to a fleet that manages itself, that's the
-[orchestration guide](orchestration.html).
+independent agent panes at once.
 
 ## What you need installed
 
 | For | Requirement |
 | --- | --- |
 | Running an agent pane | `claude`, `copilot`, `opencode` and/or `pi` on your `PATH` |
-| The issues/PR view and the orchestration PR workflow | `gh` CLI, authenticated (`gh auth login`) |
+| The issues/PR view | `gh` CLI, authenticated (`gh auth login`) |
 | Voice prompts (Windows, opt-in) | a whisper.cpp runtime + a model — see [Voice prompts](features/voice-prompts.html) |
 
 If a required CLI is missing, orrerix tells you inline rather than failing
-silently — the launcher warns when a selected role's CLI isn't installed, and
+silently — the launcher warns when the selected agent CLI isn't installed, and
 the issues panel says so if `gh` isn't set up.

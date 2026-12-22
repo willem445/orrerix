@@ -58,13 +58,22 @@ An agent claims a task with `claim: true`, which sets it as the assignee. Two
 agents in one repository can see each other's rows and claims. The board does
 not start work for anyone: moving a task to *in progress* tells no one to do it.
 
-The buttons that tell an orchestrator to act — **Start**, **Approve**,
-**Proceed** — are not drawn on this board, because there is no orchestrator to
-tell. Status, notes, dependencies, nesting, sprints and delete all work.
+The board has no buttons that start work or approve a merge, because nothing
+acts on them. Status, notes, dependencies, nesting, sprints and delete all work.
 
 When you answer a question in the **Decisions** panel, the answer is typed into
 the pane that asked it, if that pane is still open. If it is not, the agent
 reads the answer from its inbox the next time it starts.
+
+## Channels
+
+A **channel** joins two or more agent panes that have Orrerix tools, even across
+project tabs. Only you can open or close one: right-click a pane's header →
+**Connect…**, then right-click the other pane and choose which one sends. A
+connected agent can then send a message to the other panes in the channel and
+read the channel's status. An agent cannot connect or disconnect panes itself.
+A tab with a connected pane shows a **`⇄`** mark, and the pane header shows a
+channel chip. **Disconnect** is on the same menu.
 
 ## Your own MCP servers stay
 
@@ -84,7 +93,5 @@ next; it does not change panes that are already open.
 
 ## Related
 
-- [Channels between panes](../orchestration.html) — how panes connect and what a
-  channel message is.
 - [To-do pane](todo-pane.html) — the list the agent writes to.
 - [Design note](https://github.com/willem445/orrerix/blob/main/docs/design/solo-tools.md).

@@ -31,13 +31,11 @@ auto-submitted: you review it and press Enter yourself.
 
 The target is decided when you *start*, and follows focus:
 
-- a **compose/steer box** focused → inserted at the caret;
-- any **terminal pane** focused (an agent, the orchestrator pane, a plain shell)
-  → pasted into that pane's input as if typed (bracketed paste, no trailing
-  newline).
+- any **terminal pane** focused (an agent or a plain shell) → pasted into that
+  pane's input as if typed (bracketed paste, no trailing newline).
 
-The orchestrator [steer strip](steering.html) also has a **🎤 button** that records
-into the strip; the hotkey works from any pane, with or without the button.
+A pane with no open terminal, such as a file explorer, refuses the capture
+instead of recording into the void. The hotkey works from any pane.
 
 Only **one recording** runs at a time. While a capture targets a terminal, a
 badge floats over that pane — red "Recording", then amber "Transcribing…" while
@@ -147,7 +145,6 @@ WASAPI
 cpal
 Tauri
 ggml
-orchestrator
 ```
 
 Keep it a **short curated list**: whisper's initial prompt is capped (~224

@@ -52,32 +52,23 @@ approves them (do that on GitHub or in the git view).
   (Creating is issues-only; PR mode has no ＋.)
 - **Copy** any issue's URL (⧉) to the clipboard.
 
-## Handing an issue to the orchestrator
+## Agent labels
 
 Toggle a label directly on the row:
 
 - **ready** applies `agent-ready` (start work),
 - **investigate** applies `agent-investigation` (research + a plan), and
 - **hold** applies `agent-hold` — the opposite instruction: *don't start this*.
-  It's the veto under
-  [full autonomy](../autonomous-mode.html#full-autonomy-the-orchestrator-picks-the-work),
-  where every open issue is otherwise eligible, and it's rendered in red so it
-  never reads like a go signal. A repo that renamed it (`intake.labels.hold:` in
-  `.orrerix/workflow.yml`) gets *its* spelling on this button — the label the
-  button writes is always the one that repo's agents actually honor.
+  It's rendered in red so it never reads like a go signal.
 
-That's the whole handshake — a running orchestrator on this repo polls open
-issues and pulls any so-labelled onto its board. No orchestrator needs to be
-running when you label, since the label is durable on GitHub and picked up
-whenever one next starts here. An `agent-managed` label (set by an orchestrator
-that already owns the issue) is shown read-only.
+These are plain GitHub labels. Orrerix itself does not start work when you apply
+one: the label is durable on GitHub, and it is a signal for whatever agent or
+person works the repo next. An `agent-managed` label is shown read-only.
 
 If the repo doesn't have these agent labels yet, orrerix **creates the one you
-toggle on first use** (with its standard color and description) — so the
-handshake works on a fresh repo without any manual label setup. Only these
-allow-listed labels are ever created. See the
-[orchestration guide](../orchestration.html#the-label-handshake) for what happens
-next.
+toggle on first use** (with its standard color and description) — so the labels
+work on a fresh repo without any manual label setup. Only these allow-listed
+labels are ever created.
 
 ## Refreshing
 

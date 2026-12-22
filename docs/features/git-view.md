@@ -66,7 +66,7 @@ Top-right of the graph:
 ## Worktrees
 
 If the repository has [git worktrees](https://git-scm.com/docs/git-worktree)
-(orrerix creates one per agent session during orchestration), a **worktree chip**
+(for example, one per agent pane you launched with a worktree name), a **worktree chip**
 appears in the header next to the repo name. Click it to switch the whole view —
 graph, commits, working-tree changes, diffs, and branch — to any listed worktree,
 or back to the primary checkout, **without leaving the pane or opening a new
@@ -74,7 +74,7 @@ session**. This is the quick way to see what an agent's worktree has been up to:
 its history, its unstaged files, its commits.
 
 - **Opening the view from inside a worktree** (the normal case for an
-  orchestration agent pane, whose shell already sits in its own worktree) shows
+  agent pane launched into its own worktree) shows
   **that** worktree by default — the view follows the pane. Use the chip to look
   at any other worktree, or pin the primary.
 - The chip names the worktree you're viewing; it turns the accent color when

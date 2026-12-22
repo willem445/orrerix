@@ -2,14 +2,21 @@
 // "what's missing stays hidden, never guessed" rules are unit-testable.
 // sessions.ts renders these strings; nothing here touches the DOM.
 
-/** Does this row belong in the session list? An earlier build's orchestration
- *  minted a session per delegate, and recorded the role on the row's transcript
- *  signature. Those rows stay on disk and out of the list: a few fleets leave
- *  hundreds of delegate sessions against the handful a human restarts by hand.
- *  The test is the PROPERTY ("a role was recorded at all"), never a role list,
- *  so a role name no build has seen still stays out. */
-export function isOwnSession(session: { orch_role?: string | null }): boolean {
-  return !session.orch_role;
+/** Does a session row match the search box? Every row is listed: nothing filters on
+ *  `orch_role`. A transcript the backend typed an `[orrerix] ` line into (a channel
+ *  message, a decision answer) carries that signature too, and it is still the
+ *  human's own session. An empty query matches everything. `q` is already trimmed
+ *  and lower-cased by the caller. */
+export function sessionMatchesQuery(
+  session: { title: string; cwd: string; source: string },
+  q: string
+): boolean {
+  return (
+    !q ||
+    session.title.toLowerCase().includes(q) ||
+    session.cwd.toLowerCase().includes(q) ||
+    session.source.includes(q)
+  );
 }
 
 /** How much of a session's title fits in a restored pane's name before it is

@@ -10,10 +10,8 @@
 // fold ladder that prices these chips: docs/design/pane-header.md.
 
 import { invoke } from "./transport.ts";
-import { showToast } from "./toast";
-import { attentionPresentation, attentionDismiss, attentionChanged } from "./attention";
+import { attentionPresentation, attentionChanged } from "./attention";
 import { WATCHED_MARK, WATCHED_TITLE } from "./watchedpanes";
-import { dismissStranded, requestCompact } from "./boardapi";
 import {
   CACHE_GAP_LABEL,
   cacheChipLabel,
@@ -40,10 +38,6 @@ export class PaneBadges {
   /** "needs attention" chip in the header (attention routing #6); hidden until
    *  the backend flags this pane. */
   private attnChip: HTMLButtonElement;
-  /** The explicit-dismiss control beside the attention chip (#825 M1). Shown
-   *  only for the one LATCHED reason (`stranded`), which is the only chip a
-   *  human can otherwise be left unable to clear. */
-  private attnDismiss: HTMLButtonElement;
   attentionReason: string | null = null;
   attentionDetail: string | null = null;
   /** The human's "come back to this one" mark (#3319). Header chrome beside
@@ -97,31 +91,13 @@ export class PaneBadges {
     });
     header.appendChild(this.attnChip);
 
-    // The explicit dismiss (#825 M1), as a SIBLING button rather than something
-    // inside the chip: the chip is itself a <button>, and a button nested in a
-    // button is invalid HTML that browsers silently un-nest. Header chrome, like
-    // the chip it sits beside — it floats in the header and never touches the
-    // terminal's size, so constraint 1 (never resize the PTY for a UI feature)
-    // holds trivially. Hidden unless the pane wears a dismissible chip.
-    this.attnDismiss = document.createElement("button");
-    this.attnDismiss.className = "pane-attn-dismiss";
-    this.attnDismiss.hidden = true;
-    this.attnDismiss.addEventListener("click", (e) => {
-      // Not `onFocus`/`focus()` like the chip beside it: dismissing is the
-      // human saying they are DONE with this alert, which is the opposite of
-      // asking to be taken to the pane.
-      e.stopPropagation();
-      this.dismissAttention();
-    });
-    header.appendChild(this.attnDismiss);
-
     // The watched mark (#3319). Header chrome like the two chips above it — it
     // floats in the header and never touches the terminal's size, so
     // constraint 1 holds trivially and toggling a watch can never reach a
     // ConPTY resize. Clicking it STOPS the watch rather than focusing the
     // pane: the mark's whole job is to be visible from somewhere else, and a
     // human who clicks their own mark is saying they are done with it (the
-    // same reading `attnDismiss` takes, and the opposite of `attnChip`, which
+    // opposite of `attnChip`, which
     // exists to take you to the pane).
     this.watchChip = document.createElement("button");
     this.watchChip.className = "pane-watch";
@@ -214,13 +190,6 @@ export class PaneBadges {
       this.attnChip.hidden = false;
       this.pane.el.classList.add("needs-attention");
     }
-    // The dismiss control follows the chip (#825 M1) — see `attentionDismiss`
-    // for why only the latched `stranded` reason gets one.
-    const dismiss = attentionDismiss(reason, this.pane.channelAgentAgentId);
-    this.attnDismiss.textContent = dismiss.label;
-    this.attnDismiss.title = dismiss.title;
-    this.attnDismiss.setAttribute("aria-label", dismiss.title);
-    this.attnDismiss.hidden = !dismiss.dismissible;
     // A minimized pane's element is detached, so its header chip is invisible;
     // the listener lets the grid mirror this state onto the dock chip.
     this.pane.dockSyncListener?.();
@@ -366,19 +335,16 @@ export class PaneBadges {
   }
 
   /** The cache chip's menu: what the last wake cost and what the next prompt
-   *  will (read-only rows, #3831), and "Compact now", which asks the backend to
-   *  type `/compact` at the pane's next idle moment through the same path an
-   *  agent's own `request_compact` takes. Disabled, with the reason, where it
-   *  cannot do anything — never offered as a click that silently fails. */
+   *  will (read-only rows, #3831). Every row is informational; the menu has no
+   *  action. */
   private openCacheMenu(x: number, y: number): void {
     const reading = this.cacheReading;
     const cost = this.promptCostView();
-    type CacheAction = "compact";
-    const items: MenuItem<CacheAction>[] = [];
+    const items: MenuItem<never>[] = [];
     // #3831: the next prompt's input cost, three ways. Every row is read-only;
     // its tooltip carries what the figure assumes. `promptcost.ts` writes the
     // words, where they are tested.
-    const costItems: MenuItem<CacheAction>[] =
+    const costItems: MenuItem<never>[] =
       cost === null
         ? []
         : promptCostRows(cost.reading, cost.estimate, cost.context).map((row) => ({
@@ -387,8 +353,7 @@ export class PaneBadges {
             reason: row.reason,
           }));
     if (reading === null) {
-      // The chip reads `cache —`: there is no wake on record and nothing to
-      // compact from here. If the pane can still be priced — its context is
+      // The chip reads `cache —`: there is no wake on record. If the pane can still be priced — its context is
       // known, as on a pane just restored — the menu is the estimate alone;
       // otherwise the click opens nothing, as before.
       if (costItems.length === 0) return;
@@ -401,28 +366,11 @@ export class PaneBadges {
       disabled: true,
       reason: "Read-only: tokens the first request after the last quiet stretch read from the cache, wrote to it, and sent uncached.",
     });
-    items.push({ label: "", separator: true });
     if (costItems.length > 0) {
-      items.push(...costItems);
       items.push({ label: "", separator: true });
+      items.push(...costItems);
     }
-    const group = this.pane.channelAgentGroupId;
-    const agent = this.pane.channelAgentAgentId;
-    const why =
-      group === null || agent === null
-        ? "Only an agent pane with an Orrerix identity can be compacted from here."
-        : !reading.compactSupported
-          ? "This pane's CLI has no /compact that orrerix can type."
-          : null;
-    items.push(
-      why === null ? { label: "Compact now", action: "compact" } : { label: "Compact now", disabled: true, reason: why }
-    );
-    showContextMenu(x, y, items, (action) => {
-      if (action !== "compact" || group === null || agent === null) return;
-      requestCompact(group, agent)
-        .then((msg) => showToast(`Compact ${msg}`, "info"))
-        .catch((err) => showToast(`Compact refused: ${String(err)}`));
-    });
+    showContextMenu(x, y, items, () => {});
   }
 
   /** Mark (or clear) this pane's cross-workspace channel membership (#271): a
@@ -508,32 +456,6 @@ export class PaneBadges {
     if (this.pane.ptyId !== null) {
       invoke("orch_ack_attention_pty", { ptyId: this.pane.ptyId }).catch(() => {});
     }
-  }
-
-  /** The human deliberately dismissed this pane's stuck-prompt chip (#825 M1):
-   *  release the latched backend badge, which — unlike the focus ack above —
-   *  is an unambiguous "I have seen this", so it is allowed to clear a warning
-   *  that no reading of the pane could.
-   *
-   *  The chip goes down locally first: the backend clear is what makes it STAY
-   *  down, but a chip that lingered for a tick after a deliberate click is
-   *  precisely the "clearing alerts is unreliable" feel this gesture exists to
-   *  fix.
-   *
-   *  A failed call therefore has to put it back **here**, and cannot be left to
-   *  the next attention scan. The tempting version of this comment — "if the
-   *  call fails the next tick re-badges us" — is false: `applyAttention`'s gate
-   *  (#743 S5) skips the whole pass while the backend payload is unchanged, and
-   *  a dismissal the backend never applied is exactly the case where it does not
-   *  change. The chip would stay down on a pane still wedged, which is the one
-   *  outcome this feature must never produce. */
-  private dismissAttention(): void {
-    const agentId = this.pane.channelAgentAgentId;
-    const reason = this.attentionReason;
-    if (!agentId || reason !== "stranded") return;
-    const detail = this.attentionDetail ?? undefined;
-    this.setAttention(null);
-    dismissStranded(agentId).catch(() => this.setAttention(reason, detail));
   }
 
   /** Show (or, with `null`, hide) the fork crumb (#3368). `go` null leaves it

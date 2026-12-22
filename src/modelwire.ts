@@ -111,7 +111,7 @@ function str(v: unknown): string {
  *  `true`.** The two fields are separate optionals on the vendor type, and the
  *  levels are the answer to a question the flag says was not asked otherwise:
  *  publishing levels for a model whose reply says it takes no effort setting
- *  would hand `selectorknobs.ts` values it must not offer. */
+ *  would hand the launcher values it must not offer. */
 function parseModel(entry: unknown): ModelDetail | null {
   const row = obj(entry);
   if (!row) return null;

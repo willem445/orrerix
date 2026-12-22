@@ -7,7 +7,7 @@
 
 import { listSessions, type SessionInfo } from "./pty";
 import {
-  isOwnSession,
+  sessionMatchesQuery,
   notesChipLabel,
   paneNameLine,
   refocusAfterRender,
@@ -284,17 +284,7 @@ export class SessionBrowser {
     // "focus was never in this list".
     const held = this.heldRowFocus();
     const q = this.searchEl.value.trim().toLowerCase();
-    // The rows an earlier build recorded as an orchestration's (orchestration was
-    // removed) stay on disk and out of this list: a fleet leaves hundreds of
-    // delegate sessions against the handful a human would restart by hand.
-    const shown = this.store.cached.filter(
-      (s) =>
-        isOwnSession(s) &&
-        (!q ||
-          s.title.toLowerCase().includes(q) ||
-          s.cwd.toLowerCase().includes(q) ||
-          s.source.includes(q))
-    );
+    const shown = this.store.cached.filter((s) => sessionMatchesQuery(s, q));
 
     this.listEl.replaceChildren();
     if (shown.length === 0) {

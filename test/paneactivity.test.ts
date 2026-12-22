@@ -244,7 +244,7 @@ function rsFiles(dir: string): string[] {
  *  scanning BOTH source roots rather than one hardcoded path — the engine
  *  extraction (#888) keeps moving constants between them, and a reader pinned
  *  to the old file answers "the shape changed", which is the wrong diagnosis.
- *  `test/selectorknobs.test.ts` is the precedent. */
+ *  the engine-constant tests are the precedent. */
 function rustConst(name: string): number {
   const here = dirname(fileURLToPath(import.meta.url));
   const ROOTS = [join(here, "..", "src-tauri", "src"), join(here, "..", "crates", "loomux-engine", "src")];

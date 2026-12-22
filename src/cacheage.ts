@@ -242,7 +242,7 @@ export function wakeCostLine(w: WakeCostReading | null): string | null {
 export function cacheChipTitle(
   r: CacheAgeReading,
   nowMs: number,
-  hint: string = "Click for Compact now."
+  hint: string = "Click for what the next prompt would cost."
 ): string {
   const { state, ageMs } = cacheState(r, nowMs);
   const lines: string[] = [];

@@ -30,25 +30,6 @@ export interface AttentionItem {
   detail: string;
 }
 
-/** The human explicitly dismissed a pane's "⚠ stuck prompt" chip (#825 M1): the
- *  deliberate gesture that releases a LATCHED stranded badge, valid for every
- *  blocker class — including the ones no reading of the pane can ever release.
- *
- *  Deliberately not tied to pane focus: that gesture is ambiguous (the human
- *  focuses a pane to type in it), and a chip that may be the only trace of an
- *  unsubmitted prompt must not come down on an ambiguous signal. Takes the CHIP down and nothing else — no hold is
- *  released, no Enter is pressed. Resolves to whether a badge was actually up. */
-export const dismissStranded = (agentId: string): Promise<boolean> =>
-  invoke<boolean>("orch_dismiss_stranded", { agentId });
-
-/** The cache-age chip's "Compact now" (#3407): asks the backend to type
- *  `/compact` into this agent's pane at its next idle moment, through the same
- *  path an agent's own `request_compact` takes. Resolves to the backend's
- *  one-line answer ("requested — …" / "queued — …"); rejects with its refusal
- *  (an agent outside this group, a dead one, a CLI with no `/compact`). */
-export const requestCompact = (groupId: string, agentId: string): Promise<string> =>
-  invoke<string>("orch_request_compact", { groupId, agentId });
-
 // ---------- human decisions (#946 Q1 engine, #1091 panel) ----------
 
 /** Every row of the group's `questions.json`, in file order — pending and

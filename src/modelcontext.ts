@@ -54,7 +54,7 @@ const K = 1_000;
  *
  *  Deliberately absent: `best` and `default`, which the vendor documents as
  *  resolving **per account** — there is no model to look a window up for, which
- *  is the same reason `selectorknobs.ts` refuses them the `[1m]` suffix. Also
+ *  is why no `[1m]` suffix applies to them. Also
  *  absent: every other CLI. Copilot's, gemini's and opencode's references state
  *  window sizes for none of the ids they offer, so loomux states none.
  *  Adding a vendor is adding rows, with the page that says so cited beside
@@ -81,13 +81,13 @@ const CONTEXT_WINDOWS: Record<string, Record<string, number>> = {
 
 /** The documented meaning of the `[1m]` alias suffix: "a 1 million token
  *  context window" (model-config §Extended context, quoted in
- *  `selectorknobs.ts`). It is a property of the SUFFIX, not of the family, which
+ *  the launcher's context-window note). It is a property of the SUFFIX, not of the family, which
  *  is why it is applied before the table is consulted — a model whose base row
  *  says 200K but which was launched with `[1m]` is running the 1M window, and
  *  the suffix is the more specific statement.
  *
- *  Whether the suffix is *legal* on a given model is `contextModelState`'s
- *  question, not this module's. Here the id has already been chosen; reporting a
+ *  Whether the suffix is *legal* on a given model is not this module's
+ *  question. Here the id has already been chosen; reporting a
  *  different window than the flag on the wire asks for would be reporting
  *  loomux's opinion rather than the pane's configuration. */
 const ONE_M_SUFFIX = "[1m]";

@@ -32,7 +32,7 @@
 //! nothing for a line it does not recognise rather than trusting the keys to be
 //! there.
 
-use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
+use loomux_lib::orchestration::{OrchRegistry, Role};
 use loomux_lib::sessions::{set_claude_projects_root_for_test, set_codex_sessions_root_for_test};
 use loomux_lib::usage::{
     codex_session_usage_in, parse_codex_transcript, TranscriptCursors, TranscriptKind,

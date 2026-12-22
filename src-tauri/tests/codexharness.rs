@@ -23,8 +23,7 @@
 //! and quoted in `docs/design/codex.md`.
 
 use loomux_lib::orchestration::{
-    codex_profile_file_name, codex_profile_name, codex_profile_name_of_path,
-    codex_profile_toml, codex_user_mcp_exposure, codex_worktree_git_access, codex_worktree_git_roots,
+    codex_profile_file_name, codex_profile_name, codex_profile_toml, codex_user_mcp_exposure, codex_worktree_git_access, codex_worktree_git_roots,
     single_pane_autopilot_flags, CodexGitAccess, CodexMcpAuth, PathSegment, CODEX_WORKTREE_PERMISSIONS,
 };
 use std::fs;

@@ -25,7 +25,7 @@
 //! nothing for a line it does not recognise rather than trusting the keys to be
 //! there.
 
-use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
+use loomux_lib::orchestration::{OrchRegistry, Role};
 use loomux_lib::usage::{
     self, parse_pi_transcript, pi_session_usage_in, TranscriptCursors, TranscriptKind,
 };

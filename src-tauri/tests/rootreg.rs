@@ -35,7 +35,7 @@
 //! pin it. Claiming a test for it here would be claiming coverage this slice
 //! does not have.
 
-use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
+use loomux_lib::orchestration::{OrchRegistry, Role};
 use loomux_lib::rootreg::admit;
 
 fn s(p: &std::path::Path) -> String {

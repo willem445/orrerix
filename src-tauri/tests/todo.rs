@@ -1768,7 +1768,6 @@ fn an_op_naming_two_actions_or_none_is_refused() {
 
 use loomux_engine::obs::LockExt;
 use loomux_lib::orchestration::mcp::dispatch;
-use loomux_lib::orchestration::workflow;
 use loomux_lib::orchestration::{AgentEntry, Caller, GroupId, OrchRegistry, Role};
 // `json` is already in scope from the S3 command-decoder block above (this
 // is one module), so importing it again here would be E0252 — the name

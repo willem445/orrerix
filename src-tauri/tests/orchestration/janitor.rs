@@ -443,7 +443,6 @@ pub(crate) fn usage_snap(key: &str, agent_id: &str, cost: f64, input: u64, outpu
         name: agent_id.to_string(),
         role: "worker".to_string(),
         source: "transcript".to_string(),
-        block: "worker".to_string(),
         cli: "claude".to_string(),
         input_tokens: input,
         output_tokens: output,

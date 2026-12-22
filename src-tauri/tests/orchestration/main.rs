@@ -105,8 +105,7 @@ use loomux_lib::orchestration::{
     // #2126: pi's group-local session store, its exact-suffix lookup, the
     // repo-MCP exposure scanner, the store router, and the capability that
     // replaced three `cli == "claude"` re-derivations.
-    pi_repo_mcp_exposure, pi_sessions_in, premints_session_id,
-    PI_UNATTENDED_FLAGS,
+    pi_repo_mcp_exposure, pi_sessions_in, PI_UNATTENDED_FLAGS,
     // #717: the attention scan's per-pane ring read, and the byte budget it is
     // bounded to — the whole of what that issue changes is the SIZE of this
     // request, so both have to be reachable from a test.
@@ -141,13 +140,13 @@ use loomux_lib::orchestration::{
     SUPPORTED_CLIS,
     // #267 stage 2: gemini as a reviewer-capable CLI, and the capability table
     // that decides which classes any CLI may host.
-    cli_can_host, cli_caps, cli_extra_env, codex_profile_toml, gemini_policy_toml, CodexGitAccess,
+    cli_caps, cli_extra_env, codex_profile_toml, gemini_policy_toml, CodexGitAccess,
     // #3318 F1: the per-CLI fork seam, the refusal a fork gesture asks, and
     // the L1 constant both line builders select their arm from.
-    fork_refusal, ForkSeam, CLAUDE_FORK_PREMINTS_CHILD_ID,
+    ForkSeam, CLAUDE_FORK_PREMINTS_CHILD_ID,
     // #3898: copilot's typed fork — the delegate refusal, and the one text a
     // Solo fork pane may be typed.
-    fork_delegate_refusal, slash_fork_text,
+    slash_fork_text,
     gemini_settings_json, CodexMcpAuth,
     CLI_CAPS, GEMINI_EDIT_DENY_TOOLS, GEMINI_READONLY_DENY_GIT, 
     // #687: the per-block model knobs — the capability rows that decide which

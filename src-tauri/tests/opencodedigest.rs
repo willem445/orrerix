@@ -16,7 +16,7 @@
 //! `v1.18.11`); the JSON in `message.data`/`part.data` is the shape
 //! `packages/schema/src/v1/session.ts` defines at that same pin.
 
-use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
+use loomux_lib::orchestration::{OrchRegistry, Role};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::Path;

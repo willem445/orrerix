@@ -16,7 +16,7 @@
 //! drift as a degrade rather than trusting the columns to be there.
 
 use loomux_lib::opencodedb::{self, SessionTotals, Unavailable};
-use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
+use loomux_lib::orchestration::{OrchRegistry, Role};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 

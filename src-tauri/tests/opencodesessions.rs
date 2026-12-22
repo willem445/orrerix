@@ -21,7 +21,7 @@
 
 use loomux_lib::opencodedb::{self, Identified, Unavailable};
 use loomux_lib::orchestration::{
-    self, workflow, OrchRegistry, Role, };
+    self, OrchRegistry, Role, };
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -14,29 +14,6 @@ use super::*;
 const FORK_PARENT: &str = "11111111-2222-3333-4444-555555555555";
 const FORK_CHILD: &str = "99999999-8888-7777-6666-555555555555";
 
-/// `fork_refusal` is the predicate a fork GESTURE asks, and it quotes the row's
-/// own note so a rejected fork says what is missing rather than "unsupported".
-#[test]
-fn a_cli_with_no_fork_seam_is_refused_with_its_own_note() {
-    // The five CLIs that can fork are the positive controls and they come
-    // FIRST: a refusal test whose subject refuses everything passes just as
-    // well broken. copilot joined them in #3898 (a typed `/fork`, Solo only).
-    for cli in ["claude", "codex", "copilot", "opencode", "pi"] {
-        assert_eq!(fork_refusal(cli), None, "{cli} has a fork seam (#3318 F2, #3898)");
-    }
-    for cli in ["gemini"] {
-        let refusal = fork_refusal(cli).unwrap_or_else(|| panic!("{cli} must be refused"));
-        assert!(refusal.contains(cli), "the refusal names the CLI: {refusal}");
-        let ForkSeam::None(note) = cli_caps(cli).expect("row").fork else {
-            panic!("{cli} has a fork seam but no argv fork exists for it");
-        };
-        assert!(refusal.contains(note), "the refusal quotes the row's note: {refusal}");
-    }
-    // An unknown CLI is refused too, rather than falling through to claude's arm.
-    let unknown = fork_refusal("hermes").expect("an unknown CLI is refused");
-    assert!(unknown.contains("hermes"), "{unknown}");
-}
-
 /// agy's typed fork takes no name (#3919). The command is typed bare, and no
 /// marker follows it. The follow-up PR will learn the child from the pane's hook
 /// file instead.

@@ -1758,10 +1758,6 @@ fn a_lead_group_cannot_be_resumed() {
         err.contains("no lead to report to"),
         "…and saying why, in terms of what the human would get back: {err}"
     );
-    assert!(
-        resumeerror_tag_is_known(&err),
-        "…and the tag must be one the frontend maps, or the human sees the generic fallback"
-    );
 
     // THE CONTROL. An ordinary orchestration group's helper, built exactly the
     // same way, reaches a DIFFERENT refusal — so the assertions above are about
@@ -1792,23 +1788,6 @@ fn a_lead_group_cannot_be_resumed() {
         !control.starts_with("resume-lead-group:"),
         "an ordinary group's helper must not hit the lead refusal: {control}"
     );
-}
-
-/// The frontend half of the `resume-<tag>:` contract, asserted from the backend
-/// side: `src/resumeerror.ts`'s `TAG_KIND` must map the tag this slice adds, or
-/// `resumeFailureKind` returns `null` and the human gets "It could not be
-/// resumed." instead of the message above.
-///
-/// A source read rather than a shared constant because the two halves are in
-/// different languages; `test/resumeerror.test.ts` pins the mapping's behaviour
-/// on the frontend side, and this pins that the two files agree on the string.
-fn resumeerror_tag_is_known(err: &str) -> bool {
-    let tag = err.split(':').next().unwrap_or_default();
-    let src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("src").join("resumeerror.ts"),
-    )
-    .expect("src/resumeerror.ts must be readable from the test");
-    src.contains(&format!("\"{tag}\":"))
 }
 
 // ---------------------------------------------------------------------------

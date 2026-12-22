@@ -563,28 +563,10 @@ fn a_malformed_request_is_refused_with_a_reason_rather_than_silently_not_holding
 }
 
 #[test]
-fn the_protocol_constants_reach_the_playwright_side_unrenamed() {
-    // e2e/liveness.ts reads and writes these two files, and sets that
-    // environment variable, directly off disk — the Playwright process owns
-    // the data dir, so it never asks the app for any of this. There is no
-    // shared header between a Rust module and a TypeScript spec, so a rename
-    // on this side with no matching edit there produces a soak run whose hold
-    // request is never seen: green, and meaningless. This test is that joint,
-    // and it reads the OTHER file rather than restating this one's constants
-    // back to itself.
-    let repo_root = crate_root().parent().expect("repo root above src-tauri").to_path_buf();
-    let ts = read(&repo_root.join("e2e").join("liveness.ts"));
-    for literal in [e2ehold::REQUEST_FILE, e2ehold::STATE_FILE, e2ehold::ENV_SUFFIX] {
-        assert!(
-            ts.contains(literal),
-            "e2e/liveness.ts does not mention `{literal}`. Either the Rust constant was \
-             renamed without the spec, or the spec stopped using the file protocol — in \
-             both cases the soak lane's class assertion would run with no lock hold behind \
-             it, and pass."
-        );
-    }
-    // The ceiling is quoted in the module doc and in docs/design/e2e-testing.md;
-    // pin the number so the three cannot drift apart silently.
+fn the_hold_ceiling_is_pinned() {
+    // The Playwright spec that drove this injector is gone, so there is no second file to
+    // join the protocol constants against. The ceiling is quoted in the module doc and in
+    // docs/design/e2e-testing.md; pin the number so the surfaces cannot drift apart silently.
     assert_eq!(e2ehold::MAX_HOLD_MS, 300_000);
 }
 

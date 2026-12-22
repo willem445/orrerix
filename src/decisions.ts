@@ -14,7 +14,7 @@
 //   docs/design/needs-you-items.md), read with `orch_needs_you_list` and closed
 //   out with `orch_needs_you_resolve`. An item OWNS who asked, when, what for
 //   and open/resolved; everything about the board row it names — title, status,
-//   demo path, PR, assignee, whether Proceed applies — is JOINED LIVE from
+//   demo path, PR, assignee — is JOINED LIVE from
 //   `tasks.json` at render time (`linkTask`) and never snapshotted, because a
 //   second record about board state is the drift machine.
 //
@@ -27,11 +27,6 @@
 //
 // Nothing in this module reads or writes anything — it is a projection plus a
 // selection state machine, which is exactly the part worth pinning with tests.
-
-// Explicit `.ts`, like `agenticons.ts`/`channel.ts`: this module is imported
-// directly by `node --test`, which resolves real files rather than Vite's
-// extensionless specifiers.
-import { canApprove, canProceed } from "./taskboard.ts";
 
 // ---------- the question wire shape ----------
 
@@ -126,7 +121,7 @@ export const ANSWER_MAX = 2000;
 /** How many settled rows the panel keeps in its faded tail — over BOTH
  *  registries at once, since #1151 unified the tail. Mirrors
  *  `humanq::LIST_SETTLED_CAP` and `needsyou::LIST_RESOLVED_CAP`, which are the
- *  same caps the MCP projections apply, so the human and the orchestrator see
+ *  same caps the MCP projections apply, so the human and the agent see
  *  the same depth of history. Both registries retain more than this
  *  (`SETTLED_RETAINED` / `RESOLVED_RETAINED`); this is a display cap, not a
  *  deletion. */
@@ -249,7 +244,7 @@ export function selectMode(q: OrchQuestion): SelectMode {
 
 /** The board task a question is holding up, normalized: a blank or absent
  *  `task` is `null`. This is what the panel's card-to-board link routes on
- *  (`Question.task` — "what lets the orchestrator un-block exactly one task"),
+ *  (`Question.task` — "what lets an agent un-block exactly one task"),
  *  and it is already in the schema, so the cross-link needs no new field. */
 export function citedTask(q: OrchQuestion): string | null {
   const t = (q.task ?? "").trim();
@@ -386,124 +381,11 @@ export function resolveBlock(text: string): "too-long" | null {
 
 // ---------- the live task join ----------
 
-/** Which backend verb this row's **Feedback** gesture must use.
- *
- *  The demo tier spans two statuses and the backend accepts a DIFFERENT verb
- *  for each, so one button cannot mean one call:
- *
- *  - `"merge-gate"` — `orch_request_changes`, whose `ensure_at_merge_gate`
- *    admits only `MERGE_GATE_STATUSES` (`pr`/`human-testing`). It records the
- *    findings, delivers a typed notice, and the caller then reopens the row as
- *    working so the panel cannot keep offering a gate action on a row that just
- *    had changes asked of it.
- *  - `"note"` — a plain board note through `orch_upsert_task`, which has no
- *    status gate at all and still reaches the orchestrator (`notify_board_edit`).
- *    This is what a `prototype` row gets, and it is the plan's own answer (D7:
- *    a comment without findings rides the ordinary board-note path).
- *
- *  **Why a `prototype` row keeps the button at all**, rather than having it
- *  hidden: `prototype` IS the #147 demo gate, so it is precisely the row where
- *  "I looked, and this is not right" has to be sayable. Removing the
- *  affordance would leave the tier half-actionable — Proceed or nothing — which
- *  is the opposite of what the gate is for. And unlike the merge-gate verb, a
- *  note deliberately does NOT move the status: a prototype that has received
- *  feedback is still a prototype until the orchestrator or the human's own
- *  Proceed moves it, and flipping it here would silently consume the gate. */
-export type FeedbackRoute = "merge-gate" | "note";
-
-/** Which verb `status` admits. TOTAL over the demo tier — every demo-gated row
- *  has a working feedback path, so there is no third "cannot give feedback"
- *  state for a caller to forget to handle.
- *
- *  `canApprove` is imported rather than re-spelled: it is the frontend's
- *  existing mirror of `ensure_at_merge_gate`, already used by the board's own
- *  Changes button, and two spellings of one backend guard is exactly the drift
- *  this module's header warns about. */
-export function feedbackRoute(status: string): FeedbackRoute {
-  return canApprove(status) ? "merge-gate" : "note";
-}
-
-/** What one press of **Send** (or Ctrl+Enter) on the feedback dialog owes,
- *  given the route and what an earlier press of the same dialog already
- *  achieved.
- *
- *  This lives here rather than inline in the dialog because the dialog cannot
- *  pin it: `decisionsview.ts`'s `submit()` is DOM + IPC wiring, so a mutation
- *  deleting the guard there reddens nothing. Here it reddens a named test.
- *
- *  Two duplicate-write windows, both opened by the fix that made the dialog
- *  close on SUCCESS rather than before the write — the right trade (keeping the
- *  human's text beats losing it), but the old close-first shape could not be
- *  re-submitted because the dialog was already gone:
- *
- *  1. **A second press while the first write is outstanding.** Hitting
- *     Ctrl+Enter twice is an ordinary habit when a dialog does not visibly
- *     respond. On a merge-gate row that used to issue two `orch_request_changes`
- *     calls — two `Requested changes: …` notes on one task and two `[orrerix]`
- *     deliveries for one decision. `inFlight` makes the second press a no-op.
- *  2. **A retry after a PARTIAL failure.** The merge-gate route is a two-call
- *     chain. If `orch_request_changes` lands and the status flip then fails, the
- *     dialog re-enables Send — and a retry that re-ran the whole chain would
- *     record the findings a second time. `findingsLanded` narrows the retry to
- *     the call that actually failed.
- *
- *  The note route is a single call, so it has no partial state to remember and
- *  `findingsLanded` never applies to it.
- *
- *  **`status-only` deliberately re-sends nothing, and that is a trade, not an
- *  oversight.** The findings the backend already holds are the ones from the
- *  press that succeeded; if the human amends the text in the still-open
- *  textarea before retrying, the amendment is DROPPED. The alternative —
- *  re-recording — is the duplicate write this whole guard exists to stop, so
- *  losing the edit is the better failure, but it is silent, and a caller that
- *  wants to surface it should do so at the dialog rather than by widening this
- *  step. The same edge in the other direction: the caller checks for empty text
- *  BEFORE asking for a step, so a retry with the box cleared is a no-op and the
- *  owed status flip never happens.
- *
- *  **Scope: one dialog instance.** `state` is per-dialog, so this closes a
- *  second PRESS, not a second DIALOG. A human who dismisses the dialog while a
- *  write is in flight and reopens it gets fresh state, and a Send there is a
- *  genuine second write. That takes two deliberate gestures rather than one
- *  habitual double-tap, so it is left as it is — but it is the one crossing
- *  this function does not cover, and it is named here rather than left for the
- *  next reader to discover. */
-export interface FeedbackSubmitState {
-  /** A write is outstanding for this dialog — Send is disabled, but the
-   *  keyboard path reaches `submit` regardless of the button's state. */
-  inFlight: boolean;
-  /** `orch_request_changes` has already succeeded for this dialog. Merge-gate
-   *  only; always `false` on the note route. */
-  findingsLanded: boolean;
-}
-
-/** TOTAL over `(route, state)` — there is no "cannot submit" value, because a
- *  press that must do nothing is `"ignore"`, which the caller must handle
- *  explicitly rather than by falling through. */
-export type FeedbackStep =
-  /** Do nothing: a write for this dialog is already outstanding. */
-  | "ignore"
-  /** Record the findings, then flip the status. The merge-gate chain. */
-  | "findings-then-status"
-  /** The findings are already recorded; only the status flip is still owed. */
-  | "status-only"
-  /** One board note, and deliberately no status change. */
-  | "note";
-
-export function feedbackSubmitStep(
-  route: FeedbackRoute,
-  state: FeedbackSubmitState
-): FeedbackStep {
-  if (state.inFlight) return "ignore";
-  if (route === "note") return "note";
-  return state.findingsLanded ? "status-only" : "findings-then-status";
-}
-
 /** The board facts an item's card shows, joined LIVE from `tasks.json`.
  *
  *  Never stored on the item and never cached: the item owns the ask, the task
  *  keeps owning the facts (needs-you-items.md). `path` is `null` when the
- *  orchestrator recorded none — the panel then shows the PR link alone rather
+ *  agent recorded none — the panel then shows the PR link alone rather
  *  than guessing a worktree, because a caption is a claim. */
 export interface LinkedTask {
   id: string;
@@ -512,15 +394,6 @@ export interface LinkedTask {
   path: string | null;
   pr: string | null;
   assignee: string | null;
-  /** Whether **Proceed** applies — only a `prototype` can be promoted, the
-   *  same guard the board's button uses and the backend's `ensure_prototype`
-   *  enforces. A `human-testing` row gets feedback, not a promote. */
-  canProceed: boolean;
-  /** Which verb this row's **Feedback** button must call. See
-   *  [`feedbackRoute`] — the two demo statuses do not accept the same one, and
-   *  sending the merge-gate verb at a `prototype` row is refused backend-side
-   *  with the human's typed findings already gone. */
-  feedback: FeedbackRoute;
 }
 
 /** Join the board row `taskId` names, or `null` when there is nothing to join.
@@ -551,11 +424,6 @@ export function linkTask(
     path: clean(t.demo_path),
     pr: clean(t.pr),
     assignee: clean(t.assignee),
-    // `canProceed` from taskboard.ts, not a second inline `=== "prototype"`:
-    // it is the frontend's existing mirror of the backend's `ensure_prototype`,
-    // and one rule spelled twice is how the two drift.
-    canProceed: canProceed(t.status),
-    feedback: feedbackRoute(t.status),
   };
 }
 
@@ -885,7 +753,7 @@ export function answerFor(q: OrchQuestion, draft: AnswerDraft): string {
 
 /** Drop drafts whose question is no longer pending, returning a fresh map.
  *
- *  Drafts are frontend-only, so they outlive their rows: the orchestrator can
+ *  Drafts are frontend-only, so they outlive their rows: an agent can
  *  withdraw a question, or the human can answer it in another window, while a
  *  half-typed draft sits here. Run this on every refresh — the same
  *  `retainExisting` housekeeping the board does for its selection, and the

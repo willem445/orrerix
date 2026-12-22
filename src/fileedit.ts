@@ -85,9 +85,6 @@ export interface FileEditHost {
   /** Close the overlay and return focus to the terminal. Never called in embedded
    *  mode (there is nothing to close back to). */
   onClose(): void;
-  /** True when the root is a running agent's worktree — the view shows a subtle
-   *  banner (editing it is legitimate but the agent may also be writing). */
-  isAgentWorktree?(): boolean;
   /** EMBEDDED mode: this view is an editor PANE's permanent content, not an overlay
    *  floating over a terminal. There is nothing to close back TO, so the ✕ and the
    *  Esc-to-close binding are dropped — the pane's own ✕ closes it (and asks about
@@ -159,7 +156,6 @@ export class FileEditView {
   private embedBtn: HTMLButtonElement;
   private closeBtn: HTMLButtonElement;
   private findBtn: HTMLButtonElement;
-  private agentBanner: HTMLElement;
 
   // Body panes.
   private treePane: HTMLElement;
@@ -318,14 +314,6 @@ export class FileEditView {
       this.closeBtn
     );
 
-    // ---- agent-worktree banner (subtle, non-blocking) ----
-    this.agentBanner = el(
-      "div",
-      "fileedit-banner",
-      "Editing a running agent's worktree — the agent may also be writing here."
-    );
-    this.agentBanner.hidden = true;
-
     // ---- body ----
     const body = el("div", "fileedit-body");
 
@@ -373,7 +361,7 @@ export class FileEditView {
 
     body.append(this.treePane, divider, this.editorPane);
 
-    this.el.append(head, this.agentBanner, body);
+    this.el.append(head, body);
 
     // One `ft-search` listener per view; it drops batches whose id isn't the
     // active session (`accept`), so cross-pane/stale events are harmless. If the
@@ -404,7 +392,6 @@ export class FileEditView {
     if (this.root === null && cwd) {
       this.root = cwd;
     }
-    this.agentBanner.hidden = !(this.host.isAgentWorktree?.() ?? false);
     this.refreshRootLabel();
     if (this.root) {
       // Held so `openPath` (an editor pane opened ON a file, #217) can wait for the

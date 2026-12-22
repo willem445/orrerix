@@ -1,14 +1,12 @@
-// Task-board overlay for orchestrator panes: the human's live window into
-// the group's work queue (tasks.json, maintained by the orchestrator via
-// MCP tools and edited here). Supports status changes, inline title edits,
+// Task-board overlay for a standalone agent pane: the human's live window into
+// the repository's work queue (tasks.json, maintained by the agent via MCP
+// tools and edited here). Supports status changes, inline title edits,
 // notes, reordering, add, and delete. Every human edit is audited
-// backend-side and (except reorders) surfaced to the orchestrator as a
-// typed notice.
+// backend-side and (except reorders) surfaced to the agent as a typed notice.
 
 import { invoke, listen, type UnlistenFn } from "./transport.ts";
 import { swapIfConnected } from "./domutil";
 import {
-  approvableSelection,
   artifactLinkDraft,
   artifactLinksAtCap,
   BACKLOG_SPRINT,
@@ -19,8 +17,6 @@ import {
   boardUsesHierarchy,
   boardUsesLinks,
   boardUsesSprints,
-  canApprove,
-  canProceed,
   childCounts,
   clearableCount,
   clearedIds,
@@ -33,7 +29,6 @@ import {
   depState,
   DONE_STATUS,
   doneCount,
-  grantableCount,
   hasMissingParent,
   indentLevel,
   isAwaitingHuman,
@@ -55,7 +50,6 @@ import {
   pickerIsOpen,
   QUEUED_STATUS,
   reorderWithSubtree,
-  REQUEST_CHANGES_STATUS,
   retainExisting,
   retainExistingKeys,
   siblingPosition,
@@ -84,21 +78,11 @@ import {
   type LinkDraft,
   type TaskArtifactLink,
 } from "./taskboard";
-import {
-  approveTask,
-  approveTasks,
-  groupSummary,
-  questionsList,
-  workflowStatus,
-  type WorkflowStatus,
-} from "./orchestration";
+import { questionsList } from "./boardapi";
 import { writeClipboard } from "./clipboard";
 import { isPending, type OrchQuestion } from "./decisions";
-import { normalizeComment } from "./autonomy";
 import { CoalescingRefresh } from "./refreshgate";
 import { WakeGate } from "./wakegate";
-import { approveWillMerge, gateExitsMessage } from "./workflowstatus";
-import { wipChips } from "./wipchips";
 import {
   consumeExpandFocus,
   expandTitle,
@@ -113,7 +97,6 @@ import {
 import { displayTitle, titleOverBudget, titleTooltip, TITLE_BUDGET } from "./tasktitle.ts";
 import { boardShowsKindMarks, kindKey, kindTitle, kindToken } from "./taskkind.ts";
 import { BoardPrefsStore } from "./boardprefs.ts";
-import { boardAffordances, type BoardAffordances, type BoardMode } from "./soloboard.ts";
 import {
   MAX_DESCRIPTION,
   descEditorState,
@@ -134,7 +117,7 @@ export interface OrchTask {
   status: string;
   issue?: string | null;
   pr?: string | null;
-  /** The branch `pr` targets (#581), as the orchestrator recorded it. Absent
+  /** The branch `pr` targets (#581), as the agent recorded it. Absent
    *  on every pre-#581 task and on any board that doesn't record it — the
    *  Approve relabel treats that as "base unknown" and stays conservative.
    *  Display metadata: nothing here gates a merge. */
@@ -164,7 +147,7 @@ export interface OrchTask {
   deps?: string[];
   /** Non-blocking "see also" ids (#582). Rendered read-only here: the human
    *  board's `orch_upsert_task` deliberately takes `deps` but not `related`,
-   *  which the orchestrator maintains through its own tools. */
+   *  which the agent maintains through its own tools. */
   related?: string[];
   /** The task this one sits inside (#958) — containment, not ordering (that
    *  is still `deps`). Optional on the wire like the link arrays: the backend
@@ -181,7 +164,7 @@ export interface OrchTask {
    *  `kind`: the backend omits the key when absent, so a board that runs no
    *  sprints arrives with no key at all and ABSENT must read as backlog,
    *  never as sprint 0. Always >= 1 when present. Nothing gates on it — it
-   *  ranks what the orchestrator should pick up next, and that is all. */
+   *  ranks what the agent should pick up next, and that is all. */
   sprint?: number | null;
   /** Grounding artifacts governing this row (#1273) — requirements, specs,
    *  design notes, test cases, docs. Optional and omitted when empty, like
@@ -194,7 +177,7 @@ export interface OrchTask {
    *  no readiness and no ordering. */
   links?: TaskArtifactLink[];
   /** Worktree path where a demo of this row lives (#1091 slice B) — recorded
-   *  by the orchestrator on a `prototype`/`human-testing` row so the NEEDS-YOU
+   *  by the agent on a `prototype`/`human-testing` row so the NEEDS-YOU
    *  panel can tell the human where to go run it. Optional on the wire like
    *  `parent`/`kind`: the backend omits the key entirely when absent, so a
    *  pre-#1091 board arrives without it. Absent means "no path recorded", never
@@ -270,9 +253,6 @@ export class TasksView {
   private deleteDoneTimer: number | undefined;
   private deleteSelectedBtn: HTMLButtonElement;
   private deleteSelectedTimer: number | undefined;
-  private approveSelectedBtn: HTMLButtonElement;
-  /** The board's WIP chips (#1175) — hidden when the repo declares no caps. */
-  private wipEl: HTMLElement;
   /** The header sprint lens (#1272) — `sprint 2 · 3/7 done`, doubling as the
    *  one-click filter for the current sprint, with the advance affordance
    *  beside it. Hidden entirely on a board that runs no sprints. */
@@ -294,21 +274,9 @@ export class TasksView {
   private tasks: OrchTask[] = [];
   /** Pending + settled questions (#1091 slice G) — read alongside `tasks` so
    *  the board can derive the decision-blocked marker. Best-effort like
-   *  `liveAgentIds`/`workflow` below: a failed read just means no marker
+   *  `questions` below: a failed read just means no marker
    *  until the next successful refresh, never a broken board. */
   private questions: OrchQuestion[] = [];
-  /** Ids of the group's currently-live agents (#339 refinement) — an
-   *  assignee not in this set reads as history, not active work, however
-   *  recently its task was touched. Refreshed alongside `tasks`; best-effort
-   *  (an empty set just means everything reads as idle until the next
-   *  successful refresh, never a broken board). */
-  private liveAgentIds = new Set<string>();
-  /** The group's live workflow-mode status (#316), for the gate-aware Approve
-   *  label below — refetched alongside `tasks` on every board refresh. `null`
-   *  before the first successful read, or if that read fails; either way
-   *  `approveWillMerge` treats it as "no gate known" (Approve reads plain)
-   *  rather than guessing a warning it can't back up. */
-  private workflow: WorkflowStatus | null = null;
   /** Task ids with their notes section expanded (survives re-renders).
    *
    *  Load-bearing on the WIRE since #1317, not just in the renderer: this set
@@ -411,7 +379,7 @@ export class TasksView {
    *  pruned to live rows on every refresh (see retainExisting). */
   private selected = new Set<string>();
   /** Containers the human has collapsed (#958). Frontend-OWNED — a view
-   *  preference that never becomes board data (the board is the orchestrator's
+   *  preference that never becomes board data (the board is the agent's
    *  queue, not this window's UI state) — but, since #1270, durable: it is
    *  persisted per group in `boardprefs.json`, a sibling blob no agent reads,
    *  NOT on the task. See docs/design/board-tree-view.md for why the drift
@@ -490,7 +458,7 @@ export class TasksView {
    *  re-earned the moment anyone looks — see `wakegate.ts` for why the pane's
    *  live `isVisible` read, not the latch alone, is what releases it. */
   private readonly wakeGate = new WakeGate(() => this.opts.isVisible());
-  /** The open request-changes modal, if any (kept to one at a time). */
+  /** The open modal dialog, if any (kept to one at a time). */
   private dialogEl: HTMLElement | null = null;
   private unlistenTasks: UnlistenFn | null = null;
   /** #1091 slice G: the board's marker chip needs `orch-questions-changed`
@@ -501,8 +469,6 @@ export class TasksView {
 
   private embedBtn: HTMLButtonElement;
   private closeBtn: HTMLButtonElement;
-  /** Which orchestrator-directed actions this board draws (#3968). */
-  private readonly aff: BoardAffordances;
 
   constructor(
     private groupId: string,
@@ -525,25 +491,13 @@ export class TasksView {
        *  optional: an event-driven view that forgets it is the defect #1318
        *  fixed, and a default would let the next one forget it silently. */
       isVisible: () => boolean;
-      /** Whose board this is (#3968). `solo` is one agent's own pane, with no orchestrator
-       *  to hand work to: the actions that tell one to act are not drawn. Default
-       *  `orchestration`. */
-      mode?: BoardMode;
     }
   ) {
-    this.aff = boardAffordances(opts.mode ?? "orchestration");
     this.el = el("div", "tasks-view");
 
     const head = el("div", "tasks-head");
     head.append(el("span", "tasks-title", "task board"));
     head.append(el("span", "tasks-group", groupId));
-
-    // The board's WIP chips (#1175). Hidden — and empty — for every repo that
-    // declares no `board.wip` block, which is most of them: the header keeps
-    // exactly the shape it had.
-    this.wipEl = el("span", "tasks-wip");
-    this.wipEl.hidden = true;
-    head.append(this.wipEl);
 
     // The sprint lens (#1272). Header CHROME, like the WIP chips beside it —
     // it is inside the board overlay and nothing about it is a layout sibling
@@ -600,7 +554,7 @@ export class TasksView {
     // Batch-DELETE all done tasks in one action. Hidden until there is
     // something to delete (updated in render). Two-click confirm — a mis-click
     // must not wipe the board — mirroring the per-row delete. The backend does
-    // this as one operation so the orchestrator gets a single board-change
+    // this as one operation so the agent gets a single board-change
     // notice for the whole batch, not one per task (#120).
     this.deleteDoneBtn = el("button", "pane-btn delete-done", "") as HTMLButtonElement;
     this.deleteDoneBtn.hidden = true;
@@ -614,17 +568,6 @@ export class TasksView {
     this.deleteSelectedBtn.hidden = true;
     this.deleteSelectedBtn.addEventListener("click", () => this.onDeleteSelected());
     head.append(this.deleteSelectedBtn);
-
-    // Multi-select approve (#507): tick several merge-gate rows and authorize
-    // them in one action. Each PR still gets its own one-time grant — what the
-    // batch saves is the orchestrator receiving N separate prompts. No
-    // two-click confirm here (unlike delete): the modal below IS the confirm,
-    // exactly as it is for a single Approve, because a grant is an
-    // authorization the human should read before issuing.
-    this.approveSelectedBtn = el("button", "pane-btn approve-selected", "") as HTMLButtonElement;
-    this.approveSelectedBtn.hidden = true;
-    this.approveSelectedBtn.addEventListener("click", () => this.onApproveSelected());
-    head.append(this.approveSelectedBtn);
 
     // Embed side-picker: switch between the floating overlay and any of the
     // pane's (up to three) embed slots (#361) — a discrete, user-initiated
@@ -722,7 +665,7 @@ export class TasksView {
     const foot = el("div", "tasks-add");
     this.addInput = document.createElement("input");
     this.addInput.className = "dlg-input";
-    this.addInput.placeholder = "Add a task — the orchestrator is notified";
+    this.addInput.placeholder = "Add a task — the agent is notified";
     this.addInput.spellcheck = false;
     this.addInput.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -854,8 +797,8 @@ export class TasksView {
   /** Write one edit to a row's replace-wholesale arrays (#1349).
    *
    *  **Every board edit to `deps` or `links` goes through here**, because each
-   *  one composes a whole new array from the row as it was PAINTED — and the
-   *  orchestrator writes the same three arrays through MCP while that paint sits
+   *  one composes a whole new array from the row as it was PAINTED — and an
+   *  agent writes the same three arrays through MCP while that paint sits
    *  on screen. `composeLinkArrayWrite` pairs the array with the `link_etag`
    *  that came with the very same row, so the backend can refuse a write built
    *  on a list that has since moved instead of silently replacing an edit
@@ -1003,7 +946,7 @@ export class TasksView {
   private async refreshNow(): Promise<void> {
     if (this.disposed) return;
     if (this.isEditing()) {
-      // Orchestrator updates mustn't clobber a human's half-typed edit;
+      // Agent updates mustn't clobber a human's half-typed edit;
       // the focusout handler re-runs this once they're done.
       this.pendingRefresh = true;
       return;
@@ -1023,28 +966,11 @@ export class TasksView {
       this.toast(String(err));
       return;
     }
-    try {
-      const summary = await groupSummary(this.groupId);
-      // #904: `null` when the backend refuses the group id — the same
-      // best-effort degrade the `catch` below already takes, since an empty
-      // live set reads every assignee as history rather than breaking the board.
-      this.liveAgentIds = new Set(summary?.agents.map((a) => a.id) ?? []);
-    } catch {
-      // Best-effort enrichment, not core data: the board still renders on
-      // the tasks alone, just with every assignee reading as history until
-      // the next successful refresh — never a broken board over this.
-      this.liveAgentIds = new Set();
-    }
-    // Best-effort: the gate-aware Approve label (#316) is an enrichment, not
-    // the board's primary data — a failed read must not toast-error the whole
-    // board (tasks above already succeeded), it just leaves Approve unlabeled.
-    this.workflow = await workflowStatus(this.groupId).catch(() => null);
-    // Best-effort like liveAgentIds/workflow above (#1091 slice G): the
-    // decision-blocked marker is an enrichment on top of the tasks the board
+    // Best-effort (#1091 slice G): the decision-blocked marker is an enrichment on top of the tasks the board
     // already has, not core data — a failed read just means no marker until
     // the next successful refresh.
     this.questions = await questionsList(this.groupId).catch(() => []);
-    // Drop any ticked rows that vanished from the board (orchestrator edit,
+    // Drop any ticked rows that vanished from the board (an agent's edit,
     // another delete) so the "delete selected" count can't outlive its rows.
     this.selected = retainExisting(this.selected, this.tasks);
     // Same for collapsed containers (#958) — housekeeping rather than
@@ -1168,11 +1094,11 @@ export class TasksView {
     // what one confirm click is about to destroy.
     this.deleteDoneBtn.title =
       `Delete all ${n} done task${n === 1 ? "" : "s"}, cleared ones included — permanent, ` +
-      `and the orchestrator is notified once`;
+      `and the agent is notified once`;
   }
 
   /** Two-click confirm, then delete every done task in one backend call. The
-   *  batch is a single operation so the orchestrator gets ONE board-change
+   *  batch is a single operation so the agent gets ONE board-change
    *  notice, not one per task (#120). */
   private onDeleteDone(): void {
     if (this.deleteDoneBtn.dataset.confirm) {
@@ -1196,7 +1122,7 @@ export class TasksView {
     const n = this.selected.size;
     this.deleteSelectedBtn.hidden = n === 0;
     this.deleteSelectedBtn.textContent = `🗑 selected (${n})`;
-    this.deleteSelectedBtn.title = `Delete the ${n} selected task${n === 1 ? "" : "s"} — the orchestrator is notified once`;
+    this.deleteSelectedBtn.title = `Delete the ${n} selected task${n === 1 ? "" : "s"} — the agent is notified once`;
   }
 
   /** Two-click confirm, then delete every selected task in one backend call —
@@ -1219,133 +1145,6 @@ export class TasksView {
     this.deleteSelectedTimer = window.setTimeout(() => this.updateDeleteSelected(), 2500);
   }
 
-  /** Reflect the *approvable* part of the selection on the bulk-approve button
-   *  — ticking a `queued` row must not inflate a count of merge grants the
-   *  human is about to issue (#507). Hidden when nothing ticked is at the
-   *  gate, so the affordance only appears when it can actually do something. */
-  private updateApproveSelected(): void {
-    const picked = this.aff.approve ? approvableSelection(this.selected, this.tasks) : [];
-    const n = picked.length;
-    // The grant count is the LINKED-PR count, not the selection size — a gate
-    // row with no PR is approved but never granted, so a tooltip promising one
-    // grant per selected row would claim authority the backend won't issue.
-    const grants = grantableCount(picked);
-    this.approveSelectedBtn.hidden = n === 0;
-    this.approveSelectedBtn.textContent = `✓ Approve selected (${n})`;
-    this.approveSelectedBtn.title =
-      `Approve the ${n} selected merge-gate task${n === 1 ? "" : "s"}: ` +
-      (grants === 0
-        ? "none has a PR linked, so no merge is authorized"
-        : `${grants} one-time merge grant${grants === 1 ? "" : "s"} ` +
-          `(one per linked PR, single-use, ~30 min)`) +
-      `, and the orchestrator is notified once for the batch`;
-  }
-
-  /** Bulk merge-gate approve: one modal listing exactly what is about to be
-   *  authorized, with an optional per-task note on each row, then ONE backend
-   *  call. Same authority as clicking Approve on each row — N per-PR one-time
-   *  grants — delivered as a single consolidated notice (#507). */
-  private onApproveSelected(): void {
-    if (this.dialogEl) return; // one dialog at a time
-    const picked = approvableSelection(this.selected, this.tasks);
-    if (picked.length === 0) return;
-    const withPr = grantableCount(picked);
-
-    const overlay = el("div", "tasks-dialog");
-    const box = el("div", "tasks-dialog-box");
-    box.append(
-      el("div", "tasks-dialog-title", `Approve ${picked.length} selected — allow ${withPr} merge${withPr === 1 ? "" : "s"}`)
-    );
-    box.append(
-      el(
-        "div",
-        "tasks-dialog-note",
-        `${withPr === 0
-          ? "None of these has a PR linked, so no merge is authorized — they are marked done and the orchestrator is told."
-          : `This authorizes exactly one merge of each of the ${withPr} linked PR${withPr === 1 ? "" : "s"} ` +
-            "(a separate single-use grant per PR, each expiring in ~30 min)."} ` +
-          "The orchestrator is notified once for the whole batch. Notes below are optional."
-      )
-    );
-    // #316, same as the single-approve dialog: an armed workflow gate refuses
-    // the merge whatever the human grants here. Say which of the selected rows
-    // that applies to, so a batch can't hide it behind a count.
-    const gated = this.workflow
-      ? picked.filter((t) => !approveWillMerge(this.workflow as WorkflowStatus, t).ok)
-      : [];
-    if (gated.length > 0) {
-      box.append(
-        el(
-          "div",
-          "tasks-dialog-note gate-warn",
-          `The workflow merge gate will refuse ${gated.length} of these (${gated
-            .map((t) => t.id)
-            .join(", ")}). ${gateExitsMessage()}`
-        )
-      );
-    }
-
-    // One row per task: what it is, and its own note. Per-task rather than one
-    // shared note because the notes ride to the orchestrator attached to their
-    // PR ("squash this one", "rebase that one") — a single box for a batch
-    // would force the human to write the attribution by hand.
-    const list = el("div", "tasks-dialog-list");
-    const inputs = new Map<string, HTMLInputElement>();
-    for (const t of picked) {
-      const row = el("div", "tasks-dialog-row");
-      row.append(el("div", "tasks-dialog-row-title", `${t.id} — ${t.title}${t.pr ? ` (PR ${t.pr})` : " (no PR)"}`));
-      const input = document.createElement("input");
-      input.type = "text";
-      input.className = "dlg-input";
-      input.placeholder = "Optional note for this one — e.g. \"squash-merge\".";
-      input.spellcheck = false;
-      inputs.set(t.id, input);
-      row.append(input);
-      list.append(row);
-    }
-
-    const actions = el("div", "dlg-actions");
-    const cancel = el("button", "dlg-btn", "Cancel") as HTMLButtonElement;
-    const confirm = el("button", "dlg-btn primary", `Approve ${picked.length}`) as HTMLButtonElement;
-    actions.append(cancel, confirm);
-    box.append(list, actions);
-    overlay.append(box);
-
-    const close = () => {
-      overlay.remove();
-      this.dialogEl = null;
-    };
-    const submit = () => {
-      close();
-      const items = picked.map((t) => ({
-        id: t.id,
-        comment: normalizeComment(inputs.get(t.id)?.value ?? ""),
-      }));
-      // Untick only what was approved: rows ticked for a delete but not at the
-      // gate stay selected, so the batch-delete count survives this action.
-      for (const t of picked) this.selected.delete(t.id);
-      void this.mutate(approveTasks(this.groupId, items));
-    };
-    cancel.addEventListener("click", close);
-    confirm.addEventListener("click", submit);
-    // Keep keystrokes off the underlying terminal; Esc cancels, Ctrl/⌘+Enter
-    // confirms — same as the single-approve dialog, and plain Enter is left
-    // inert on purpose: with one note field per row it would be ambiguous
-    // which row the human meant to finish, and the action issues real grants.
-    box.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") close();
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
-    });
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) close();
-    });
-
-    this.dialogEl = overlay;
-    this.el.appendChild(overlay);
-    inputs.values().next().value?.focus();
-  }
-
   /** Open a task's issue/PR reference — or a grounding link's URL (#1273) — in
    *  the default browser.
    *
@@ -1358,139 +1157,6 @@ export class TasksView {
     invoke("orch_open_ref", { groupId: this.groupId, kind, value }).catch((err) =>
       this.toast(String(err))
     );
-  }
-
-  /** Merge-gate "approve & allow merge": a modal confirm that makes explicit
-   *  this AUTHORIZES the merge (a real one-time grant, not just a status flip),
-   *  with an optional instructions box delivered to the orchestrator. Empty
-   *  comment = plain approve (grant only). The modal step is the confirm — a
-   *  bare click never issues a grant. */
-  private approveWithComment(t: OrchTask): void {
-    if (this.dialogEl) return; // one dialog at a time
-    const overlay = el("div", "tasks-dialog");
-    const box = el("div", "tasks-dialog-box");
-    box.append(
-      el("div", "tasks-dialog-title", `${t.pr ? "Approve & allow merge" : "Approve"} — ${t.id}`)
-    );
-    box.append(
-      el(
-        "div",
-        "tasks-dialog-note",
-        t.pr
-          ? "This authorizes exactly one merge of this PR (single-use grant, expires in ~30 min) " +
-              "and tells the orchestrator to merge. Add optional instructions, or leave empty to just approve."
-          : "This marks the item done and tells the orchestrator. No PR is linked, so no merge is " +
-              "authorized. Add optional instructions, or leave empty to just approve."
-      )
-    );
-    // #316: a human Approve grant is never what opens a workflow-gated merge
-    // (#197/#222) — say so again here, not just on the button label, since a
-    // human who clicked through to this dialog is the one about to act on it.
-    const gate = this.workflow ? approveWillMerge(this.workflow, t) : { ok: true };
-    if (!gate.ok && gate.reason) {
-      const sentence = gate.reason[0].toUpperCase() + gate.reason.slice(1);
-      box.append(el("div", "tasks-dialog-note gate-warn", `${sentence}. ${gateExitsMessage()}`));
-    }
-
-    const ta = document.createElement("textarea");
-    ta.className = "dlg-input tasks-dialog-text";
-    ta.placeholder = "Optional instructions for the agent — e.g. \"squash-merge and delete the branch\".";
-    ta.spellcheck = false;
-    ta.rows = 3;
-
-    const actions = el("div", "dlg-actions");
-    const cancel = el("button", "dlg-btn", "Cancel") as HTMLButtonElement;
-    const confirm = el(
-      "button",
-      "dlg-btn primary",
-      t.pr ? "Approve & allow merge" : "Approve"
-    ) as HTMLButtonElement;
-    actions.append(cancel, confirm);
-    box.append(ta, actions);
-    overlay.append(box);
-
-    const close = () => {
-      overlay.remove();
-      this.dialogEl = null;
-    };
-    const submit = () => {
-      close();
-      // Empty/whitespace comment → null (grant only, no note).
-      void this.mutate(approveTask(this.groupId, t.id, normalizeComment(ta.value)));
-    };
-    cancel.addEventListener("click", close);
-    confirm.addEventListener("click", submit);
-    // Keep keystrokes off the underlying terminal; Esc cancels, Ctrl/⌘+Enter confirms.
-    ta.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") close();
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
-    });
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) close();
-    });
-
-    this.dialogEl = overlay;
-    this.el.appendChild(overlay);
-    ta.focus();
-  }
-
-  /** Merge-gate "request changes": collect findings in a modal, then hand
-   *  them to the orchestrator (which routes them back to a worker). */
-  private requestChanges(t: OrchTask): void {
-    if (this.dialogEl) return; // one at a time
-    const overlay = el("div", "tasks-dialog");
-    const box = el("div", "tasks-dialog-box");
-    box.append(el("div", "tasks-dialog-title", `Request changes on ${t.id}`));
-
-    const ta = document.createElement("textarea");
-    ta.className = "dlg-input tasks-dialog-text";
-    ta.placeholder = "What needs to change? These findings go to the orchestrator.";
-    ta.spellcheck = false;
-    ta.rows = 4;
-
-    const actions = el("div", "dlg-actions");
-    const cancel = el("button", "dlg-btn", "Cancel") as HTMLButtonElement;
-    const send = el("button", "dlg-btn primary", "Send") as HTMLButtonElement;
-    actions.append(cancel, send);
-    box.append(ta, actions);
-    overlay.append(box);
-
-    const close = () => {
-      overlay.remove();
-      this.dialogEl = null;
-    };
-    const submit = () => {
-      const findings = ta.value.trim();
-      if (!findings) {
-        ta.focus();
-        return;
-      }
-      close();
-      // Record the findings, then reopen the task as working (#339
-      // refinement) — state honesty: the board must never keep showing the
-      // Approve button on a task that just had changes requested on it.
-      void this.mutate(
-        invoke("orch_request_changes", { groupId: this.groupId, id: t.id, findings }).then(() =>
-          invoke("orch_upsert_task", { groupId: this.groupId, id: t.id, status: REQUEST_CHANGES_STATUS })
-        )
-      );
-    };
-    cancel.addEventListener("click", close);
-    send.addEventListener("click", submit);
-    // Keep keystrokes off the underlying terminal; Esc cancels, Ctrl/⌘+Enter sends.
-    ta.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Escape") close();
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit();
-    });
-    overlay.addEventListener("mousedown", (e) => {
-      if (e.target === overlay) close();
-    });
-
-    this.dialogEl = overlay;
-    this.el.appendChild(overlay);
-    ta.focus();
   }
 
   /** Does this board paint LEVEL MARKS at all (#3261)?
@@ -1506,15 +1172,13 @@ export class TasksView {
     this.updateCleared();
     this.updateDeleteDone();
     this.updateDeleteSelected();
-    this.updateApproveSelected();
-    this.renderWipChips();
     this.renderSprintLens();
     this.listEl.replaceChildren();
     if (this.tasks.length === 0) {
       // An empty board has nothing to collapse and nothing to filter, so the
       // strip goes away entirely rather than offering controls over nothing.
       this.renderFilterStrip(0, 0, 0);
-      this.listEl.appendChild(el("div", "tasks-empty", "No tasks yet — the orchestrator adds them as work items come in, or add one below."));
+      this.listEl.appendChild(el("div", "tasks-empty", "No tasks yet — the agent adds them as work items come in, or add one below."));
       return;
     }
     // Whether this board uses dependencies at all (#582) — computed once for
@@ -1833,7 +1497,7 @@ export class TasksView {
         "tasks-dialog-note",
         `Sprint ${current} stays current until its last unfinished item leaves it — this is ` +
           `what moves them. Each item below is written on its own, so each shows up in the ` +
-          `audit log separately, and the orchestrator sees the board change. Nothing else on ` +
+          `audit log separately, and the agent sees the board change. Nothing else on ` +
           `the board is touched, and done items keep sprint ${current}.`
       )
     );
@@ -1909,33 +1573,6 @@ export class TasksView {
     this.dialogEl = overlay;
     this.el.appendChild(overlay);
     confirm.focus();
-  }
-
-  /** The board's WIP chips (#1175) — `review 3/3` on the header, one per cap
-   *  the repo declares.
-   *
-   *  On the HEADER and not on a per-status column, because this board has no
-   *  status columns: it is one priority-ordered list whose order is meaning
-   *  (top = next). Inventing columns to hang a chip on would reorder the board
-   *  around a feature most repos never turn on. #1105's kanban view is where
-   *  the columns arrive, and `wipChips` already returns exactly what a column
-   *  header needs.
-   *
-   *  Rendered from `this.workflow`, which `refresh()` reads in the same pass as
-   *  the rows — so a chip is at most one refresh out of step with the list
-   *  under it, the same best-effort enrichment the live-agent set and the
-   *  question markers already are. It is a count beside a board that is itself
-   *  live; it authorizes nothing. */
-  private renderWipChips(): void {
-    const chips = wipChips(this.workflow?.wip);
-    this.wipEl.replaceChildren();
-    this.wipEl.hidden = chips.length === 0;
-    for (const c of chips) {
-      const chip = el("span", `wip-chip wip-${c.fill}`, c.text);
-      chip.title = c.title;
-      if (c.enforce) chip.classList.add("wip-enforced");
-      this.wipEl.appendChild(chip);
-    }
   }
 
   /** Bring a requested row into view and flash it (#1091 slice C).
@@ -2035,7 +1672,7 @@ export class TasksView {
     }
 
     // Read-only: `orch_upsert_task` deliberately takes `deps` and not
-    // `related` — the orchestrator maintains see-also links through its own
+    // `related` — the agent maintains see-also links through its own
     // tools, and the board renders them so the human can see the annotation
     // without it silently affecting anything.
     if (related.length > 0) {
@@ -2044,7 +1681,7 @@ export class TasksView {
         const rel = this.tasks.find((x) => x.id === id);
         const chip = el("span", "task-chip related", id);
         chip.title = rel
-          ? `${id} "${rel.title}" (${rel.status}) — a non-blocking link set by the orchestrator; ` +
+          ? `${id} "${rel.title}" (${rel.status}) — a non-blocking link set by the agent; ` +
             `it never affects whether this task is ready`
           : `${id} names no task on this board`;
         line.appendChild(chip);
@@ -2595,7 +2232,7 @@ export class TasksView {
     // the row off the right edge of the overlay.
     if (boardRow.depth > 0) row.classList.add(`task-depth-${indentLevel(boardRow.depth)}`);
     if (isAwaitingHuman(t.status)) row.classList.add("awaiting-human");
-    const activity = taskActivityState(t.status, t.assignee, this.liveAgentIds);
+    const activity = taskActivityState(t.status, t.assignee);
     if (activity) row.classList.add(`task-row-${activity}`);
     // An archived row recedes further still, so the working items keep the eye
     // even in the show-cleared view. Usually that IS the show-cleared view —
@@ -2632,15 +2269,14 @@ export class TasksView {
     check.type = "checkbox";
     check.className = "task-select";
     check.checked = this.selected.has(t.id);
-    check.title = "Select for a batch action (delete, or approve if it's at the merge gate)";
+    check.title = "Select for a batch action (delete)";
     check.addEventListener("change", () => {
       if (check.checked) this.selected.add(t.id);
       else this.selected.delete(t.id);
       this.updateDeleteSelected();
-      this.updateApproveSelected();
     });
 
-    // Reorder: board order is the priority order the orchestrator follows.
+    // Reorder: board order is the priority order the agent follows.
     // Sibling-scoped since #958 — a row moves among the rows sharing its
     // container, and a container carries its whole subtree with it, so
     // priority edits can never silently re-home a task. A step is one step
@@ -2816,7 +2452,7 @@ export class TasksView {
       if (t.sprint === current) chip.classList.add("current");
       chip.title =
         t.sprint === current
-          ? `Sprint ${t.sprint} — the current sprint, so this is work the orchestrator picks up ahead of anything else`
+          ? `Sprint ${t.sprint} — the current sprint, so this is work the agent picks up ahead of anything else`
           : current !== null && t.sprint < current
             ? `Sprint ${t.sprint} — an earlier sprint than the current one (${current})`
             : `Sprint ${t.sprint} — a later sprint${current === null ? "" : ` than the current one (${current})`}, so it waits behind it`;
@@ -2913,32 +2549,26 @@ export class TasksView {
       chip.addEventListener("click", () => this.openRef(kind, label));
       place(cls, chip);
     }
-    // The assignee chip is LIVE or HISTORY (#339 refinement) — an old
-    // assignee from a killed/resumed/reassigned session must read as past,
-    // never blend in as if the same agent were still sitting there.
     if (t.assignee) {
-      const isLive = this.liveAgentIds.has(t.assignee);
-      const chip = el("span", `task-chip agent ${isLive ? "live" : "history"}`, t.assignee);
-      chip.title = isLive
-        ? "Currently live agent"
-        : "Assigned in a past session — this agent is not currently live";
+      const chip = el("span", "task-chip agent", t.assignee);
+      chip.title = `Assigned to ${t.assignee}`;
       place("assignee", chip);
     }
     if (t.session) {
       const chip = el("span", "task-chip session", `⟲ ${t.session.slice(0, 8)}`);
-      chip.title = `Resumable session ${t.session} — the orchestrator can reopen this task's agent for follow-ups`;
+      chip.title = `Resumable session ${t.session} — the agent can reopen this task's agent for follow-ups`;
       place("session", chip);
     }
 
     // Child rollup (#958). DIRECT children only, because these are the same
-    // two numbers the orchestrator's `list_tasks` row carries (`children` /
+    // two numbers the agent's `list_tasks` row carries (`children` /
     // `children_done`) and the two readers must not be shown different counts
     // for the same thing.
     if (counts) {
       const chip = el("span", "task-chip children", `${counts.done}/${counts.total}`);
       // What #1270 adds to this chip, and the only thing it adds: whether any
       // of those children are currently OFF SCREEN. The counts themselves are
-      // unchanged and still the orchestrator's own `children`/`children_done`.
+      // unchanged and still the agent's own `children`/`children_done`.
       //
       // Folding a container up used to hide its contents AND every trace of how
       // much it hid — "3/7" reads identically whether all seven rows are under
@@ -2956,7 +2586,7 @@ export class TasksView {
       // The nudge (#958): everything underneath is finished but this row's own
       // status hasn't caught up. A PROMPT, never a write — a derived status
       // write-back is exactly the wedge that keeping `ready` derived avoids,
-      // and status here has two authors (the human and the orchestrator).
+      // and status here has two authors (the human and the agent).
       // Whole subtree, not just the direct children, so the claim it makes is
       // one that can't be false with an open grandchild.
       if (t.status !== DONE_STATUS && subtreeAllDone(t.id, this.tasks)) {
@@ -2989,82 +2619,6 @@ export class TasksView {
           ? "Every task this depends on is done — this one can start now"
           : "Nothing blocks this one — it can start now";
       place("ready", ready);
-    }
-
-    // Start: the human's nudge to begin a queued item now. Delivers a prompt
-    // to the orchestrator (which assigns a worker and flips the status then);
-    // shown only on queued items, where starting is meaningful.
-    if (t.status === "queued" && this.aff.start) {
-      const start = el("button", "task-btn start", "▶ Start") as HTMLButtonElement;
-      start.title = "Tell the orchestrator to begin work on this task now";
-      start.addEventListener("click", () => {
-        // Start doesn't flip the status, so — unlike Approve — the button
-        // isn't removed by the mutation, and mutate() doesn't re-render on
-        // success. Disable on click so an accidental double-click can't fire
-        // two nudges (two prompts + two identical notes) for one intent; it
-        // stays disabled until the board refresh (triggered by the note write,
-        // or by mutate's resync on error) rebuilds this row.
-        start.disabled = true;
-        void this.mutate(invoke("orch_start_task", { groupId: this.groupId, id: t.id }));
-      });
-      place("start", start);
-    }
-
-    // Merge-gate actions: the human's approve / request-changes touchpoints,
-    // shown only where they belong — on items awaiting the merge decision.
-    // Once changes are requested (see requestChanges below), the status
-    // moves off pr/human-testing and canApprove goes false on its own — a
-    // reopened task can never keep showing a stale Approve button.
-    if (canApprove(t.status) && this.aff.approve) {
-      // #316: an Approve that CANNOT succeed under an armed workflow gate says
-      // so up front — the button stays clickable (the grant/note still get
-      // recorded, and Approve is the human's own gate regardless — see
-      // approveWithComment's dialog note), it just never claims a merge that
-      // won't happen. `this.workflow === null` (read failed, or hasn't landed
-      // yet) reads as "no gate known", the same conservative default the
-      // no-PR case already had.
-      const gate = this.workflow ? approveWillMerge(this.workflow, t) : { ok: true };
-      const approve = el(
-        "button",
-        "task-btn approve",
-        gate.ok ? (t.pr ? "✓ Approve & allow merge" : "✓ Approve") : `✓ Approve (${gate.reason})`
-      ) as HTMLButtonElement;
-      approve.title = gate.ok
-        ? t.pr
-          ? "Authorize the merge: write a one-time grant for this PR and tell the orchestrator to merge " +
-            "(optionally with instructions). The grant is single-use and expires in ~30 min."
-          : "Approve: mark this item done and tell the orchestrator (optionally with instructions). " +
-            "No PR is linked, so no merge is authorized."
-        : `This still records your grant/note, but the workflow merge gate will refuse the merge. ${gateExitsMessage()}`;
-      if (!gate.ok) approve.classList.add("gated");
-      approve.addEventListener("click", () => this.approveWithComment(t));
-      const changes = el("button", "task-btn changes", "✎ Changes") as HTMLButtonElement;
-      changes.title = "Request changes — send findings back to the orchestrator";
-      changes.addEventListener("click", () => this.requestChanges(t));
-      place("approve", approve);
-      place("changes", changes);
-    }
-
-    // Proceed: the human's promote verdict on a prototype (#147). Flips the item
-    // to in-progress and tells the orchestrator to run the full production build.
-    // Two-click confirm (like delete) — promoting kicks off real work, so a
-    // mis-click shouldn't launch it.
-    if (canProceed(t.status) && this.aff.proceed) {
-      const proceed = el("button", "task-btn proceed", "▶ Proceed") as HTMLButtonElement;
-      proceed.title = "Promote this prototype — tell the orchestrator to build the production version";
-      proceed.addEventListener("click", () => {
-        if (proceed.dataset.confirm) {
-          void this.mutate(invoke("orch_proceed_task", { groupId: this.groupId, id: t.id }));
-        } else {
-          proceed.dataset.confirm = "1";
-          proceed.textContent = "promote?";
-          window.setTimeout(() => {
-            delete proceed.dataset.confirm;
-            proceed.textContent = "▶ Proceed";
-          }, 2500);
-        }
-      });
-      place("proceed", proceed);
     }
 
     // Add a dependency (#582): toggles the picker on the links line below.
@@ -3300,7 +2854,7 @@ export class TasksView {
       // name -> description -> everything else. A human opens a row to find out
       // what it IS, and making them pass the badges, pickers, links and notes to
       // reach the one block that answers that is the opposite of what #3261 is
-      // for. `docs/orchestration.md` promised this order while the code did the
+      // for. The design promised this order while the code did the
       // other one; the promise was right.
       main.appendChild(full);
       main.appendChild(this.renderDescription(t));

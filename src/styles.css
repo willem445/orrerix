@@ -87,7 +87,7 @@
   /* --- CHANNEL 3: identity. Hue that says WHICH thing this is — a surface, an action
          family, a CLI, a git lane — never what state it is in. Consumers: coloured icons
          and their role table, git-graph lanes, diff add/delete, task-board
-         columns, workflow-mode chrome, project tabs, resource meters, the syntax
+         columns, project tabs, resource meters, the syntax
          sub-palette. Three of these carry the same pigment as a --state-* token above and
          that is deliberate: orrerix has one palette, and the token a surface NAMES is what
          declares which question it is answering. An --id-* token may only be used through a
@@ -222,7 +222,7 @@
 .ic-content   { color: var(--id-jade); }   /* data and documents you read */
 .ic-vcs       { color: var(--id-lime); }   /* the repository's history */
 .ic-fleet     { color: var(--id-violet); } /* the agents themselves */
-.ic-board     { color: var(--id-orchid); } /* tasks, issues, audit, timeline */
+.ic-board     { color: var(--id-orchid); } /* tasks, issues */
 .ic-danger    { color: var(--id-rose); }   /* destructive actions */
 .ic-live      { color: var(--id-azure); }  /* capture in progress */
 
@@ -258,26 +258,17 @@
 
 * { box-sizing: border-box; }
 
-/* `hidden` MEANS HIDDEN — app-wide, and not negotiable by a later `display:` rule (#222).
+/* `hidden` MEANS HIDDEN — app-wide, and not negotiable by a later `display:` rule.
  *
  * The UA stylesheet's `[hidden] { display: none }` sits in the USER-AGENT origin, and EVERY
  * author declaration outranks it — specificity never enters into it, origin decides first. So any
- * rule in this file that hands a toggled element a `display` (`.wf-body { display: flex }`)
- * silently defeats `el.hidden = true`: the element stays on screen, and the code that "hid" it
- * has no way to find out.
+ * rule in this file that hands a toggled element a `display` silently defeats `el.hidden = true`:
+ * the element stays on screen, and the code that "hid" it has no way to find out.
  *
- * That is not a hypothetical. It is the live bug this rule exists for: the workflow pane's three
- * MUTUALLY EXCLUSIVE surfaces (error, start, body) are each `display: flex`, so `hidden` did
- * nothing and the pane rendered all three at once — a "Can't read .loomux/workflow.yml" banner
- * sitting over a workflow that had loaded and validated perfectly well, and beside it a live
- * "Create workflow" button, which duly scaffolded straight over that workflow. The pane's surface
- * rules (workflowpane.ts) were correct the whole time; they just had no effect on the screen.
- *
- * `!important`, rather than another per-class `[hidden]` companion — this file had nine of those,
- * added one bug at a time, and the workflow pane's seven elements are what it cost to keep
- * discovering the trap by hand. An author-origin `[hidden]` has the same specificity as any single
- * class, so without `!important` the winner is decided by SOURCE ORDER: by whether the next person
- * to add a `display:` rule happens to add it below this line. Correctness must not turn on that. */
+ * `!important` rather than a per-class `[hidden]` companion: an author-origin `[hidden]` has the
+ * same specificity as any single class, so without it the winner is decided by SOURCE ORDER — by
+ * whether the next person to add a `display:` rule happens to add it below this line. Correctness
+ * must not turn on that. */
 [hidden] { display: none !important; }
 
 html, body {
@@ -457,7 +448,7 @@ html, body {
 .tab.drag-after { box-shadow: 2px 0 0 var(--accent); }
 body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; }
 
-/* Live status chip (#63 phase 4): agent count + cost for a group-bound tab. */
+/* Live status chip (#63 phase 4): the tab strip's agent count and prompt-cost estimate. */
 .tab-status {
   flex: none; font-size: 10.5px; color: var(--ink-dim);
   padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, var(--ink) 4%, transparent);
@@ -473,7 +464,6 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; }
   background: color-mix(in srgb, var(--state-attention) 12%, transparent);
   font-style: italic;
 }
-.tab-paused { flex: none; font-size: 10px; color: var(--state-attention); }
 
 /* Attention (#63, finding 1): an unmistakable alert on a tab whose (maybe
    hidden) pane needs the human — a colored, pulsing chip showing the SAME label
@@ -572,7 +562,7 @@ body.dragging-tab, body.dragging-tab * { cursor: grabbing !important; }
 }
 .tab-close:hover { background: var(--surface-1); color: var(--state-danger); }
 /* Armed for the two-click close (closearm.ts) — the "✕?" affordance, matching
-   the group view's armed End button. */
+   the pane close's armed state. */
 .tab-close.confirm {
   width: auto; padding: 0 5px; background: var(--state-danger); color: var(--surface-0); font-weight: 700;
 }
@@ -689,8 +679,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
               box-shadow 0.15s var(--ease);
 }
 .dock-chip.plain { border-left-color: var(--line-strong); }
-/* Cross-workspace channel (#271): a right-edge accent independent of the group
-   color on the left, so a docked connected pane stays identifiable while
+/* Cross-workspace channel (#271): a right-edge accent, so a docked connected pane stays identifiable while
    minimized — mirrors the header's `.pane.connected` outline. */
 .dock-chip.connected { border-right: 3px solid var(--connect-color, var(--accent)); }
 .dock-chip:hover {
@@ -815,29 +804,11 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    code that reads like it is doing the work. */
 .pane.active .pane-cli-icon { opacity: 1; }
 
-/* ---------- orchestration group badges ---------- */
-/* Panes in an orchestration group carry a role chip (ORCH / W / REV) and a
-   shared accent color so the orchestrator and its workers read as one set. */
-.pane-badge {
-  flex: none;
-  font-size: 8.5px; font-weight: 700; letter-spacing: 0.8px;
-  border-radius: 4px; padding: 1.5px 6px;
-  color: var(--surface-0);
-  background: var(--group-color, var(--accent));
-}
-.pane.grouped .pane-header {
-  box-shadow: inset 3px 0 0 var(--group-color, var(--accent));
-}
-
 /* ---------- attention routing: "needs attention" badge (#6) ---------- */
-/* A pane the backend attention scan flagged (idle-with-prompt, a worker report,
-   or a task at a human merge gate). The chip names the reason; the header edge
-   pulses amber so a pane needing you stands out across a wall of terminals.
-   Shares its base look + pulse with .pane-held (#246, delivery-held badge,
-   below) — one shared rule rather than two copies of the same color values —
-   since both are this app's "amber = needs your attention" convention;
-   .pane-attn adds its own click affordance on top. */
-.pane-attn, .pane-held {
+/* A pane the backend attention scan flagged (an idle prompt or a report). The chip
+   names the reason; the header edge pulses amber so a pane needing you stands out
+   across a wall of terminals. */
+.pane-attn {
   flex: none;
   font-size: 9px; font-weight: 700; letter-spacing: 0.4px;
   border: 1px solid color-mix(in srgb, var(--state-attention) 35%, transparent); border-radius: 4px; padding: 1.5px 6px;
@@ -855,28 +826,15 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-attn[data-reason="stranded"] {
   color: var(--state-danger); background: color-mix(in srgb, var(--state-danger) 16%, transparent); border-color: color-mix(in srgb, var(--state-danger) 40%, transparent);
 }
-/* The explicit dismiss beside a latched `stranded` chip (#825 M1). Tinted to
-   match that chip and sized to sit against it, so the pair reads as one
-   control with an X on the end — the gesture has to be obvious and one click,
-   which is the whole complaint it answers. It does NOT pulse: the alert is what
-   asks for attention; the way to get rid of it should not also be flashing. */
-.pane-attn-dismiss {
-  flex: none; cursor: pointer;
-  font-size: 9px; font-weight: 700; line-height: 1;
-  border: 1px solid color-mix(in srgb, var(--state-danger) 40%, transparent); border-radius: 4px;
-  padding: 2.5px 5px; margin-left: -3px;
-  color: var(--state-danger); background: color-mix(in srgb, var(--state-danger) 16%, transparent);
-}
-.pane-attn-dismiss:hover { background: color-mix(in srgb, var(--state-danger) 30%, transparent); }
 .pane.needs-attention .pane-header {
-  box-shadow: inset 3px 0 0 var(--group-color, var(--accent)), inset 0 -2px 0 var(--state-attention);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 -2px 0 var(--state-attention);
 }
 @keyframes attn-pulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
   50% { box-shadow: 0 0 8px 1px color-mix(in srgb, var(--state-attention) 50%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pane-attn, .pane-held { animation: none; }
+  .pane-attn { animation: none; }
 }
 
 /* ---------- watched panes (#3319) ---------- */
@@ -912,7 +870,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-fork-crumb:disabled { cursor: default; font-style: italic; }
 /* The frame, which is what carries across the room. A 3px bar down the pane's
    own LEFT edge, full height — not the header edge, which is already spoken for
-   twice over (the group colour on its left inset, the attention dye on its
+   twice over (the accent on its left inset, the attention dye on its
    bottom), and not a ring, which is the focus affordance. `inset` so it costs
    no layout: constraint 1 forbids anything here that could reach a PTY resize,
    and a border would change the content box. */
@@ -923,9 +881,9 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), inset 3px 0 0 var(--mark-watched);
 }
 /* The dock chip for a minimized watched pane — a MARKER SPAN, the idiom the dock
-   already uses for the queue and mail readings, and deliberately not an edge.
+   already uses for its other markers, and deliberately not an edge.
    Both of this chip's edges are spoken for by identity: `border-left` is
-   `--dock-accent` (the pane's group or CLI colour) and `.dock-chip.connected`
+   `--dock-accent` (the pane's CLI colour) and `.dock-chip.connected`
    takes `border-right` for the channel. The first draft set `border-color`,
    whose shorthand recoloured BOTH of those to a violet mix — the design note's
    own "the header edge is already spoken for twice" argument, applied to the
@@ -959,105 +917,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   border-top: 1px solid var(--line);
 }
 
-/* ---------- delivery-held badge (#246) ---------- */
-/* Orrerix is currently withholding an outbound prompt because it believes the
-   human's own input occupies this pane's CLI box. Distinct from .pane-attn
-   (which flags a pane the human should look AT): this flags a pane orrerix is
-   NOT writing to right now — a live-test report found the original muted,
-   non-pulsing treatment too easy to miss, so it now pulses (base look +
-   animation shared with .pane-attn above) rather than inventing a second
-   "needs attention" visual language; reserving red for actual error states
-   elsewhere in the UI, per the human's own preference. Still no hover
-   affordance — nothing to click here, unlike .pane-attn — see the shared
-   `.pane-attn, .pane-held` rule above for its actual declarations. */
-
-/* ---------- delivery-queue depth badge (#814) ---------- */
-/* How many prompts are waiting for this pane and for how long. Deliberately
-   QUIETER than .pane-attn/.pane-held while the queue is merely deep: a backlog
-   draining normally is information, not an alarm, and a third pulsing amber chip
-   would make the two that ARE alarms harder to read. It earns the amber pulse
-   only when the backend says the queue is stalled (nothing delivered for
-   `QUEUE_STALLED_AFTER`) — the state #814 was filed for — by borrowing the same
-   base look rather than inventing a third visual language. Header chrome: it
-   floats in the header and never affects the terminal's geometry. */
-/* A chip that is allowed to SHRINK, and the label is ordered for it (rev
-   finding 4). It carries ~18 characters where most header chips carry 1-3, and
-   every `.pane-btn` beside it is `flex: none` — so on a narrow pane a
-   fixed-width chip would push the button cluster out rather than give way.
-   (`.pane-mail` below declares the same weight for the same reason, so "the one
-   chip" — which this comment said until #2335 — was never quite right. Both
-   carry `chip-yields`, which is how `styles.css`'s row-shrink rule knows not to
-   flatten this 100 to a 1.)
-   (#2191 narrowed how far that goes without making it wrong: below the overflow
-   threshold only two buttons are left in the row, so the pressure this chip is
-   giving way to is smaller. It still exists — the fold has a dead band, and the
-   chip is still the row's first shrinkable — and the `flex-shrink: 100` below,
-   which is about the DRAG HANDLE rather than about the buttons, is untouched.)
-   It ellipsises instead, and because the label leads with the count ("⇥ 3/8 queued
-   · 12s") what survives the cut is the fact the badge exists for; the age is the
-   first thing lost, and the *stalled* cue is not lost at all, since that one is
-   carried by color and the pulse below rather than by the trailing word. */
-/* `flex-shrink: 100`, not 1, and that number is the whole point (E2E round 4).
-   `.pane-title` is ALSO `flex: 0 1 auto; min-width: 0` — it is the other
-   shrinkable item in this header, and it is the pane's drag handle
-   (`Grid.onPointerDown` refuses to start a reorder from a button, so the title
-   is what a human grabs). At equal shrink factors flexbox splits the deficit
-   between the two in proportion to their base widths, so this chip was taking
-   its room out of the drag handle: measured at two columns, the title came out
-   at 9px, below the 10px `pane-reorder.spec.ts` calls unusable. A shrink factor
-   two orders of magnitude larger makes the solver take essentially everything
-   from this chip until its content is gone, and only then from the title —
-   which is what "the one chip allowed to shrink" was supposed to mean. */
-.pane-queue {
-  flex: 0 100 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 9px; font-weight: 600; letter-spacing: 0.3px;
-  border: 1px solid var(--line); border-radius: 4px; padding: 1.5px 6px;
-  color: var(--ink-dim); background: var(--surface-2);
-}
-.pane-queue[data-stalled="true"] {
-  border-color: color-mix(in srgb, var(--state-attention) 35%, transparent); color: var(--state-attention); background: color-mix(in srgb, var(--state-attention) 16%, transparent);
-  animation: attn-pulse 1.6s ease-in-out infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .pane-queue[data-stalled="true"] { animation: none; }
-}
-/* The dock-chip mirror for a minimized pane (#814): a count, not a chip — see
-   grid.ts's renderDock for why the number itself has to be visible there. */
-.dock-chip-queue {
-  flex: none;
-  font-size: 8.5px; font-weight: 700;
-  border-radius: 3px; padding: 0 3px;
-  color: var(--ink-dim); background: var(--surface-2);
-}
-.dock-chip-queue[data-stalled="true"] {
-  color: var(--state-attention); background: color-mix(in srgb, var(--state-attention) 22%, transparent);
-}
-
-/* The manager pane's unread-mail chip (#1161 M5). Same header-chrome geometry
-   and the same shrink factor as `.pane-queue` above — one chip is allowed to
-   give up its room before the title (the pane's drag handle) does, and a manager
-   pane can wear both — but in the manager's own identity color rather than the
-   neutral one, so the chip reads as belonging to the pane it is on. Not the
-   attention palette: unread mail is a state of affairs, not something going
-   wrong, and the pane it sits on is the human's own. */
-.pane-mail {
-  flex: 0 100 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 9px; font-weight: 600; letter-spacing: 0.3px;
-  border: 1px solid color-mix(in srgb, var(--id-orchid) 35%, transparent); border-radius: 4px; padding: 1.5px 6px;
-  color: var(--id-orchid); background: color-mix(in srgb, var(--id-orchid) 16%, transparent);
-}
-/* The dock-chip mirror for a minimized manager pane (#1161 M5) — see
-   grid.ts's renderDock, and `.dock-chip-queue` above for the shape. */
-.dock-chip-mail {
-  flex: none;
-  font-size: 8.5px; font-weight: 700;
-  border-radius: 3px; padding: 0 3px;
-  color: var(--id-orchid); background: color-mix(in srgb, var(--id-orchid) 22%, transparent);
-}
-
-/* The prompt-cache age chip (#3407). Header chrome with the queue/mail chips'
+/* The prompt-cache age chip (#3407). Header chrome with the other status chips'
    geometry and shrink weight (`chip-yields`): informational, so it gives up its
    room before the title does. A button, so it drops the UA button chrome. The
    state is an INFERENCE (see src/cacheage.ts), so no state pulses or reads as an
@@ -1082,26 +942,6 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-cache[data-state="cold"] {
   border-color: color-mix(in srgb, var(--id-azure) 35%, transparent); color: var(--id-azure); background: color-mix(in srgb, var(--id-azure) 14%, transparent);
 }
-
-/* The quick-run chip (#3679): which step the run this pane belongs to is on.
-   Header chrome with the queue/mail chips' geometry and shrink weight
-   (`chip-yields`), so it gives up its room before the title does. Four tones,
-   each a state token: working (the run is doing something on its own), held (it
-   is waiting on the human — the attention tone, because that IS a request),
-   done, and stopped (neutral: nothing is wrong, nothing is happening). The pane
-   that holds the turn wears the chip filled; the others wear it outlined, so
-   one glance says which pane is the one working. */
-.pane-quick {
-  flex: 0 100 auto; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 9px; font-weight: 600; letter-spacing: 0.3px;
-  border: 1px solid var(--line); border-radius: 4px; padding: 1.5px 6px;
-  color: var(--ink-dim); background: transparent;
-}
-.pane-quick[data-tone="working"] { border-color: color-mix(in srgb, var(--state-working) 40%, transparent); color: var(--state-working); }
-.pane-quick[data-tone="working"][data-turn="1"] { background: color-mix(in srgb, var(--state-working) 16%, transparent); }
-.pane-quick[data-tone="held"] { border-color: color-mix(in srgb, var(--state-attention) 45%, transparent); color: var(--state-attention); background: color-mix(in srgb, var(--state-attention) 14%, transparent); }
-.pane-quick[data-tone="done"] { border-color: color-mix(in srgb, var(--state-ok) 40%, transparent); color: var(--state-ok); }
 
 /* ---------- cross-workspace channels (#271) ---------- */
 /* The connect gesture's three visual states, each independent (so they never fight
@@ -1203,7 +1043,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane:hover .pane-btn, .pane-btn:focus-visible { opacity: 1; }
 .pane-btn:hover { background: var(--surface-2); color: var(--ink); }
 .pane-btn.close:hover { color: var(--state-danger); }
-/* #2519: the lead pane's close, ARMED. Byte-consistent with `.tab-close.confirm`
+/* A pane's close, ARMED (the two-click close). Byte-consistent with `.tab-close.confirm`
    above, which is the same gesture on the tab strip — the human meets one
    affordance, not two that look different for no reason. */
 .pane-btn.close.confirm {
@@ -1302,20 +1142,19 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 
    TWO EXEMPTIONS, both by property rather than by name. `.pane-btn` is a
    control, and controls are what the row exists to keep. `.chip-yields` marks a
-   chip that declares a HEAVIER shrink weight of its own — `.pane-queue` and
-   `.pane-mail` are both `flex: 0 100 auto`, deliberately, so that they give up
+   chip that declares a HEAVIER shrink weight of its own — `.pane-fork-crumb` and
+   `.pane-cache` are both `flex: 0 100 auto`, deliberately, so that they give up
    their room before the pane name (the drag handle) gives up any — and this
    rule's specificity (0,4,0) would otherwise flatten that 100 to 1 and take the
-   title's room instead, which is the defect `queue-badge.spec.ts:270` exists to
-   catch and which had no equivalent guard for `.pane-mail`. Marking the chips
-   rather than listing them here is what stops the third one being missed the
-   same way (rev-final round 2, finding 1).
+   title's room instead, which is the defect `pane-reorder.spec.ts` exists to
+   catch. Marking the chips rather than listing them here is what stops the
+   next one being missed the same way.
 
    `.pane-title` and `.pane-meta` already shrink exactly like this, so they need
    no exemption and no mention. `text-overflow: ellipsis` is on this rule rather
    than on each chip because a shrunk chip with `overflow: hidden` alone clips
-   mid-glyph, and three of the header's chips (`.pane-attn`,
-   `.pane-attn-dismiss`, `.pane-channel`) are interactive but carry no
+   mid-glyph, and two of the header's chips (`.pane-attn`,
+   `.pane-channel`) are interactive but carry no
    `text-overflow` of their own (finding 3). */
 .pane-header > *:not(.pane-btn):not(.pane-overflow-menu):not(.chip-yields) {
   flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
@@ -1334,9 +1173,8 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    EVERYTHING BUT THE ⋯ LEAVES THE ROW, not just the name. `flex-shrink` cannot
    touch a chip's border, its padding or the row's 6px `gap`, so a shrunk chip
    still costs ~20px it cannot give up — and two lit chips were enough to push
-   the ⋯ off an 80px pane (`MIN_PANE_PX`), which is #2335 unfixed. A stranded
-   pane wears two by construction (`.pane-attn` + `.pane-attn-dismiss`), so this
-   was not a corner.
+   the ⋯ off an 80px pane (`MIN_PANE_PX`), which is #2335 unfixed. A pane wearing
+   several chips at once is not a corner.
 
    `position: absolute` + `visibility: hidden`, never `display: none`, and that
    is the same argument as the overflow menu's own: a `display: none` child
@@ -1382,18 +1220,12 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    content to begin with) and the browser lays them out ONCE, normally, the
    moment the class comes off on release. Applied to every list class large
    enough to matter today; trivially extensible to a future one. */
-.pane-embed-panel.resizing .audit-list,
 .pane-embed-panel.resizing .tasks-list,
 .pane-embed-panel.resizing .issues-list,
-.pane-embed-panel.resizing .group-list,
 .pane-embed-panel.resizing .fileedit-tree,
-.pane-embed-panel.resizing .timeline-body,
-.git-overlay.resizing .audit-list,
 .git-overlay.resizing .tasks-list,
 .git-overlay.resizing .issues-list,
-.git-overlay.resizing .group-list,
-.git-overlay.resizing .fileedit-tree,
-.git-overlay.resizing .timeline-body {
+.git-overlay.resizing .fileedit-tree {
   content-visibility: hidden;
 }
 
@@ -1429,7 +1261,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 
 /* ---------- embedded panels (#361) ---------- */
 /* A discrete, user-initiated alternative to a floating overlay: up to THREE
-   of the task board / git / issues / audit log / group lifecycle panel —
+   of the task board / git / issues / decisions panel —
    one each on the left, right, and bottom edges (never the file editor —
    see docs/design/embedded-panels.md's "What's embeddable, and what isn't")
    — rendered as REAL flex siblings of the terminal, so all of them stay
@@ -1493,99 +1325,12 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-embed-divider:hover, .pane-embed-divider.dragging { background: var(--line-strong); }
 .pane-embed-divider.dragging { background: var(--accent); }
 
-/* `reclampViewFloor`'s content-driven floor-grow protection (the group
-   panel's fixed chrome growing after it opens — a suspended-budget banner,
-   say) only ever resizes a divider for the BOTTOM slot and the floating
-   overlay: those two host modes route through the view's own `floorPx()`.
-   Left/right deliberately use a fixed WIDTH constant instead (#361's
-   left/right simplification — a view's floorPx() measures vertical chrome,
-   which doesn't transfer to "how narrow can this go"), so nothing widens a
-   left/right divider when the group panel's HEIGHT-wise content grows.
-   Scroll rather than clip when that happens (#361 rev-58 NB3) — a bounded
-   fix, not a second floor-grow mechanism for a width-only floor. */
-.pane-embed-panel.side-left .group-view,
-.pane-embed-panel.side-right .group-view {
-  overflow-y: auto;
-}
-
 /* Every embeddable view's own embed toggle (task board / git / issues /
-   audit / group, each in its own header) reads as pressed once the pane's
+   decisions, each in its own header) reads as pressed once the pane's
    embed-panel slot is actually showing it — unscoped by header class since
-   all five headers already force `.pane-btn` to opacity:1 for themselves. */
+   all the headers already force `.pane-btn` to opacity:1 for themselves. */
 .pane-btn.embed.active { color: var(--accent); }
 
-/* ---------- orchestrator steering strip (#43, option C) ---------- */
-/* Docked under the ORCHESTRATOR pane's terminal. Styled like the task board's
-   "Add a task" field; the group accent on the top edge ties it to the pane.
-   A fixed chrome element (present from pane start), so the terminal fits to
-   the reduced height once — no toggling, no resize repaint into scrollback. */
-.orch-compose {
-  --steer-line: 18px; /* one text row in the steer box; drives the box's grow math (#100) */
-  display: flex; flex-direction: column; gap: 4px; flex: none;
-  padding: 6px 8px;
-  border-top: 1px solid var(--group-color, var(--surface-2));
-  background: linear-gradient(180deg, var(--surface-1), var(--surface-0));
-  /* The steer textarea grows UPWARD and floats over the terminal (#100). Give
-     the whole strip its own stacking context above the terminal (isolated
-     separately) and the read-only pane overlays (.git-overlay z-index:15), so
-     every pixel of the expanded box is painted on top and owns its own clicks —
-     the box is the actively-focused input, so it must win the overlap (#193).
-     The strip's own box only covers its docked footprint; the floating textarea
-     is the only thing overhanging the terminal, so clicks OUTSIDE it still fall
-     through to the terminal normally. Purely a paint order — no geometry change,
-     so the PTY is untouched (hard constraint 1). */
-  position: relative; z-index: 16;
-}
-.orch-compose-row { display: flex; gap: 6px; }
-/* The steer box wraps and auto-grows (#100). To keep the strip's flow footprint
-   fixed — a growing strip would shrink .pane-term and resize the PTY — the field
-   reserves exactly one line of layout height while the textarea inside it is
-   absolutely positioned and grows UPWARD, floating over the terminal above. */
-.orch-compose-field {
-  position: relative; flex: 1; min-width: 0;
-  min-height: calc(var(--steer-line) + 14px); /* one line + input padding(12) + border(2) */
-}
-.orch-compose-input {
-  position: absolute; left: 0; right: 0; bottom: 0;
-  font-size: 12px; line-height: var(--steer-line);
-  max-height: calc(var(--steer-line) * 6 + 14px); /* ~6 lines, then it scrolls internally */
-  resize: none; overflow-y: hidden; /* JS toggles overflow-y when the cap is hit */
-  white-space: pre-wrap; overflow-wrap: break-word;
-}
-.orch-compose-send { flex: none; }
-/* Attach (paperclip) button: icon-only, sized to sit flush with Send. */
-.orch-compose-attach {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  padding: 0 8px;
-}
-/* Voice push-to-talk mic button (#58): icon-only, matches the paperclip. While
-   recording it turns red and pulses so the live-mic state is unmistakable. */
-.orch-compose-mic {
-  flex: none; display: inline-flex; align-items: center; justify-content: center;
-  padding: 0 8px;
-}
-/* Text and marks sitting ON a filled hue take --surface-0, the way every other filled chip
-   in this file does (#879 slice B): the eight hues are chosen to be legible AS INK on the
-   dark grounds, so light-on-hue is the pairing that loses contrast, not the one that keeps
-   it. Recording and transcribing are IDENTITY, not state — a live microphone is not an
-   agent's condition — which is why they name --id-rose / --id-amber. */
-.orch-compose-mic.recording {
-  color: var(--surface-0); background: var(--id-rose); border-color: var(--id-rose);
-  animation: orch-mic-pulse 1.1s ease-in-out infinite;
-}
-@keyframes orch-mic-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--id-rose) 55%, transparent); }
-  50%      { box-shadow: 0 0 0 4px transparent; }
-}
-/* Transcribing: amber, gently pulsing, to distinguish from the live-mic red. */
-.orch-compose-mic.transcribing {
-  color: var(--surface-0); background: var(--id-amber); border-color: var(--id-amber);
-  animation: orch-mic-work 1s ease-in-out infinite;
-}
-@keyframes orch-mic-work {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.55; }
-}
 /* Voice-capture overlay badge for terminal-targeted recording (#58). Floats
    over the top-right of the terminal — overlay chrome, so it never resizes the
    PTY. Non-interactive so it can't swallow clicks meant for the terminal. */
@@ -1614,56 +1359,6 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   animation: pane-voice-spin 0.7s linear infinite;
 }
 @keyframes pane-voice-spin { to { transform: rotate(360deg); } }
-/* Thumbnail-chip row for queued image attachments (#72). Empty → collapses to
-   nothing (no queued images), so the strip keeps its baseline height until an
-   image is added and the terminal only refits on a genuine change. */
-.orch-compose-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.orch-compose-chips:empty { display: none; }
-.orch-compose-chip {
-  position: relative; display: inline-flex; flex: none;
-  border: 1px solid var(--surface-2); border-radius: 4px;
-  overflow: hidden; background: var(--surface-0);
-}
-.orch-compose-chip-thumb {
-  display: block; width: 40px; height: 40px; object-fit: cover;
-}
-.orch-compose-chip-x {
-  position: absolute; top: 0; right: 0;
-  width: 15px; height: 15px; line-height: 13px; padding: 0;
-  border: none; border-bottom-left-radius: 4px;
-  background: color-mix(in srgb, var(--surface-term) 65%, transparent); color: var(--ink);
-  font-size: 10px; cursor: pointer;
-}
-.orch-compose-chip-x:hover { background: var(--id-rose); }
-/* Transient feedback for a rejected send (paused group, dead orchestrator).
-   Fixed-height slot present from build time, toggled via `visibility` (not
-   `display`): showing/hiding it must never change `.orch-compose` height, or it
-   would shrink `.pane-term` and trigger a ConPTY resize-repaint. One line,
-   ellipsised; the full message lives in the element's `title`. */
-.orch-compose-foot { position: relative; height: 15px; flex: none; }
-.orch-compose-status {
-  position: absolute; inset: 0;
-  height: 15px; line-height: 15px; font-size: 11px; color: var(--state-danger);
-  padding: 0 2px; user-select: text;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  visibility: hidden;
-}
-.orch-compose-status.show { visibility: visible; }
-/* What the next prompt will cost (#3831). It shares the status slot above
-   rather than taking a row: `.orch-compose-foot` is the 15px the status line
-   always reserved, and both children are positioned over it, so the strip is
-   exactly as tall as it was before this line existed and the terminal above is
-   never resized. One line, ellipsised, the full account in its `title`. Dim,
-   because it is an estimate and not a state; a rejected send's message takes
-   the slot while it shows. */
-.orch-compose-cost {
-  position: absolute; inset: 0;
-  height: 15px; line-height: 15px; font-size: 11px; color: var(--ink-dim);
-  padding: 0 2px; font-variant-numeric: tabular-nums;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.orch-compose-status.show + .orch-compose-cost { visibility: hidden; }
-
 /* xterm.js 6.0's viewport draws its own (VS Code base) scrollbar widget
    instead of a native overflow scrollbar, so the old `::-webkit-scrollbar`
    pseudo-elements no longer match anything. ITheme only exposes slider
@@ -1711,18 +1406,14 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 }
 
 /* #2334: THE ONE SCROLL BOX. Everything this browser LISTS lives in here — the
-   Orchestrations group, the session rows, and the hidden-sessions footnote — so
-   the panel scrolls as one list in both modes. `overflow-y` used to sit on
-   `.sessions-list`, with `.orch-list` a `flex: none` SIBLING of it in the same
-   fixed-height column (#1563 slice B). A `flex: none` item does not shrink, so
-   the orchestrations group took its full content height out of the column, the
-   rows above the fold had nowhere to scroll to, and the only thing that moved
-   was the session list squeezed in below it. Mine was never affected: it
-   renders no orchestration rows, so that sibling was empty there.
+   session rows and the hidden-sessions footnote — so the panel scrolls as one
+   list. A `flex: none` sibling of the scroll box would not shrink: it would take
+   its full content height out of the fixed-height column, and the rows above
+   the fold would have nowhere to scroll to.
 
    A flex COLUMN, so every child keeps the cross-axis stretch it had as a direct
-   child of `.leftpanel-body`: the delegate toggle is a <button>, and in a plain
-   block it would shrink to its own text. `min-height: 0` is belt-and-braces — a
+   child of `.leftpanel-body`: a <button> child in a plain
+   block would shrink to its own text. `min-height: 0` is belt-and-braces — a
    non-`visible` overflow already resolves this item's automatic minimum size to
    0, which is what lets it shrink below its content and scroll — but the
    declaration is what a reader checks, not the cascade rule behind it.
@@ -1777,9 +1468,9 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 /* The session list's CLI chip — the app's OTHER "which program is this" position, and now
    on the same table as the pane mark (#1020 wave 2). These three used to name --id-amber /
    --id-azure / --id-jade, so orrerix answered one question with two different colour tables:
-   a Copilot session chip was literally the same azure as the ORCHESTRATOR role chip beside
+   a Copilot session chip was the same azure as an unrelated identity chip beside
    it on the same row. Naming --cli-* instead makes the CLI answer one answer app-wide (the
-   shape test/theme.test.ts already enforces for the four agent roles) and pulls the chip off
+   shape test/theme.test.ts enforces for CLI hues) and pulls the chip off
    its neighbour's hue. A source with no rule here still renders as the base chip above:
    uncoloured, never unlabelled. */
 .session-badge.claude { background: color-mix(in srgb, var(--cli-claude) 16%, transparent); color: var(--cli-claude); }
@@ -1788,37 +1479,11 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .session-badge.pi { background: color-mix(in srgb, var(--cli-pi) 16%, transparent); color: var(--cli-pi); }
 .session-badge.agy { background: color-mix(in srgb, var(--cli-agy) 16%, transparent); color: var(--cli-agy); }
 .session-badge.codex { background: color-mix(in srgb, var(--cli-codex) 16%, transparent); color: var(--cli-codex); }
-/* The agent roles, in the one role table this app has: orchestrator azure, worker
-   jade, reviewer violet, planner amber, manager orchid, lead cyan. Every surface that names a role uses it — this
-   list, .group-role.role-* and the workflow pane's .wf-node-* / .wf-chip-* — and
-   test/theme.test.ts reads all four surfaces and fails on a role that disagrees or is
-   missing. sessions.ts emits this chip for EVERY OrchRole, so a role with no rule here
-   renders uncoloured; planner did, until slice B. */
-.session-badge.orch-role.orchestrator { background: color-mix(in srgb, var(--id-azure) 16%, transparent); color: var(--id-azure); }
-.session-badge.orch-role.worker { background: color-mix(in srgb, var(--id-jade) 16%, transparent); color: var(--id-jade); }
-.session-badge.orch-role.reviewer { background: color-mix(in srgb, var(--id-violet) 16%, transparent); color: var(--id-violet); }
-.session-badge.orch-role.planner { background: color-mix(in srgb, var(--id-amber) 16%, transparent); color: var(--id-amber); }
-.session-badge.orch-role.manager { background: color-mix(in srgb, var(--id-orchid) 16%, transparent); color: var(--id-orchid); }
-.session-badge.orch-role.lead { background: color-mix(in srgb, var(--id-cyan) 16%, transparent); color: var(--id-cyan); }
-/* #3679. A quick run's root shares the orchestrator's azure rather than taking
-   an eighth hue. The rule a role hue answers to is distinctness from the roles
-   it sits BESIDE, and these two never share a group: a group has one root
-   class. Both are the pane orrerix opened for the rest of the group to report
-   to, which is what the hue says. The tag (QUICK / ORCH) tells them apart. */
-.session-badge.orch-role.quick { background: color-mix(in srgb, var(--id-azure) 16%, transparent); color: var(--id-azure); }
 /* #1: the PR chip, shown only once the task board records one for this
    session's work — a distinct accent from the role chips so it reads as
    "external reference", not another identity badge. */
-.session-badge.session-pr { background: color-mix(in srgb, var(--id-violet) 16%, transparent); color: var(--id-violet); }
 .session-title {
   flex: 1; min-width: 0; font-size: 12.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-/* #1: the task/goal this session's agent was spawned or resumed with —
-   truncated by sessionmeta.ts, so a single line with ellipsis overflow is
-   enough here; the full text is in the title attribute. */
-.session-goal {
-  margin-top: 3px; padding-left: 2px; font-size: 11.5px; color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 /* #2116: the name the human gave the pane, when it is not the title the row
@@ -1894,21 +1559,6 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    beside the search box — it is a footnote about what the list left out, not a
    second search control. Kept out of .sessions-list so the list can be emptied
    and rebuilt on every render without taking the toggle with it. */
-.sessions-delegate-toggle {
-  flex: none;
-  margin: 2px 8px 10px;
-  padding: 6px 10px;
-  background: none;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--ink-dim);
-  font: inherit;
-  font-size: 11px;
-  text-align: left;
-  cursor: pointer;
-}
-.sessions-delegate-toggle:hover { color: var(--ink); border-color: var(--ink-dim); }
-.sessions-delegate-toggle.hidden { display: none; }
 
 /* ---------- #2122: the left panel's two tabs ----------
    NOTHING ABOVE THIS POINT MOVED. `#sessions`, its 344px width, its 240ms
@@ -2013,18 +1663,6 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
 }
 .agents-item:hover { background: var(--surface-2); border-color: var(--line); }
-/* #2519: a lead pane's child, nested under it. The indent is padding on the row
-   rather than a margin, so the whole button stays the full width of the list and
-   the hover/focus target does not shrink as a row becomes a child. The turnstile
-   is CSS-generated: it is decoration for a relationship the row's own text
-   already states (the identity line names the group), so it must not reach a
-   screen reader as content, and generating it here keeps the paint free of a
-   per-tick DOM write. */
-.agents-item.child { padding-left: 26px; position: relative; }
-.agents-item.child::before {
-  content: "\21B3"; position: absolute; left: 10px; top: 7px;
-  color: var(--ink-dim); font-size: 12px; line-height: 1.2;
-}
 .agents-top { display: flex; align-items: center; gap: 8px; }
 /* #2371: the agent-type mark. `flex: none` and a fixed line box so a row with a
    mark and one without agree on where the name starts; `agentsview.ts` HIDES it
@@ -2065,8 +1703,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .agents-item.state-attention .agents-state { color: var(--state-danger); }
 .agents-item.state-question { border-left-color: var(--state-attention); }
 .agents-item.state-question .agents-state { color: var(--state-attention); }
-/* #2367: a reported agent has called in and waits on the ORCHESTRATOR, not on
-   the human — ok-green like turn-done (the chip's glyph is a ✓), never the
+/* A reported agent has called in and is not waiting on the human — ok-green like turn-done (the chip's glyph is a ✓), never the
    question-amber that used to claim a decision was owed. */
 .agents-item.state-reported { border-left-color: var(--state-ok); }
 .agents-item.state-reported .agents-state { color: var(--state-ok); }
@@ -2101,70 +1738,8 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   .pixel-spinner-strip { animation: none; }
 }
 
-/* ---------- #1563: the Orchestrations section, above the session list ----------
-   Deliberately not a `.session-item`: these rows are GROUPS, not sessions, and
-   only some of them are clickable. A non-resumable row renders as a plain div
-   with no hover affordance, so "no button" reads as a statement rather than a
-   control that failed. */
-.orch-list { flex: none; padding: 0 8px 8px; }
-.orch-list-head {
-  padding: 2px 4px 6px; font-size: 10px; font-weight: 600;
-  letter-spacing: 1.4px; text-transform: uppercase; color: var(--ink-faint);
-}
-.orch-empty { padding: 4px 6px 8px; color: var(--ink-dim); font-size: 11.5px; }
-.orch-item {
-  display: block; width: 100%; text-align: left;
-  background: none; border: 1px solid transparent; border-radius: 9px;
-  padding: 7px 10px; margin-bottom: 3px;
-  color: var(--ink); font: inherit;
-}
 /* Only a resumable row is a <button>; the hover/active affordance keys off the
    element, not a class, so it can never appear on a row that cannot act. */
-button.orch-item {
-  cursor: pointer;
-  transition: background 0.14s var(--ease), border-color 0.14s var(--ease),
-              transform 0.14s var(--ease);
-}
-button.orch-item:hover {
-  background: var(--surface-2); border-color: var(--line);
-  transform: translateX(2px);
-}
-button.orch-item:active { transform: translateX(2px) scale(0.995); }
-.orch-top { display: flex; align-items: center; gap: 8px; }
-.orch-title {
-  flex: 1; min-width: 0; font-size: 12.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.orch-detail {
-  margin-top: 3px; padding-left: 2px; font-size: 11px; color: var(--ink-dim);
-  line-height: 1.4;
-}
-/* A live group cannot be brought back — it is already here — so its COPY stays
-   quieter than the rows that can resume. Its one offer, Focus (#2365), is
-   exempt: the whole point of the button is that the human has lost the pane
-   and needs to see the way back to it.
-
-   The dimming is applied to the row's two CONTENT children rather than to the
-   row, and that is the whole of the exemption — it is not a style preference.
-   `opacity` below 1 makes an element a compositing group: the subtree is
-   painted first and the GROUP is then blended at that alpha, so a descendant's
-   `opacity: 1` is its share WITHIN the group and can never exceed it. An
-   `.orch-item.live { opacity: 0.7 }` with an `.orch-focus { opacity: 1 }`
-   inside it therefore dims the button exactly like everything else while
-   reading, in source and in `getComputedStyle`, as though it does not — which
-   is what shipped in #2365 review round 3 and was caught by rendering it, not
-   by reading it. `.orch-focus` is a SIBLING of these two selectors, so it is
-   outside the dimmed groups and genuinely paints at full strength.
-
-   Naming the two children also keeps what was dimmed before dimmed: `.orch-top`
-   carries the CLI badge and the title, `.orch-detail` the explanation, and
-   those are the row's whole content apart from the button. */
-.orch-item.live > .orch-top,
-.orch-item.live > .orch-detail { opacity: 0.7; }
-.orch-focus {
-  margin-top: 6px; padding: 2px 9px;
-  font-size: 11px; line-height: 1.6;
-}
 
 /* ---------- hint bar ---------- */
 #hintbar {
@@ -2563,13 +2138,10 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 }
 .welcome-form { width: 100%; display: flex; justify-content: center; }
 
-/* #1020 item 3. The card was 440px, which is a width the orchestrator section could not
-   live at: four role rows of [cli][model][effort][context] wrapped inside it, so each role
-   became two ragged lines and the "weird spacing" the demo called out was mostly that wrap.
-   580px is the narrowest width at which a role row fits on one line with the model picker
-   still wider than the three selects beside it — wide enough to stop wrapping, not so wide
-   that the agent kind (four short fields) reads as a mostly-empty sheet. `max-width` still
-   yields to a narrow pane, where wrapping is the correct answer rather than an overflow. */
+/* The card is 580px wide: wide enough that a row of [cli][model][effort][context] fits on one
+   line with the model picker still wider than the three selects beside it, and not so wide that
+   the agent kind (four short fields) reads as a mostly-empty sheet. `max-width` still yields to a
+   narrow pane, where wrapping is the correct answer rather than an overflow. */
 .welcome-card {
   width: 580px; max-width: calc(100% - 16px);
   background: var(--surface-1);
@@ -2652,36 +2224,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    Same budget as `.dlg-grid` above, with more room: 4 × 7.5rem + 18px = 408px of the card's
    542px content box. The guardrail row is the tight one — check it first when either number
    moves. */
-.role-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
-  align-items: start;
-}
-.role-row > .model-picker { min-width: 0; }
-.role-row > .dlg-select { min-width: 0; }
-.role-row > .dlg-select:disabled { opacity: 0.55; cursor: not-allowed; }
 
-/* The launcher's Quick-task section (#3679). A step's row is its CLI and model
-   side by side with its instructions box underneath; the boxes are plain
-   textareas in the dialog's own input dress, resizable downward only so a long
-   instruction never widens the card. */
-.quick-section { display: flex; flex-direction: column; gap: 10px; }
-.quick-section[hidden] { display: none; }
-.quick-text { resize: vertical; min-height: 2.6em; font-family: inherit; line-height: 1.35; }
-.quick-steps { gap: 16px; align-items: center; }
-.quick-steps > label { display: inline-flex; align-items: center; gap: 4px; font-size: var(--text-s); color: var(--ink); cursor: pointer; }
-.quick-step-row > .dlg-select { flex: 0 0 9rem; min-width: 0; }
-.quick-step-row > .model-picker { flex: 1; min-width: 0; }
-.quick-presets > .dlg-select { flex: 1; min-width: 0; }
-.quick-presets > .dlg-btn { flex: none; }
-.quick-modes { display: flex; flex-direction: column; gap: 4px; }
-.quick-modes > label { display: flex; align-items: center; gap: 6px; font-size: var(--text-s); }
-.quick-runs { display: flex; flex-direction: column; gap: 6px; }
-.quick-run { display: flex; align-items: center; gap: 8px; }
-.quick-run > .dlg-btn { flex: none; }
-.quick-run-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.quick-run-task { font-size: var(--text-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.quick-run-meta { font-size: var(--text-xs); color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-picker select, .model-picker input { width: 100%; }
 /* #993: the facts the CLI itself reported about the selected model, plus the
    context window. Hidden outright when there is nothing to say — an empty line
@@ -2724,51 +2267,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 .remote-suggest button:hover, .remote-suggest button.active {
   background: color-mix(in srgb, var(--ink) 8%, transparent);
 }
-/* The advanced-orchestrator roster preview (#222): what the group WILL run, shown
-   before it runs. Quiet by default (one line for the standard roster), and only
-   really present once the toggle is on — this is a consent surface, not a feature
-   advertisement. It scrolls internally so a 12-block workflow can't push Create
-   off-screen. */
-.roster-preview {
-  display: flex; flex-direction: column; gap: 4px;
-  margin-top: 6px; max-height: 260px; overflow-y: auto;
-}
-.roster-preview:empty { display: none; }
-/* The workflow picker (#1689): [Workflow] [select], between the toggle and the roster
-   box it changes. `align-items: center` because the label is a bare span rather than a
-   field's own stacked caption, and the select carries the row's height. Hidden entirely
-   for a repo with one workflow — the row's `hidden` does that, not this. */
-.workflow-pick { align-items: center; margin-top: 6px; }
-.workflow-pick > .dlg-label { flex: 0 0 auto; }
-.workflow-pick > .dlg-select { flex: 1; min-width: 0; }
-.roster-summary { font-size: 11.5px; line-height: 1.5; color: var(--ink-dim); }
-/* A DECLARED roster is the one thing here the human has to actually read. */
-.roster-declared { color: var(--ink); }
-/* An invalid file is a warning, never a blocker: the group still launches on the
-   standard roster, so this must not read like a failure. */
-.roster-invalid { color: var(--state-attention); }
-.roster-block {
-  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-  padding: 3px 8px; border-radius: 6px;
-  background: color-mix(in srgb, var(--ink) 3%, transparent);
-  font-size: 11.5px;
-}
-.roster-id { font-weight: 600; color: var(--ink); }
-.roster-meta { color: var(--ink-dim); font-size: 11px; }
-.roster-error {
-  font-size: 11px; line-height: 1.45; color: var(--state-danger);
-  padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--state-danger) 35%, transparent);
-  user-select: text; word-break: break-word;
-}
-.roster-note { font-size: 11px; line-height: 1.5; color: var(--ink-dim); }
-/* #255: max_agents is below what this workflow's merge gate structurally needs
-   for one review round. Advisory, like `.roster-invalid` — the group still
-   launches — so the "Raise to N" button sits right beside the reason, not
-   behind a separate click. */
-.roster-capacity-warning {
-  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
-}
-.roster-capacity-warning .roster-error { flex: 1 1 auto; border-left-color: color-mix(in srgb, var(--state-attention) 35%, transparent); }
 /* Itemized modal body (#219): the quit confirm lists every unsaved buffer. Each item
    wraps on its own, and a long list scrolls INSIDE the dialog rather than pushing the
    buttons off-screen — a confirm whose confirm button you can't reach is a trap. */
@@ -3128,7 +2626,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
   padding: 7px 10px; border-bottom: 1px solid var(--surface-2);
 }
 .issues-row:hover { background: var(--surface-1); }
-/* Already carries a go-signal label — an orchestrator will pull it in. */
+/* Already carries a go-signal label — an agent may pull it in. */
 .issues-row.agent-labeled { border-left: 2px solid var(--accent); }
 
 .issues-num {
@@ -3178,7 +2676,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
   background: var(--state-danger); border-color: var(--state-danger);
   color: var(--surface-0); font-weight: 600;
 }
-/* Read-only orchestrator-owned marker. */
+/* Read-only agent-managed marker. */
 .issues-toggle.managed {
   cursor: default; background: transparent; border-style: dashed; color: var(--ink-dim);
 }
@@ -3212,27 +2710,19 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 .issues-form-body { min-height: 120px; resize: vertical; line-height: 1.5; }
 .issues-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-/* -- Issues ⇄ PRs segmented toggle in the header, and the sessions sidebar's
-   Mine ⇄ Orchestration one (#2116) -- one visual language for "two views of
-   one list, pick one", so the two selectors share every rule and the sessions
-   one adds only the placement it needs (it sits in a padded column, not a
-   header row). -- */
-.issues-mode, .sessions-mode {
+/* -- Issues ⇄ PRs segmented toggle in the header, -- */
+.issues-mode {
   flex: none; display: flex; border: 1px solid var(--line); border-radius: 6px;
   overflow: hidden;
 }
-.sessions-mode { margin: 0 12px 10px; }
-.issues-mode-tab, .sessions-mode-tab {
+.issues-mode-tab {
   background: var(--surface-0); border: none; color: var(--ink-dim);
   font: inherit; font-size: 11.5px; font-weight: 600;
   padding: 3px 10px; cursor: pointer;
 }
-.sessions-mode-tab { flex: 1 1 0; padding: 5px 10px; }
-.issues-mode-tab + .issues-mode-tab,
-.sessions-mode-tab + .sessions-mode-tab { border-left: 1px solid var(--line); }
-.issues-mode-tab:hover:not(.on),
-.sessions-mode-tab:hover:not(.on) { color: var(--ink); }
-.issues-mode-tab.on, .sessions-mode-tab.on { background: var(--accent); color: var(--surface-0); }
+.issues-mode-tab + .issues-mode-tab { border-left: 1px solid var(--line); }
+.issues-mode-tab:hover:not(.on) { color: var(--ink); }
+.issues-mode-tab.on { background: var(--accent); color: var(--surface-0); }
 
 /* PR head-branch chip in a row's meta line. */
 .issues-branch {
@@ -3354,21 +2844,11 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 /* Multi-select batch approve (#507) — same text-label shape as its delete
    siblings, but green: this one authorizes merges, it doesn't destroy rows,
    and there is no armed/confirm state because the dialog is the confirm. */
-.tasks-head .pane-btn.approve-selected {
-  flex: none; width: auto; padding: 0 8px; font-size: 10.5px; height: 20px;
-}
-.tasks-head .pane-btn.approve-selected:hover { color: var(--id-jade); }
 .tasks-title { font-weight: 600; font-size: 12px; }
 .tasks-group {
   flex: 1; min-width: 0; color: var(--ink-dim); font-size: 10.5px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Board WIP chips (#1175) — `review 3/3` on the board header, one per cap the
-   repo declares. Three fills, because "full" is the state the practice is
-   about (start nothing new) and "over" additionally means the board is
-   somewhere a cap says it should not be. Under the cap is deliberately quiet:
-   a limit nobody is near should not draw the eye every time the board
-   repaints. */
 /* The header sprint lens (#1272) — `sprint 2 — 3/7 done`, which is also the
    one-click filter for the current sprint, plus the roll-over affordance.
    Absent entirely on a board that runs no sprints, so the header keeps the
@@ -3396,26 +2876,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    beside it. Disabled only at the top of the number range, where there is
    nothing to move into. */
 .tasks-head .pane-btn.sprint-advance:disabled { opacity: 0.35; cursor: default; }
-.tasks-wip { display: flex; align-items: center; gap: 4px; flex: none; }
-.wip-chip {
-  flex: none; font-size: 9.5px; border-radius: 4px; padding: 1px 6px;
-  background: var(--surface-2); color: var(--ink-dim);
-  white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.wip-chip.wip-full {
-  background: color-mix(in srgb, var(--state-attention) 14%, transparent);
-  color: var(--state-attention); font-weight: 600;
-}
-.wip-chip.wip-over {
-  background: color-mix(in srgb, var(--state-danger) 14%, transparent);
-  color: var(--state-danger); font-weight: 600;
-}
-/* An enforced cap refuses an agent's write rather than warning about it, so a
-   full one is a wall and not a nudge. The outline says which it is without
-   spending a second colour channel on it. */
-.wip-chip.wip-enforced.wip-full,
-.wip-chip.wip-enforced.wip-over { outline: 1px solid currentColor; outline-offset: -1px; }
-
 /* ---------- tree-view control strip (#1270) ---------- */
 /* Board CHROME inside the overlay: a flex child of .tasks-view, like the
    header above it. It never becomes a sibling of #grid-area and never resizes
@@ -3656,12 +3116,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    current work — the human's exact complaint about the first cut of this. */
 .task-chip.agent {
   font-family: var(--font-mono);
-}
-.task-chip.agent.live {
-  background: color-mix(in srgb, var(--state-working) 14%, transparent); color: var(--state-working); font-weight: 600;
-}
-.task-chip.agent.history {
-  background: var(--surface-2); color: var(--ink-dim); font-style: italic; opacity: 0.7;
 }
 /* Clickable issue/PR refs (open in browser). */
 .task-chip.link {
@@ -3914,7 +3368,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
   background: color-mix(in srgb, var(--ink) 10%, transparent);
   color: var(--ink-dim); font-weight: 600;
 }
-/* Direct-child rollup: the same two numbers the orchestrator's list_tasks row
+/* Direct-child rollup: the same two numbers the agent's list_tasks row
    carries. Neutral — a count is information, not a state. */
 .task-chip.children {
   font-family: var(--font-mono); font-size: 9px;
@@ -3937,28 +3391,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    and what it is a level of are independent choices. */
 .task-btn.sprintpick { font-size: 10px; }
 
-/* Merge-gate action buttons (approve / request changes) and the queued-task
-   start button share the same compact pill shape. */
-.task-btn.approve, .task-btn.changes, .task-btn.start, .task-btn.proceed {
-  flex: none; height: 18px; font-size: 10px; padding: 0 7px;
-  border: 1px solid transparent; white-space: nowrap;
-}
-.task-btn.approve { color: var(--id-jade); }
-.task-btn.approve:hover { background: color-mix(in srgb, var(--id-jade) 16%, transparent); border-color: color-mix(in srgb, var(--id-jade) 35%, transparent); }
-/* #316: an Approve that can't possibly merge under the armed workflow gate —
-   still clickable (it's the human's own gate regardless of the repo's), just
-   not colored like one that will actually merge. */
-.task-btn.approve.gated { color: var(--id-amber); }
-.task-btn.approve.gated:hover { background: color-mix(in srgb, var(--id-amber) 16%, transparent); border-color: color-mix(in srgb, var(--id-amber) 35%, transparent); }
-.task-btn.changes { color: var(--id-amber); }
-.task-btn.changes:hover { background: color-mix(in srgb, var(--id-amber) 16%, transparent); border-color: color-mix(in srgb, var(--id-amber) 35%, transparent); }
-.task-btn.start { color: var(--id-cyan); }
-.task-btn.start:hover { background: color-mix(in srgb, var(--id-cyan) 16%, transparent); border-color: color-mix(in srgb, var(--id-cyan) 35%, transparent); }
-/* Proceed (#147): magenta, matching the prototype chip it acts on. */
-.task-btn.proceed { color: var(--id-orchid); }
-.task-btn.proceed:hover { background: color-mix(in srgb, var(--id-orchid) 16%, transparent); border-color: color-mix(in srgb, var(--id-orchid) 35%, transparent); }
-
-/* Request-changes modal, scoped inside the task-board overlay. */
+/* Modal dialogs, scoped inside the task-board overlay. */
 .tasks-dialog {
   position: absolute; inset: 0; z-index: 5;
   display: flex; align-items: center; justify-content: center;
@@ -3974,7 +3407,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 }
 .tasks-dialog-title { font-weight: 600; font-size: 12px; }
 .tasks-dialog-note { font-size: 10.5px; line-height: 1.4; color: var(--ink-dim); }
-.tasks-dialog-note.gate-warn { color: var(--state-attention); }
 .tasks-dialog-text { resize: vertical; min-height: 66px; line-height: 1.4; }
 /* Bulk-approve dialog: one row per selected task, each with its own note box.
    Scrolls inside the box so a big selection can't push the actions offscreen. */
@@ -4234,643 +3666,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
    different things, and a rule written for "no demo path recorded" should not
    silently own "that task no longer exists". */
 .decisions-missing { font-size: 10px; color: var(--ink-faint); font-style: italic; }
-
-/* ---------- audit log overlay ---------- */
-.audit-view {
-  flex: 1; min-height: 0; position: relative;
-  display: flex; flex-direction: column;
-  background: var(--surface-0); font-size: 12px;
-}
-.audit-head {
-  display: flex; align-items: center; gap: 9px; flex: none;
-  height: 30px; padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--surface-2);
-}
-.audit-head .pane-btn { opacity: 1; }
-.audit-title { font-weight: 600; font-size: 12px; flex: none; }
-.audit-group {
-  flex: 1; min-width: 0; color: var(--ink-dim); font-size: 10.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.audit-count { flex: none; color: var(--ink-dim); font-size: 10px; }
-.audit-follow {
-  flex: none; font: inherit; font-size: 10.5px; cursor: pointer;
-  background: var(--surface-2); color: var(--ink-dim);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 8px;
-}
-.audit-follow:hover { color: var(--ink); }
-.audit-follow.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-
-.audit-filters {
-  display: flex; gap: 6px; flex: none; align-items: center;
-  padding: 6px 10px; border-bottom: 1px solid var(--surface-2);
-}
-.audit-select {
-  flex: none; font: inherit; font-size: 10.5px;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 5px;
-  max-width: 150px;
-}
-.audit-search { flex: 1; min-width: 60px; padding: 3px 8px; font-size: 11px; }
-
-.audit-list { flex: 1; overflow-y: auto; padding: 2px 0 8px; }
-.audit-list::-webkit-scrollbar { width: 9px; }
-.audit-list::-webkit-scrollbar-thumb {
-  background: var(--line); border-radius: 5px;
-  border: 2px solid var(--surface-0); background-clip: padding-box;
-}
-.audit-empty { padding: 22px 16px; color: var(--ink-dim); line-height: 1.5; }
-/* Rendered-window backfill hint (#361 user-demo finding — auditwindow.ts):
-   only the newest slice of a long log renders by default; this marks that
-   scrolling up loads more, rather than the log silently appearing to stop. */
-.audit-window-hint {
-  padding: 6px 10px; text-align: center;
-  color: var(--ink-dim); font-size: 10.5px; font-style: italic;
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 3%, transparent);
-}
-
-/* ---------- progress timeline overlay (#608) ----------
-   Chrome only: every geometry decision (x scale, lanes, ticks, clustering)
-   is computed in timelinelayout.ts and written onto the SVG as attributes, so
-   nothing here can move a dot. The lane colors below are the ONE place the
-   category palette lives — the chips and the dots read the same class. */
-.timeline-view {
-  flex: 1; min-height: 0; position: relative;
-  display: flex; flex-direction: column;
-  background: var(--surface-0); font-size: 12px;
-}
-.timeline-head {
-  display: flex; align-items: center; gap: 9px; flex: none;
-  height: 30px; padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--surface-2);
-}
-.timeline-head .pane-btn { opacity: 1; }
-.timeline-title { font-weight: 600; font-size: 12px; flex: none; }
-.timeline-group {
-  flex: 1; min-width: 0; color: var(--ink-dim); font-size: 10.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.timeline-count { flex: none; color: var(--ink-dim); font-size: 10px; }
-.timeline-follow {
-  flex: none; font: inherit; font-size: 10.5px; cursor: pointer;
-  background: var(--surface-2); color: var(--ink-dim);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 8px;
-}
-.timeline-follow:hover { color: var(--ink); }
-.timeline-follow.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
-
-.timeline-controls {
-  display: flex; align-items: center; gap: 12px; flex: none; flex-wrap: wrap;
-  padding: 6px 10px; border-bottom: 1px solid var(--surface-2);
-}
-.timeline-windows, .timeline-chips { display: flex; gap: 4px; flex-wrap: wrap; }
-.timeline-chip {
-  font: inherit; font-size: 10.5px; cursor: pointer;
-  background: var(--surface-2); color: var(--ink-dim);
-  border: 1px solid var(--surface-2); border-radius: 10px; padding: 1px 9px;
-}
-.timeline-chip:hover { color: var(--ink); }
-.timeline-chip.window.on { background: var(--selection); color: var(--accent); border-color: var(--line-strong); }
-/* An OFF category chip stays legible: the human has to be able to read what
-   they are missing, which is the same reason the lane notes exist. */
-.timeline-chip.cat.on { color: var(--ink); border-color: currentColor; }
-.timeline-chip.cat.on::before {
-  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-  margin-right: 5px; vertical-align: middle; background: currentColor;
-}
-
-.timeline-body { flex: 1; overflow-y: auto; padding: 8px 0 10px; }
-.timeline-body::-webkit-scrollbar { width: 9px; }
-.timeline-body::-webkit-scrollbar-thumb {
-  background: var(--line); border-radius: 5px;
-  border: 2px solid var(--surface-0); background-clip: padding-box;
-}
-.timeline-chart { padding: 0 4px; }
-.timeline-svg { display: block; }
-.timeline-empty { padding: 18px 16px; color: var(--ink-dim); line-height: 1.5; }
-
-.timeline-tick { stroke: color-mix(in srgb, var(--ink) 5%, transparent); stroke-width: 1; }
-.timeline-tick-label { fill: var(--ink-dim); font-size: 9.5px; }
-.timeline-lane-rule { stroke: color-mix(in srgb, var(--ink) 4.5%, transparent); stroke-width: 1; }
-.timeline-lane-label { fill: var(--ink-dim); font-size: 10.5px; }
-.timeline-dot-g { cursor: pointer; }
-.timeline-dot { stroke: var(--surface-0); stroke-width: 1; }
-.timeline-dot.selected { stroke: var(--ink); stroke-width: 1.6; }
-.timeline-dot-g:hover .timeline-dot { stroke: var(--ink); }
-.timeline-dot-count { fill: var(--surface-0); font-size: 8px; font-weight: 600; pointer-events: none; }
-
-/* The category palette — one hue per lane, shared by the chip and its dots. */
-.timeline-lane-label.cat-group,  .timeline-chip.cat-group.on  { color: var(--id-violet); fill: var(--id-violet); }
-.timeline-lane-label.cat-agents, .timeline-chip.cat-agents.on { color: var(--id-azure); fill: var(--id-azure); }
-.timeline-lane-label.cat-work,   .timeline-chip.cat-work.on   { color: var(--id-cyan); fill: var(--id-cyan); }
-.timeline-lane-label.cat-gates,  .timeline-chip.cat-gates.on  { color: var(--id-amber); fill: var(--id-amber); }
-.timeline-lane-label.cat-github, .timeline-chip.cat-github.on { color: var(--id-lime); fill: var(--id-lime); }
-.timeline-lane-label.cat-ops,    .timeline-chip.cat-ops.on    { color: var(--ink-dim); fill: var(--ink-dim); }
-.timeline-dot.cat-group  { fill: var(--id-violet); }
-.timeline-dot.cat-agents { fill: var(--id-azure); }
-.timeline-dot.cat-work   { fill: var(--id-cyan); }
-.timeline-dot.cat-gates  { fill: var(--id-amber); }
-.timeline-dot.cat-github { fill: var(--id-lime); }
-.timeline-dot.cat-ops    { fill: var(--ink-dim); }
-
-/* Coverage honesty. These sentences are the feature's own guard against a
-   chart that looks complete when it isn't — styled as content, not as a
-   dismissible warning. */
-.timeline-notes { padding: 6px 12px 0; display: flex; flex-direction: column; gap: 3px; }
-.timeline-note {
-  color: var(--ink-dim); font-size: 10.5px; line-height: 1.45;
-  padding-left: 12px; position: relative; user-select: text;
-}
-.timeline-note::before { content: "·"; position: absolute; left: 3px; }
-.timeline-note.note-gh-unavailable { color: var(--state-attention); }
-
-.timeline-detail { padding: 8px 12px 0; }
-.timeline-detail-head {
-  display: flex; align-items: center; gap: 8px;
-  padding-bottom: 4px; border-bottom: 1px solid var(--surface-2);
-}
-.timeline-detail-title { flex: 1; min-width: 0; font-size: 11px; color: var(--ink); }
-.timeline-detail-row { border-bottom: 1px solid color-mix(in srgb, var(--ink) 3%, transparent); }
-.timeline-detail-top {
-  display: flex; gap: 7px; align-items: baseline; padding: 3px 0; cursor: pointer;
-}
-.timeline-detail-top:hover { background: color-mix(in srgb, var(--ink) 2%, transparent); }
-.timeline-detail-caret { flex: none; color: var(--ink-dim); font-size: 9px; width: 9px; }
-.timeline-detail-time { flex: none; color: var(--ink-dim); font-size: 10px; }
-.timeline-detail-kind { flex: none; color: var(--accent); font-size: 10px; }
-.timeline-detail-label { flex: 1; min-width: 0; color: var(--ink); user-select: text; }
-.timeline-detail-source { flex: none; color: var(--ink-dim); font-size: 9.5px; font-style: italic; }
-.timeline-detail-raw {
-  margin: 2px 0 6px 16px; padding: 6px 8px; max-height: 240px; overflow: auto;
-  background: var(--surface-1); border-radius: 5px;
-  color: var(--ink-dim); font-size: 10.5px; white-space: pre-wrap; user-select: text;
-}
-.timeline-detail-more {
-  padding: 5px 0; color: var(--ink-dim); font-size: 10.5px; font-style: italic;
-}
-
-.audit-row { padding: 1px 10px; border-bottom: 1px solid color-mix(in srgb, var(--ink) 3%, transparent); }
-.audit-top {
-  display: flex; align-items: baseline; gap: 8px; min-height: 22px;
-  padding: 2px 0;
-}
-.audit-top.expandable { cursor: pointer; }
-.audit-top.expandable:hover { background: var(--surface-1); }
-.audit-caret, .audit-caret-spacer {
-  flex: none; width: 10px; color: var(--ink-dim); font-size: 9px;
-}
-.audit-time {
-  flex: none; font-family: var(--font-mono);
-  font-size: 10px; color: var(--ink-dim);
-}
-.audit-actor {
-  flex: none; font-size: 9.5px; font-weight: 600; border-radius: 4px;
-  padding: 1px 6px; background: var(--surface-2); color: var(--ink-dim);
-  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.audit-actor.actor-loomux { background: color-mix(in srgb, var(--id-azure) 14%, transparent); color: var(--id-azure); }
-.audit-actor.actor-human { background: color-mix(in srgb, var(--id-lime) 16%, transparent); color: var(--id-lime); }
-.audit-action {
-  flex: none; font-family: var(--font-mono);
-  font-size: 10px; color: var(--accent); white-space: nowrap;
-}
-.audit-action.act-prompt-failed, .audit-action.act-submit-retries-skipped { color: var(--state-danger); }
-.audit-summary {
-  flex: 1; min-width: 0; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.audit-detail {
-  margin: 2px 0 6px 28px; padding: 8px 10px;
-  background: var(--surface-1); border-radius: 6px;
-  font-family: var(--font-mono); font-size: 11px;
-  line-height: 1.45; color: var(--ink);
-  white-space: pre-wrap; word-break: break-word; user-select: text;
-  max-height: 320px; overflow: auto;
-}
-
-/* -- group lifecycle panel -- */
-.group-view {
-  flex: 1; min-height: 0; position: relative;
-  display: flex; flex-direction: column;
-  background: var(--surface-0); font-size: 12px;
-  /* Contain the fixed chrome: without this, when the panel is dragged short the
-     non-scrolling rows overflow the box and paint over the drag bar + terminal
-     below (#83 finding 3). The bar is a flex sibling pinned to the overlay's
-     bottom edge, so clipping here keeps it reachable at every splitter position. */
-  overflow: hidden;
-}
-.group-head {
-  display: flex; align-items: center; gap: 9px; flex: none;
-  height: 30px; padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--surface-2);
-}
-.group-head .pane-btn { opacity: 1; }
-.group-title { font-weight: 600; font-size: 12px; flex: none; }
-.group-group {
-  flex: 1; min-width: 0; color: var(--ink-dim); font-size: 10.5px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-/* Staleness badge (#1608, plan #1600 Phase 1). The group view is served from
-   a published snapshot; when the publisher falls behind, the payload carries
-   its own age and this says so. Hidden entirely while current — a badge that
-   is always there is a badge nobody reads — and deliberately not alarming:
-   stale is a degraded surface that recovers itself, not an error. */
-.group-stale {
-  flex: none; font-size: 10px; font-weight: 600; letter-spacing: 0.02em;
-  padding: 1px 6px; border-radius: 999px;
-  color: var(--state-attention);
-  background: color-mix(in srgb, var(--state-attention) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--state-attention) 34%, transparent);
-  cursor: default;
-}
-.group-summary {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: none;
-  padding: 8px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-line { color: var(--ink); font-weight: 500; }
-
-/* -- max live-agent cap stepper -- */
-.group-maxrow {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-max { display: inline-flex; align-items: center; gap: 6px; }
-.group-max-label { color: var(--ink-dim); font-size: 11px; }
-.group-max-step {
-  font: inherit; font-size: 13px; line-height: 1; cursor: pointer;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px;
-  width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center;
-}
-.group-max-step:hover { border-color: var(--accent); }
-.group-max-step:disabled { opacity: 0.4; cursor: default; border-color: var(--surface-2); }
-.group-max-input {
-  font: inherit; font-size: 12px; text-align: center; width: 40px;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 4px;
-}
-.group-max-input:focus { outline: none; border-color: var(--accent); }
-.group-max-input:disabled { opacity: 0.5; }
-.group-max-note { color: var(--ink-dim); font-size: 10px; }
-.group-max-note.warn { color: var(--state-attention); }
-.group-max-err { color: var(--state-danger); font-size: 10px; }
-.group-compact-settings {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-compact-control { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-dim); font-size: 10px; }
-.group-compact-input {
-  width: 48px; font: inherit; font-size: 11px; text-align: center;
-  background: var(--surface-2); color: var(--ink); border: 1px solid var(--surface-2);
-  border-radius: 5px; padding: 2px 4px;
-}
-.group-compact-input:focus { outline: none; border-color: var(--accent); }
-.group-compact-input:disabled { opacity: 0.5; }
-.group-compact-error { color: var(--state-danger); font-size: 10px; }
-.group-cost { color: var(--ink-dim); font-size: 11px; }
-.group-cost-live { color: var(--ink-dim); font-size: 10px; opacity: 0.75; }
-
-/* -- workflow-mode chrome (#316): active workflow + armed merge gate -- */
-.group-workflow-row {
-  display: flex; flex-direction: column; gap: 4px; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-workflow-line { color: var(--ink-dim); font-size: 11px; line-height: 1.4; }
-/* Loud — this is the "gate names a reviewer this session can't spawn, merges
-   WILL bounce" case (#316's satisfiability guarantee), not a soft hint. */
-.group-workflow-warn {
-  font-size: 10.5px; line-height: 1.4; color: var(--state-danger);
-  background: color-mix(in srgb, var(--state-danger) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--state-danger) 35%, transparent); border-radius: 5px;
-  padding: 5px 8px;
-}
-.group-workflow-warn[hidden] { display: none; }
-
-/* -- the header workflow picker (#1689 slice D2): which workflow this group
-   runs, Review & apply, Edit…, and the drift chip. Wraps rather than
-   overflowing — the panel is an OVERLAY over the terminal and nothing here may
-   change its width (CLAUDE.md constraint 1). */
-.group-workflow-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.group-workflow-pick[hidden] { display: none; }
-.group-workflow-sel {
-  font: inherit; font-size: 11px; padding: 2px 4px; max-width: 220px;
-  color: var(--ink); background: var(--surface-1);
-  border: 1px solid var(--surface-2); border-radius: 4px;
-}
-.group-workflow-sel:disabled { opacity: 0.55; cursor: not-allowed; }
-/* A badge, not an alarm: the pinned roster is what RUNS and that is deliberate
-   (#222 rev-11 F2), so this says "the file moved" in the warning colour without
-   the danger box `-warn` above uses for a gate that will actually bounce. */
-.group-workflow-drift {
-  font-size: 10.5px; line-height: 1.3; color: var(--state-attention);
-  background: color-mix(in srgb, var(--state-attention) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--state-attention) 35%, transparent); border-radius: 5px;
-  padding: 2px 6px;
-}
-.group-workflow-drift[hidden] { display: none; }
-
-/* -- merge queue (#581 slice F) -- read-only chrome: target + in-flight batch
-   on the header line, one line per entry, and the truncation note. Same
-   density as the workflow row above it; it sits in the same overlay and never
-   resizes anything (constraint 1). */
-.group-mq-row {
-  display: flex; flex-direction: column; gap: 3px; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-mq-row[hidden] { display: none; }
-.group-mq-line { color: var(--ink-dim); font-size: 11px; line-height: 1.4; }
-.group-mq-entries { display: flex; flex-direction: column; gap: 2px; }
-.group-mq-entry { font-size: 10.5px; line-height: 1.4; color: var(--ink-dim); }
-.group-mq-entry.active { color: var(--ink); }
-.group-mq-entry.good { color: var(--state-ok); }
-/* Loud on purpose: `bad` is "this PR is not going to land as things stand"
-   (kicked back, in the bisect, or queued-but-blocked), which is the one row a
-   human scanning this panel has to act on. */
-.group-mq-entry.bad { color: var(--state-danger); }
-.group-mq-entry.muted { color: var(--ink-dim); opacity: 0.65; }
-.group-mq-note { font-size: 10px; line-height: 1.4; color: var(--ink-dim); opacity: 0.8; }
-.group-mq-note[hidden] { display: none; }
-/* A queue that exists and can't be read gets the same treatment as an
-   unsatisfiable gate — an unreadable queue must never look like an empty one. */
-.group-mq-row.problem .group-mq-line {
-  color: var(--state-danger);
-  background: color-mix(in srgb, var(--state-danger) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--state-danger) 35%, transparent); border-radius: 5px;
-  padding: 5px 8px;
-}
-
-/* -- lock resources (#858) -- one row per declared resource: who holds it and
-   how deep the queue behind it is. Same density and the same overlay as the
-   merge-queue row above; nothing here resizes anything (constraint 1). Hidden
-   outright for a repo that declares no `resources:`. */
-.group-lock-row {
-  display: flex; flex-direction: column; gap: 3px; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-lock-row[hidden] { display: none; }
-.group-lock-line { color: var(--ink-dim); font-size: 11px; line-height: 1.4; }
-.group-lock-entries { display: flex; flex-direction: column; gap: 2px; }
-/* One line, always. The full text (every holder and the whole queue) is in the
-   row's `title`, so clipping here loses nothing — and an agent-authored note is
-   an input to this row's WIDTH, which in docked/embed mode reaches the terminal
-   geometry through `minChromeHeight` -> `dividerFloors` -> `applyFit`. Wrapping
-   is by-design there for panel content, but agent text should not be what
-   drives it (rev-lead, PR #859 finding 12). Matches `.group-watch-line`. */
-.group-lock-entry {
-  font-size: 10.5px; line-height: 1.4; color: var(--ink-dim);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.group-lock-entry.held { color: var(--ink); }
-/* Amber = somebody is waiting on this — the panel's existing "needs your
-   attention" tone (.group-compaction-line, .pane-attn). */
-.group-lock-entry.waiting { color: var(--state-attention); }
-/* Loud only for an imminent reclaim: the state is about to change on its own,
-   and a build that thinks it is still serialized is about to stop being. */
-.group-lock-entry.urgent { color: var(--state-danger); }
-
-/* -- autonomous mode (#83) -- two dense rows, matching the max-agents row. */
-.group-autorow {
-  display: flex; flex-direction: column; gap: 6px; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-auto-head { display: flex; align-items: center; gap: 10px; }
-.group-auto-title { color: var(--ink); font-weight: 500; font-size: 12px; }
-/* Row B: merge gate + budget + inline meter on one wrapping line. */
-.group-auto-controls {
-  display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap;
-}
-.group-auto-check {
-  display: flex; align-items: center; gap: 5px;
-  color: var(--ink-dim); font-size: 11px; cursor: pointer; user-select: none;
-}
-/* A disabled toggle (e.g. auto-release off-autonomous, dangerous while autonomous)
-   reads as inert rather than clickable. */
-.group-auto-check:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
-/* Supervised dangerous mode: DANGER affordance. Amber-warning by default; when
-   actually engaged (`.on`) it goes solid danger so the risky state is unmissable. */
-.group-auto-check.danger { color: var(--state-danger); font-weight: 600; }
-.group-auto-check.danger input { accent-color: var(--state-danger); }
-.group-auto-check.danger.on {
-  background: color-mix(in srgb, var(--state-danger) 16%, transparent);
-  border-radius: 5px; padding: 1px 6px; margin: -1px -2px;
-}
-/* Row B2 (#778): full autonomy + its goal. Amber like the other "this widens what
-   agents may do" affordances, and solid once engaged so the mode in which the
-   orchestrator picks its own work is unmissable. The amber is --state-attention,
-   not --id-amber: this position's sibling variant (.danger, directly above) sits
-   on the state channel, and "how wide the orchestrator's leash is right now" is a
-   state of the group, not which thing it is. Same pigment either way; the token
-   name is the decision. */
-.group-auto-full { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
-.group-auto-check.full { color: var(--state-attention); font-weight: 600; }
-.group-auto-check.full input { accent-color: var(--state-attention); }
-.group-auto-check.full.on {
-  background: color-mix(in srgb, var(--state-attention) 16%, transparent);
-  border-radius: 5px; padding: 1px 6px; margin: -1px -2px;
-}
-.group-auto-goal { display: flex; align-items: center; gap: 6px; flex: 1 1 220px; min-width: 0; }
-.group-auto-binput.goal { flex: 1 1 auto; width: auto; min-width: 0; }
-/* Header chip: only rendered while the mode is live (the element is hidden
-   otherwise), so it never becomes background furniture. */
-.group-auto-chip {
-  font-size: 9.5px; font-weight: 600; letter-spacing: 0.03em;
-  border-radius: 4px; padding: 1px 7px; white-space: nowrap;
-  background: color-mix(in srgb, var(--state-attention) 18%, transparent);
-  color: var(--state-attention);
-  border: 1px solid color-mix(in srgb, var(--state-attention) 45%, transparent);
-}
-.group-auto-chip[hidden] { display: none; }
-.group-auto-budget { display: flex; align-items: center; gap: 6px; }
-.group-auto-blabel { color: var(--ink-dim); font-size: 11px; }
-.group-auto-binput {
-  font: inherit; font-size: 12px; width: 88px;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 6px;
-}
-.group-auto-binput:focus { outline: none; border-color: var(--accent); }
-.group-auto-berr { color: var(--state-danger); font-size: 10px; }
-/* Inline meter: a slim fixed-width bar + a compact text read, side by side. */
-.group-auto-meter { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.group-auto-bar {
-  flex: none; width: 60px; height: 5px; border-radius: 3px; overflow: hidden;
-  background: var(--surface-2); border: 1px solid var(--surface-2);
-}
-/* The budget meter is a THREE-STEP STATE RAMP — healthy, warn, over — so all three
-   variants sit on the state channel. An --id-* base here would be a channel mixed inside
-   one position: retune the identity hue for lane separability and the healthy bar follows
-   while its own siblings do not. Same pigment either way; the token name is the decision. */
-.group-auto-fill {
-  height: 100%; width: 0%; background: var(--state-ok); border-radius: 3px;
-  transition: width 0.3s ease;
-}
-.group-auto-fill.warn { background: var(--state-attention); }
-.group-auto-fill.over { background: var(--state-danger); }
-.group-auto-mlabel {
-  font-family: var(--font-mono);
-  font-size: 10px; color: var(--ink-dim); white-space: nowrap;
-}
-/* Row C: idle-tick knobs + live status, a slim line. */
-.group-auto-tick { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
-.group-auto-tickwrap {
-  display: inline-flex; align-items: center; gap: 5px;
-  cursor: pointer; user-select: none;
-}
-.group-auto-binput.sm { width: 52px; }
-.group-auto-unit { color: var(--ink-dim); font-size: 10px; }
-/* The autonomous tick's LIVE state, not a label for which thing this is. */
-.group-auto-status {
-  font-size: 10.5px; color: var(--state-working); white-space: nowrap;
-}
-.group-auto-status[hidden] { display: none; }
-.group-auto-suspend {
-  font-size: 10.5px; line-height: 1.4; color: var(--state-danger);
-  background: color-mix(in srgb, var(--state-danger) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--state-danger) 35%, transparent); border-radius: 5px;
-  padding: 5px 8px;
-}
-.group-paused-badge {
-  font-size: 9.5px; font-weight: 600; border-radius: 4px; padding: 1px 7px;
-  background: color-mix(in srgb, var(--state-attention) 16%, transparent); color: var(--state-attention);
-}
-
-/* -- release-grant control (#83): collapsed power action -- */
-.group-releaserow {
-  display: flex; flex-direction: column; gap: 6px; flex: none;
-  padding: 6px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.group-release-toggle {
-  align-self: flex-start; font: inherit; font-size: 11px; cursor: pointer;
-  background: none; border: none; color: var(--ink-dim); padding: 0;
-}
-.group-release-toggle:hover { color: var(--ink); }
-.group-release-body[hidden] { display: none; }
-.group-release-body { display: flex; flex-direction: column; gap: 6px; }
-.group-release-copy { color: var(--state-attention); font-size: 10px; line-height: 1.4; opacity: 0.9; }
-.group-release-inputs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.group-release-tag, .group-release-comment {
-  font: inherit; font-size: 12px;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 2px 6px;
-}
-.group-release-tag { width: 120px; }
-.group-release-comment { flex: 1; min-width: 140px; }
-.group-release-tag:focus, .group-release-comment:focus {
-  outline: none; border-color: var(--accent);
-}
-.group-btn.sm.armed {
-  background: color-mix(in srgb, var(--state-attention) 20%, transparent); color: var(--state-attention); border-color: color-mix(in srgb, var(--state-attention) 35%, transparent);
-}
-.group-release-err { color: var(--state-danger); font-size: 10px; }
-/* The roster is the ONLY shrinkable element: min-height:0 lets it collapse and
-   scroll so the fixed chrome above (header/summary/max/autonomous) and the
-   footer below always render — nothing clips under .group-view's overflow:hidden
-   (#83 rev-58). The clamp floor guarantees a sliver of it stays visible. */
-.group-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 8px; }
-.group-list::-webkit-scrollbar { width: 9px; }
-.group-list::-webkit-scrollbar-thumb {
-  background: var(--line); border-radius: 5px;
-  border: 2px solid var(--surface-0); background-clip: padding-box;
-}
-.group-empty { padding: 22px 16px; color: var(--ink-dim); line-height: 1.5; }
-/* .group-agent wraps one roster row + its optional watch-line (#248) so the
-   border-bottom separates AGENTS, not the row from its own watch line. */
-.group-agent { border-bottom: 1px solid color-mix(in srgb, var(--ink) 3%, transparent); }
-.group-row {
-  display: flex; align-items: baseline; gap: 9px; min-height: 24px;
-  padding: 3px 12px;
-}
-/* "⏳ waiting on …" (#248): text only, indented under the name column (role
-   chip 34px + 9px gap) so it reads as a note on that agent, not a new row. */
-.group-watch-line {
-  padding: 0 12px 4px 47px; font-size: 10px; color: var(--ink-dim);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-/* Compact-nudge status line (PR #329 round 6) — same indent/shape as the
-   watch-line above, only rendered while there's a real arm/reinjection/lost
-   outcome to narrate (see `compactionStatusLabel`). Reuses this app's
-   "amber = needs your attention" convention (#6, .pane-attn/.pane-held)
-   rather than the neutral watch-line color — a warmer tint without being
-   alarm-red. */
-.group-compaction-line {
-  padding: 0 12px 4px 47px; font-size: 10px; color: var(--state-attention);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.group-role {
-  flex: none; width: 34px; text-align: center;
-  font-size: 9px; font-weight: 700; border-radius: 4px; padding: 1px 0;
-  background: var(--surface-2); color: var(--ink-dim);
-}
-.group-role.role-orchestrator { background: color-mix(in srgb, var(--id-azure) 16%, transparent); color: var(--id-azure); }
-.group-role.role-worker { background: color-mix(in srgb, var(--id-jade) 16%, transparent); color: var(--id-jade); }
-.group-role.role-reviewer { background: color-mix(in srgb, var(--id-violet) 16%, transparent); color: var(--id-violet); }
-/* Planner (#47) — the row this table never gained, so a planner fell through to
-   the neutral base color while its chip also read "AGENT" (#222 §2a). */
-.group-role.role-planner { background: color-mix(in srgb, var(--id-amber) 16%, transparent); color: var(--id-amber); }
-/* Manager (#1161) — orchid, and a rule on every role surface from the start,
-   because the planner's absence above is what left a planner badge uncoloured
-   for as long as it did. Orchid because the constraint that governs a ROLE hue
-   is distinctness from the other ROLE hues, which is what a roster puts side by
-   side: it is the hue furthest from azure/jade/violet/amber. Rose is the
-   destructive-action dye and lime sits too close to the worker's jade. */
-.group-role.role-manager { background: color-mix(in srgb, var(--id-orchid) 16%, transparent); color: var(--id-orchid); }
-/* Lead (#2519) — cyan, the same distinctness constraint: the one identity hue
-   left that is distinct from the five role hues above (rose and lime are
-   spoken for by the manager's own argument, and orchid is the manager's). */
-.group-role.role-lead { background: color-mix(in srgb, var(--id-cyan) 16%, transparent); color: var(--id-cyan); }
-.group-role.role-quick { background: color-mix(in srgb, var(--id-azure) 16%, transparent); color: var(--id-azure); }
-/* "manager declared · not open" (#1433): a state of affairs the human should
-   see, not an alarm — the pane may be closed because they closed it. The
-   manager's own identity color rather than the attention palette, for the
-   reason `.pane-mail` uses it. */
-.group-manager-absent { color: var(--id-orchid); }
-/* The workflow block an agent IS (#222). Only rendered when it differs from the
-   role — i.e. never for the built-in roster. */
-.group-block {
-  flex: none; max-width: 96px;
-  font-size: 9.5px; font-family: var(--font-mono);
-  color: var(--ink-dim); background: var(--surface-2);
-  border-radius: 4px; padding: 1px 5px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.group-name {
-  flex: 1; min-width: 0; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.group-state { flex: none; color: var(--ink-dim); font-size: 10.5px; }
-.group-uptime, .group-agent-cost {
-  flex: none; font-family: var(--font-mono);
-  font-size: 10px; color: var(--ink-dim); min-width: 42px; text-align: right;
-}
-.group-agent-cost { min-width: 96px; }
-/* Compact-nudge context-window usage (PR #329 round 6) — same family as
-   uptime/cost (monospace, dim, right-aligned), a small always-on badge next
-   to them rather than its own line, since it's shown for nearly every
-   Claude agent, not just an exceptional case. */
-.group-context {
-  flex: none; font-family: var(--font-mono);
-  font-size: 10px; color: var(--ink-dim); min-width: 88px; text-align: right;
-}
-.group-actions {
-  display: flex; align-items: center; gap: 10px; flex: none;
-  padding: 8px 12px; border-top: 1px solid var(--surface-2);
-}
-.group-end-wrap { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.group-cleanup {
-  display: flex; align-items: center; gap: 4px;
-  color: var(--ink-dim); font-size: 10.5px; cursor: pointer; user-select: none;
-}
-.group-btn {
-  font: inherit; font-size: 11px; cursor: pointer;
-  background: var(--surface-2); color: var(--ink);
-  border: 1px solid var(--surface-2); border-radius: 5px; padding: 4px 12px;
-}
-.group-btn:hover { border-color: var(--accent); }
-.group-btn.sm { padding: 2px 9px; font-size: 10.5px; }
-.group-btn.on { background: color-mix(in srgb, var(--state-attention) 16%, transparent); color: var(--state-attention); border-color: color-mix(in srgb, var(--state-attention) 35%, transparent); }
-.group-btn.danger { color: var(--state-danger); border-color: color-mix(in srgb, var(--state-danger) 35%, transparent); }
-.group-btn.danger:hover { border-color: var(--state-danger); }
-.group-btn.danger.armed { background: var(--state-danger); color: var(--surface-0); border-color: var(--state-danger); }
-.group-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* -- graph column -- */
 .git-graph {
@@ -5190,13 +3985,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 /* In-file find trigger — bigger than a pane icon button, clearly labelled. */
 .fileedit-find { padding: 3px 12px; font-size: 13px; }
 
-.fileedit-banner {
-  flex: none; padding: 4px 10px; font-size: 12px;
-  color: var(--state-attention); background: color-mix(in srgb, var(--state-attention) 10%, transparent);
-  border-bottom: 1px solid var(--line);
-}
-.fileedit-banner[hidden] { display: none; }
-
 .fileedit-body { flex: 1 1 0; min-height: 0; display: flex; flex-direction: row; }
 
 /* Left column: search form (fixed) atop a scrolling tree. Width is set inline
@@ -5396,17 +4184,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 
 /* ---------- session restore (#194 P4) ---------- */
 
-/* Tab orchestration markers: a live icon on any tab running a group, and a
-   static ORCH chip on a tab holding a DORMANT restored group. Appended, not
-   editing the shared .tab-status selector. */
-.tab-orch {
-  flex: none; font-size: 9.5px; font-weight: 600; letter-spacing: 0.4px;
-  padding: 0 4px; border-radius: 4px; line-height: 1.7;
-}
-.tab-orch.live { color: var(--state-ok); background: color-mix(in srgb, var(--state-ok) 14%, transparent); }
-.tab-orch.dormant { color: var(--ink-dim); background: color-mix(in srgb, var(--ink) 5%, transparent); }
-.tab.active .tab-orch.dormant { color: var(--ink); }
-
 /* Cross-workspace channel dot (#271): a pane in this tab is connected — visible
    even while the tab is hidden/background, since the per-pane header chip alone
    only shows once you switch to it. Same chip look as .tab-orch.live. */
@@ -5434,7 +4211,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 .dormant-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .dormant-body { font-size: 12px; color: var(--ink-dim); line-height: 1.5; }
 /* #479: the warning glyph only ever shows in the error tone below — hidden
-   here so a plain "Resume group" card (nothing wrong, just needs a click)
+   here so a plain card (nothing wrong, just needs a click)
    never grows the extra vertical space for an icon it isn't using. */
 .dormant-icon { display: none; font-size: 20px; line-height: 1; }
 .dormant-btn {
@@ -5463,8 +4240,7 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
 @keyframes dormant-card-spin { to { transform: rotate(360deg); } }
 /* #479 B: "no resumable session" must read as unmistakably wrong, not just
    another neutral dormant card with different words — a dormant-agent card
-   (this build's ONLY current use) mounts straight into this tone, and a
-   "Resume group" card can land here too if the resume itself fails. Red
+   mounts straight into this tone. Red
    accent + a heading that says so + the warning icon `.dormant-icon` above
    only shows for this tone; the diagnostic body text (#440 — what makes a
    wrongly-unresumable session diagnosable) is never hidden or trimmed. */
@@ -5543,324 +4319,6 @@ button.orch-item:active { transform: translateX(2px) scale(0.995); }
   border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .restore-splash-btn.primary:hover { background: color-mix(in srgb, var(--accent) 34%, transparent); }
-
-/* ---------- the workflow pane (#222) ---------- */
-/* `.loomux/workflow.yml` as a surface: the roster + property form (which WRITES the
-   YAML), the raw YAML, and a READ-ONLY derived graph. Three views, one buffer. The
-   advisory/enforced distinction is carried in the styling on purpose — an edge the
-   orchestrator may reorder and a gate that physically blocks a merge must not look
-   alike. */
-.wf {
-  flex: 1; min-height: 0; min-width: 0;
-  display: flex; flex-direction: column;
-  background: var(--surface-0); font-size: 13px; outline: none;
-}
-
-.wf-head {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; border-bottom: 1px solid var(--line);
-  background: var(--surface-1);
-}
-/* The file button (#2944): it NAMES the open workflow and OPENS the list of the repo's
-   other workflows plus New workflow. Styled as text rather than as a .wf-btn because naming
-   the file is its first job and it sits where the label always sat: the caret and the hover
-   are what say it is pressable. */
-.wf-path {
-  color: var(--ink); font-family: var(--font-mono); font-size: 12px;
-  padding: 2px 6px; border-radius: 6px; cursor: pointer; text-align: left;
-  border: 1px solid transparent; background: transparent;
-}
-.wf-path:hover { background: var(--surface-2); border-color: var(--line); }
-.wf-dirty { color: var(--accent); font-size: 10px; }
-.wf-spacer { flex: 1; }
-.wf-status { font-size: 11.5px; }
-.wf-status.wf-ok { color: var(--state-ok); }
-.wf-status.wf-warning { color: var(--state-attention); }
-.wf-status.wf-error { color: var(--state-danger); }
-
-.wf-btn {
-  padding: 3px 10px; border-radius: 6px; cursor: pointer;
-  border: 1px solid var(--line); background: var(--surface-1); color: var(--ink);
-  font-size: 12px;
-}
-.wf-btn:hover:not(:disabled) { background: var(--surface-2); }
-.wf-btn:disabled { opacity: 0.45; cursor: default; }
-/* A pressed toggle (the YAML surface switch) — it is a MODE, not an action, so it has to look
-   different while it is on. It borrows --selection, the same fill the active roster row uses:
-   "this one is on" is one idea in this pane, so it gets one colour. The `:hover` rule above is
-   (0,3,0) and this is (0,2,0), so without the second selector the plain hover background wins
-   ON SPECIFICITY, whatever the source order — and the toggle would drop its pressed look under
-   the pointer, i.e. exactly while the human is deciding whether it is on. Hover feedback moves
-   to the border instead, so both states can be true at once. */
-.wf-btn.active { border-color: var(--line-strong); background: var(--selection); color: var(--ink); }
-.wf-btn.active:hover:not(:disabled) { background: var(--selection); border-color: var(--accent); }
-.wf-btn-primary { border-color: var(--line-strong); background: color-mix(in srgb, var(--accent) 20%, transparent); }
-.wf-btn-danger { border-color: color-mix(in srgb, var(--state-danger) 50%, transparent); color: var(--state-danger); align-self: flex-start; }
-
-/* The START surface (v2). A repo with no workflow is the NORMAL beginning of every repo, so
-   this is a front door, not an apology — and a front door is a doorway, not a hall. It sits at
-   the TOP of the pane rather than centred in a screenful of nothing: the old empty state spent
-   a whole pane on two sentences, which is what the human called out. */
-.wf-start {
-  flex: none; display: flex; flex-direction: column; gap: 10px;
-  padding: 18px 20px; border-bottom: 1px solid var(--line);
-  background: var(--surface-1);
-}
-.wf-start-head { display: flex; align-items: baseline; gap: 10px; }
-.wf-start-title { font-size: 14px; font-weight: 650; color: var(--ink); }
-.wf-start-path {
-  font-size: 11.5px; color: var(--ink-dim);
-  font-family: var(--font-mono);
-}
-.wf-start-body { font-size: 12.5px; color: var(--ink-dim); line-height: 1.6; max-width: 74ch; }
-.wf-start-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-/* The roster the button is about to write — cheaper than a paragraph, and it is the thing they
-   actually want to know before they press it. */
-.wf-start-preview { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.wf-chip {
-  padding: 2px 9px; border-radius: 999px; font-size: 11.5px;
-  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
-}
-.wf-chip-planner { border-color: var(--id-amber); }
-.wf-chip-worker { border-color: var(--id-jade); }
-.wf-chip-reviewer { border-color: var(--id-violet); }
-.wf-start-gate { font-size: 11.5px; color: var(--id-amber); }
-
-.wf-body { flex: 1; min-height: 0; display: flex; }
-
-/* The roster: the workflow, every block, the gate — one column, one click each. */
-.wf-roster {
-  width: 210px; flex: none; overflow: auto;
-  border-right: 1px solid var(--line); background: var(--surface-1);
-  display: flex; flex-direction: column; padding: 6px;
-}
-.wf-roster-head {
-  font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
-  color: var(--ink-dim); padding: 8px 6px 4px;
-}
-.wf-row {
-  display: flex; align-items: center; gap: 6px; text-align: left;
-  padding: 6px 8px; border-radius: 6px; cursor: pointer;
-  border: 1px solid transparent; background: transparent; color: var(--ink);
-  font-size: 12.5px; width: 100%;
-}
-.wf-row:hover { background: var(--surface-2); }
-.wf-row.active { background: var(--selection); border-color: var(--line-strong); }
-.wf-row-main { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wf-row-sub { color: var(--ink-dim); font-size: 11px; }
-.wf-row-bad { color: var(--state-danger); font-weight: 700; }
-.wf-add {
-  margin: 4px 0 0; padding: 5px 8px; border-radius: 6px; cursor: pointer;
-  border: 1px dashed var(--line); background: transparent; color: var(--ink-dim);
-  font-size: 12px; text-align: left;
-}
-.wf-add:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
-.wf-add:disabled { opacity: 0.4; cursor: default; }
-
-/* The canvas (or the raw YAML in its place) with the inspector DOCKED beside it (#880). There
-   are no tabs: selecting something on the canvas and seeing its editor used to be two acts, and
-   the canvas only ever performed the first. The inspector is a fixed-width column so the canvas
-   keeps every pixel that is left — the pane's own split behavior is #885, not this. */
-.wf-main { flex: 1; min-width: 0; display: flex; }
-.wf-surface { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.wf-inspector {
-  width: 340px; flex: none; min-height: 0; display: flex; flex-direction: column;
-  border-left: 1px solid var(--line); background: var(--surface-1);
-}
-/* The header is what makes a canvas click legible from across the pane: it names the selection,
-   and the sub-line carries the block's ID — the thing edges and the gate reference. */
-.wf-insp-head {
-  display: flex; flex-direction: column; gap: 2px;
-  padding: 8px 12px; border-bottom: 1px solid var(--surface-2);
-}
-.wf-insp-title {
-  font-size: 13px; font-weight: 650; color: var(--ink);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-.wf-insp-sub {
-  font-size: 11px; color: var(--ink-dim);
-  font-family: var(--font-mono);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
-
-.wf-form, .wf-yaml, .wf-graph { flex: 1; min-height: 0; overflow: auto; }
-/* No `.wf-form-title` any more (#880): each form used to open with its own <h3> naming the
-   thing being edited, which the docked inspector's header now says one line above it — the same
-   string, twice, 8px apart. The header is the one that stays, because it is the one that is
-   always there and the one that carries the block's id. */
-.wf-fields { display: flex; flex-direction: column; gap: 14px; padding: 14px 16px; max-width: 680px; }
-.wf-field { display: flex; flex-direction: column; gap: 4px; }
-.wf-label { font-size: 11.5px; color: var(--ink-dim); }
-.wf-hint { font-size: 11px; color: var(--ink-dim); line-height: 1.5; }
-/* #1176: a read-only list inside a form field — the routing rules the pane
-   round-trips but does not yet offer a control for. Styled as data, not as a
-   disabled input, so it does not read as a control that stopped working. */
-.wf-static { display: flex; flex-direction: column; gap: 3px; }
-.wf-static-row { font-family: var(--font-mono); font-size: 11px; color: var(--ink-dim); }
-.wf-note {
-  margin: 0; font-size: 11.5px; color: var(--ink-dim); line-height: 1.6;
-  border-left: 2px solid var(--line); padding-left: 10px;
-}
-.wf-input {
-  padding: 5px 8px; border-radius: 6px; font-size: 12.5px;
-  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
-}
-.wf-input:disabled { opacity: 0.6; }
-.wf-textarea {
-  font-family: var(--font-mono);
-  line-height: 1.5; resize: vertical;
-}
-.wf-checks { display: flex; flex-direction: column; gap: 4px; }
-.wf-check { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px; }
-.wf-check-label.wf-bad { color: var(--state-danger); }
-/* A `.wf-check` row that carries a TEXT FIELD rather than a checkbox — one `allow:` tool
-   pattern and its ✕ (#1020). The input takes the row because the values are long
-   (`Bash(gh pr view --json title,body)`); `min-width: 0` is what lets it actually shrink
-   inside the flex row instead of forcing the inspector column wider. */
-.wf-check > .wf-input { flex: 1; min-width: 0; }
-.wf-blocked {
-  margin: 12px; padding: 12px 14px; border-radius: 8px; line-height: 1.6;
-  border: 1px solid color-mix(in srgb, var(--state-danger) 40%, transparent); background: color-mix(in srgb, var(--state-danger) 8%, transparent);
-  color: var(--ink); font-size: 12.5px;
-}
-/* The way out of the blocked state, in the blocked state: the raw file is where the fix is. */
-.wf-blocked .wf-btn { display: block; margin-top: 10px; }
-
-/* The raw YAML. A plain textarea, not the CodeMirror editor: this buffer is a few dozen
-   lines of a closed schema, and the findings strip below already carries the diagnostics
-   an editor gutter would. */
-.wf-yaml { display: flex; }
-.wf-yaml-area {
-  flex: 1; border: none; outline: none; resize: none; padding: 12px 14px;
-  background: var(--surface-term); color: var(--ink);
-  font-family: var(--font-mono);
-  font-size: 12.5px; line-height: 1.55; tab-size: 2;
-}
-
-/* The CANVAS (v2 — it edits the file now). Everything it can do goes through the pure model
-   and out through the canonical formatter, so it is a second way to edit the workflow, never a
-   second source of truth. Positions are the one thing it owns, and they live in a different
-   file entirely (.loomux/workflow.layout.json). */
-.wf-graph { display: flex; flex-direction: column; }
-.wf-graph-bar {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 6px 10px; border-bottom: 1px solid var(--surface-2);
-}
-.wf-graph-hint { font-size: 11px; color: var(--ink-dim); }
-.wf-graph-bar .wf-legend { margin-left: auto; border: none; padding: 0; }
-.wf-graph-scroll { flex: 1; overflow: auto; padding: 8px; }
-.wf-graph-svg { display: block; touch-action: none; user-select: none; }
-
-/* A node you can pick up. The cursor is the affordance — a box that moves under the pointer
-   without ever having said it could is a box people don't try to move. */
-.wf-node-g { cursor: grab; }
-.wf-node-g.selected .wf-node { stroke-width: 2; stroke: var(--accent); }
-.wf-node-g:active { cursor: grabbing; }
-/* The port you drag an edge FROM. Drawn, because a gesture nobody can see is a gesture nobody
-   performs; it grows on hover so the 12px hit radius is honest about where it is. */
-.wf-port { fill: var(--surface-1); stroke: var(--ink-faint); stroke-width: 1.5; }
-.wf-port-out { cursor: crosshair; }
-.wf-node-g:hover .wf-port-out { fill: var(--accent); stroke: var(--accent); r: 6; }
-.wf-port-in { fill: var(--ink-faint); stroke: none; }
-/* The DROP affordance (#1387/#1388). A rubber band in flight lights up the target it would
-   land on — green when the release connects, danger when it would only earn a toast — so the
-   answer arrives while the human can still act on it rather than after they let go. Both
-   classes are set from the same `dropError` the release itself asks, so the dot that lights
-   up green is the one that actually takes the edge.
-   `r` is animatable as a CSS property on an SVG circle (the same trick .wf-port-out's hover
-   already uses); the fill is what carries the meaning, the size is what makes it findable. */
-/* The GATE's arrival dot is decoration only. Unlike a block's, it is not inside any rect the
-   canvas hit-tests, so a press on it would miss the gate box's own handler and fall through to
-   the edge hit-test — which, since every gate line converges exactly there, would select an
-   arbitrary one of them instead of the gate. */
-.wf-port-gate { pointer-events: none; }
-.wf-port-in.wf-drop-ok { fill: var(--state-ok); stroke: var(--state-ok); r: 6; }
-.wf-port-in.wf-drop-bad { fill: var(--state-danger); stroke: var(--state-danger); r: 6; }
-/* The gate BOX's own arming cue carries no colour token, and that is the channel rule rather
-   than an omission: its fill and stroke are --id-amber, which answers "which thing is this",
-   and painting the same two properties with a --state-* token in a variant would make one
-   position answer two questions (test/theme.test.ts, "no position mixes the state and identity
-   channels across its own variants"). So the box thickens and stops dashing — it is a wider
-   target and it is what the pointer is over — while the ok/bad ANSWER is on its in-port dot,
-   in exactly the same green/red a block's dot uses. One visual language for every drop
-   target, which is the point: the gate accepts a line the way a block does. */
-/* A ghost is a drop target that can only ever refuse, so it gets the "you are over me" half
-   of the cue and never the green one — its stroke is already --state-danger, which IS the
-   answer. There is deliberately no .wf-node-ghost.wf-drop-ok: nothing can make one legal. */
-.wf-node-ghost.wf-drop-bad { stroke-width: 2.5; }
-.wf-gate-box.wf-drop-ok { stroke-width: 2.5; stroke-dasharray: none; }
-.wf-gate-box.wf-drop-bad { stroke-width: 2.5; }
-.wf-node { fill: var(--surface-2); stroke: var(--line); stroke-width: 1; }
-/* Identity, not interaction: a node's stroke says WHICH role it is. It was --accent, which
-   is token-identical to the selected-node stroke above, so the graph could not draw a
-   selected orchestrator at all. */
-.wf-node-orchestrator { stroke: var(--id-azure); }
-.wf-node-worker { stroke: var(--id-jade); }
-.wf-node-reviewer { stroke: var(--id-violet); }
-.wf-node-planner { stroke: var(--id-amber); }
-/* #1161. `renderNode` classes a node from `isBlockKind(kind)`, so a declared
-   manager block already draws `.wf-node-manager` — without this rule it would
-   fall through to `.wf-node`'s neutral --line stroke and read as no role at
-   all, which is the failure the role table exists to prevent. */
-.wf-node-manager { stroke: var(--id-orchid); }
-/* #2519. A lead pane carries an OrchRole like any other identity, so the
-   canvas keeps the one-role-table rule: a class the union declares gets a
-   stroke, never the neutral fall-through. (A lead is never a workflow BLOCK —
-   this rule exists for table completeness, matching the manager's.) */
-.wf-node-lead { stroke: var(--id-cyan); }
-/* #3679. Table completeness, like the lead's: a quick root is never a workflow
-   block, and a class the union declares still gets a stroke. */
-.wf-node-quick { stroke: var(--id-azure); }
-.wf-node-unknown, .wf-node-ghost { stroke: var(--state-danger); stroke-dasharray: 4 3; }
-.wf-node-title { fill: var(--ink); font-size: 12.5px; font-weight: 600; }
-.wf-node-sub { fill: var(--ink-dim); font-size: 11px; }
-/* ADVISORY: a plain solid arrow. It declares intent; the orchestrator still schedules. */
-.wf-edge { fill: none; stroke: var(--ink-faint); stroke-width: 1.5; }
-.wf-edge-broken { stroke: var(--state-danger); stroke-dasharray: 3 3; }
-/* The edge being dragged out of a port — not yet a fact about the workflow, and drawn like it. */
-.wf-edge-draft { stroke: var(--accent); stroke-dasharray: 4 4; pointer-events: none; }
-.wf-edge-g .wf-edge { transition: stroke 0.1s var(--ease); }
-.wf-edge-g:hover .wf-edge, .wf-edge-g.selected .wf-edge { stroke: var(--accent); stroke-width: 2.5; }
-/* The ✕ that erases an edge: hidden until you mean it (hover, or the edge is selected), so the
-   canvas isn't a field of delete buttons. It sits on the CURVE's midpoint — see edgeMidpoint. */
-.wf-edge-del { opacity: 0; cursor: pointer; transition: opacity 0.1s var(--ease); }
-.wf-edge-g:hover .wf-edge-del, .wf-edge-g.selected .wf-edge-del { opacity: 1; }
-.wf-edge-del circle { fill: var(--surface-2); stroke: var(--state-danger); stroke-width: 1.5; }
-.wf-edge-del-x { fill: var(--state-danger); font-size: 11px; font-weight: 700; pointer-events: none; }
-/* ENFORCED: amber and dashed, into a gate box shaped nothing like a block. The two are
-   drawn differently because only ONE of them can stop a merge. */
-.wf-edge-gate { stroke: var(--id-amber); stroke-dasharray: 5 4; }
-.wf-gate-box { fill: color-mix(in srgb, var(--id-amber) 8%, transparent); stroke: var(--id-amber); stroke-width: 1.5; stroke-dasharray: 5 4; }
-.wf-gate-title { fill: var(--id-amber); font-size: 12.5px; font-weight: 650; }
-.wf-gate-sub { fill: var(--ink-dim); font-size: 11px; }
-.wf-legend { display: flex; gap: 16px; padding: 6px 12px; border-top: 1px solid var(--surface-2); }
-.wf-legend-item { font-size: 11px; color: var(--ink-dim); }
-.wf-legend-gate { color: var(--id-amber); }
-
-/* The pre-run validation pass, always visible: what is wrong, and WHERE. Click one and
-   it takes you to the block (or the line) it is about. */
-.wf-findings {
-  flex: none; max-height: 132px; overflow: auto;
-  border-top: 1px solid var(--line); background: var(--surface-1);
-  display: flex; flex-direction: column;
-}
-.wf-finding {
-  display: flex; gap: 8px; align-items: baseline; text-align: left; width: 100%;
-  padding: 5px 12px; font-size: 12px; line-height: 1.45;
-  border: none; background: transparent; color: var(--ink); cursor: pointer;
-}
-button.wf-finding:hover { background: var(--surface-2); }
-.wf-finding-where {
-  flex: none; min-width: 76px; color: var(--ink-dim); font-size: 11px;
-  font-family: var(--font-mono);
-}
-.wf-finding.wf-error .wf-finding-msg { color: var(--state-danger); }
-.wf-finding.wf-warning .wf-finding-msg { color: var(--state-attention); }
-.wf-finding.wf-ok { color: var(--ink-dim); cursor: default; }
-.wf-inline-findings { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
-.wf-inline-findings .wf-finding { display: list-item; padding: 0; cursor: default; }
-.wf-inline-findings .wf-error { color: var(--state-danger); }
-.wf-inline-findings .wf-warning { color: var(--state-attention); }
 
 /* ================ the right-side dock (#1020 item 6, #934; autosize #1150) ==================
  *
@@ -6061,1093 +4519,15 @@ button.wf-finding:hover { background: var(--surface-2); }
   content-visibility: hidden;
 }
 
-/* ── token charts (#2011 slice C) ─────────────────────────────────────────
-   Colour carries the BLOCK; the CLI is carried by line style and bar hatch,
-   so two CLIs of one block are told apart in greyscale, in print and by a
-   reader with a colour-vision deficiency. That second channel is not a
-   nicety here: the identity octet's azure/violet pair is ΔE 5.7 in normal
-   vision, so colour alone is never allowed to be the only difference.
-
-   The hue classes are ordered by the MEASURED categorical sequence
-   (tokencharts.ts's HUE_ORDER), not by theme.ts's declaration order — see
-   that constant for the search and the figures. */
-.tokens-view {
-  display: flex; flex-direction: column; height: 100%; min-height: 0;
-  background: var(--surface-1); color: var(--ink);
-}
-.tokens-head {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line);
-}
-.tokens-head .pane-btn { opacity: 1; }
-.tokens-title { font-weight: 600; font-size: 12px; flex: none; }
-.tokens-group {
-  font-size: 10px; color: var(--ink-dim); font-family: var(--font-mono);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
-}
-.tokens-count { flex: none; color: var(--ink-dim); font-size: 10px; }
-.tokens-follow {
-  flex: none; font-size: 10px; padding: 2px 7px; border-radius: 4px;
-  border: 1px solid var(--line); background: transparent; color: var(--ink-dim); cursor: pointer;
-}
-.tokens-follow:hover { color: var(--ink); }
-.tokens-follow.on {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-}
-
-/* Filters in ONE row above the charts. */
-.tokens-controls {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 6px 12px; border-bottom: 1px solid var(--line);
-}
-.tokens-windows, .tokens-metrics { display: flex; gap: 4px; flex-wrap: wrap; }
-.tokens-chip {
-  font-size: 10px; padding: 2px 7px; border-radius: 4px; cursor: pointer;
-  border: 1px solid var(--line); background: transparent; color: var(--ink-dim);
-}
-.tokens-chip:hover { color: var(--ink); }
-.tokens-chip.on {
-  background: var(--selection); color: var(--accent); border-color: var(--line-strong);
-}
-.tokens-chip.collapse { margin-left: auto; }
-
-.tokens-body { flex: 1; overflow-y: auto; padding: 8px 0 12px; min-height: 0; }
-.tokens-body::-webkit-scrollbar { width: 9px; }
-.tokens-body::-webkit-scrollbar-thumb {
-  background: var(--surface-2); border-radius: 5px;
-}
-.tokens-section-title {
-  font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em;
-  color: var(--ink-faint); padding: 10px 12px 4px;
-}
-.tokens-empty { padding: 18px 16px; color: var(--ink-dim); line-height: 1.5; }
-.tokens-hint { padding: 6px 12px; color: var(--ink-faint); font-size: 10.5px; }
-
-/* The legend. Always present for two or more series — identity is never
-   carried by colour alone. */
-.tokens-legend { padding: 0 12px 6px; display: flex; flex-direction: column; gap: 6px; }
-.tokens-lifetime {
-  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
-  font-size: 10.5px; color: var(--ink-dim);
-}
-.tokens-lifetime-item { display: inline-flex; align-items: baseline; gap: 4px; }
-.tokens-lifetime-label { color: var(--ink-faint); }
-/* Values wear TEXT tokens, never a series colour — a number is text. */
-.tokens-lifetime-value { color: var(--ink); font-variant-numeric: tabular-nums; }
-.tokens-lifetime-item.total .tokens-lifetime-value { font-weight: 600; }
-.tokens-lifetime-op { color: var(--ink-faint); }
-.tokens-legend-keys { display: flex; gap: 10px; flex-wrap: wrap; }
-.tokens-legend-key { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; }
-.tokens-swatch { flex: none; }
-.tokens-legend-label { color: var(--ink); font-family: var(--font-mono); }
-.tokens-legend-total { color: var(--ink-faint); font-variant-numeric: tabular-nums; }
-
-/* The plot. Recessive grid and axes; the data is the only thing with weight. */
-/* Zoom, pan, hover and mark clicks are handled on .tokens-plot itself
-   (#3505), never on an SVG child: the SVG is rebuilt by every render, so
-   everything inside it is inert and the pointer's target is always the
-   container or its persistent surface. The hover readout floats over the
-   plot and must stay inert too, or it would take the events itself. */
-.tokens-plot { position: relative; padding: 0 4px; }
-.tokens-plot.has-plot { cursor: crosshair; touch-action: none; user-select: none; }
-.tokens-plot.has-plot.on-mark { cursor: pointer; }
-.tokens-plot.dragging { cursor: grabbing; }
-.tokens-svg { display: block; }
-.tokens-svg, .tokens-svg * { pointer-events: none; }
-.tokens-hover-readout { position: absolute; pointer-events: none; z-index: 5; white-space: pre-line; max-width: 340px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--ink); font: 11px/1.4 var(--font-mono); }
-.tokens-custom-chip { display: none; cursor: pointer; color: var(--accent); font-size: 11px; }
-.tokens-custom-chip.visible { display: inline-flex; }
-.tokens-counter-label { font-size: 10px; color: var(--ink-faint); }
-/* The trend plots: one small plot per derived metric, under the chart and on
-   its x-window (#3505). Plot padding matches the chart's, so a date lines up
-   vertically across all of them. */
-.tokens-metric-trends { padding: 4px 4px 8px; }
-.tokens-metric-trends > .tokens-section-title { padding-left: 8px; }
-.tokens-trend { margin-top: 6px; }
-.tokens-trend-head { display: flex; gap: 10px; align-items: baseline; padding: 0 8px; font-size: 10.5px; }
-.tokens-trend-name { color: var(--ink); }
-.tokens-trend-n { color: var(--ink-faint); font-size: 10px; }
-.tokens-trend-svg { display: block; }
-.tokens-trend-svg, .tokens-trend-svg * { pointer-events: none; }
-.tokens-trend-empty { padding: 6px 8px 6px 56px; color: var(--ink-dim); font-size: 10.5px; }
-/* One ink for every trend: each is its own labelled plot, so no hue has to
-   carry identity, and the state hues are reserved for agent state. */
-.tokens-trend-line { fill: none; stroke: var(--ink-dim); stroke-width: 1.5; stroke-linejoin: round; }
-.tokens-trend-dot { fill: var(--ink-dim); }
-/* The group scorecard, and the breakdown folded under it (closed by default). */
-.tokens-card { padding: 0 12px 6px; }
-.tokens-card-table { width: 100%; }
-.tokens-breakdown { margin: 6px 12px; border-top: 1px solid var(--line); }
-.tokens-breakdown-summary { cursor: pointer; padding: 8px 0 4px; font-size: 10.5px; color: var(--ink-dim); }
-.tokens-breakdown-summary:hover { color: var(--ink); }
-.tokens-grid { stroke: color-mix(in srgb, var(--ink) 6%, transparent); stroke-width: 1; }
-.tokens-tick { stroke: color-mix(in srgb, var(--ink) 4%, transparent); stroke-width: 1; }
-.tokens-tick-label, .tokens-y-label { fill: var(--ink-faint); font-size: 9.5px; }
-.tokens-y-label { font-variant-numeric: tabular-nums; }
-.tokens-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.tokens-direct-label { font-size: 9.5px; font-family: var(--font-mono); }
-
-/* The change marks. Under the lines, so a vertical never hides a point. */
-.tokens-mark {
-  stroke: var(--state-attention); stroke-width: 1; stroke-dasharray: 3 3;
-}
-.tokens-mark-label {
-  fill: var(--state-attention); font-size: 9.5px; font-family: var(--font-mono);
-}
-.tokens-mark-g.selected .tokens-mark { stroke-width: 2; stroke-dasharray: none; }
-
-/* The hover layer. A line chart without one is a picture. */
-.tokens-crosshair {
-  stroke: color-mix(in srgb, var(--ink) 30%, transparent); stroke-width: 1; pointer-events: none;
-}
-
-/* The stacked bars. */
-.tokens-bars { padding: 0 12px; }
-.tokens-bar-row {
-  display: flex; align-items: center; gap: 8px; height: 26px; font-size: 10.5px;
-}
-.tokens-bar-label {
-  flex: 0 0 30%; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--ink);
-}
-/* The two group-wide bars read as chrome rather than as features — they are
-   a different KIND of row, not a smaller one. */
-.tokens-bar-row.kind-unattributed .tokens-bar-label,
-.tokens-bar-row.kind-orchestrator .tokens-bar-label {
-  color: var(--ink-dim); font-style: italic;
-}
-.tokens-bar-track { flex: 1; min-width: 0; }
-.tokens-bar-svg { display: block; width: 100%; }
-.tokens-seg { stroke: none; }
-.tokens-bar-value {
-  flex: none; min-width: 48px; text-align: right;
-  color: var(--ink); font-variant-numeric: tabular-nums;
-}
-.tokens-bar-cost {
-  flex: none; min-width: 62px; text-align: right;
-  color: var(--ink-faint); font-variant-numeric: tabular-nums;
-}
-/* An estimated or mixed cost is marked, never printed as though it were a
-   bill. Colour is not the only channel: the title attribute says which. */
-.tokens-bar-cost.cost-estimated, .tokens-bar-cost.cost-mixed { font-style: italic; }
-
-/* The before/after readout — the table view the chart's key numbers also
-   exist in, not only as marks. */
-.tokens-readout { padding: 8px 12px 0; }
-.tokens-readout-head {
-  display: flex; align-items: baseline; gap: 8px;
-  padding-bottom: 4px; border-bottom: 1px solid var(--surface-2);
-}
-.tokens-readout-title { flex: none; font-size: 11px; color: var(--ink); }
-.tokens-readout-scope { flex: 1; min-width: 0; font-size: 10px; color: var(--ink-faint); }
-.tokens-table { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-top: 4px; }
-.tokens-table th {
-  text-align: left; font-weight: 500; color: var(--ink-faint);
-  padding: 3px 6px; border-bottom: 1px solid var(--surface-2);
-}
-.tokens-table td { padding: 3px 6px; color: var(--ink-dim); }
-.tokens-row-total td { color: var(--ink); font-weight: 600; }
-.tokens-cell-key { font-family: var(--font-mono); }
-.tokens-cell-num { text-align: right; font-variant-numeric: tabular-nums; }
-
-/* The scorecard section (slice D) reuses the readout's table vocabulary —
-   same table, same cells — and adds only its own spacing. */
-.tokens-scorecard { padding: 8px 12px 0; }
-.tokens-scorecard .tokens-note { margin-top: 4px; }
-/* Direction is a STATE (is this better or worse), so it takes state dyes —
-   never an identity hue, which would mix two channels in one position. */
-.tokens-cell-num.up { color: var(--state-attention); }
-.tokens-cell-num.down { color: var(--state-ok); }
-
-/* Coverage honesty. These sentences are the feature's own guard against a
-   chart that looks complete when it isn't — styled as content, not as a
-   dismissible warning. */
-.tokens-notes { padding: 8px 12px 0; display: flex; flex-direction: column; gap: 3px; }
-.tokens-note {
-  color: var(--ink-dim); font-size: 10.5px; line-height: 1.45;
-  padding-left: 12px; position: relative; user-select: text;
-}
-.tokens-note::before { content: "·"; position: absolute; left: 3px; }
-
-/* The categorical hues, in HUE_ORDER. Identity channel throughout: these
-   answer "which block is this", never "how is it doing".
-
-   Lines and labels are separate rules ON PURPOSE. A line takes `stroke`
-   ONLY: these selectors are two classes, so a `fill` here outranks
-   `.tokens-line { fill: none }` and every polyline is filled, the fill
-   closing with a chord from its last point back to its first — the grey
-   wedge of #3449. The direct label is text, so it needs the fill. */
-.tokens-line.tok-hue-jade   { stroke: var(--id-jade); }
-.tokens-line.tok-hue-violet { stroke: var(--id-violet); }
-.tokens-line.tok-hue-amber  { stroke: var(--id-amber); }
-.tokens-line.tok-hue-cyan   { stroke: var(--id-cyan); }
-.tokens-line.tok-hue-rose   { stroke: var(--id-rose); }
-.tokens-line.tok-hue-azure  { stroke: var(--id-azure); }
-.tokens-line.tok-hue-lime   { stroke: var(--id-lime); }
-.tokens-line.tok-hue-orchid { stroke: var(--id-orchid); }
-/* A ninth block. The neutral ramp, NOT a recycled hue — a repeated colour
-   would be a false claim that two blocks are one. */
-.tokens-line.tok-hue-neutral { stroke: var(--ink-dim); }
-
-.tokens-direct-label.tok-hue-jade    { stroke: var(--id-jade); fill: var(--id-jade); }
-.tokens-direct-label.tok-hue-violet  { stroke: var(--id-violet); fill: var(--id-violet); }
-.tokens-direct-label.tok-hue-amber   { stroke: var(--id-amber); fill: var(--id-amber); }
-.tokens-direct-label.tok-hue-cyan    { stroke: var(--id-cyan); fill: var(--id-cyan); }
-.tokens-direct-label.tok-hue-rose    { stroke: var(--id-rose); fill: var(--id-rose); }
-.tokens-direct-label.tok-hue-azure   { stroke: var(--id-azure); fill: var(--id-azure); }
-.tokens-direct-label.tok-hue-lime    { stroke: var(--id-lime); fill: var(--id-lime); }
-.tokens-direct-label.tok-hue-orchid  { stroke: var(--id-orchid); fill: var(--id-orchid); }
-.tokens-direct-label.tok-hue-neutral { stroke: var(--ink-dim); fill: var(--ink-dim); }
-
-.tokens-seg.tok-hue-jade   { fill: var(--id-jade); }
-.tokens-seg.tok-hue-violet { fill: var(--id-violet); }
-.tokens-seg.tok-hue-amber  { fill: var(--id-amber); }
-.tokens-seg.tok-hue-cyan   { fill: var(--id-cyan); }
-.tokens-seg.tok-hue-rose   { fill: var(--id-rose); }
-.tokens-seg.tok-hue-azure  { fill: var(--id-azure); }
-.tokens-seg.tok-hue-lime   { fill: var(--id-lime); }
-.tokens-seg.tok-hue-orchid { fill: var(--id-orchid); }
-.tokens-seg.tok-hue-neutral { fill: var(--ink-dim); }
-
-/* The CLI channel: line style on the plot, opacity-as-hatch on the bars.
-   Deliberately NOT spelled `.cli-<name>` — that is the agent mark's dye
-   class, which theme.test.ts holds to `--cli-<name>`, and nothing here
-   paints a CLI hue. These rules carry no colour token at all, which is the
-   point: the second channel has to survive greyscale. */
-.tokens-line.tok-cli-all      { stroke-dasharray: none; }
-.tokens-line.tok-cli-claude   { stroke-dasharray: none; }
-.tokens-line.tok-cli-pi       { stroke-dasharray: 6 3; }
-.tokens-line.tok-cli-opencode { stroke-dasharray: 2 3; }
-.tokens-line.tok-cli-copilot  { stroke-dasharray: 9 3 2 3; }
-.tokens-line.tok-cli-codex    { stroke-dasharray: 1 3; }
-.tokens-line.tok-cli-gemini   { stroke-dasharray: 12 4; }
-.tokens-line.tok-cli-hermes   { stroke-dasharray: 4 2 1 2; }
-.tokens-line.tok-cli-ante     { stroke-dasharray: 8 2 8 6; }
-/* A CLI with no rule of its own still draws, solid — an unknown CLI is a
-   real value on this wire (`unknown`), and it must not be invisible. */
-
-/* Docked/floating resize: suppress the chart body mid-drag, exactly as the
-   timeline's does, so a divider drag is not N SVG relayouts. */
-.pane-embed-panel.resizing .tokens-body,
-.git-overlay.resizing .tokens-body {
-  content-visibility: hidden;
-}
-
-/* ==========================================================================
- * The structured agent pane (#2891 S4) — `src/structuredpane.ts`.
- *
- * WHY THIS IS IN styles.css AND NOT A FILE OF ITS OWN. `test/theme.test.ts`
- * reads `../src/styles.css` by name in fifteen tests — the raw-colour ban below
- * the token block, the channel rules, the one-role-table check, the
- * font-family rule. A second stylesheet would be invisible to every one of
- * them, so the surface with the most colour decisions in the app would be the
- * one surface nothing watches. Everything below therefore names a `var(--…)`
- * and introduces no pigment.
- *
- * THE SIGNATURE IS THE WARP, AT A THIRD SCALE. `ui-redesign.md` §The signature
- * gives every pane a 2px thread down its left edge whose colour is the pane's
- * live agent state, and argues the rail carries the same device as an
- * aggregate — "the same warp at two scales". A structured transcript is a
- * timeline, so the thread runs down the transcript's own left gutter as well:
- * the pane edge says what the agent is doing NOW, the gutter says what it has
- * been doing, segment by segment. Same 2px, same six dyes, same rule that a
- * state change moves a colour and never a size.
- *
- * THE GUTTER'S VOCABULARY IS THE SIX STATE DYES AND NOTHING ELSE. An event
- * that is not an agent state — a delivery arriving, a turn boundary — is marked
- * by FORM: a drawn glyph, a full-width hairline. That is the same move the
- * design note makes for `held` and `idle`, which "carry no dye and are marked
- * by form, not by hue", and it is why a delivery is a seam rather than a
- * seventh colour.
- *
- * CONSTRAINT 1. Nothing here sizes a terminal. A structured pane has no PTY:
- * `.spane` is a content view in the pane's content box, and it lays itself out
- * in the box it is given.
- * ======================================================================== */
-
-.spane {
-  /* Demo-local geometry, not colour: the gutter the warp lives in and the
-     content column's indent, named once so the thread and the rows cannot
-     drift apart. */
-  --spane-gutter: 18px;
-  --spane-run: var(--space-4);
-
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-0);
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-m);
-  overflow: hidden;
-}
-
-/* The pane-edge warp. A positioned pseudo-element, never a border in a box, so
-   it cannot cost a reflow. */
-.spane::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: var(--thread);
-  background: var(--spane-warp, var(--state-idle));
-  pointer-events: none;
-  z-index: 1;
-}
-
-.spane[data-state="working"] { --spane-warp: var(--state-working); }
-.spane[data-state="attention"] { --spane-warp: var(--state-attention); }
-.spane[data-state="ok"] { --spane-warp: var(--state-ok); }
-.spane[data-state="danger"] { --spane-warp: var(--state-danger); }
-.spane[data-state="held"] { --spane-warp: var(--state-held); }
-.spane[data-state="idle"] { --spane-warp: var(--state-idle); }
-
-/* The app's one looping animation: an attention thread pulsing slowly, only
-   while an agent is actually waiting on the human. */
-.spane[data-state="attention"]::before {
-  animation: spane-warp-pulse 1.9s var(--ease) infinite;
-}
-
-@keyframes spane-warp-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.42; }
-}
-
-/* ---- header ------------------------------------------------------------ */
-
-.spane-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: var(--pane-header-h);
-  padding: 0 var(--space-3) 0 var(--space-4);
-  border-bottom: var(--line-w) solid var(--line);
-  background: var(--surface-1);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-.spane-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--spane-warp, var(--state-idle));
-  flex: none;
-}
-
-/* Identity, not state: which agent PROGRAM runs in this pane. The token a rule
-   names is the program it dyes, so there is no third spelling to drift. */
-.spane-cli {
-  font-family: var(--font-mono);
-  font-size: var(--text-eyebrow);
-  color: var(--spane-cli-hue, var(--ink-dim));
-  border: var(--line-w) solid color-mix(in srgb, var(--spane-cli-hue, var(--line-strong)) 40%, transparent);
-  border-radius: var(--radius-pill);
-  padding: 1px var(--space-2);
-}
-
-.spane-cli[data-cli="claude"] { --spane-cli-hue: var(--cli-claude); }
-.spane-cli[data-cli="codex"] { --spane-cli-hue: var(--cli-codex); }
-.spane-cli[data-cli="copilot"] { --spane-cli-hue: var(--cli-copilot); }
-.spane-cli[data-cli="opencode"] { --spane-cli-hue: var(--cli-opencode); }
-.spane-cli[data-cli="gemini"] { --spane-cli-hue: var(--cli-gemini); }
-.spane-cli[data-cli="hermes"] { --spane-cli-hue: var(--cli-hermes); }
-.spane-cli[data-cli="ante"] { --spane-cli-hue: var(--cli-ante); }
-.spane-cli[data-cli="pi"] { --spane-cli-hue: var(--cli-pi); }
-.spane-cli[data-cli="agy"] { --spane-cli-hue: var(--cli-agy); }
-
-.spane-meta {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
-  overflow: hidden;
-}
-
-.spane-k { letter-spacing: var(--tracking-eyebrow); text-transform: uppercase; }
-.spane-v { color: var(--ink-dim); white-space: nowrap; }
-.spane-sep { color: var(--line-strong); }
-.spane-grow { flex: 1; min-width: 0; }
-
-/* Every figure a reader compares against the last time they looked is tabular:
-   a ticker whose digits shift position as they change is the cheapest thing to
-   get wrong. Mono means "a literal string the machine gave you". */
-.spane-num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum" 1;
-}
-
-/* ---- the scroller and the virtualised list ----------------------------- */
-
-.spane-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  outline: none;
-}
-
-.spane-transcript {
-  display: flow-root;
-  padding: var(--space-3) var(--space-4) var(--space-6) 0;
-}
-
-/* The two spacers the virtualiser stands the off-screen rows up with. They
-   carry height and nothing else — a spacer that painted anything would be a
-   row, and the scrollbar is scaled to them. */
-.spane-pad { width: 100%; }
-
-.spane-row {
-  position: relative;
-  padding: var(--space-1) var(--space-3) var(--space-1) calc(var(--spane-gutter) + var(--spane-run));
-  min-height: 0;
-}
-
-/* The gutter segment: the same 2px thread, one scale down. */
-.spane-row::before {
-  content: "";
-  position: absolute;
-  left: var(--spane-gutter);
-  top: 0;
-  bottom: 0;
-  width: var(--thread);
-  background: var(--spane-seg, var(--state-idle));
-}
-
-.spane-row[data-seg="working"] { --spane-seg: var(--state-working); }
-/* Thinking takes the achromatic dye deliberately: it is the block the eye
-   should be able to skip, and a hue would pull the eye to it. */
-.spane-row[data-seg="thinking"] { --spane-seg: var(--state-held); }
-.spane-row[data-seg="ok"] { --spane-seg: var(--state-ok); }
-.spane-row[data-seg="danger"] { --spane-seg: var(--state-danger); }
-.spane-row[data-seg="attention"] { --spane-seg: var(--state-attention); }
-.spane-row[data-seg="idle"] { --spane-seg: var(--state-idle); }
-
-/* A settled row's segment drops back so the eye lands on the live end of the
-   thread without the history going invisible. */
-.spane-row:not([data-live="1"])::before { opacity: 0.72; }
-
-.spane-row[data-seg="attention"][data-live="1"]::before {
-  animation: spane-warp-pulse 1.9s var(--ease) infinite;
-}
-
-/* Row arrival: a one-shot, 3px rise. Nothing here loops.
-
-   Scoped to a row that has NOT been on screen before (`data-arrived`), because a
-   node is rebuilt whenever its content changes and an arrival that restarts on
-   every rebuild never finishes: under a burst every row sits at opacity 0 and
-   the pane renders blank with a full, correctly-positioned node count. */
-@keyframes spane-row-in {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: none; }
-}
-
-/* NO `animation-fill-mode`, deliberately. `both` holds the from-state
-   (opacity 0) before the animation starts and after it ends, so the row's
-   RESTING appearance would depend on an animation having run. Without a fill
-   mode the resting state is the row's own and the fade is a 120ms decoration on
-   top of it — which is what a decoration should be. */
-.spane-row:not([data-arrived="1"]) { animation: spane-row-in var(--dur-fast) var(--ease); }
-
-/* ---- the model's answer ------------------------------------------------ */
-
-/* The content, not apparatus around it: bare prose, no container, measured to
-   a comfortable line. */
-.spane-say {
-  max-width: 74ch;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--ink);
-  line-height: 1.55;
-}
-
-/* The live-text analogue of the attention pulse: it reports that bytes are
-   arriving and stops the instant that state ends. */
-.spane-caret {
-  display: inline-block;
-  width: 7px;
-  height: 1em;
-  margin-left: 2px;
-  vertical-align: text-bottom;
-  background: var(--accent);
-  animation: spane-caret-blink 1.05s steps(1, end) infinite;
-}
-
-@keyframes spane-caret-blink {
-  0%, 55% { opacity: 1; }
-  56%, 100% { opacity: 0; }
-}
-
-/* ---- thinking ---------------------------------------------------------- */
-
-.spane-think {
-  max-width: 74ch;
-  border-left: var(--line-w) solid var(--line);
-  padding-left: var(--space-3);
-}
-
-.spane-think-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ink-faint);
-  font-family: var(--font-ui);
-  font-size: var(--text-s);
-  cursor: pointer;
-  text-align: left;
-}
-
-.spane-think-head:hover { color: var(--ink-dim); }
-.spane-think-head svg { width: 12px; height: 12px; flex: none; }
-.spane-think-word { letter-spacing: 0.02em; color: var(--ink-dim); }
-
-.spane-think-body {
-  padding: var(--space-2) 0 var(--space-1);
-  color: var(--ink-faint);
-  font-size: var(--text-s);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* ---- the fold ---------------------------------------------------------- */
-
-/* `grid-template-rows` rather than max-height: it animates to the content's
-   real size instead of to a guessed ceiling. */
-.spane-fold {
-  display: grid;
-  grid-template-rows: 1fr;
-  transition: grid-template-rows var(--dur-base) var(--ease);
-}
-
-.spane-fold > * { min-height: 0; overflow: hidden; }
-[data-open="0"] > .spane-fold { grid-template-rows: 0fr; }
-
-.spane-chev {
-  width: 12px;
-  height: 12px;
-  color: var(--ink-faint);
-  transition: transform var(--dur-base) var(--ease);
-}
-
-[data-open="0"] .spane-chev { transform: rotate(-90deg); }
-
-/* ---- tool cards -------------------------------------------------------- */
-
-.spane-tool,
-.spane-cmd {
-  max-width: 74ch;
-  border: var(--line-w) solid var(--line);
-  border-radius: var(--radius-s);
-  background: var(--surface-1);
-  overflow: hidden;
-}
-
-.spane-tool[data-status="error"],
-.spane-cmd[data-status="error"] {
-  border-color: color-mix(in srgb, var(--state-danger) 45%, transparent);
-}
-
-.spane-tool-head,
-.spane-cmd-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 0;
-  background: none;
-  color: var(--ink-dim);
-  font-family: var(--font-ui);
-  font-size: var(--text-s);
-  cursor: pointer;
-  text-align: left;
-}
-
-.spane-tool-head:hover,
-.spane-cmd-head:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
-
-/* Identity, not state: which FAMILY a tool belongs to. A tool orrerix has never
-   seen carries no family attribute and falls back to plain ink rather than
-   being given a hue it has not earned. */
-.spane-tool-ic { flex: none; width: 14px; height: 14px; color: var(--spane-tool-hue, var(--ink-faint)); }
-.spane-tool[data-family="content"] { --spane-tool-hue: var(--id-jade); }
-.spane-tool[data-family="workspace"] { --spane-tool-hue: var(--id-cyan); }
-.spane-tool[data-family="source"] { --spane-tool-hue: var(--id-amber); }
-.spane-tool[data-family="fleet"] { --spane-tool-hue: var(--id-violet); }
-.spane-tool[data-family="vcs"] { --spane-tool-hue: var(--id-lime); }
-
-.spane-tool-name { flex: none; color: var(--ink); font-weight: 600; }
-
-/* The identifying argument. Truncated from the LEFT, because a path's tail is
-   what identifies it — the bidi override keeps the string itself unreversed. */
-.spane-tool-arg {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  direction: rtl;
-  text-align: left;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-}
-
-.spane-tool-arg > span { direction: ltr; unicode-bidi: bidi-override; }
-
-.spane-dur {
-  flex: none;
-  font-size: var(--text-eyebrow);
-  color: var(--ink-faint);
-}
-
-.spane-sigil {
-  flex: none;
-  font-family: var(--font-mono);
-  font-size: var(--text-s);
-  color: var(--ink-faint);
-  user-select: none;
-}
-
-/* A command is read command-first, output-only-if-the-status-says-so. */
-.spane-cmd-line {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink);
-}
-
-.spane-cmd-meta { flex: none; display: flex; align-items: center; gap: var(--space-2); }
-
-.spane-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 1px var(--space-2);
-  border: var(--line-w) solid color-mix(in srgb, var(--spane-chip-hue) 40%, transparent);
-  border-radius: var(--radius-pill);
-  font-size: var(--text-eyebrow);
-  color: var(--spane-chip-hue);
-  white-space: nowrap;
-}
-
-.spane-chip[data-status="pending"] { --spane-chip-hue: var(--state-held); }
-.spane-chip[data-status="running"] { --spane-chip-hue: var(--state-working); }
-.spane-chip[data-status="ok"] { --spane-chip-hue: var(--state-ok); }
-.spane-chip[data-status="error"] { --spane-chip-hue: var(--state-danger); }
-
-.spane-dotmark {
-  width: 5px;
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: var(--spane-chip-hue);
-  flex: none;
-}
-
-/* The one continuous cue a running call gets — it stops the instant the call
-   returns, which is the state it exists to report. */
-.spane-spin {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: var(--radius-pill);
-  border: 1.5px solid color-mix(in srgb, var(--spane-chip-hue) 30%, transparent);
-  border-top-color: var(--spane-chip-hue);
-  animation: spane-spin 720ms linear infinite;
-}
-
-@keyframes spane-spin { to { transform: rotate(360deg); } }
-
-.spane-tool-body { padding: 0 var(--space-3) var(--space-2); }
-
-.spane-kv {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 2px var(--space-3);
-  margin: var(--space-2) 0 0;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-}
-
-.spane-kv dt { color: var(--ink-faint); white-space: nowrap; }
-.spane-kv dd { margin: 0; color: var(--ink-dim); overflow-wrap: anywhere; white-space: pre-wrap; }
-
-/* A 4000-line result must not push the live end off screen: own scroll, capped
-   height. */
-.spane-out {
-  margin: var(--space-2) 0 0;
-  max-height: 260px;
-  overflow: auto;
-  padding: var(--space-2);
-  border-radius: var(--radius-s);
-  background: var(--surface-term);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-  color: var(--ink-dim);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.spane-out[data-error="1"] { color: color-mix(in srgb, var(--state-danger) 78%, var(--ink)); }
-
-/* An elision the reader cannot see is a transcript that lies: both ceilings
-   render this, they do not merely log. */
-.spane-elided {
-  margin: var(--space-2) 0 0;
-  padding: 2px var(--space-2);
-  border-left: var(--thread) solid var(--state-held);
-  font-family: var(--font-mono);
-  font-size: var(--text-eyebrow);
-  color: var(--ink-faint);
-}
-
-/* ---- the Edit diff ----------------------------------------------------- */
-
-.spane-diff {
-  margin: var(--space-2) 0 0;
-  border: var(--line-w) solid var(--line);
-  border-radius: var(--radius-s);
-  overflow: hidden;
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
-
-.spane-diff-hunk {
-  padding: var(--space-1) var(--space-3);
-  color: var(--ink-faint);
-  background: color-mix(in srgb, var(--ink) 3%, transparent);
-}
-
-.spane-diff-line { display: grid; grid-template-columns: 3.5ch 1ch minmax(0, 1fr); }
-.spane-diff-line > .spane-ln {
-  color: var(--ink-faint);
-  text-align: right;
-  padding-right: var(--space-2);
-  user-select: none;
-}
-.spane-diff-line > .spane-sg { color: var(--ink-faint); user-select: none; }
-.spane-diff-line > .spane-tx { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-dim); }
-
-/* Identity, not state: an added and a removed line are two KINDS of line, so
-   they take `--id-*` and never the ok/danger dyes — a deletion is not a
-   failure. */
-.spane-diff-line[data-k="add"] { background: color-mix(in srgb, var(--id-jade) 12%, transparent); }
-.spane-diff-line[data-k="add"] > .spane-tx { color: color-mix(in srgb, var(--id-jade) 62%, var(--ink)); }
-.spane-diff-line[data-k="del"] { background: color-mix(in srgb, var(--id-rose) 12%, transparent); }
-.spane-diff-line[data-k="del"] > .spane-tx { color: color-mix(in srgb, var(--id-rose) 62%, var(--ink)); }
-
-/* ---- the request card -------------------------------------------------- */
-
-/* INLINE, never a modal: a dialog strands every other agent reporting to this
-   window (#946). The card sits where it happened and the rest of the app keeps
-   working. */
-.spane-ask {
-  max-width: 74ch;
-  border: var(--line-w) solid color-mix(in srgb, var(--state-attention) 50%, transparent);
-  border-radius: var(--radius-s);
-  background: var(--surface-1);
-  overflow: hidden;
-}
-
-/* No fill mode, for the reason the row-arrival rule states. */
-.spane-ask[data-open="pending"] { animation: spane-ask-in var(--dur-base) var(--ease); }
-
-@keyframes spane-ask-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
-
-.spane-ask-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: var(--line-w) solid color-mix(in srgb, var(--state-attention) 30%, transparent);
-  background: color-mix(in srgb, var(--state-attention) 10%, transparent);
-  color: var(--state-attention);
-  font-size: var(--text-eyebrow);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-}
-
-.spane-ask-head svg { width: 13px; height: 13px; flex: none; }
-.spane-ask-method {
-  font-family: var(--font-mono);
-  text-transform: none;
-  letter-spacing: 0;
-  color: var(--ink-faint);
-}
-
-.spane-ask-body { padding: var(--space-3); }
-
-.spane-ask-title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-m);
-  font-weight: 600;
-  color: var(--ink);
-}
-
-/* A permission's payload is a literal the machine handed us — a command line —
-   so it takes mono. A dialog's message is PROSE written for the human, and
-   prose in mono is the costume the type roles exist to prevent. */
-.spane-ask-what {
-  margin-bottom: var(--space-3);
-  padding: var(--space-2);
-  border-radius: var(--radius-s);
-  background: var(--surface-term);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink-dim);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.spane-ask-what[data-prose="1"] {
-  background: none;
-  padding: 0;
-  font-family: var(--font-ui);
-  font-size: var(--text-s);
-  line-height: 1.5;
-  color: var(--ink-dim);
-}
-
-.spane-ask-acts { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-
-.spane-ask-in {
-  flex: 1;
-  min-width: 12ch;
-  padding: var(--space-1) var(--space-2);
-  border: var(--line-w) solid var(--line-strong);
-  border-radius: var(--radius-s);
-  background: var(--surface-term);
-  color: var(--ink);
-  font-family: var(--font-ui);
-  font-size: var(--text-s);
-}
-
-.spane-ask-in:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-
-.spane-btn {
-  padding: var(--space-1) var(--space-3);
-  border: var(--line-w) solid var(--line-strong);
-  border-radius: var(--radius-s);
-  background: none;
-  color: var(--ink-dim);
-  font-family: var(--font-ui);
-  font-size: var(--text-s);
-  cursor: pointer;
-}
-
-.spane-btn:hover { color: var(--ink); border-color: var(--ink-faint); }
-.spane-btn:active { background: var(--surface-2); }
-.spane-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--focus); }
-
-/* Gold INK on a gold hairline, never a gold fill: `--accent` is never a
-   ground. */
-.spane-btn-primary { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-.spane-btn-primary:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
-.spane-btn-danger { color: var(--state-danger); border-color: color-mix(in srgb, var(--state-danger) 45%, transparent); }
-.spane-btn-danger:hover { border-color: var(--state-danger); background: color-mix(in srgb, var(--state-danger) 10%, transparent); }
-
-.spane-ask-hint {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: var(--text-eyebrow);
-  color: var(--ink-faint);
-}
-
-/* A settled request is the audit trail: it goes quiet, it does not vanish. */
-.spane-ask[data-open="settled"] { border-color: var(--line); }
-.spane-ask[data-open="settled"] .spane-ask-head {
-  background: none;
-  border-bottom-color: var(--line);
-  color: var(--ink-faint);
-}
-
-/* ---- deliveries: a seam, marked by form ------------------------------- */
-
-.spane-deliv {
-  max-width: 74ch;
-  border: var(--line-w) solid var(--line);
-  border-left-width: var(--thread);
-  border-radius: var(--radius-s);
-  background: var(--surface-1);
-  overflow: hidden;
-}
-
-.spane-deliv-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: var(--line-w) solid var(--line);
-  font-size: var(--text-eyebrow);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--ink-faint);
-}
-
-.spane-deliv-head svg { width: 13px; height: 13px; flex: none; color: var(--ink-dim); }
-.spane-deliv-from { color: var(--ink-dim); font-weight: 600; }
-.spane-deliv-ts { text-transform: none; letter-spacing: 0; }
-
-.spane-deliv-body {
-  padding: var(--space-3);
-  color: var(--ink-dim);
-  font-size: var(--text-s);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* A human's own words are the one delivery the accent marks — interaction, not
-   state: this is the thing the human did. */
-.spane-deliv[data-from="human"] { border-color: color-mix(in srgb, var(--accent) 32%, transparent); }
-.spane-deliv[data-from="human"] .spane-deliv-head svg { color: var(--accent); }
-.spane-deliv[data-from="human"] .spane-deliv-body { color: var(--ink); }
-
-/* ---- turn boundaries: a labelled rule --------------------------------- */
-
-.spane-turnrule {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) 0;
-  font-size: var(--text-eyebrow);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--ink-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.spane-turnrule::after {
-  content: "";
-  flex: 1;
-  height: var(--line-w);
-  background: var(--line);
-}
-
-.spane-turnrule[data-stop="error"] { color: var(--state-danger); }
-
-/* ---- notices: the harness talking about itself ------------------------ */
-
-.spane-note {
-  display: flex;
-  gap: var(--space-2);
-  max-width: 74ch;
-  padding-left: var(--space-2);
-  border-left: var(--thread) solid var(--line-strong);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--ink-faint);
-  overflow-wrap: anywhere;
-}
-
-.spane-tag { flex: none; color: var(--ink-dim); }
-.spane-note[data-kind="warn"] { border-left-color: color-mix(in srgb, var(--state-attention) 55%, transparent); }
-.spane-note[data-kind="warn"] .spane-tag { color: var(--state-attention); }
-.spane-note[data-kind="error"] { border-left-color: color-mix(in srgb, var(--state-danger) 55%, transparent); }
-.spane-note[data-kind="error"] .spane-tag { color: var(--state-danger); }
-
-/* ---- the usage ticker -------------------------------------------------- */
-
-.spane-foot {
-  flex: none;
-  border-top: var(--line-w) solid var(--line);
-  background: var(--surface-1);
-}
-
-.spane-ticker {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-4);
-  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
-  font-size: var(--text-eyebrow);
-  color: var(--ink-faint);
-}
-
-.spane-tk { display: inline-flex; align-items: baseline; gap: 5px; }
-.spane-tk-k { letter-spacing: var(--tracking-eyebrow); text-transform: uppercase; }
-.spane-tk-v { color: var(--ink-dim); }
-.spane-tk-v.spane-money { color: var(--ink); }
-
-/* A figure that just moved lifts ONCE. Not a loop — the motion budget spends
-   its two loops on the attention pulse and the streaming caret. */
-.spane-tk-v.bumped { animation: spane-tk-bump 320ms var(--ease); }
-
-@keyframes spane-tk-bump {
-  0% { transform: translateY(0); }
-  35% { transform: translateY(-2px); }
-  100% { transform: translateY(0); }
-}
-
-/* An empty queue is not news. */
-.spane-queue {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-4);
-  border-bottom: var(--line-w) solid var(--line);
-  font-size: var(--text-eyebrow);
-  letter-spacing: var(--tracking-eyebrow);
-  text-transform: uppercase;
-  color: var(--ink-faint);
-}
-
-/* ---- reduced motion ---------------------------------------------------- */
-
-/* Under `prefers-reduced-motion: reduce` this surface has ZERO animations with
-   infinite iterations. The CARET STAYS SOLID rather than vanishing: it reports
-   that bytes are arriving, which is the state it exists to carry, and removing
-   it would delete information rather than motion. The one-shots — a row's
-   arrival, a ticker digit's lift, a card appearing — are dropped outright,
-   since their information is the row, not the movement. */
-@media (prefers-reduced-motion: reduce) {
-  .spane::before,
-  .spane-row::before,
-  .spane-spin,
-  .spane-caret,
-  .spane-row:not([data-arrived="1"]),
-  .spane-ask[data-open="pending"],
-  .spane-tk-v.bumped {
-    animation: none !important;
-  }
-  .spane-caret { opacity: 1; }
-  .spane-spin { border-top-color: var(--spane-chip-hue); }
-  .spane-fold { transition: none; }
-  .spane-chev { transition: none; }
-}
-
 /* ==========================================================================
  * The To-Do pane (#3263 S4) — `src/todopane.ts`.
  *
  * WHY THIS IS IN styles.css AND NOT A FILE OF ITS OWN. `test/theme.test.ts`
  * reads `../src/styles.css` BY NAME in the raw-colour ban, the channel rules
- * and the one-role-table check. A second stylesheet would be invisible to every
+ * and the font-family rule. A second stylesheet would be invisible to every
  * one of them, so a surface with real colour decisions would be one nothing
  * watches. Everything below names a `var(--…)` and introduces no pigment — the
- * same argument the structured pane's block makes one section up.
+ * same argument that keeps every surface on tokens.
  *
  * ONE CHANNEL PER QUESTION, AND EACH IN EXACTLY ONE POSITION
  * (the S0 mock's `DESIGN.md` §2 carries the argument — PR #3271; the mock tree
@@ -7170,9 +4550,9 @@ button.wf-finding:hover { background: var(--surface-2); }
  *             block made achromatic for exactly this reason.
  *   IDENTITY  `--id-*`, in ONE position: the 6px attribution dot that says
  *             WHICH agent last touched a row. Never a status. And the hue is
- *             not chosen here — it comes from the app's ONE role table, which
+ *             not chosen here — it comes from the app's role hues, which
  *             is why these rules are `.tdp-dot.role-<role>` and why
- *             test/theme.test.ts scans them as a fifth role surface.
+ *             test/theme.test.ts scans them for the identity channel.
  *
  * THE 2px WARP THREAD IS NOT REUSED. `ui-redesign.md` gives every pane a 2px
  * left thread whose colour is its live agent state. This pane deliberately does
@@ -7624,11 +5004,9 @@ button.wf-finding:hover { background: var(--surface-2); }
 /* IDENTITY CHANNEL, ONE POSITION (#3263 S4). 6px, the agent's ROLE hue, name on
    hover. A human-authored row has no dot at all: absence is the human, which
    keeps the fleet's marks meaning one thing rather than seven.
-   The hues are NOT chosen here — this is a fifth surface naming the app's one
-   role table (the session badge, the group roster and the workflow canvas are
-   the others), and test/theme.test.ts holds all five to the same answer. A role
-   with no rule here draws an uncoloured dot, which is the planner bug that test
-   was written for, so the scan over this surface is `complete: true`. */
+   The hues are NOT chosen here — each rule names an identity token, and
+   test/theme.test.ts holds every one to the identity channel. A role with no
+   rule here draws an uncoloured dot: an actor this build cannot classify. */
 .tdp-dot {
   flex: 0 0 auto;
   width: 6px;

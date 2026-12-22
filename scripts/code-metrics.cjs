@@ -977,24 +977,14 @@ const FILE_BUDGETS = [
     blob: "31f7da297c8210c880d8389b8442bb272040ed94"
   },
   {
-    path: "src/groupview.ts",
-    ceiling: 2187,
-    blob: "d702f2bdb5178d59efe6e056028b29e8d2916b30"
-  },
-  {
     path: "src/launcher.ts",
-    ceiling: 2970,
-    blob: "27d3b4777674483d12e76035bcb6538feb7c4e9b"
+    ceiling: 1637,
+    blob: "4a06b6455cd3fcda117c85b6572d35ba6fe61a57"
   },
   {
     path: "src/main.ts",
-    ceiling: 4160,
-    blob: "3972d22c2bd528cd4845a08d780cc50d3e90d871"
-  },
-  {
-    path: "src/orchestration.ts",
-    ceiling: 3152,
-    blob: "69b46587dccbf973b88c6a3766d8ec207aca8cfb"
+    ceiling: 2920,
+    blob: "0ecec9336e87427cc2b83065e4a5c45f91e8b03c"
   },
   {
     path: "src/pane.ts",
@@ -1013,23 +1003,13 @@ const FILE_BUDGETS = [
   },
   {
     path: "src/tasksview.ts",
-    ceiling: 3666,
-    blob: "85ae2f4667505fcadbce3afa8725207c1d422249"
+    ceiling: 3053,
+    blob: "ebe0d3c2098d16fdc94753ec5e8973791e624529"
   },
   {
     path: "src/todopane.ts",
     ceiling: 2308,
     blob: "d84fe8a5c0a455e586f9fac1a9f376480a7f1bd9"
-  },
-  {
-    path: "src/tokencharts.ts",
-    ceiling: 1612,
-    blob: "346626778461aa1bdec84e038f322298727c0031"
-  },
-  {
-    path: "src/tokenchartsview.ts",
-    ceiling: 1812,
-    blob: "020c71f09dba0d2301b96465197ea0204d8fd428"
   },
   {
     path: "test/panerestore.test.ts",
@@ -1045,7 +1025,7 @@ const FILE_BUDGETS = [
     path: "test/theme.test.ts",
     ceiling: 2285,
     blob: "618348b4b0bfaa2427ce927c13831edd2177dd2e"
-  },
+  }
 ];
 // `mod.rs` left FILE_BUDGETS when #3498 P4 brought it under the class ceiling (a row for a file
 // at or under its ceiling is refused as redundant), so the report names it directly. The row still

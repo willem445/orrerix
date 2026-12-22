@@ -3,12 +3,11 @@
 // docking" bug class this spike targets — see docs/design/e2e-testing.md).
 //
 // Substitutes for a task-board overlay test: the task board only appears on
-// an orchestrator-role pane, which requires actually running one of the
-// supported agent CLIs (src/launcher.ts `ORCH_CLIS`) — forbidden for
-// automated E2E (never spawn real agent CLIs, CLAUDE.md constraint 3). The
-// git-view overlay (Alt+G) is available on any plain shell pane and is built
-// from the exact same `.git-overlay` docking mechanism (src/paneembeds.ts) that the
-// task board, audit log, and group-lifecycle overlays all share, so it
+// an agent pane, which requires actually running one of the supported agent
+// CLIs — forbidden for automated E2E (never spawn real agent CLIs, CLAUDE.md
+// constraint 3). The git-view overlay (Alt+G) is available on any plain shell
+// pane and is built from the exact same `.git-overlay` docking mechanism
+// (src/paneembeds.ts) that the task board and decisions overlays share, so it
 // exercises the identical z-order/clipping code path safely.
 import { test, expect } from "../fixtures";
 import { clickHeaderControl, createTerminalPane, paneByName } from "../helpers";

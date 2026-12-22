@@ -25,7 +25,7 @@ function latestWelcomeForm(page: Page) {
  *  on the list and the form opens on the dropdown branch: the old structural
  *  selector still RESOLVES (the input stays in the DOM when hidden) but
  *  `fill()` waits on a hidden element until the test times out, which is how
- *  five soak/workflow specs burned their whole budget. A human typing an
+ *  several specs burned their whole budget. A human typing an
  *  unknown path picks `custom…` first; so does this. The sentinel value is
  *  `CUSTOM_OPTION` (src/modelcatalog.ts), hardcoded like every other
  *  structural selector in this file. */
@@ -39,7 +39,7 @@ async function fillRepoField(form: Locator, repo: string): Promise<void> {
 }
 
 /** Fills out and submits the launcher form to turn a welcome pane into a
- *  plain shell (terminal) pane — never an agent/orchestrator kind, so this
+ *  plain shell (terminal) pane — never an agent kind, so this
  *  never spawns a real agent CLI.
  *
  *  `shell` picks the shell-kind option (`src/launcher.ts`'s Shell field);
@@ -78,26 +78,6 @@ export async function createTerminalPane(
   // Every pane (even an unconfigured welcome one) already has a `.pane-term`
   // div in the DOM (src/pane.ts), so its count can't signal "submit
   // finished" — wait for the launcher form itself to be torn down instead.
-  await form.waitFor({ state: "detached", timeout: 15_000 });
-}
-
-/** Fills out and submits the launcher form to turn a welcome pane into a WORKFLOW pane over
- *  `repo` (#222, restructured by #880). A content pane — it spawns no process at all, let alone
- *  an agent CLI, so it is safe for automated E2E by construction. */
-export async function createWorkflowPane(
-  page: Page,
-  opts: { name: string; repo: string }
-): Promise<void> {
-  const form = latestWelcomeForm(page);
-
-  await form.locator('.dlg-field:has(.dlg-label:has-text("Kind")) select').selectOption("workflow");
-  await form.locator('.dlg-field:has(.dlg-label:has-text("Pane name")) input').fill(opts.name);
-  // The repo field's LABEL changes per kind (launcher.ts `applyKind`): "Repository" for a
-  // workflow pane, "Folder" for files/editor. Match on the placeholder-independent label text
-  // this kind actually renders.
-  await fillRepoField(form, opts.repo);
-  await form.locator(".dlg-btn.primary").click();
-
   await form.waitFor({ state: "detached", timeout: 15_000 });
 }
 

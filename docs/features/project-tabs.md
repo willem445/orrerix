@@ -33,7 +33,7 @@ repaints a terminal (the same no-resize promise as maximize).
 
 - **New tab** — `Ctrl+Shift+T`, or the **+** at the end of the tab strip. It
   opens on the [welcome / pane-setup screen](../getting-started.html) where you
-  pick the pane's kind (Agent, Orchestrator, or Terminal) — never a blank tab.
+  pick the pane's kind (Agent, Terminal, SSH, and so on) — never a blank tab.
 - **Switch** — click a tab, or page with `Ctrl+Shift+[` (previous) and
   `Ctrl+Shift+]` (next).
 - **Reorder** — drag a tab to a new spot in the strip; drop it to the left or
@@ -49,9 +49,8 @@ second click closes the tab. The second click must come after a short pause, so
 a fast accidental double-click does not close anything. The ✕ disarms after
 four seconds.
 
-`Ctrl+Shift+K` closes a plain terminal tab at once. A tab that runs an
-**orchestration project** (it owns live agents) or holds unsaved edits asks for
-the same two-step confirm from the shortcut too.
+`Ctrl+Shift+K` closes a plain terminal tab at once. A tab that holds unsaved edits asks for the same two-step confirm from the
+shortcut too.
 
 ## Background tabs keep running
 
@@ -68,28 +67,19 @@ backend, independent of which tab is on screen.
   group colors, a custom color, or **default**. The accent marks the tab so
   projects are easy to tell apart at a glance.
 
-## Orchestration lands in its own tab
+## What a tab shows
 
-Launch an orchestrator (welcome screen → **Orchestrator + workers**) and it opens
-a **new project tab named for the repo**, rather than taking over the tab you're
-on. Its workers spawn **into that tab** as the backend requests them — even while
-you're looking at another project.
+A tab's strip entry carries a few small markers. Each one is silent at zero.
 
-- A worker that **blocks on you** (a permission prompt, a question) in a *hidden*
-  tab raises an unmistakable **`⚠ blocked`** / **`⚠ waiting`** chip on that tab's
-  strip entry — the same label the pane header shows — so a background project
-  can't hide its ask. Click the tab to jump straight to the pane.
-- The tab shows a live **`✦agents · $cost`** chip. The **agent count is exact** —
-  it counts the agent panes actually open in that tab (normal agents *and* live
-  orchestration panes); the cost comes from the group.
-- A tab running orchestration shows a **`⛓`** marker; a tab holding a **dormant**
-  (restored-but-not-resumed) group shows a static **`ORCH`** chip. A tab can mix
-  normal agents and orchestration, so these are independent of the agent count.
-- When the orchestrator focuses an agent (or you restore its session), orrerix
-  **switches to that agent's tab first, then focuses the pane**.
-
-See the [orchestration guide](../orchestration.html) for the group workflow
-itself.
+- A pane in a *hidden* tab that **blocks on you** (a permission prompt, a
+  question) raises a **`⚠ blocked`** / **`⚠ waiting`** chip on that tab — the same
+  label the pane header shows — so a background project can't hide its ask. Click
+  the tab to jump straight to the pane.
+- A **`✦N`** chip counts the live agent panes open in that tab.
+- A **`◉N`** mark counts the panes you are [watching](watched-panes.html)
+  in that tab.
+- A **`⇄`** marks a tab with a pane connected to a channel; with more than one
+  channel it shows the count.
 
 ## Live preview
 
@@ -104,16 +94,6 @@ mini-panes render at one consistent, readable text size; a very large pane crops
 to its cell rather than shrinking illegibly. Big grids are capped (extra panes
 show a small placeholder); docked panes aren't shown.
 
-## Pause a project
-
-Right-click a tab and choose **Pause project** to hold prompt / kickoff delivery
-to that project's agents, so they idle out and stop spending while you're away;
-**Resume project** re-enables delivery. A paused tab shows a **⏸**. Deliveries
-that arrive while you're paused are held rather than dropped, and are delivered
-when you resume — see the
-[orchestration guide](../orchestration.html), which describes the group pause
-this is the per-tab form of, including what happens to a very long pause.
-
 ## Restore your session on launch
 
 Reopen orrerix with a saved session and it asks first: a **"Restore your last
@@ -125,8 +105,8 @@ the splash comes back next launch (a stray Escape can't quietly wipe your
 session). There's no prompt when there's nothing worth restoring — you go
 straight to a fresh welcome tab.
 
-**Restore** brings back every tab — names, colors, order, the active tab, its
-group binding — **and each tab's full pane layout**, split for split, with the
+**Restore** brings back every tab — names, colors, order, the active tab —
+**and each tab's full pane layout**, split for split, with the
 divider positions you'd dragged. Each pane comes back by kind:
 
 - **Terminals** re-spawn a fresh shell in their recorded folder and shell kind
@@ -141,7 +121,7 @@ divider positions you'd dragged. Each pane comes back by kind:
   button. That card is styled as a clear error state — a red accent, a warning
   icon, and a heading that says so — not just another neutral dormant card,
   since "nothing to resume" is worth noticing rather than looking identical to
-  a group that's simply waiting for a click; the explanation of what happened
+  a pane that's simply waiting for a click; the explanation of what happened
   stays visible underneath, and **Start** is still the prominent next action.
 - **SSH panes** come back **dormant**, with a **Reconnect** button. Nothing dials
   out until you click it: the agent CLI at the far end runs on someone else's
@@ -158,37 +138,12 @@ divider positions you'd dragged. Each pane comes back by kind:
   a closed connection, a refused key) and the offer floats over it, so you read
   the reason before deciding. Ending the session yourself (`exit` on the far end)
   closes the pane as usual.
-- **Orchestration panes** come back **dormant**, with a **Resume group** button —
-  reviving a whole group can spawn workers and spend credits, so that stays a
-  deliberate, human-triggered action. The tab keeps its group binding and shows
-  the `ORCH` marker until you resume. **Resume group** is one-click consent for
-  the **whole group**: the orchestrator relaunches (task board, MCP identity), and
-  then every worker/reviewer that had an active session **rejoins** the group and
-  resumes into its idle TUI — re-registered so the orchestrator can message it,
-  and spending nothing until it's given work. An idle agent that never started a
-  conversation isn't restored (there's nothing to resume); the orchestrator can
-  respawn one on demand. Clicking **Resume group** is acknowledged immediately —
-  the button disables and spins right away, before the relaunch (session lookup,
-  MCP config, PTY spawn, CLI boot) finishes — so there's no dead-feeling pause
-  where nothing on screen tells you the click landed. If the group's orchestrator
-  session turns out not to be resumable, the card switches to the same error
-  styling as the agent case above (with the specific reason) instead of quietly
-  reverting to looking like an untouched "Resume group" card; a toast covers the
-  in-the-moment notice, and the card itself is what's still there if you come
-  back to the tab later.
-- **A tab holding two orchestration groups** (split an orchestrator tab and
-  launch a second orchestrator into it, or restore a group into a tab that
-  already has one) restores **both**, separately: each group gets its own
-  **Resume group** card, and each card brings back that group's own
-  orchestrator and its own workers. Resuming one leaves the other's card
-  exactly where it was, so a group you haven't resumed yet is never mistaken
-  for one that's gone. A worker is only ever rejoined into the group its own
-  recorded session belongs to — if something asks for it under a different
-  group, the restore **fails with a message** instead of attaching it to the
-  wrong orchestrator. (An older saved tab may not record which group each pane
-  belonged to; if such a tab holds two orchestrators, the card says so and
-  points you at the session browser, where each session's group is known,
-  rather than guessing at one.)
+- **Orchestration panes from an earlier version** are not restored. Orrerix no
+  longer has orchestration groups, so the slot comes back as the welcome screen,
+  the rest of the tab keeps its shape, and one toast says "An orchestration pane
+  from an earlier Orrerix version was not restored." A saved workflow editor pane
+  also comes back as the welcome screen, without the toast. An agent pane that was a lead comes back as a plain
+  agent pane.
 
 **Start fresh** opens a single blank welcome tab and leaves the rest behind.
 

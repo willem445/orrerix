@@ -1,6 +1,6 @@
 // Pure, DOM-free core of the visibility policy for fixed-cadence polls
-// (#743 S6). The DOM wiring lives in the views that own a poll — tabbar.ts,
-// groupview.ts, auditview.ts, timelineview.ts — and everything that DECIDES
+// (#743 S6). The DOM wiring lives in the views that own a poll — tabbar.ts
+// and the other views that own a poll — and everything that DECIDES
 // anything is here so it is unit-testable under `node --test`, the same split
 // as panethrottle.ts / refreshgate.ts.
 //

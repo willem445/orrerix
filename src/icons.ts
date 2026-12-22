@@ -66,8 +66,8 @@ export const LUCIDE_PIN = {
  * THE BIJECTION IS THE DISCIPLINE. Each of the eight identity hues is claimed by exactly one
  * role, so a hue IN AN ICON resolves to one meaning rather than to "one of the two or three
  * families that happen to be amber". Scoped to icons on purpose, and the scope is not a
- * hedge: the same four hues are claimed again by the agent-role table (azure/jade/violet/
- * amber = orchestrator/worker/reviewer/planner, pinned by test/theme.test.ts), so a hue is
+ * hedge: the same four hues are claimed again by the agent-role hues (azure/jade/violet/
+ * amber, pinned by test/theme.test.ts), so a hue is
  * one meaning per surface, not one meaning app-wide. docs/core-concepts.md says the same
  * thing to users. It is also what stops the table from growing: a ninth
  * family cannot be added by minting a ninth colour (the brief measured eight as the ceiling)
@@ -127,7 +127,6 @@ export type IconName =
   | "file-plus"
   | "pencil"
   | "arrow-up"
-  | "paperclip"
   | "file-code"
   | "file-box"
   | "file-play"
@@ -145,16 +144,10 @@ export type IconName =
   | "file"
   | "git-branch"
   | "git-graph"
-  | "users"
-  | "chevrons-down-up"
   | "list-checks"
   | "circle-dot"
-  | "chart-gantt"
-  | "chart-column"
-  | "clock-fading"
   | "hand"
-  | "trash-2"
-  | "mic";
+  | "trash-2";
 
 /**
  * The mapping that makes the app colourful: every glyph declares its role once, here.
@@ -172,7 +165,6 @@ export const ICON_ROLE: Record<IconName, IconRole> = {
   "file-plus": "workspace",
   pencil: "workspace",
   "arrow-up": "workspace",
-  paperclip: "workspace",
 
   // source — the languages loomux's users actually run agents over, plus the two ways in.
   // `globe` is markup and `palette` is stylesheets: both are authored, so both are source.
@@ -198,19 +190,8 @@ export const ICON_ROLE: Record<IconName, IconRole> = {
   "git-branch": "vcs",
   "git-graph": "vcs",
 
-  users: "fleet",
-  "chevrons-down-up": "fleet",
-
   "list-checks": "board",
   "circle-dot": "board",
-  "chart-gantt": "board",
-  // The token charts (#2011). Same `board` role as the panels it sits
-  // beside: the identity channel answers "which surface is this", and this
-  // is one of the pane's embedded panels like the rest. A COLUMN chart
-  // rather than the timeline's gantt, so two adjacent header buttons are not
-  // the same glyph.
-  "chart-column": "board",
-  "clock-fading": "board",
   // The NEEDS-YOU panel (#1091). A raised hand, not a question mark: the panel
   // is not offering help, it is asking for the human's — and its demo tier
   // carries no question at all. Same `board` role as its neighbouring embeds,
@@ -219,8 +200,6 @@ export const ICON_ROLE: Record<IconName, IconRole> = {
   hand: "board",
 
   "trash-2": "danger",
-
-  mic: "live",
 };
 
 /**
@@ -237,7 +216,6 @@ const BODY: Record<IconName, string> = {
   "file-plus": `<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M9 15h6" /><path d="M12 18v-6" />`,
   pencil: `<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" />`,
   "arrow-up": `<path d="m5 12 7-7 7 7" /><path d="M12 19V5" />`,
-  paperclip: `<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551" />`,
   "file-code": `<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M10 12.5 8 15l2 2.5" /><path d="m14 12.5 2 2.5-2 2.5" />`,
   "file-box": `<path d="M14 2v5a1 1 0 001 1h5" /><path d="M14.692 22H18a2 2 0 002-2V8a2.4 2.4 0 00-.706-1.706l-3.588-3.588A2.4 2.4 0 0014 2H6a2 2 0 00-2 2v3.804" /><path d="M2.264 13.752 7 16.5l4.737-2.748" /><path d="M2.995 13.014A2 2 0 002 14.744v3.516a2 2 0 00.996 1.73l3 1.74a2 2 0 002.008 0l3-1.74A2 2 0 0012 18.26v-3.517a2 2 0 00-.995-1.73l-3-1.742a2 2 0 00-1.892-.064z" /><path d="M7 16.5V22" />`,
   "file-play": `<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" /><path d="M15.033 13.44a.647.647 0 0 1 0 1.12l-4.065 2.352a.645.645 0 0 1-.968-.56v-4.704a.645.645 0 0 1 .967-.56z" />`,
@@ -255,16 +233,10 @@ const BODY: Record<IconName, string> = {
   file: `<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z" /><path d="M14 2v5a1 1 0 0 0 1 1h5" />`,
   "git-branch": `<path d="M15 6a9 9 0 0 0-9 9V3" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" />`,
   "git-graph": `<circle cx="5" cy="6" r="3" /><path d="M5 9v6" /><circle cx="5" cy="18" r="3" /><path d="M12 3v18" /><circle cx="19" cy="6" r="3" /><path d="M16 15.7A9 9 0 0 0 19 9" />`,
-  users: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><path d="M16 3.128a4 4 0 0 1 0 7.744" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><circle cx="9" cy="7" r="4" />`,
-  "chevrons-down-up": `<path d="m7 20 5-5 5 5" /><path d="m7 4 5 5 5-5" />`,
   "list-checks": `<path d="M13 5h8" /><path d="M13 12h8" /><path d="M13 19h8" /><path d="m3 17 2 2 4-4" /><path d="m3 7 2 2 4-4" />`,
   "circle-dot": `<circle cx="12" cy="12" r="10" /><circle cx="12" cy="12" r="1" />`,
-  "chart-gantt": `<path d="M10 6h8" /><path d="M12 16h6" /><path d="M3 3v16a2 2 0 0 0 2 2h16" /><path d="M8 11h7" />`,
-  "chart-column": `<path d="M3 3v16a2 2 0 0 0 2 2h16" /><rect x="15" y="5" width="4" height="12" rx="1" /><rect x="7" y="8" width="4" height="9" rx="1" />`,
-  "clock-fading": `<path d="M12 2a10 10 0 0 1 7.38 16.75" /><path d="M12 6v6l4 2" /><path d="M2.5 8.875a10 10 0 0 0-.5 3" /><path d="M2.83 16a10 10 0 0 0 2.43 3.4" /><path d="M4.636 5.235a10 10 0 0 1 .891-.857" /><path d="M8.644 21.42a10 10 0 0 0 7.631-.38" />`,
   hand: `<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" /><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" /><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" /><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />`,
   "trash-2": `<path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />`,
-  mic: `<path d="M12 19v3" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><rect x="9" y="2" width="6" height="13" rx="3" />`,
 };
 
 /** Every vendored name, for tests and for anything that wants to walk the set. */

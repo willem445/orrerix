@@ -18,8 +18,8 @@ function afterJoin(inTree: string[], joining: string, plan: RejoinPlan<string>):
   return kept;
 }
 
-test("#3912: restoring a docked worker while ANOTHER docked worker is active keeps the orchestrator", () => {
-  // An orchestrator alone in the tree; `focus_agent` on docked worker w1 ran
+test("#3912: restoring a docked agent while ANOTHER docked agent is active keeps the pane in the tree", () => {
+  // One pane alone in the tree; a reveal of docked agent w1 ran
   // set-active + focus only (an agent reveal may not restore), so the active
   // pane is a docked one. The human now clicks w2's dock chip.
   const inTree = ["orch"];
@@ -28,7 +28,7 @@ test("#3912: restoring a docked worker while ANOTHER docked worker is active kee
   assert.deepEqual(afterJoin(inTree, "w2", plan), ["orch", "w2"]);
 });
 
-test("#3912: restoring the active-but-docked pane itself keeps the orchestrator and never anchors on itself", () => {
+test("#3912: restoring the active-but-docked pane itself keeps the tree pane and never anchors on itself", () => {
   // Same reveal, but the human clicks w1's own chip. `restore` registered the
   // new leaf before looking up the anchor, so the pane found itself.
   const inTree = ["orch"];

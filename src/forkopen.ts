@@ -10,7 +10,7 @@
 
 import { invoke } from "./transport.ts";
 import type { Pane } from "./pane";
-import { SOLO_GROUP, confirmSoloCopilotAutopilot, soloAdopt, soloBind } from "./orchestration";
+import { SOLO_GROUP, confirmSoloCopilotAutopilot, soloAdopt, soloBind } from "./solo";
 import { programFromRestore, shouldWatchCopilotOnRestore } from "./panerestore";
 import { typedForkNeedsIdentity, typingIdentityCall } from "./typedfork";
 import { typedForkFate, type TypedForkState } from "./typedforkfate.ts";

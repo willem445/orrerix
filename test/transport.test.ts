@@ -135,7 +135,7 @@ test("the wrapper's own argument shaping survives the seam — spawn_pty is spre
 });
 
 test("a backend rejection propagates through the seam unchanged", async () => {
-  // Several callers classify on the error the backend produced (resumeerror.ts's
+  // Several callers classify on the error the backend produced (the
   // structured tags, the git view's conflict text). A seam that wrapped, stringified
   // or swallowed errors would break that quietly, so it is pinned.
   const boom = new Error("no such pty");

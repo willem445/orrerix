@@ -21,7 +21,7 @@ export interface ListItem {
 /** The go-signal labels the GUI can toggle. Mirrors the backend allow-list
  *  (validated there — this list only drives the buttons). `agent-ready` and
  *  `agent-investigate` are the two the plan exposes as one-click actions;
- *  `agent-managed` is owned by a running orchestrator and shown read-only. */
+ *  `agent-managed` is owned by a running agent and shown read-only. */
 export const AGENT_READY = "agent-ready";
 // The repo's label is "agent-investigation" (not the plan text's
 // "agent-investigate") — that's what exists and what the backend allow-list
@@ -43,9 +43,9 @@ export const AGENT_MANAGED = "agent-managed";
  *  a label that came from GitHub. */
 export const DEFAULT_HOLD = "agent-hold";
 
-/** The labels a human toggles from the issues view to hand an issue to the
- *  orchestrator (apply `agent-ready` to start work, `agent-investigate` to ask
- *  for a plan) — or, with the repo's `hold` spelling, to keep one away from it
+/** The labels a human toggles from the issues view to hand an issue to an
+ *  agent (apply `agent-ready` to start work, `agent-investigate` to ask
+ *  for a plan) — or, with the repo's `hold` spelling, to keep one away from agents
  *  (#778). Order is the display order: the two go-signals, then the veto.
  *
  *  Deduped, because nothing stops a repo declaring `hold: agent-ready`: the
@@ -58,12 +58,12 @@ export function toggleableLabels(hold: string): string[] {
   return out;
 }
 
-/** Labels that mean "an orchestrator picks this up" — used to highlight rows
+/** Labels that mean "an agent picks this up" — used to highlight rows
  *  already queued for agents. `agent-hold` is pointedly absent: it is a veto, and
  *  a held issue must never read as one that is queued. */
 const AGENT_GO_LABELS = new Set<string>([AGENT_READY, AGENT_INVESTIGATE]);
 
-/** True when the issue already carries a go-signal label, i.e. an orchestrator
+/** True when the issue already carries a go-signal label, i.e. an agent
  *  running on this repo will (or already did) pull it onto its board. */
 export function isLabeledForAgents(issue: GhIssue): boolean {
   return issue.labels.some((l) => AGENT_GO_LABELS.has(l));
@@ -102,7 +102,7 @@ export function filterAndSortIssues<T extends ListItem>(issues: T[], query: stri
 
 /** The add/remove delta needed to bring `label`'s presence to `desired`, given
  *  the issue's `current` labels. Only ever touches `label` — every other label
- *  (e.g. an orchestrator's `agent-managed`) is left untouched. Idempotent: a
+ *  (e.g. an agent's `agent-managed`) is left untouched. Idempotent: a
  *  no-op (already in the desired state) yields empty add and remove lists, so
  *  the view can skip the backend call entirely. */
 export function labelDelta(

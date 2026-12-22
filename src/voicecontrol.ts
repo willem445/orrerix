@@ -1,7 +1,6 @@
 // Global voice-capture controller (#58). Exactly ONE capture may be in flight
 // across the whole app, so this is a singleton that owns the push-to-talk state
 // machine (pure logic in voice.ts) and routes the finished transcript to the
-// target chosen at capture start: a focused compose box (insert at caret) or the
 // active pane's terminal (paste into its PTY — bracketed, never auto-submitted).
 //
 // Transcription is async on the backend (the whisper subprocess can run for
@@ -23,10 +22,6 @@ export type VoicePhase = "recording" | "transcribing" | "off";
 /** The pane-side surface the controller drives. `Pane` implements this; the
  *  controller depends only on this interface so there's no import cycle. */
 export interface VoiceTargetPane {
-  /** Is this pane's steer/compose box the focused element right now? */
-  isComposeFocused(): boolean;
-  /** Insert transcribed text into the compose box at the caret (no submit). */
-  insertTranscript(text: string): void;
   /** Paste transcribed text into the terminal's PTY (bracketed, no newline). */
   pasteToTerminal(text: string): void;
   /** Does this pane have an OPEN terminal to paste a transcript into? False for a
@@ -34,14 +29,11 @@ export interface VoiceTargetPane {
    *  (hasn't opened one yet). Consulted before a capture starts, so we never record
    *  a prompt that would land nowhere. */
   hasTerminal(): boolean;
-  /** Reflect the capture phase on the target's indicator (mic button for a
-   *  compose target, overlay badge for a terminal target). */
-  setVoicePhase(kind: "compose" | "terminal", phase: VoicePhase): void;
-  /** Show a transient status/error line on the strip (compose panes only). */
-  showVoiceStatus(msg: string): void;
+  /** Reflect the capture phase on the target's overlay badge. */
+  setVoicePhase(phase: VoicePhase): void;
 }
 
-type Target = { pane: VoiceTargetPane; kind: "compose" | "terminal" };
+type Target = { pane: VoiceTargetPane };
 
 class VoiceController {
   private state: VoiceMachineState = "idle";
@@ -64,7 +56,6 @@ class VoiceController {
     this.toggle(() => {
       const pane = this.getActivePane();
       const kind = resolveVoiceTargetKind({
-        composeFocused: !!pane?.isComposeFocused(),
         hasActivePane: !!pane,
         paneHasTerminal: !!pane?.hasTerminal(),
       });
@@ -75,18 +66,12 @@ class VoiceController {
         showToast(
           pane
             ? "Voice: this pane has no terminal to dictate into — focus a terminal or agent pane."
-            : "Voice: focus a pane or the compose box first."
+            : "Voice: focus a pane first."
         );
         return null;
       }
-      return { pane, kind };
+      return { pane };
     });
-  }
-
-  /** Mic button on a compose strip: same toggle, but the target is always this
-   *  strip's compose box. */
-  toggleForCompose(pane: VoiceTargetPane): void {
-    this.toggle(() => ({ pane, kind: "compose" }));
   }
 
   /** A pane is going away — abandon the capture if it was the target so the mic
@@ -183,23 +168,20 @@ class VoiceController {
   }
 
   private deliver(t: Target, text: string): void {
-    if (t.kind === "compose") t.pane.insertTranscript(text);
-    else t.pane.pasteToTerminal(text);
+    t.pane.pasteToTerminal(text);
   }
 
   private setPhase(t: Target, phase: VoicePhase): void {
-    t.pane.setVoicePhase(t.kind, phase);
+    t.pane.setVoicePhase(phase);
   }
 
-  /** Errors/status go to the strip for compose targets (it has a status line)
-   *  and to a toast for terminal targets (no strip to write to). */
-  private status(t: Target, msg: string): void {
-    if (t.kind === "compose") t.pane.showVoiceStatus(msg);
-    else showToast(msg);
+  /** Errors/status go to a toast: a terminal has no strip to write to. */
+  private status(_t: Target, msg: string): void {
+    showToast(msg);
   }
 
-  /** While recording or transcribing, Esc cancels instead of reaching the shell
-   *  or the compose box. Capture-phase so it wins over both. Removed once idle. */
+  /** While recording or transcribing, Esc cancels instead of reaching the shell.
+   *  Capture-phase so it wins over both. Removed once idle. */
   private installEsc(): void {
     if (this.escHandler) return;
     this.escHandler = (e: KeyboardEvent) => {

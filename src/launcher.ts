@@ -2,8 +2,6 @@
 // tab, and a pane split: the user picks what the pane becomes —
 //   Agent        — one or N coding-agent CLI panes (a worktree name fans out to
 //                  name-1 … name-N so every agent gets an isolated worktree)
-//   Orchestrator — an orchestrator pane + N idle workers with guardrails
-//                  (max live agents, pinned models, permission mode)
 //   Terminal     — a plain shell; the shell-kind picker spawns PowerShell, cmd,
 //                  or Git Bash (#194 P2). Git Bash is enabled only when a
 //                  Git-for-Windows install is discovered (else disabled, with a
@@ -16,9 +14,6 @@
 //   Git          — a PTY-less pane hosting the git view over a repo (#217): graph,
 //                  status, diffs, staging, #208 worktree switching. The Alt+G
 //                  overlay, as a pane.
-//   Workflow     — a PTY-less pane over the repo's workflow file (#222): the
-//                  agent blocks a run may use, the advisory path between them, and the
-//                  enforced merge gate. Rooted at the repo; the file need not exist yet.
 //
 // The CONTENT kinds take exactly one input — the folder / repo — and it is
 // validated for REAL before the pane is made (does the directory exist? is it a git
@@ -33,25 +28,6 @@
 import { invoke, pickDirectory } from "./transport.ts";
 import { soloKnobFlags, soloKnobsOffered } from "./solomodel.ts";
 import { gitWorktreeAdd, gitRepoRoot } from "./git";
-import type { OrchestratorConfig, WorkflowPreview } from "./orchestration";
-import { workflowList, workflowPreview } from "./orchestration";
-import {
-  MAX_AGENTS_CEILING,
-  ORCH_ROLES,
-  capacityRaiseTarget,
-  capacityWarning,
-  describeBlock,
-  orchestratorCliOf,
-  resolveRoster,
-  resolveWorkflowPicker,
-  workflowNoticeLines,
-  type OrchRole,
-  type ResolvedRoster,
-  type RolePick,
-  type WorkflowListing,
-  type WorkflowPicker,
-} from "./roster";
-import { DEFAULT_WORKFLOW_NAME } from "./workflowmodel";
 import type { PaneKind, PaneSetupInput, ShellKind, ShellKindAvailability } from "./panesetup";
 import {
   planPaneSetup,
@@ -89,18 +65,11 @@ import {
   discoverGitBash,
   discoverSsh,
   sshAddIdentity,
-  loadQuickPresets,
-  saveQuickPresets,
 } from "./pty";
-import { QuickFormSection } from "./quickform";
-import { planQuickStart, type QuickStartRequest } from "./quickmodel";
-import { QuickPresetsStore } from "./quickpresets";
 import { type CliProbe, blockModelOptions } from "./modelcatalog";
 import { modelCatalog } from "./modelprobe";
 import { ModelPicker, seedPicker } from "./modelpicker";
-import { ORCH_CLIS, orchCliFor } from "./orchclis";
 import { ICON_SETUP_PREVIEW_PX, setupPreviewMark } from "./setuppreview";
-import { knobState, knobValue, type CliKnobs, type KnobState, type KnobStates } from "./selectorknobs";
 import { admitRoot, ftRootIsDir } from "./fileapi";
 import {
   AGENTS,
@@ -112,16 +81,11 @@ import {
   getRecentRepos,
   setAutopilot,
   setChannelTools,
-  getSubagents,
-  setSubagents,
-  subagentsToggleState,
-  subagentsLaunchDecision,
-  leadLaunchCount,
   setCustomCommand,
   setDefaultAgent,
 } from "./agents";
-import { leadPrepare, quickControl, quickList, soloPrepare } from "./orchestration";
-import { isLeadCli, isSoloMcpCli } from "./panerestore";
+import { soloPrepare } from "./solo";
+import { isSoloMcpCli } from "./panerestore";
 
 export interface AgentLaunchSpec {
   name: string;
@@ -170,40 +134,14 @@ export interface AgentLaunchSpec {
    *  never collides with another launch's). `undefined` for every other
    *  CLI/kind, same meaning as `copilotAutopilotPosture`'s `undefined`. */
   claudeAutopilotPosture?: boolean;
-  /** #2519: this pane is a LEAD — `orch_lead_prepare` minted it a lightweight
-   *  orchestration group of its own (whose flags `command` above already
-   *  carries), and the caller must bind its pty to `agentId` once it spawns
-   *  AND register `group` against the tab, so the children this pane spawns
-   *  open beside it.
-   *
-   *  Absent unless the "orrerix subagents" toggle was on for a launch that
-   *  could honour it, and absent when the mint FAILED — unlike `channelAgent`
-   *  that is not silent: the human asked for a fleet-capable pane and got an
-   *  ordinary one, so the launcher surfaces the error rather than degrading
-   *  quietly (`leadError`). */
-  lead?: { group: string; agentId: string };
-  /** Why this launch is NOT a lead although the toggle asked for one (#2519),
-   *  or absent when nothing was asked or nothing failed. Carried on the spec
-   *  rather than thrown, because the pane still opens: the human gets their
-   *  agent, and one toast says what it did not get. */
-  leadError?: string;
 }
 
 /** What a submitted welcome form resolves to — the caller (main.ts) spawns the
  *  chosen kind: a terminal converts the setup pane in place, agent panes fan out
- *  from it, and an orchestrator opens its own project tab. */
+ *  from it. */
 export type WelcomeResult =
   | { kind: "terminal"; name: string; cwd?: string; shellKind: ShellKind }
   | { kind: "panes"; specs: AgentLaunchSpec[] }
-  | { kind: "orchestrator"; config: OrchestratorConfig }
-  /** A quick task (#3679): the exact `orch_quick_start` payload, already
-   *  validated by `planQuickStart`. The caller starts the run, binds this tab to
-   *  its group and asks for the first step — the form opens no pane itself. */
-  | { kind: "quick"; request: QuickStartRequest }
-  /** Resume a quick run that has no pane left (#3679), picked from the form's
-   *  list of unfinished runs. The host binds this form's tab to the run's
-   *  group and resumes it there, so the pane the run re-opens lands here. */
-  | { kind: "quick-resume"; groupId: string }
   /** A file-explorer pane (#214): `root` is a directory this form has already
    *  confirmed exists, so the caller converts the setup pane in place. */
   | { kind: "files"; name: string; root: string }
@@ -212,19 +150,6 @@ export type WelcomeResult =
   /** A git pane (#217): `root` is a directory this form has already confirmed is
    *  inside a git work tree (`gitRepoRoot`), so the pane can't open on a non-repo. */
   | { kind: "git"; name: string; root: string }
-  /** A workflow pane (#222): `root` is the repo whose workflow file the pane
-   *  edits — a confirmed directory, like files/editor. The workflow FILE is not probed:
-   *  a repo without one is the normal starting point, and the pane offers to create it. */
-  | {
-      kind: "workflow";
-      name: string;
-      root: string;
-      /** WHICH workflow file, repo-relative (#1689 slice D1) — the pane's own `file`,
-       *  which it already accepts from the file browser and from a restored tab. Absent
-       *  is the repo's default workflow path, which is what a single-workflow repo means
-       *  and what the pane offers to create when there is no file at all. */
-      file?: string;
-    }
   /** A TO-DO pane (#3263 S4): the human's task list, which agents also write.
    *  `root` is the project whose per-workspace list the scope switch offers, and
    *  it is the one content root that may be BLANK — a rootless to-do pane is not
@@ -317,8 +242,6 @@ export class WelcomeForm {
   onSubmit: ((result: WelcomeResult) => void) | null = null;
 
   private kindSel: HTMLSelectElement;
-  /** The Quick-task section (#3679) — its own module, `quickform.ts`. */
-  private quick: QuickFormSection;
   private agentSel: HTMLSelectElement;
   private agentField: HTMLElement;
   private customField: HTMLElement;
@@ -383,7 +306,7 @@ export class WelcomeForm {
    *  probe hasn't landed yet. Resolved once per form. */
   private sshProgram: Promise<string | null> | null = null;
   private repoField: HTMLElement;
-  /** The repo field's caption. The same control is the Agent/Orchestrator
+  /** The repo field's caption. The same control is the Agent
    *  "Repository" and the File-explorer "Folder" (#214) — one path input, two
    *  names, so the label follows the kind rather than lying about one of them. */
   private repoLabel: HTMLElement;
@@ -409,169 +332,16 @@ export class WelcomeForm {
   // addendum / PR #289 review round 2, N1).
   private channelToolsField: HTMLElement;
   private channelToolsInput: HTMLInputElement;
-  /** #2519: the "orrerix subagents" toggle and the reason line under it. */
-  private subagentsField: HTMLElement;
-  private subagentsInput: HTMLInputElement;
-  private subagentsHint: HTMLElement;
-  /** Does the tab this pane would open in already own an orchestration group
-   *  (#2519)? An ACCESSOR, asked afresh every time the answer is used — never a
-   *  boolean snapshot, and that is a correctness requirement rather than a
-   *  style choice (review round 1, B1).
-   *
-   *  A welcome form is NOT short-lived enough to cache it. `onSplit` opens a
-   *  second welcome form in the same tab, so two can be open at once: submit
-   *  form B as a lead and its group binds to the tab, while form A is still
-   *  sitting there with a construction-time `false` and a visibly enabled
-   *  toggle. Submitting A then minted a SECOND group into that tab — the exact
-   *  state this gate exists to prevent, and the one the change's own rationale
-   *  calls a UI that misreports itself. A group can also arrive under an open
-   *  form from a session restore, which no form gesture is involved in at all.
-   *
-   *  The form still owns no knowledge of tabs: the host passes the question, the
-   *  form asks it. */
-  private tabOwnsGroup: () => boolean;
-  // Orchestrator guardrails.
-  private orchFields: HTMLElement;
-  /** The four numeric guardrails (#1020 item 3), in their own container since
-   *  #2519 because they are shown for an orchestrator launch AND for a lead
-   *  one — see the comment where they are built. */
-  private guardFields: HTMLElement;
-  private maxAgentsInput: HTMLInputElement;
-  private idleKillInput: HTMLInputElement;
-  private spawnRateInput: HTMLInputElement;
-  private watchdogInput: HTMLInputElement;
-  private autonomyBudgetInput: HTMLInputElement;
-  /** Per-role CLI + model controls (issue #4, mixed agent types). Built once in
-   *  the constructor; the group's default CLI (the top Agent field) seeds every
-   *  role and can be overridden per role. */
-  private roleControls: {
-    key: OrchRole;
-    cli: HTMLSelectElement;
-    model: ModelPicker;
-    /** Thinking level / context window (#687). Empty value = the CLI's own
-     *  default, i.e. no flag and no model suffix — today's spawn, byte for byte. */
-    effort: HTMLSelectElement;
-    context: HTMLSelectElement;
-  }[];
-  /** One `agent_cli_knobs` lookup per CLI per app run, memoized like `probes`.
-   *  `null` = the lookup failed or hasn't landed; every knob renders disabled
-   *  with a reason, which is the honest answer for "we don't know". */
-  private knobs = new Map<string, Promise<CliKnobs | null>>();
-  /** The last resolved capability record per CLI, for the synchronous paths
-   *  (`rolePicks`, submit) that must decide what a control's value MEANS without
-   *  awaiting anything. Absent = not known, which `knobState` disables. */
-  private knownKnobs = new Map<string, CliKnobs | null>();
-  // Advanced orchestrator (#222): run the repo's workflow file instead
-  // of the four fixed roles. OFF by default — a workflow file arrives with a
-  // `git clone`, so it takes effect only when the human opts in, having been
-  // shown (in `rosterEl`) the blocks and repo-authored personas they'd be
-  // enabling.
-  private advancedField: HTMLElement;
-  private advancedInput: HTMLInputElement;
-  private rosterEl: HTMLElement;
-  private editWorkflowBtn: HTMLButtonElement;
-  // Which of the repo's workflows this launch would run (#1689 slice D1). A repo that
-  // declares one — every repo that has not opted into named workflows — never sees this
-  // row: `WorkflowPicker.show` is false for it, and the form stays the one it always was.
-  private workflowRow: HTMLElement;
-  private workflowSel: HTMLSelectElement;
-  /** The HELD selection, and the reason it is a field rather than `workflowSel.value`.
-   *
-   *  The row is rebuilt whenever the repo, the CLI or the toggle changes, so a value read
-   *  back off the element at submit is a value some repaint may have reseeded — the
-   *  in-list-editor rule (CLAUDE.md, "an in-list editor's un-submitted state lives in the
-   *  view"), reached here through a control that is genuinely re-rendered rather than
-   *  through a list. The element is always written FROM this; nothing ever reads it back.
-   *
-   *  `null` until the human picks one, which is distinct from holding `"default"`: the
-   *  resolver seeds an unheld selection from the listing, and a repo whose `default` is
-   *  absent must land on a workflow it really declares. */
-  private workflowChoice: string | null = null;
-  /** The picker as last resolved — what the row is painted from, which file
-   *  "Edit workflow…" opens, and which name the launch sends. */
-  private workflowPicker: WorkflowPicker = resolveWorkflowPicker(null, null);
-  /** WHICH repo {@link workflowPicker} was resolved for, and the reason it is recorded
-   *  rather than assumed (rev-std round 1, finding 1).
-   *
-   *  Repainting the picker is DEBOUNCED (250 ms on the repo field) and then waits on a
-   *  listing IPC, while Enter submits from any field immediately. So between typing a new
-   *  repo path and the repaint landing there is a window in which `workflowPicker`
-   *  describes the PREVIOUS repo — and a launch reading it there pins a workflow the new
-   *  repo may not declare, which the backend accepts (the name is parsed for shape, never
-   *  for existence) and then silently resolves to the built-in roster. That is precisely
-   *  the outcome `resolveWorkflowPicker` exists to prevent, reached through timing rather
-   *  than through a stale name.
-   *
-   *  Every read that DECIDES something — the launch payload and "Edit workflow…" — goes
-   *  through {@link settledWorkflowPicker}, which compares this against the field and
-   *  re-resolves when they disagree. Painting is allowed to lag; deciding is not. */
-  private workflowPickerRepo: string | null = null;
-  /** The listing's own findings, as the lines the roster box renders — computed when the
-   *  picker is painted, beside the row it belongs to, rather than derived from the held
-   *  picker at render time (rev-std round 2, finding 1).
-   *
-   *  Both are "what the listing says", so painting them together is the honest shape; but
-   *  the reason it is a FIELD is narrower than that. `paintRoster` has four call sites and
-   *  is display-only, so reading `workflowPicker` there was harmless — and it made the
-   *  design note's "nothing outside `settledWorkflowPicker` reads the held picker" false
-   *  the moment it was written, in the same commit. A property worth stating is worth
-   *  making true by construction: with the lines stored here, `workflowPicker` really is
-   *  read in exactly one place, and a future decision-shaped read of it is a visible
-   *  addition to that one place rather than a second reader nobody counts.
-   *
-   *  **Two `paintRoster` call sites do NOT repaint the picker first** — the max-agents
-   *  input and the capacity Raise button, both of which re-render the box in place — so
-   *  these lines can be one repaint behind the `advanced` those sites read. The window is
-   *  the async gap inside `refreshRoster`: tick the toggle, then type in max-agents before
-   *  the listing resolves, and the box shows no notice lines for a beat. Advisory text
-   *  lagging a beat is the class the roster box already accepts; a *decision* taken on
-   *  stale input is the class `settledWorkflowPicker` closes, and no decision reads this.
-   *  Stated rather than smoothed over, because "every path repaints the picker first" is
-   *  the kind of reassuring sentence this field exists because of. */
-  private workflowNotices: string[] = [];
-  /** One backend listing per repo, memoized for the form's life, exactly as `previews` is
-   *  and cleared on the same gestures. */
-  private listings = new Map<string, Promise<WorkflowListing | null>>();
-  /** The last roster `refreshRoster` resolved — repainted (no backend re-fetch)
-   *  whenever `maxAgentsInput` changes, so the #255 capacity warning tracks the
-   *  cap live as the human types without waiting on a new preview. */
-  private lastRoster: ResolvedRoster | null = null;
-  /** Whether {@link lastRoster} still describes the form's CURRENT inputs. False across a
-   *  re-resolve's async gap, so the card's CLI badge — which is derived from the roster
-   *  (#1020 rev-740 1b) — says nothing rather than describing the inputs it had before. */
-  private rosterFresh = false;
-  /** One backend preview per (repo, group CLI), memoized for the form's life. */
-  private previews = new Map<string, Promise<WorkflowPreview | null>>();
-  /** Monotonic token: a preview that resolves after the human has moved on
-   *  (retyped the path, flipped the toggle) must not paint over the current one. */
-  private rosterSeq = 0;
-  private rosterTimer: number | null = null;
-  private permsSel: HTMLSelectElement;
   private agentWarn: HTMLElement;
   /** The shared model catalog (#935): one probe per program for an answer worth
    *  keeping, and the one merge of curated suggestions with what the CLI
-   *  reported. Owns the memo this form used to keep itself, so the models it
-   *  offers and the models the workflow pane's block editor offers come from the
-   *  same code — and, being the app-wide instance (`modelprobe.ts`), from the same
-   *  memo: this pane BECOMES that editor when "Edit workflow…" is pressed, and a
-   *  per-form catalog would re-probe every CLI across that handover.
+   *  reported. It is the app-wide instance (`modelprobe.ts`), so every form
+   *  shares one memo.
    *
    *  A probe that found nothing is NOT kept (`worthKeeping`), so this form asking
    *  again — which it does on every CLI change — is what reaches a CLI installed
    *  since the app started. */
   private catalog = modelCatalog;
-  /** Whether this form has ever been on screen — the "has it died yet?" half of
-   *  the `catalog.onReport` liveness test (#1020). A form that has not been
-   *  appended yet and one whose pane has been closed are both `isConnected ===
-   *  false`, and only the second is dead. */
-  private mounted = false;
-  /** `role:cli` pairs a detection reply has already been applied to (#1020).
-   *
-   *  The push and the pull are two deliveries of ONE sweep answer and both can
-   *  land, in either order. Deduping inside the funnel they share is what makes
-   *  the no-double-repaint property hold for both orderings, rather than only
-   *  the one a flag captured before the await can see (rev-713 non-blocking 3). */
-  private detectionsApplied = new Set<string>();
   /** Autopilot flags per program, memoized. Empty string = the CLI has no
    *  unattended flag surface, so the toggle is hidden/inert for it (#101). */
   private autopilotFlags = new Map<string, Promise<string>>();
@@ -594,8 +364,7 @@ export class WelcomeForm {
    *  one is splitting from (or the tab's active pane), so a file explorer opened
    *  beside an agent defaults to THAT agent's worktree rather than to whatever repo
    *  was last used app-wide (#214). Falls back to the most recent repo, as before. */
-  constructor(defaultFolder?: string, opts?: { tabOwnsGroup?: () => boolean }) {
-    this.tabOwnsGroup = opts?.tabOwnsGroup ?? (() => false);
+  constructor(defaultFolder?: string) {
     this.el = document.createElement("div");
     this.el.className = "welcome-form";
 
@@ -625,13 +394,10 @@ export class WelcomeForm {
 
     this.kindSel = select([
       ["agent", "Agent — a coding-agent CLI"],
-      ["orchestrator", "Orchestrator + workers"],
-      ["quick", "Quick task — plan, work and review one task, no orchestrator"],
       ["terminal", "Terminal — a shell"],
       ["files", "File explorer — browse files, open in their default app"],
       ["editor", "File editor — tree + code editor, rooted at a folder"],
       ["git", "Git — graph, status, diffs and worktrees for a repo"],
-      ["workflow", "Workflow — agent blocks, edges and merge gates for a repo"],
       ["todo", "To-do — your task list, shared with the agents you launch"],
       ["ssh", "SSH — a remote shell or agent CLI over your own ssh client"],
     ]);
@@ -646,8 +412,8 @@ export class WelcomeForm {
       this.agentSel.appendChild(opt);
     }
     this.agentSel.addEventListener("change", () => {
-      this.customField.hidden = this.agentSel.value !== "custom" || this.kind === "orchestrator";
-      this.applyOrchCli();
+      this.customField.hidden = this.agentSel.value !== "custom";
+      this.updateAgentWarning();
       this.applyAutopilot();
       this.applyChannelTools();
       this.applyRunOn();
@@ -792,8 +558,6 @@ export class WelcomeForm {
     this.repoPicker.input.spellcheck = false;
     this.repoPicker.onChange = () => {
       this.updateName();
-      // Which repo it is decides which workflow file (if any) the group would run.
-      this.scheduleRosterRefresh();
     };
     const browse = document.createElement("button");
     browse.className = "dlg-btn";
@@ -824,7 +588,7 @@ export class WelcomeForm {
     // pre-approval, copilot's --allow-all-tools/--allow-all-paths), so a single
     // pane doesn't start in the CLI's interactive prompt-on-everything mode. The
     // flags come from the backend (`agent_autopilot_flags`) — the same source
-    // the orchestration path uses, so the two can't drift. Default ON.
+    // the launch path uses, so the two can't drift. Default ON.
     this.autopilotInput = document.createElement("input");
     this.autopilotInput.type = "checkbox";
     this.autopilotInput.className = "dlg-check";
@@ -866,272 +630,6 @@ export class WelcomeForm {
     this.channelToolsField.className = "dlg-field";
     this.channelToolsField.appendChild(channelToolsLabel);
 
-    // #2519: "orrerix subagents". Turning it on makes this pane a LEAD — it
-    // gets a lightweight orchestration group of its own and spawns its helpers
-    // as orrerix panes (in worktrees, visible, steerable) instead of running
-    // them as the harness's own in-process subagents.
-    this.subagentsInput = document.createElement("input");
-    this.subagentsInput.type = "checkbox";
-    this.subagentsInput.className = "dlg-check";
-    const subagentsLabel = document.createElement("label");
-    subagentsLabel.className = "dlg-toggle";
-    const subagentsText = document.createElement("span");
-    subagentsText.textContent =
-      "orrerix subagents — spawn helpers as orrerix panes instead of the harness's own subagents";
-    subagentsLabel.append(this.subagentsInput, subagentsText);
-    // The guardrail row below is the lead's children's cap, and it is only
-    // relevant while the toggle is on — so the toggle drives its visibility
-    // rather than the kind alone (see `applySubagents`).
-    this.subagentsInput.addEventListener("change", () => {
-      setSubagents(this.subagentsInput.checked);
-      this.applySubagents();
-    });
-    this.subagentsHint = document.createElement("div");
-    this.subagentsHint.className = "dlg-hint";
-    this.subagentsHint.hidden = true;
-    this.subagentsField = document.createElement("div");
-    this.subagentsField.className = "dlg-field";
-    this.subagentsField.append(subagentsLabel, this.subagentsHint);
-
-    // Orchestrator guardrails: enforced by the backend; the form only collects
-    // them. Models are pinned per role at group creation; the suggestion list
-    // follows the selected agent CLI.
-    // #1020 item 5 removed the "Initial workers" field. Opening N idle workers at launch
-    // pre-decides a question only the orchestrator can answer — it has not read the issue
-    // yet, so any N is a guess, and a wrong one is either panes nobody asked for or a cost
-    // the human did not choose. The backend now defaults an unsent count to 0, which is the
-    // rule `PromoteConfig::initial_workers` has always used ("the orchestrator decides what
-    // it needs"); the launcher simply stops sending one.
-    this.maxAgentsInput = numberInput(4, 1, MAX_AGENTS_CEILING);
-    // #255: the cap this input sets is exactly what a declared workflow's
-    // capacity warning is judged against — repaint (no new backend fetch, the
-    // roster itself hasn't changed) on every edit so the warning tracks live.
-    this.maxAgentsInput.addEventListener("input", () => {
-      if (this.lastRoster) this.paintRoster(this.lastRoster, this.advancedInput.checked);
-    });
-    // Cost guardrails (0 = off): idle-worker auto-kill timeout and a
-    // spawns-per-hour backstop against a runaway orchestrator.
-    this.idleKillInput = numberInput(0, 0, 1440);
-    this.spawnRateInput = numberInput(0, 0, 240);
-    // Recovery guardrail: nudge the orchestrator once when a working agent goes
-    // silent (no output, no report) for this long. Default on — it's a
-    // non-destructive safety net, not a cost driver.
-    this.watchdogInput = numberInput(10, 0, 1440);
-    // Autonomous-era token budget (#83). Autonomous mode is off by default, so
-    // this only bites once the human turns it on from the group panel; setting a
-    // cap here just pre-loads it. 0 = no cap. Tokens (not dollars) — the reliable
-    // metric on subscription/Max accounts. Applied post-create via the setter
-    // (create_orchestration has no budget parameter).
-    this.autonomyBudgetInput = document.createElement("input");
-    this.autonomyBudgetInput.className = "dlg-input dlg-num";
-    this.autonomyBudgetInput.type = "number";
-    this.autonomyBudgetInput.min = "0";
-    this.autonomyBudgetInput.step = "10000";
-    this.autonomyBudgetInput.value = "0";
-    // Per-role CLI + model. Each role picks its own agent CLI (claude / copilot /
-    // …) and model; changing a role's CLI re-populates its model list from that
-    // CLI's suggestions (issue #4).
-    this.roleControls = ORCH_ROLES.map(({ key }) => {
-      const cli = select(ORCH_CLIS.map((c) => [c.id, c.id]));
-      // #993. Both hooks read `cli.value` at call time rather than closing over
-      // a snapshot: a role's CLI is a live select, and a picker that had bound
-      // the CLI it was constructed with would report gemini's models on a
-      // copilot row after one change — the stale-reply failure `knobState`
-      // already refuses at the other end.
-      const model = new ModelPicker({
-        detailFor: (id) => this.catalog.detail(orchCliFor(cli.value).id, id),
-      });
-      // #687: thinking level + context window, per role. Both start empty ("CLI
-      // default") and are populated from `agent_cli_knobs` — a CLI that has no
-      // seam for one renders it disabled carrying the vendor's own reason, never
-      // hidden (a missing control reads as loomux having forgotten) and never
-      // silently ignored (the failure where a human sets a level and doesn't get
-      // one).
-      const effort = select([["", "CLI default"]]);
-      const context = select([["", "CLI default"]]);
-      effort.addEventListener("change", () => this.refreshRoster());
-      context.addEventListener("change", () => this.refreshRoster());
-      cli.addEventListener("change", () => {
-        this.applyRoleModels(key);
-        this.updateAgentWarning();
-        this.refreshRoster();
-        // The orchestrator role's CLI is the one the launched pane actually runs, so the
-        // card's preview has to follow it (#1020 rev-740 blocking 1). Called for every
-        // role rather than only `orchestrator`: `paintPreview` re-reads the control it
-        // needs, and a listener that fired selectively would be one `key` comparison away
-        // from silently going stale if the preview ever widens.
-        this.paintPreview();
-      });
-      // The context knob depends on the MODEL, not just the CLI (`haiku[1m]` is
-      // not an alias the vendor documents), so a model change re-derives it.
-      model.onChange = () => {
-        this.applyRoleKnobs(key);
-        this.refreshRoster();
-      };
-      return { key, cli, model, effort, context };
-    });
-    // Take the startup sweep's answers as they land (#1020). This is the route
-    // that matters most on THIS form: loomux opens showing it, so the common
-    // case is a welcome card already on screen while the sweep is still running
-    // — the lookup in `applyRoleModels` was answered "nothing yet", and without
-    // this the role dropdowns would keep their curated seeds until the human
-    // closed and reopened the form.
-    // **This form's release is the catalog's prune, not an unsubscribe call,
-    // and that is deliberate rather than an omission** (rev-713 blocking 2).
-    // `WorkflowView` holds its unsubscribe and calls it from `dispose()`; this
-    // class has no equivalent moment. `fire()` looks like one and is not —
-    // `reopenAfterLaunchFailure` revives a still-mounted form after a downstream
-    // launch throws, and a form released at `fire()` would come back deaf to the
-    // sweep. So liveness is answered instead, and the catalog drops this
-    // subscription the next time anything subscribes. Holding an unsubscribe
-    // nobody could safely call would be worse than not holding one.
-    this.catalog.onReport(
-      (program) => {
-        for (const rc of this.roleControls) {
-          if (orchCliFor(rc.cli.value).id === program) this.refreshRoleFromDetection(rc.key, program);
-        }
-      },
-      () => this.aliveForReports()
-    );
-    // Advanced orchestrator (#222). The checkbox is the whole opt-in; everything
-    // below it is the human being shown what they are opting into, BEFORE the
-    // group spawns — the roster the repo declares, each block's CLI/model, which
-    // blocks carry repo-authored personas, and every validation finding if the
-    // file is broken (in which case the launch still succeeds, on the standard
-    // roster — a repo file may never stop a group from starting).
-    this.advancedInput = document.createElement("input");
-    this.advancedInput.type = "checkbox";
-    this.advancedInput.className = "dlg-check";
-    this.advancedInput.addEventListener("change", () => {
-      // Ticking the box is the human asking "what would this run?" — answer it
-      // from the disk, not from a memo taken before they went and edited the file
-      // in a workflow pane. A stale answer on a consent surface is worse than a
-      // slow one. The LISTING is dropped for the same reason and in the same
-      // gesture (#1689): they may have added a workflow file, not only edited one.
-      this.previews.clear();
-      this.listings.clear();
-      this.refreshRoster();
-    });
-    const advancedLabel = document.createElement("label");
-    advancedLabel.className = "dlg-toggle";
-    const advancedText = document.createElement("span");
-    advancedText.textContent = "Advanced orchestrator — run this repo's workflow file";
-    advancedLabel.append(this.advancedInput, advancedText);
-    this.editWorkflowBtn = document.createElement("button");
-    this.editWorkflowBtn.className = "dlg-btn";
-    this.editWorkflowBtn.type = "button";
-    this.editWorkflowBtn.textContent = "Edit workflow…";
-    this.editWorkflowBtn.title =
-      "Open this repo's workflow file in a workflow pane. This setup pane BECOMES that " +
-      "editor, so the launcher settings here are not kept — open a new pane to launch " +
-      "once the file is right.";
-    this.editWorkflowBtn.addEventListener("click", () => void this.openWorkflowPane());
-    this.rosterEl = document.createElement("div");
-    this.rosterEl.className = "roster-preview";
-    // The workflow picker (#1689 slice D1), between the toggle and the roster it changes:
-    // the toggle says whether a repo-authored roster runs, this says which of the repo's
-    // workflows it comes from, and the roster box below answers both at once.
-    this.workflowSel = document.createElement("select");
-    this.workflowSel.className = "dlg-select";
-    this.workflowSel.addEventListener("change", () => {
-      // The ONE place the element is read, and it writes straight into view state — see
-      // `workflowChoice`. Everything downstream (the repaint, the preview, the launch
-      // payload, "Edit workflow…") reads the field, never the element.
-      this.workflowChoice = this.workflowSel.value;
-      this.refreshRoster();
-    });
-    const workflowLabel = document.createElement("span");
-    workflowLabel.className = "dlg-label";
-    workflowLabel.textContent = "Workflow";
-    this.workflowRow = document.createElement("div");
-    this.workflowRow.className = "dlg-row workflow-pick";
-    this.workflowRow.hidden = true;
-    this.workflowRow.append(workflowLabel, this.workflowSel);
-    this.advancedField = document.createElement("div");
-    this.advancedField.className = "dlg-field";
-    this.advancedField.append(advancedLabel, this.workflowRow, this.rosterEl);
-    this.permsSel = select([
-      ["auto", "Auto — pre-approve git/gh + agent tools (recommended)"],
-      ["edits", "Accept edits only — you approve git/gh yourself"],
-    ]);
-    // One row per role: [role label] CLI select + model picker + the two model
-    // knobs (#687), which sit beside the model because that is what they modify.
-    const roleField = (
-      label: string,
-      cli: HTMLSelectElement,
-      model: ModelPicker,
-      effort: HTMLSelectElement,
-      context: HTMLSelectElement
-    ): HTMLElement => {
-      const pair = document.createElement("div");
-      pair.className = "dlg-row role-row";
-      pair.append(cli, model.root, effort, context);
-      return field(label, pair);
-    };
-    const roleRows = document.createElement("div");
-    roleRows.className = "dlg-field";
-    for (const rc of this.roleControls) {
-      const label = ORCH_ROLES.find((r) => r.key === rc.key)!.label;
-      roleRows.append(
-        roleField(`${label} — CLI + model, thinking level, context`, rc.cli, rc.model, rc.effort, rc.context)
-      );
-    }
-    // #1020 item 3: the four numeric guardrails are ONE row rather than a pair of two,
-    // which is what removing "Initial workers" (item 5) left room for — the old split put
-    // a lone "Max live agents" beside an empty half, and the cap belongs with the other
-    // three caps anyway. `.dlg-grid` gives them equal columns instead of the flex widths
-    // that made a 3-up row and a 2-up row disagree about where their fields started.
-    const guardNumbers = document.createElement("div");
-    guardNumbers.className = "dlg-row dlg-grid";
-    guardNumbers.append(
-      field("Max live agents", this.maxAgentsInput),
-      field("Idle-kill (min, 0=off)", this.idleKillInput),
-      field("Max spawns/hour (0=∞)", this.spawnRateInput),
-      field("Watchdog stall (min, 0=off)", this.watchdogInput)
-    );
-    // #2519: the SAME four numbers, in their own container, because they now
-    // have two owners. An orchestrator has always set them for its fleet; a
-    // LEAD sets them for its children, through the identical `lead_prepare`
-    // arguments. Hoisted rather than duplicated: a second copy of this row for
-    // the agent kind would be two controls for one setting, and the day they
-    // disagreed the human would have no way to tell which one was sent.
-    this.guardFields = document.createElement("div");
-    this.guardFields.className = "dlg-field";
-    this.guardFields.append(guardNumbers);
-
-    this.orchFields = document.createElement("div");
-    this.orchFields.className = "dlg-field";
-    this.orchFields.append(
-      roleRows,
-      field(
-        "Autonomy budget (tokens, 0=no cap)",
-        this.autonomyBudgetInput,
-        "caps autonomous-era spend once you enable autonomous mode from the group panel"
-      ),
-      field("Permissions", this.permsSel),
-      this.advancedField
-    );
-
-    // #3679: the Quick-task section. Built unconditionally and shown by
-    // `applyKind`, like every other kind's fields; its presets are read only
-    // once the kind is actually picked (`QuickFormSection.activate`).
-    this.quick = new QuickFormSection({
-      defaultCli: orchCliFor(getDefaultAgent().id).id,
-      presets: new QuickPresetsStore({ load: loadQuickPresets, save: saveQuickPresets }),
-      onError: (msg) => this.showError(msg),
-      runs: {
-        list: quickList,
-        stop: (group) => quickControl(group, "stop"),
-        // Through the same latch a submit takes: a resume IS this form's one
-        // result, and a second click while the first is in flight must not
-        // bind the tab twice.
-        resume: (groupId) => {
-          if (!this.latch.begin()) return;
-          this.fire({ kind: "quick-resume", groupId });
-        },
-      },
-    });
-
     this.errorEl = document.createElement("div");
     this.errorEl.className = "dlg-error";
 
@@ -1162,10 +660,6 @@ export class WelcomeForm {
       this.autopilotField,
       this.soloKnobsField,
       this.channelToolsField,
-      this.subagentsField,
-      this.guardFields,
-      this.orchFields,
-      this.quick.el,
       this.nameField,
       this.errorEl,
       actions
@@ -1197,7 +691,6 @@ export class WelcomeForm {
     seedPicker(this.repoPicker, recent, defaultFolder?.trim() || recent[0] || "");
     this.autopilotInput.checked = getAutopilot();
     this.channelToolsInput.checked = getChannelTools();
-    this.subagentsInput.checked = getSubagents();
     this.applyKind();
   }
 
@@ -1209,14 +702,8 @@ export class WelcomeForm {
   private applyKind(): void {
     const k = this.kind;
     const agent = k === "agent";
-    const orch = k === "orchestrator";
     const term = k === "terminal";
     const ssh = k === "ssh";
-    // #3679: a quick task picks a CLI per STEP in its own section, so the single
-    // Agent picker is out; it names no pane (its panes are named for their
-    // steps); and it sets the same guardrails an orchestrator does, minus the
-    // watchdog, whose notice has nobody to go to in a group with no root.
-    const quick = k === "quick";
     const content = isContentKind(k);
     // A content pane picks no CLI and spawns nothing: its ONLY input is the folder /
     // repo (plus a name), so every other field is out (#214, #217).
@@ -1224,7 +711,7 @@ export class WelcomeForm {
     // shell are all on the far side of the connection, so the local Agent /
     // Shell / Repository controls are out and its own section carries the
     // remote equivalents.
-    this.agentField.hidden = term || content || ssh || quick; // agent + orchestrator both pick a CLI
+    this.agentField.hidden = term || content || ssh;
     this.customField.hidden = !agent || this.agentSel.value !== "custom";
     this.countField.hidden = !agent;
     this.shellField.hidden = !term;
@@ -1232,17 +719,6 @@ export class WelcomeForm {
     this.repoField.hidden = ssh;
     this.worktreeField.hidden = !agent; // workers get worktrees on demand
     this.autopilotField.hidden = !agent;
-    this.orchFields.hidden = !orch;
-    // #2519: the guardrails follow whoever is about to set them — the
-    // orchestrator's roster, or a lead's children. `applySubagents` below
-    // refines the agent half (it is only shown once the toggle is actually on),
-    // and runs after this on every path that reaches here.
-    this.guardFields.hidden = !orch && !quick;
-    this.nameField.hidden = orch || quick; // both name their panes from the roles
-    this.quick.el.hidden = !quick;
-    const watchdogField = this.watchdogInput.parentElement;
-    if (watchdogField) watchdogField.hidden = quick;
-    if (quick) this.quick.activate();
     if (ssh) {
       // Both are cheap, memoized and idempotent, and both have to have happened
       // before the human can submit — so they start the moment the kind is
@@ -1269,23 +745,17 @@ export class WelcomeForm {
         ? "Folder to browse — required"
         : k === "editor"
           ? "Folder to edit — required"
-          : k === "git" || k === "quick"
+          : k === "git"
             ? "Repository — required"
-            : k === "workflow"
-              ? "Repository whose workflow to edit — required"
-              : k === "todo"
-                ? "Project for a per-project list — empty for the global list"
-                : "Repository or folder — empty for home";
-    this.applyOrchCli();
+            : k === "todo"
+              ? "Project for a per-project list — empty for the global list"
+              : "Repository or folder — empty for home";
+    this.updateAgentWarning();
     this.applyAutopilot();
     this.applyChannelTools();
-    this.applySubagents();
     this.applyRunOn();
     this.updateName();
-    // After `applyOrchCli`, never before: entering orchestrator mode can re-point the Agent
-    // picker at a supported CLI, and a preview painted first would show the one it moved off.
     this.paintPreview();
-    this.refreshRoster();
   }
 
   /** Run on (#3951): after every rule above has run, a picked machine takes the
@@ -1300,8 +770,6 @@ export class WelcomeForm {
       repo: this.repoField,
       worktree: this.worktreeField,
       channelTools: this.channelToolsField,
-      subagents: this.subagentsField,
-      guardrails: this.guardFields,
     };
     for (const name of state.hide) controls[name].hidden = true;
   }
@@ -1314,19 +782,12 @@ export class WelcomeForm {
    *  is the one rule `agenticons` §Safety asks every consumer to keep (`src/pane.ts`'s
    *  `refreshAgentMark` is the same eight lines, deliberately). */
   private paintPreview(): void {
-    // The RESOLVED roster's answer, never a control's (#1020 rev-740 1b). `rosterFresh` is
-    // false while a re-resolve is in flight, so the badge goes blank rather than describing
-    // the previous repo/toggle state for a beat — the same fail-closed rule the module
-    // applies to every other ambiguous state. `lastRoster` is null off the orchestrator
-    // kind, where nothing reads this field anyway.
-    const roster = this.rosterFresh ? this.lastRoster : null;
     const view = setupPreviewMark(
       {
         kind: this.kind,
         agentId: this.agentSel.value,
         customCommand: this.customInput.value,
         sshCli: this.sshCliSel.value,
-        orchestratorCli: roster ? orchestratorCliOf(roster, orchCliFor(this.agentSel.value).id) : null,
       },
       ICON_SETUP_PREVIEW_PX
     );
@@ -1368,49 +829,8 @@ export class WelcomeForm {
     this.channelToolsField.hidden = this.kind !== "agent" || !isSoloMcpCli(this.agentSel.value);
   }
 
-  /** Show/hide/disable the "orrerix subagents" toggle, and the guardrail row it
-   *  owns (#2519). The DECISION is `subagentsToggleState`, a pure function in
-   *  `agents.ts` pinned by `test/autopilot.test.ts`; what is left here is the
-   *  DOM, which this repo validates by hand.
-   *
-   *  The guardrail row is shown only while the toggle is ON, and never for a
-   *  disabled toggle: those numbers configure a group this launch is not going
-   *  to mint, and a control that does nothing is worse than an absent one. An
-   *  orchestrator launch keeps its own unconditional row (`applyKind`), which
-   *  this must not take away — hence the `orch` arm rather than a bare
-   *  assignment. */
-  private applySubagents(): void {
-    const program = this.currentProgram();
-    const state = subagentsToggleState({
-      kind: this.kind,
-      program,
-      isCustom: this.agentSel.value === "custom",
-      leadCapableCli: isLeadCli(this.agentSel.value),
-      tabOwnsGroup: this.tabOwnsGroup(),
-    });
-    this.subagentsField.hidden = state.hidden;
-    this.subagentsInput.disabled = state.disabled;
-    this.subagentsHint.hidden = state.reason === null;
-    this.subagentsHint.textContent = state.reason ?? "";
-    // Its own row, always on — and a quick task's likewise (#3679).
-    if (this.kind === "orchestrator" || this.kind === "quick") return;
-    const on = !state.hidden && !state.disabled && this.subagentsInput.checked;
-    this.guardFields.hidden = !on;
-    // A lead launch opens exactly one pane (`leadLaunchCount`), so the fan-out
-    // field is disabled with that reason rather than silently overridden at
-    // submit — the human sees the 1 they are going to get.
-    this.countInput.disabled = on;
-    if (on) {
-      this.countInput.value = "1";
-      this.countInput.title = "A lead pane opens one at a time — it mints an orchestration group, and a tab holds one";
-    } else {
-      this.countInput.removeAttribute("title");
-    }
-  }
-
   /** Show the autopilot toggle only where it applies — agent kind, a non-custom
-   *  agent whose CLI actually has unattended flags. Orchestrator mode has its own
-   *  permission control; custom commands the user fully owns (appending flags
+   *  agent whose CLI actually has unattended flags. Custom commands the user fully owns (appending flags
    *  could collide with ones they typed). */
   private applyAutopilot(): void {
     this.applySoloKnobs();
@@ -1470,505 +890,6 @@ export class WelcomeForm {
     return p;
   }
 
-  /** In orchestrator mode the agent list is restricted to CLIs the backend has
-   *  orchestration adapters for, and the model options + defaults follow the
-   *  selected CLI: curated list immediately, then merged with whatever the CLI's
-   *  own help reports once the probe returns. */
-  private applyOrchCli(): void {
-    const supported = new Set(ORCH_CLIS.map((c) => c.id));
-    const restricted = this.kind === "orchestrator";
-    for (const opt of Array.from(this.agentSel.options)) {
-      opt.disabled = restricted && !supported.has(opt.value);
-    }
-    this.updateAgentWarning();
-    if (!restricted) return;
-    if (!supported.has(this.agentSel.value)) this.agentSel.value = ORCH_CLIS[0].id;
-    // The top Agent field is the group *default* CLI: seed every role's CLI from
-    // it (the common case is one CLI for the whole group), then populate each
-    // role's model list. Per-role selects override it afterward.
-    for (const rc of this.roleControls) {
-      rc.cli.value = this.agentSel.value;
-      this.applyRoleModels(rc.key);
-    }
-    // The group default CLI is what a declared block with no `cli:` inherits, so
-    // the resolved roster changes with it.
-    this.refreshRoster();
-  }
-
-  /** Populate a role's model picker from its selected CLI: curated suggestions
-   *  first, merged with the CLI's own reported models once the probe returns,
-   *  and with whatever the CLI itself reported to the startup sweep (#1020). */
-  private applyRoleModels(role: OrchRole): void {
-    const rc = this.roleControls.find((r) => r.key === role)!;
-    const cli = orchCliFor(rc.cli.value);
-    rc.model.setOptions(this.catalog.models(cli.id), cli.defaults[role], cli.id);
-    this.applyRoleKnobs(role);
-    // The detection LOOKUP, fired from the paint path — which #993 forbade and
-    // #1020 makes correct: this cannot spawn an agent CLI, because the backend
-    // sweep already did that once at startup and this reads what it left
-    // (`src-tauri/src/modelwire.rs`). The catalog issues it at most once per CLI
-    // per app run, so a form that repaints costs nothing.
-    //
-    // The refresh below is skipped when the answer was ALREADY in hand: the
-    // `setOptions` two lines up has just painted it, so repainting would rebuild
-    // the menu for nothing — the same care the probe reply takes with its
-    // `p.models.length` guard, and the same reason.
-    const had = this.catalog.report(cli.id) !== null;
-    void this.catalog.detect(cli.id).then((r) => {
-      if (had || !r.models.length) return;
-      this.refreshRoleFromDetection(role, cli.id);
-    });
-    void this.probe(cli.id).then((p) => {
-      if (this.kind !== "orchestrator" || rc.cli.value !== cli.id) return;
-      // Nothing reported = nothing to merge, and re-setting an identical list
-      // would rebuild the menu under a human who may be mid-type in the custom
-      // box. The merge itself (order, dedupe, the pinned inherit row) is the
-      // catalog's — see `mergeModelOptions`.
-      // A reply that lands MID-type is guarded in the picker itself (#2124):
-      // setOptions defers past the custom box's focus instead of rebuilding
-      // under the caret, so this bare call needs no host-side guard.
-      if (p.models.length) {
-        rc.model.setOptions(this.catalog.models(cli.id), cli.defaults[role], cli.id);
-        this.applyRoleKnobs(role);
-      }
-    });
-  }
-
-  /** Whether this form is still something a pushed report should repaint. */
-  private aliveForReports(): boolean {
-    // "Not on screen yet" is not dead: the constructor runs before the caller
-    // appends `el`, and a report can land in that window. Dead is HAVING been on
-    // screen and no longer being there — the pane was closed, and repainting its
-    // detached controls forever is what an unreleased subscription does.
-    if (this.el.isConnected) {
-      this.mounted = true;
-      return true;
-    }
-    return !this.mounted;
-  }
-
-  /** Bring one role's controls up to date with a detection reply for `cliId`.
-   *
-   *  **A detection reply owes this row more than its dropdown** (#997 review):
-   *  it is precisely the answer that makes `roleKnobState` respond differently,
-   *  so repainting only the menu would leave the Thinking-level select offering
-   *  levels the payload then drops.
-   *
-   *  Shared by both routes a reply can arrive on — the lookup fired from
-   *  `applyRoleModels` and the sweep's push (`catalog.onReport`) — because the
-   *  work they owe is identical, and a second copy is the second place a fix
-   *  would have to be remembered.
-   *
-   *  **Idempotent per role+CLI**, which is where the two routes are reconciled:
-   *  whichever delivery of the sweep's one answer arrives first does the work
-   *  and the other is a no-op, in either order. A flag captured before the await
-   *  cannot do this — it only sees the ordering where the lookup went first
-   *  (rev-713 non-blocking 3).
-   *
-   *  Deliberately NOT a call to `applyRoleModels`: that would re-issue the
-   *  lookup this is the answer to, and re-enter itself on every reply. */
-  private refreshRoleFromDetection(role: OrchRole, cliId: string): void {
-    const rc = this.roleControls.find((r) => r.key === role);
-    // Re-derive rather than repaint blindly: the human may have changed this
-    // role's CLI since the reply was asked for, and painting a row from a reply
-    // about a CLI it has moved off is exactly the silent-wrong-answer the knob
-    // path refuses. Checked BEFORE the idempotence mark, so a delivery this row
-    // has moved away from does not consume the slot the right one needs.
-    if (!rc || this.kind !== "orchestrator" || orchCliFor(rc.cli.value).id !== cliId) return;
-    if (this.detectionsApplied.has(`${role}:${cliId}`)) return;
-    this.detectionsApplied.add(`${role}:${cliId}`);
-    const cli = orchCliFor(cliId);
-    // The knobs first, immediately and unconditionally: they are what this reply
-    // is the answer for, and repainting them touches nothing a human can be
-    // inside.
-    this.applyRoleKnobs(role);
-    // The MENU is the destructive half — rebuilding it under a half-typed id
-    // resolves that id to the dropdown branch and hides the input beneath the
-    // caret — so it is deferred to the moment that stops being true, never
-    // dropped (#997 review NB-3). Dropping it is permanent here in a way it is
-    // not in the workflow pane: `applyRoleModels` is otherwise reached only from
-    // the role's CLI `change` listener and the seed pass. The re-check inside
-    // the callback is the same staleness guard as above, re-run because a
-    // deferral can outlive the CLI it was for.
-    rc.model.runWhenNotEditing(() => {
-      if (orchCliFor(rc.cli.value).id !== cliId) return;
-      rc.model.setOptions(this.catalog.models(cliId), cli.defaults[role], cliId);
-      this.applyRoleKnobs(role);
-    });
-  }
-
-  /** A CLI's knob capabilities, memoized per app run (the backend record is a
-   *  constant table, so one lookup is one lookup). */
-  private knobsFor(cli: string): Promise<CliKnobs | null> {
-    let p = this.knobs.get(cli);
-    if (!p) {
-      p = agentCliKnobs(cli).then((k) => {
-        this.knownKnobs.set(cli, k);
-        return k;
-      });
-      this.knobs.set(cli, p);
-    }
-    return p;
-  }
-
-  /** The effort/context state for a role as things stand RIGHT NOW — synchronous,
-   *  from whatever capability records have already resolved. Everything that has
-   *  to decide what a control's value means (the payload, the roster preview)
-   *  goes through this, so a knob whose CLI is unknown reads as "" rather than as
-   *  whatever the DOM still shows. */
-  private roleKnobState(role: OrchRole): KnobStates {
-    const rc = this.roleControls.find((r) => r.key === role)!;
-    const cli = orchCliFor(rc.cli.value);
-    const model = rc.model.value || cli.defaults[role];
-    // #993: what the CLI itself reported about THIS model narrows the levels
-    // `CLI_CAPS` offers in general — `null` (nobody detected) leaves the knob
-    // exactly as it was.
-    return knobState(this.knownKnobs.get(cli.id) ?? null, cli.id, model, this.catalog.detail(cli.id, model));
-  }
-
-  /** Repopulate a role's two knob selects from its CLI's capability record and
-   *  its currently selected model.
-   *
-   *  A knob loomux cannot deliver is DISABLED with the vendor's reason on the
-   *  control (`title`) and in the one option it offers — never hidden, and never
-   *  quietly accepted-then-dropped. The selected value is reset to "" whenever it
-   *  is no longer offerable, which is the same rule `knobValue` enforces on the
-   *  payload: the two must agree or the form would show a level it isn't sending. */
-  private applyRoleKnobs(role: OrchRole): void {
-    const rc = this.roleControls.find((r) => r.key === role)!;
-    const cliId = orchCliFor(rc.cli.value).id;
-    void this.knobsFor(cliId).then(() => {
-      // The human may have moved the picker while the lookup was in flight.
-      if (this.kind !== "orchestrator" || orchCliFor(rc.cli.value).id !== cliId) return;
-      this.paintRoleKnobs(role);
-    });
-    this.paintRoleKnobs(role);
-  }
-
-  private paintRoleKnobs(role: OrchRole): void {
-    const rc = this.roleControls.find((r) => r.key === role)!;
-    const states = this.roleKnobState(role);
-    const paint = (sel: HTMLSelectElement, state: KnobState, what: string): void => {
-      const keep = knobValue(state, sel.value);
-      sel.replaceChildren();
-      const none = document.createElement("option");
-      none.value = "";
-      none.textContent = state.enabled ? "CLI default" : `${what}: unavailable`;
-      sel.appendChild(none);
-      for (const v of state.values) {
-        const o = document.createElement("option");
-        o.value = v;
-        o.textContent = v;
-        sel.appendChild(o);
-      }
-      sel.value = keep;
-      sel.disabled = !state.enabled;
-      // The reason IS the UI here: "copilot reads effortLevel from
-      // ~/.copilot/settings.json" states a vendor fact, where a bare
-      // "unsupported" reads as loomux having forgotten.
-      sel.title = state.reason || `${what} for this role (empty = the CLI's own default).`;
-    };
-    paint(rc.effort, states.effort, "thinking level");
-    paint(rc.context, states.context, "context");
-  }
-
-  // ---------- advanced orchestrator: the roster preview (#222) ----------
-
-  /** The launcher's per-role picks, as the roster resolver takes them. */
-  private rolePicks(): RolePick[] {
-    return this.roleControls.map((rc) => {
-      const states = this.roleKnobState(rc.key);
-      return {
-        key: rc.key,
-        cli: orchCliFor(rc.cli.value).id,
-        model: rc.model.value || orchCliFor(rc.cli.value).defaults[rc.key],
-        // Through `knobValue`, so the preview shows what the payload will carry
-        // and not what a control disabled under the human still displays (#687).
-        effort: knobValue(states.effort, rc.effort.value),
-        context: knobValue(states.context, rc.context.value),
-      };
-    });
-  }
-
-  /** The backend's read of ONE of a repo's workflow files, memoized per (repo, group CLI,
-   *  workflow name). `null` on any failure: a preview we couldn't fetch must degrade to "we
-   *  don't know", never to a thrown launcher.
-   *
-   *  The name is part of the key (#1689) and not an afterthought: two workflows in one repo
-   *  resolve to different rosters, so a memo keyed without it would show the human `a`'s
-   *  blocks under `b`'s name — a consent surface describing a group that will not be
-   *  launched. */
-  private previewFor(repo: string, cli: string, name: string): Promise<WorkflowPreview | null> {
-    const key = `${repo}|${cli}|${name}`;
-    let p = this.previews.get(key);
-    if (!p) {
-      // `default` is sent as an omitted argument, which is the backend's `None` and the
-      // pre-#1689 call byte for byte — see `workflowPreview`.
-      p = workflowPreview(repo, cli, name === DEFAULT_WORKFLOW_NAME ? undefined : name).catch(
-        () => null
-      );
-      this.previews.set(key, p);
-    }
-    return p;
-  }
-
-  /** Every workflow the repo declares, memoized per repo. `null` on any failure, for the
-   *  same reason {@link previewFor} degrades that way — and `resolveWorkflowPicker` treats
-   *  "we could not look" and "there are none" alike, because the honest form for both is
-   *  the one a pre-#1689 launcher showed. */
-  private listingFor(repo: string): Promise<WorkflowListing | null> {
-    let p = this.listings.get(repo);
-    if (!p) {
-      p = workflowList(repo).catch(() => null);
-      this.listings.set(repo, p);
-    }
-    return p;
-  }
-
-  /** Paint the picker row from a resolved picker. The `<select>` is REBUILT from
-   *  `picker.options` and its value written from `picker.selected` — the element is a view
-   *  of the state, never the state itself (see {@link workflowChoice}).
-   *
-   *  Hidden unless the repo declares more than one workflow AND the toggle is on: a picker
-   *  with a single option is a control that cannot be used, and one above an unticked
-   *  toggle offers a choice that changes nothing this launch will do. */
-  private paintWorkflowPicker(repo: string, picker: WorkflowPicker, advanced: boolean): void {
-    this.workflowPicker = picker;
-    // Recorded WITH the picker, in one statement pair, so the two cannot disagree about
-    // which repo the answer is about — see `workflowPickerRepo`.
-    this.workflowPickerRepo = repo;
-    // Painted WITH the row, from the picker in hand — see `workflowNotices` for why the
-    // roster box is handed lines rather than the picker itself.
-    this.workflowNotices = workflowNoticeLines(picker, advanced);
-    this.workflowRow.hidden = !advanced || !picker.show;
-    this.workflowSel.replaceChildren(
-      ...picker.options.map((o) => {
-        const opt = document.createElement("option");
-        opt.value = o.name;
-        opt.textContent = o.label;
-        return opt;
-      })
-    );
-    this.workflowSel.value = picker.selected;
-    this.workflowSel.title = picker.file;
-  }
-
-  /** The picker as it stands **for `repo`**, re-resolving first when the last paint was
-   *  for a different one (rev-std round 1, finding 1).
-   *
-   *  The one entry point for every read that DECIDES something. Painting the picker is
-   *  debounced and then waits on an IPC; Enter submits immediately. `workflowPicker` is
-   *  therefore allowed to describe the previous repo for a beat, and the fix is not to
-   *  make the paint synchronous — it is to make the DECISION wait for the answer it is
-   *  about, which both callers can afford (`submit` and `openWorkflowPane` are async and
-   *  latch-protected, and `listingFor` is memoized so a repo already resolved costs
-   *  nothing).
-   *
-   *  A listing that fails resolves to `null`, which `resolveWorkflowPicker` reads as "we
-   *  do not know" and answers with `default` — the pre-#1689 launch. Failing toward the
-   *  file every repo has beats failing toward a name this one may not declare. */
-  private async settledWorkflowPicker(repo: string): Promise<WorkflowPicker> {
-    if (this.workflowPickerRepo === repo) return this.workflowPicker;
-    const picker = resolveWorkflowPicker(await this.listingFor(repo), this.workflowChoice);
-    this.workflowChoice = picker.selected;
-    this.paintWorkflowPicker(repo, picker, this.advancedInput.checked);
-    return picker;
-  }
-
-  /** Re-resolve and repaint the roster box. Cheap and idempotent — called from
-   *  every control that can change what the group would run (the toggle, the repo
-   *  path, the group CLI, a per-role CLI/model). */
-  private refreshRoster(): void {
-    if (this.kind !== "orchestrator") {
-      this.rosterEl.replaceChildren();
-      this.lastRoster = null;
-      this.rosterFresh = false;
-      return;
-    }
-    // Whatever `lastRoster` says describes the inputs as they were BEFORE this call, and
-    // the CLI badge is derived from it (#1020 rev-740 1b). Mark it stale for the whole of
-    // the async gap: a badge is a claim, and one made from the previous repo's workflow
-    // file is the same wrong answer this finding is about, just briefer. The roster BOX
-    // keeps its old contents deliberately — prose that lingers a beat reads as stale, a
-    // brand mark reads as an answer.
-    this.rosterFresh = false;
-    const advanced = this.advancedInput.checked;
-    const repo = this.repoPicker.value.trim();
-    const cli = orchCliFor(this.agentSel.value).id;
-    const seq = ++this.rosterSeq;
-    // With the toggle off there is nothing to ask the backend *unless* we want to
-    // tell the human their workflow file is being ignored — which is worth one
-    // cached call, and is why this path fetches too. No repo yet: nothing to read.
-    if (!repo) {
-      this.paintWorkflowPicker(repo, resolveWorkflowPicker(null, this.workflowChoice), advanced);
-      this.paintRoster(resolveRoster(advanced, null, this.rolePicks(), cli), advanced);
-      return;
-    }
-    // Two reads, in order, because the second DEPENDS on the first: the listing decides
-    // which workflow is selected, and the preview is of THAT workflow. Resolving them in
-    // parallel would preview whatever name the form happened to be holding, which is the
-    // name the listing may be about to invalidate.
-    void this.listingFor(repo)
-      .then((listing) => {
-        if (seq !== this.rosterSeq || this.kind !== "orchestrator") return null;
-        const picker = resolveWorkflowPicker(listing, this.workflowChoice);
-        // Write the RESOLVED name back into view state, so a held selection the repo no
-        // longer declares stops being held — the payload and the row then agree with the
-        // roster box, which is the whole point of resolving rather than trusting.
-        this.workflowChoice = picker.selected;
-        this.paintWorkflowPicker(repo, picker, this.advancedInput.checked);
-        return this.previewFor(repo, cli, picker.selected);
-      })
-      .then((preview) => {
-        // A slow preview must not paint over a form the human has moved on from.
-        if (seq !== this.rosterSeq || this.kind !== "orchestrator") return;
-        this.paintRoster(
-          resolveRoster(this.advancedInput.checked, preview, this.rolePicks(), cli),
-          this.advancedInput.checked
-        );
-      });
-  }
-
-  /** Debounced refresh, for the repo field (one preview per pause in typing, not
-   *  one per keystroke). */
-  private scheduleRosterRefresh(): void {
-    if (this.rosterTimer !== null) window.clearTimeout(this.rosterTimer);
-    this.rosterTimer = window.setTimeout(() => {
-      this.rosterTimer = null;
-      this.refreshRoster();
-    }, 250);
-  }
-
-  /** Render the resolved roster. With the toggle off this is one quiet line — the
-   *  standard roster is what the human already expects, and a table of it would be
-   *  noise in the form's default state. */
-  private paintRoster(r: ResolvedRoster, advanced: boolean): void {
-    this.lastRoster = r;
-    this.rosterFresh = true;
-    // The roster IS the preview's source now, so the badge repaints wherever the roster
-    // lands — including the async arrival, which is the only route by which a declared
-    // workflow file's CLI ever reaches this form (#1020 rev-740 1b).
-    this.paintPreview();
-    const rows: HTMLElement[] = [];
-    const line = (cls: string, text: string): HTMLElement => {
-      const el = document.createElement("div");
-      el.className = cls;
-      el.textContent = text;
-      return el;
-    };
-    rows.push(line(`roster-summary roster-${r.status}`, r.summary));
-    if (advanced) {
-      // Only a DECLARED roster is worth tabulating: for every other status the
-      // blocks are the standard four, which the summary line has already named.
-      if (r.status === "declared") {
-        for (const b of r.blocks) {
-          const row = document.createElement("div");
-          row.className = "roster-block";
-          const id = document.createElement("span");
-          id.className = "roster-id";
-          id.textContent = b.name && b.name !== b.id ? `${b.id} — ${b.name}` : b.id;
-          row.append(id, line("roster-meta", describeBlock(b)));
-          rows.push(row);
-        }
-        // #255: advisory only — this never touches max_agents itself, it just
-        // names the shortfall and offers the fix as a click. Quiet whenever the
-        // cap already covers the workflow's full recommended roster.
-        const warning = capacityWarning(r, intVal(this.maxAgentsInput, 4));
-        if (warning) {
-          const row = document.createElement("div");
-          row.className = "roster-capacity-warning";
-          const raise = document.createElement("button");
-          raise.type = "button";
-          raise.className = "dlg-btn";
-          // Clamped to MAX_AGENTS_CEILING (rev-1 NB2) — never a number the
-          // input's own `max` (and `clamped()` at Create) would silently clip.
-          const target = capacityRaiseTarget(r)!;
-          raise.textContent = `Raise to ${target}`;
-          raise.addEventListener("click", () => {
-            this.maxAgentsInput.value = String(target);
-            this.paintRoster(r, advanced);
-          });
-          row.append(line("roster-error", warning), raise);
-          rows.push(row);
-        }
-      }
-      for (const err of r.errors) rows.push(line("roster-error", err));
-      // #1689: what the LISTING could not make sense of, as opposed to what the selected
-      // file could not parse (`r.errors`, above). Advisory — nothing here blocks a launch —
-      // so it reads as a note rather than an error, and `workflowNoticeLines` (which
-      // computed these when the picker was painted) is what decides whether there is
-      // anything to say at all.
-      for (const note of this.workflowNotices) {
-        rows.push(line("roster-note", note));
-      }
-      const actions = document.createElement("div");
-      actions.className = "dlg-row";
-      actions.append(this.editWorkflowBtn);
-      rows.push(actions);
-      if (r.status === "declared") {
-        rows.push(
-          line(
-            "roster-note",
-            "Blocks come from the file — the per-role CLI and model above are used only " +
-              "as the defaults a block inherits when it names none."
-          )
-        );
-      }
-    }
-    this.rosterEl.replaceChildren(...rows);
-  }
-
-  /** Turn this setup pane into a workflow pane over the repo (#223), so the human
-   *  can fix or write the workflow file before launching. One-shot, like every
-   *  other kind this form can become — the launcher settings are not carried over,
-   *  which the button's tooltip says. */
-  private async openWorkflowPane(): Promise<void> {
-    const root = this.repoPicker.value.trim();
-    if (!root) {
-      this.showError("Enter the repository first — the workflow file lives inside it.");
-      this.repoPicker.focus();
-      return;
-    }
-    if (!this.latch.begin()) return;
-    this.setBusy(true, "Opening…");
-    // #1042: declare BEFORE probing, not after. `ftRootIsDir` is an `ft_list_dir`
-    // call, so once slice C root-scopes that command an undeclared root reads
-    // back as "folder not found" — the probe would answer for the declaration
-    // rather than for the directory. A human typed or picked this path into the
-    // trusted webview, which is what makes declaring it legitimate.
-    await admitRoot(root);
-    if (!(await ftRootIsDir(root))) {
-      this.showError(`Folder not found (or not a directory): ${root}`);
-      this.repoPicker.focus();
-      this.setBusy(false);
-      this.latch.release();
-      return;
-    }
-    addRecentRepo(root);
-    // #1689: the SELECTED workflow's file, not the repo's default one. `file` is the path
-    // the BACKEND resolved for that name (`WorkflowPicker.file`), so a repo on the legacy
-    // `.loomux/` spelling opens the file it really has rather than one derived here.
-    //
-    // Through `settledWorkflowPicker`, never the field directly: a click landing before the
-    // debounced repaint would otherwise open the PREVIOUS repo's workflow path against this
-    // root — and because the pane creates a missing file, saving there would write a
-    // workflow this repo never declared (rev-std round 1, finding 1).
-    //
-    // `default` keeps today's behaviour in both halves — the pane is named after the repo
-    // and no `file` is sent, so `WorkflowView` falls back to its own default path, which is
-    // also what makes the button work in a repo that has no workflow yet (that is how the
-    // first one gets written). A NAMED workflow is named after the workflow, because a pane
-    // called after the repo would be indistinguishable from every other workflow pane in it.
-    const picker = await this.settledWorkflowPicker(root);
-    const named = picker.selected !== DEFAULT_WORKFLOW_NAME;
-    this.fire({
-      kind: "workflow",
-      name: named ? picker.selected : basename(root) || "workflow",
-      root,
-      file: named ? picker.file : undefined,
-    });
-  }
-
   /** Probe an agent program (availability + models), memoized by the catalog. */
   private probe(program: string): Promise<CliProbe> {
     return this.catalog.probe(program);
@@ -1981,45 +902,19 @@ export class WelcomeForm {
    *  ssh client, `resolveSshProgram`). */
   private currentProgram(): string | null {
     if (this.kind === "terminal" || this.kind === "ssh" || isContentKind(this.kind)) return null;
-    if (this.kind === "orchestrator") return orchCliFor(this.agentSel.value).id;
     const agent = AGENTS.find((a) => a.id === this.agentSel.value) ?? AGENTS[0];
     const command = agent.id === "custom" ? this.customInput.value.trim() : agent.command;
     return command.split(/\s+/)[0]?.toLowerCase() || null;
   }
 
-  /** Distinct agent CLIs an orchestrator launch would spawn across all roles —
-   *  each must be on PATH (issue #4: roles can run different CLIs). */
-  private orchProgramsToCheck(): string[] {
-    const ids = new Set<string>([orchCliFor(this.agentSel.value).id]);
-    for (const rc of this.roleControls) ids.add(orchCliFor(rc.cli.value).id);
-    return [...ids];
-  }
-
-  /** Inline warning when a selected agent's CLI isn't on PATH. In orchestrator
-   *  mode every role's CLI is checked; the first missing one is surfaced.
-   *  Terminals have no CLI, so the warning is cleared. */
+  /** Inline warning when a selected agent's CLI isn't on PATH. Terminals have
+   *  no CLI, so the warning is cleared. */
   private updateAgentWarning(): void {
     // The SSH kind sits with terminal/content here: its warnings are its own
     // section's (`updateSshWarning`), and probing this machine's PATH for a CLI
     // that will run on another machine would report a fact about the wrong host.
-    // `quick` (#3679) too: the Agent picker this warning sits under is hidden,
-    // and each step's CLI is probed at submit, where a missing one is refused.
-    if (this.kind === "terminal" || this.kind === "ssh" || this.kind === "quick" || isContentKind(this.kind)) {
+    if (this.kind === "terminal" || this.kind === "ssh" || isContentKind(this.kind)) {
       this.agentWarn.classList.remove("visible"); // no CLI involved — nothing to warn about
-      return;
-    }
-    if (this.kind === "orchestrator") {
-      const ids = this.orchProgramsToCheck();
-      void Promise.all(ids.map((id) => this.probe(id).then((p) => ({ id, p })))).then((results) => {
-        if (this.kind !== "orchestrator") return; // kind changed under us
-        const missing = results.find(({ p }) => !p.available);
-        if (!missing) {
-          this.agentWarn.classList.remove("visible");
-        } else {
-          this.agentWarn.textContent = `⚠ ${missing.p.error ?? `'${missing.id}' was not found on PATH`}`;
-          this.agentWarn.classList.add("visible");
-        }
-      });
       return;
     }
     const program = this.currentProgram();
@@ -2323,7 +1218,7 @@ export class WelcomeForm {
     const outcome = await this.sshProfiles.write(merged);
     if (outcome !== "saved") return;
     // Keep the display snapshot in step, so a form left open after a launch
-    // offers the connection it just saved (`reopenAfterLaunchFailure`, #1358 N1);
+    // offers the connection it just saved (#1358 N1);
     // the repaint is needed because the `sshLoad` memo has long since resolved.
     // Copied in, like the store does, so one side never holds the caller's object.
     const taken: SshProfile = cloneSshProfile(merged);
@@ -2344,8 +1239,7 @@ export class WelcomeForm {
     });
     if (typeof picked === "string") {
       // #1042: a human chose this folder in a native dialog the backend never
-      // sees. Declared here rather than only at submit because `refreshRoster`
-      // below already reads the repo, and because the pick IS the gesture — a
+      // sees. Declared here rather than only at submit — the pick IS the gesture: a
       // path the human then edits away simply leaves a declared root nothing
       // uses, which costs nothing locally (the webview may declare anything).
       await admitRoot(picked);
@@ -2355,7 +1249,6 @@ export class WelcomeForm {
       this.repoPicker.value = picked;
       addRecentRepo(picked);
       this.updateName();
-      this.refreshRoster();
     }
   }
 
@@ -2492,20 +1385,15 @@ export class WelcomeForm {
       return;
     }
 
-    if (plan.kind === "files" || plan.kind === "editor" || plan.kind === "workflow") {
+    if (plan.kind === "files" || plan.kind === "editor") {
       // The root must really be there. A terminal or agent in a bad cwd at least
       // fails loudly in its own output; a content pane would just render an empty
       // tree with no explanation — so probe first and bounce the user back to the
       // field with an inline error, exactly like a missing CLI (#214).
-      //
-      // The workflow pane (#222) probes the same way and no further: the workflow file
-      // NOT existing is the normal way to start (the pane offers to create it), so probing
-      // for the file would turn "you don't have a workflow yet" into "this pane refuses to
-      // open" — which is the one thing a config editor must never do.
       this.setBusy(true, "Opening…");
       // #1042: declare before probing — `ftRootIsDir` is an `ft_list_dir` call,
       // which slice C root-scopes, so an undeclared root would read back here as
-      // "folder not found" (see `openWorkflowPane`).
+      // "folder not found".
       await admitRoot(plan.root);
       if (!(await ftRootIsDir(plan.root))) {
         this.showError(`Folder not found (or not a directory): ${plan.root}`);
@@ -2563,137 +1451,7 @@ export class WelcomeForm {
     }
 
     // Fail fast (and legibly) when a selected CLI isn't installed — otherwise the
-    // pane just flashes the shell's error and dies. In orchestrator mode every
-    // role can run a different CLI, so check each distinct one.
-    if (plan.kind === "quick") {
-      // #3679. Everything a quick task sends is decided by `planQuickStart`
-      // (pure, tested); this arm only reads the controls, probes the CLIs the
-      // steps that are ON will run, and fires. Nothing is started here — the
-      // caller starts the run, so a refusal there can re-open this form.
-      const quick = planQuickStart(
-        this.quick.values({
-          repo: plan.repo,
-          maxAgents: intVal(this.maxAgentsInput, 3),
-          idleKillMinutes: intVal(this.idleKillInput, 0),
-          maxSpawnsPerHour: intVal(this.spawnRateInput, 0),
-        })
-      );
-      if (!quick.ok) {
-        this.showError(quick.error);
-        if (quick.focus === "repo") this.repoPicker.focus();
-        else this.quick.focus(quick.focus);
-        this.latch.release();
-        return;
-      }
-      this.setBusy(true, "Starting…");
-      for (const id of this.quick.programs()) {
-        const p = await this.probe(id);
-        if (!p.available) {
-          this.showError(p.error ?? `'${id}' was not found on PATH.`);
-          this.setBusy(false);
-          this.latch.release();
-          return;
-        }
-      }
-      await admitRoot(plan.repo);
-      addRecentRepo(plan.repo);
-      this.fire({ kind: "quick", request: quick.request });
-      return;
-    }
-
-    if (plan.kind === "orchestrator") {
-      this.setBusy(true, "Launching…");
-      for (const id of this.orchProgramsToCheck()) {
-        const p = await this.probe(id);
-        if (!p.available) {
-          this.showError(p.error ?? `'${id}' was not found on PATH.`);
-          this.setBusy(false);
-          this.latch.release();
-          return;
-        }
-      }
-      // #1042: the group's checkout. The backend declares it again from
-      // `create_group` (engine-derived, and the path that also covers a RESUMED
-      // group), but declaring it here too is what makes the ordering right —
-      // the orchestrator pane's own reads start as soon as the group exists.
-      await admitRoot(plan.repo);
-      addRecentRepo(plan.repo);
-      const groupCli = orchCliFor(this.agentSel.value);
-      setDefaultAgent(groupCli.id);
-      // One source for what each role will run, knobs included: `rolePicks` is
-      // already what the roster preview above consented the human to, and it has
-      // already run every knob through `knobValue`. Reading the controls a second
-      // time here is how a form comes to send something it never displayed.
-      const picks = new Map(this.rolePicks().map((p) => [p.key, p]));
-      const role = (key: OrchRole): RolePick => picks.get(key)!;
-      const orch = role("orchestrator");
-      const worker = role("worker");
-      const reviewer = role("reviewer");
-      const planner = role("planner");
-      // #1689: settle the picker against the repo THIS launch is for before reading a name
-      // off it. The paint is debounced and IPC-backed while Enter submits at once, so the
-      // held picker can still describe the repo the human just moved off — and the backend
-      // parses the name for SHAPE, never for existence, so a stale one is accepted, pinned
-      // in `group.json`, and then silently resolved to the built-in roster (rev-std round 1,
-      // finding 1). Awaiting here is free for a repo already resolved (`listingFor` memo).
-      const workflowPicker = await this.settledWorkflowPicker(plan.repo);
-      this.fire({
-        kind: "orchestrator",
-        config: {
-          repo: plan.repo,
-          agentCli: groupCli.id,
-          orchestratorCli: orch.cli,
-          workerCli: worker.cli,
-          reviewerCli: reviewer.cli,
-          plannerCli: planner.cli,
-          maxAgents: intVal(this.maxAgentsInput, 4),
-          workerModel: worker.model,
-          reviewerModel: reviewer.model,
-          orchestratorModel: orch.model,
-          plannerModel: planner.model,
-          autoOps: this.permsSel.value === "auto",
-          idleKillMinutes: intVal(this.idleKillInput, 0),
-          watchdogStallMinutes: intVal(this.watchdogInput, 10),
-          maxSpawnsPerHour: intVal(this.spawnRateInput, 0),
-          autonomyBudgetTokens: Math.max(0, intVal(this.autonomyBudgetInput, 0)),
-          // #222. Off = the backend never opens the workflow file. A broken
-          // file is deliberately NOT a submit blocker: the backend audits it and
-          // falls back to the standard roster, so refusing the launch here would
-          // invent a failure mode the engine doesn't have. The roster box has
-          // already shown the human every finding.
-          advancedOrchestrator: this.advancedInput.checked,
-          // #1689: WHICH workflow, read from view state rather than off the `<select>` —
-          // see `workflowChoice`. Omitted for `default`, which is the pre-#1689 payload
-          // byte for byte and what every repo declaring one workflow sends.
-          //
-          // Sent even when the picker row is hidden (the toggle is off), because the
-          // backend records the name and leaves it inert: turning the toggle on live then
-          // comes back to the workflow the human chose rather than to `default`. The name
-          // is one THIS repo declares because `settledWorkflowPicker` re-resolved it above
-          // — never merely because a repaint happened, which is a weaker claim than it
-          // reads and was the defect rev-std round 1 found: a repaint is debounced and a
-          // submit is not.
-          ...(workflowPicker.selected === DEFAULT_WORKFLOW_NAME
-            ? {}
-            : { workflow: workflowPicker.selected }),
-          // #687. One optional object rather than eight more positional args on a
-          // command that already carries eighteen (slice A's wire shape). Every
-          // field empty is the pre-#687 payload in effect: the backend reads
-          // empty as "no knob", i.e. today's command line byte for byte.
-          roleKnobs: {
-            orchestratorEffort: orch.effort ?? "",
-            orchestratorContext: orch.context ?? "",
-            workerEffort: worker.effort ?? "",
-            workerContext: worker.context ?? "",
-            reviewerEffort: reviewer.effort ?? "",
-            reviewerContext: reviewer.context ?? "",
-            plannerEffort: planner.effort ?? "",
-            plannerContext: planner.context ?? "",
-          },
-        },
-      });
-      return;
-    }
+    // pane just flashes the shell's error and dies (checked below).
 
     // agent kind
     this.setBusy(true, "Starting…");
@@ -2735,32 +1493,6 @@ export class WelcomeForm {
     const channelToolsEnabled = this.channelToolsInput.checked;
     setChannelTools(channelToolsEnabled);
 
-    // #2519. The checkbox's own `change` listener already persisted the value —
-    // this is the LAUNCH decision, and it is the pure gate's answer rather than
-    // the checkbox's, so a box left ticked from a previous launch cannot mint a
-    // group on a form state where the control is hidden or disabled (a custom
-    // command, a CLI with no argv MCP seam, a tab that already owns a group).
-    // `program` is re-asserted for the type: the gate already required it
-    // non-null, and this is what tells the compiler.
-    const subagentsGate = subagentsToggleState({
-      kind: this.kind,
-      program,
-      isCustom: plan.isCustom,
-      leadCapableCli: isLeadCli(this.agentSel.value),
-      // ASKED AT SUBMIT, not read off a field set at construction (B1). This is
-      // the reading that decides whether a group is minted, and the tab may have
-      // acquired one since this form opened.
-      tabOwnsGroup: this.tabOwnsGroup(),
-    });
-    // The launch decision is `subagentsLaunchDecision` (pure, pinned in
-    // `test/autopilot.test.ts`), not a condition spelled out here: a ticked box
-    // the live gate now refuses must be REPORTED rather than silently dropped,
-    // and that is the rule review round 1 B1 found missing. `program !== null`
-    // is re-asserted for the compiler — the gate already required it.
-    const decision = subagentsLaunchDecision(subagentsGate, this.subagentsInput.checked);
-    const subagentsEnabled = decision.mint && program !== null;
-    const subagentsRefused = decision.refusal ?? undefined;
-
     this.setBusy(true, "Creating worktree…");
     this.hideError();
     try {
@@ -2771,19 +1503,14 @@ export class WelcomeForm {
       // backend declares each one as it creates it, which is the only place that
       // knows the path it produced.
       if (plan.repo) await admitRoot(plan.repo);
-      // #2519: one pane for a lead launch, whatever the (disabled) fan-out field
-      // says — see `leadLaunchCount`. Clamped here as well as in the DOM because
-      // this is the value that decides, and a stale control is not a reason to
-      // mint N groups.
-      const paneCount = leadLaunchCount(plan.count, subagentsEnabled);
+      const paneCount = plan.count;
       const specs: AgentLaunchSpec[] = [];
       for (let i = 1; i <= paneCount; i++) {
         let cwd = plan.repo || undefined;
         if (plan.worktree) {
           // Fan out to isolated worktrees: fix-auth → fix-auth-1 … fix-auth-N.
           // Each NEW name is cut from the repo's default branch, fetched fresh
-          // from origin (#204) — same fix the orchestration path gets, and the
-          // same trap for a human launcher parked on a feature branch. A name
+          // from origin (#204) — the same trap for a human launcher parked on a feature branch. A name
           // that already exists is taken rather than cut: a local branch as it
           // stands, and one that exists only on origin (a pushed, never-deleted
           // branch from an earlier launch) checked out tracking it (#3405). If
@@ -2845,38 +1572,7 @@ export class WelcomeForm {
         // agent with an empty `mcp_args` for a CLI whose row does not say
         // otherwise, so the pane simply boots lazy.
         let channelAgent: { agentId: string; canSend: boolean; group: string } | undefined;
-        // #2519: a LEAD mint REPLACES the solo one rather than joining it. Both
-        // append an `--mcp-config` naming loomux's server to the same command
-        // line, and two would be two servers and two identities for one pane;
-        // the lead's is strictly the larger grant (its group is real, its tools
-        // include `spawn_agent`), so where the human asked for both, the lead
-        // is what they get. The channel-tools checkbox is not overridden
-        // silently — a lead pane HAS `channel_send`/`channel_status`, which is
-        // what that toggle is about.
-        let lead: { group: string; agentId: string } | undefined;
-        let leadError: string | undefined;
-        if (subagentsRefused) leadError = subagentsRefused;
-        if (subagentsEnabled) {
-          try {
-            const prepared = await leadPrepare(program, cwd ?? "", name, {
-              maxAgents: intVal(this.maxAgentsInput, 4),
-              autoOps: false,
-              idleKillMinutes: intVal(this.idleKillInput, 0),
-              maxSpawnsPerHour: intVal(this.spawnRateInput, 0),
-              watchdogStallMinutes: intVal(this.watchdogInput, 10),
-            });
-            cmd = `${cmd} ${prepared.mcp_args}`;
-            lead = { group: prepared.group_id, agentId: prepared.agent_id };
-          } catch (err) {
-            // NOT best-effort-silent, unlike the solo mint below: the human
-            // ticked a box asking for a fleet-capable pane. The pane still
-            // opens (they asked for an agent and there is one to give them);
-            // what they are not left with is a pane that quietly is not what
-            // the box said.
-            leadError = String(err);
-          }
-        }
-        if (!lead && !plan.isCustom && channelToolsEnabled && isSoloMcpCli(program)) {
+        if (!plan.isCustom && channelToolsEnabled && isSoloMcpCli(program)) {
           try {
             const prepared = await soloPrepare(program, cwd ?? "", name);
             if (prepared.mcp_args) cmd = `${cmd} ${prepared.mcp_args}`;
@@ -2902,8 +1598,6 @@ export class WelcomeForm {
           // #457: claude's counterpart — same gate, keyed by the `sessionId`
           // minted just above instead of `cwd`.
           claudeAutopilotPosture: !plan.isCustom && program === "claude" ? plan.autopilot : undefined,
-          lead,
-          leadError,
         });
       }
       setDefaultAgent(plan.isCustom ? "custom" : this.agentSel.value);
@@ -2919,29 +1613,12 @@ export class WelcomeForm {
 
   /** Deliver the one submit result and permanently close the latch, so no late
    *  re-entry into `submit()` can fire a second time (rev-74 HIGH-1). `onSubmit`
-   *  is also nulled as belt-and-suspenders — but retained so a downstream launch
-   *  failure can restore it for a retry (reopenAfterLaunchFailure). */
-  private lastSubmitCb: ((result: WelcomeResult) => void) | null = null;
+   *  is also nulled as belt-and-suspenders. */
   private fire(result: WelcomeResult): void {
     const cb = this.onSubmit;
-    this.lastSubmitCb = cb;
     this.onSubmit = null;
     this.latch.finish();
     cb?.(result);
-  }
-
-  /** Re-enable this still-mounted form after the caller failed to act on its
-   *  result (#194 P1 debt): a downstream launch (e.g. an orchestrator group)
-   *  threw, leaving the welcome form stranded with a disabled "Working…" button.
-   *  Surface the error, restore the fire()-cleared callback + latch, and re-enable
-   *  submit so the human can fix the cause and retry — instead of a dead form.
-   *  Only meaningful while the form is still on screen (the orchestrator path,
-   *  which doesn't convert its setup pane until the launch succeeds). */
-  reopenAfterLaunchFailure(msg: string): void {
-    this.onSubmit = this.lastSubmitCb;
-    this.latch.reopen();
-    this.setBusy(false);
-    this.showError(msg);
   }
 
   private setBusy(busy: boolean, label?: string): void {

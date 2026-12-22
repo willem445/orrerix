@@ -1,38 +1,22 @@
-// Pure formatting for the session browser's #1 metadata (name/description/
-// goal + repo/branch/PR) — kept DOM-free so the truncation and "what's
-// missing stays hidden, never guessed" rules are unit-testable.
+// Pure formatting for the session browser's rows — kept DOM-free so the
+// "what's missing stays hidden, never guessed" rules are unit-testable.
 // sessions.ts renders these strings; nothing here touches the DOM.
 
-import type { SessionRoleInfo } from "./orchestration";
-
-const MAX_TASK_LEN = 140;
-
-/** The task/goal line for a session item, or null when there's nothing
- *  recorded (a legacy session, or an orchestrator with no assigned task) —
- *  callers hide the line entirely rather than showing an empty one. */
-export function taskSummary(role: SessionRoleInfo | undefined): string | null {
-  const task = role?.task.trim();
-  if (!task) return null;
-  return task.length > MAX_TASK_LEN ? `${task.slice(0, MAX_TASK_LEN - 1)}…` : task;
-}
-
-/** Last path segment of a repo path, for a compact identity label. Falls
- *  back to the full path if it has no separator (already short). */
-function shortRepoName(path: string): string {
-  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
-  return parts[parts.length - 1] || path;
-}
-
-/** The repo/branch identity line, or null when neither is known. Shows
- *  whichever pieces are present — branch alone, repo alone, or "repo @
- *  branch" — never a placeholder for the missing half. */
-export function repoBranchLine(role: SessionRoleInfo | undefined): string | null {
-  const repo = role?.repo?.trim();
-  const branch = role?.branch?.trim();
-  if (repo && branch) return `${shortRepoName(repo)} @ ${branch}`;
-  if (branch) return branch;
-  if (repo) return shortRepoName(repo);
-  return null;
+/** Does a session row match the search box? Every row is listed: nothing filters on
+ *  `orch_role`. A transcript the backend typed an `[orrerix] ` line into (a channel
+ *  message, a decision answer) carries that signature too, and it is still the
+ *  human's own session. An empty query matches everything. `q` is already trimmed
+ *  and lower-cased by the caller. */
+export function sessionMatchesQuery(
+  session: { title: string; cwd: string; source: string },
+  q: string
+): boolean {
+  return (
+    !q ||
+    session.title.toLowerCase().includes(q) ||
+    session.cwd.toLowerCase().includes(q) ||
+    session.source.includes(q)
+  );
 }
 
 /** How much of a session's title fits in a restored pane's name before it is
@@ -206,13 +190,4 @@ export function refocusAfterRender(
   if (held === null) return { kind: "none" };
   if (!shownSessionIds.includes(held.sessionId)) return { kind: "search" };
   return { kind: "row", sessionId: held.sessionId, control: held.control };
-}
-
-/** The PR chip label, or null when no PR is known yet. A bare number (how
- *  the board stores most PR refs) renders as "#123"; anything already
- *  prefixed or otherwise shaped is shown verbatim. */
-export function prLabel(role: SessionRoleInfo | undefined): string | null {
-  const pr = role?.pr?.trim();
-  if (!pr) return null;
-  return /^\d+$/.test(pr) ? `#${pr}` : pr;
 }

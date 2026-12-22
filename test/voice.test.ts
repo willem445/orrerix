@@ -9,28 +9,16 @@ import {
   type VoiceMachineState,
 } from "../src/voice.ts";
 
-test("resolveVoiceTargetKind: focused compose box wins", () => {
-  assert.equal(
-    resolveVoiceTargetKind({ composeFocused: true, hasActivePane: true, paneHasTerminal: true }),
-    "compose",
-  );
-  // Even with no active pane, an explicitly focused compose box is the target.
-  assert.equal(
-    resolveVoiceTargetKind({ composeFocused: true, hasActivePane: false, paneHasTerminal: false }),
-    "compose",
-  );
-});
-
 test("resolveVoiceTargetKind: falls back to the active pane's terminal", () => {
   assert.equal(
-    resolveVoiceTargetKind({ composeFocused: false, hasActivePane: true, paneHasTerminal: true }),
+    resolveVoiceTargetKind({ hasActivePane: true, paneHasTerminal: true }),
     "terminal",
   );
 });
 
 test("resolveVoiceTargetKind: nothing focusable → none", () => {
   assert.equal(
-    resolveVoiceTargetKind({ composeFocused: false, hasActivePane: false, paneHasTerminal: false }),
+    resolveVoiceTargetKind({ hasActivePane: false, paneHasTerminal: false }),
     "none",
   );
 });
@@ -40,7 +28,7 @@ test("resolveVoiceTargetKind: a pane with no terminal (file explorer) refuses th
   // Without this the capture would run to completion and paste the transcript into
   // an xterm that was never opened — the words silently vanish. Refuse up front.
   assert.equal(
-    resolveVoiceTargetKind({ composeFocused: false, hasActivePane: true, paneHasTerminal: false }),
+    resolveVoiceTargetKind({ hasActivePane: true, paneHasTerminal: false }),
     "none",
   );
 });

@@ -13,7 +13,6 @@ import {
   type UnlistenFn,
 } from "./transport.ts";
 import type { ShellKind } from "./panesetup";
-import type { CliKnobs } from "./selectorknobs";
 import type { CliProbe } from "./modelcatalog";
 import type { CliModelReply } from "./modelwire";
 import type { SessionSource } from "./sessionsource.ts";
@@ -57,8 +56,10 @@ export interface SessionInfo {
   cwd: string;
   modified_ms: number;
   resume_command: string;
-  /** Orchestration identity detected from the transcript's loomux
-   *  signatures — fallback for sessions predating the durable roster. */
+  /** Role recorded on the transcript by an earlier build's orchestration
+   *  (wire field name). The backend also stamps it on a session it typed an
+   *  `[orrerix] ` line into, so it does not say who owns the session; no
+   *  filter reads it. */
   orch_role?: string | null;
   orch_group?: string | null;
 }
@@ -210,17 +211,30 @@ export const remoteProbeRequest = (machine: string, op: ProbeOp, arg: string, ti
 /** End a machine's background session (#3953). Idempotent. */
 export const remoteProbeClose = (machine: string): Promise<void> => invoke<void>("remote_probe_close", { machine });
 
+/** One knob's row in a CLI's capability record (`cli_knobs_json`, commands/launch.rs).
+ *  `note` is always populated for a CLI loomux has evaluated: an empty `values`
+ *  is a CLAIM, and the note is the vendor fact behind it. */
+export interface CliKnobValues {
+  values: string[];
+  note: string;
+}
+
+/** The `agent_cli_knobs` reply. `known: false` is a CLI loomux has never
+ *  evaluated — both sets empty and no note to quote. */
+export interface CliKnobs {
+  cli: string;
+  known: boolean;
+  effort: CliKnobValues;
+  context: CliKnobValues;
+}
+
 /** The model knobs loomux can actually set on an agent CLI (#687) — the CLI's
- *  `CLI_CAPS` row, reported verbatim by the backend so the launcher, the workflow
- *  parser and the spawn path can never disagree about what a CLI supports.
- *
- *  This is slice A's deferred caller: the command was registered there and its
- *  wrapper left to the surface that uses it (the launcher's per-role selector and
- *  the workflow pane's block form), rather than shipping an unused one.
+ *  `CLI_CAPS` row, reported verbatim by the backend. The launcher's Solo
+ *  thinking-level menu reads it.
  *
  *  Never throws: a capability lookup we couldn't make is not worth failing a form
  *  over. A `null` reply reads as "not known yet" everywhere it lands, which
- *  renders every knob disabled with a reason — the honest, and safe, direction. */
+ *  hides the knob — the honest, and safe, direction. */
 export const agentCliKnobs = (cli: string): Promise<CliKnobs | null> =>
   invoke<CliKnobs>("agent_cli_knobs", { cli }).catch(() => null);
 
@@ -335,17 +349,6 @@ export const loadSshProfiles = (): Promise<string | null> =>
  *  `saveUiTabs`. */
 export const saveSshProfiles = (contents: string): Promise<void> =>
   invoke("save_ssh_profiles", { contents });
-
-/** Load the saved quick-task instruction presets (#3679), or null on first run /
- *  after a corrupt file was quarantined backend-side. Opaque JSON here too —
- *  `quickpresets.ts` owns the schema. */
-export const loadQuickPresets = (): Promise<string | null> =>
-  invoke<string | null>("load_quick_presets");
-
-/** Persist the quick-task instruction presets atomically. Same best-effort
- *  contract as `saveUiTabs`. */
-export const saveQuickPresets = (contents: string): Promise<void> =>
-  invoke("save_quick_presets", { contents });
 
 /** Load the persisted task-board view preferences (#1270) — which containers
  *  each group's board has collapsed and which filters it has armed — or null on

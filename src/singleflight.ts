@@ -25,11 +25,11 @@
 // survives a full pool now. That does not make this gate redundant, and the
 // distinction is worth keeping straight — 2.3 saved ONE tenant of the pool,
 // while this makes the poll path stop exhausting it for ALL of them (every
-// other converted `orch_*` command, and the MCP the orchestrator talks
+// other converted `orch_*` command, and the MCP agents talk
 // through). Two independent fixes to one mechanism, deliberately.
 //
-// `groupview.ts`'s batch poll wants the SAME overlap-safety property but
-// uses a DIFFERENT gate — `refreshgate.ts`'s `RefreshGate` — because its
+// A batch poll that wants the SAME overlap-safety property can use a
+// DIFFERENT gate — `refreshgate.ts`'s `RefreshGate` — because its
 // `load()` is not only the 2 s tick: it is also the refresh button and ~16
 // post-action reloads, and this class's bare skip would drop those gestures
 // silently rather than just deferring a tick (PR #1604 review N4). Reach
@@ -51,8 +51,7 @@
 // a PUBLISHED snapshot (`orch_group_view` / `orch_strip_view`) by pointer
 // clone, taking no registry lock, so it cannot be the call that never settles;
 // and when the publisher itself is behind, the payload carries its own age and
-// `src/viewstale.ts` renders a stale badge on BOTH surfaces — the group view's
-// header and the tab strip's status chips. A gate that skips is therefore no
+// the tab strip's status chips render a stale badge. A gate that skips is therefore no
 // longer a gate that hides: what it skips is a call that would have returned
 // the same snapshot the last one did.
 //

@@ -17,7 +17,6 @@ import {
   sshLaunchArgv,
   sshLaunchParams,
   sshMintsSessionId,
-  sshOrchestrationRefusal,
   sshReconnectArgv,
   withSubmitLatch,
   sshRemoteCliWarning,
@@ -128,19 +127,6 @@ test("resolveShellKind keeps an available kind but falls unavailable ones back t
   assert.equal(resolveShellKind("gitbash", missing), "powershell");
 });
 
-// ---------- orchestrator ----------
-
-test("orchestrator requires a repository", () => {
-  const res = planPaneSetup(input({ kind: "orchestrator", repo: "  " }));
-  assert.equal(res.ok, false);
-  assert.ok(!res.ok && res.focus === "repo");
-});
-
-test("orchestrator with a repo validates and trims", () => {
-  const res = planPaneSetup(input({ kind: "orchestrator", repo: "  /repo/x  " }));
-  assert.ok(res.ok && res.plan.kind === "orchestrator" && res.plan.repo === "/repo/x");
-});
-
 // ---------- files (#214) ----------
 
 test("a file explorer needs a folder — it does NOT fall back to home like a terminal", () => {
@@ -202,30 +188,14 @@ test("a git pane plans a root + name, and nothing else", () => {
   assert.deepEqual(res.plan, { kind: "git", root: "/repo/x", name: "x" });
 });
 
-// ---------- workflow (#222) ----------
-
-test("a workflow pane needs a repository, and plans a root + name and nothing else", () => {
-  // Same one rule as its three siblings, for the same reason: `.loomux/workflow.yml` is a
-  // file IN a repo, so a rootless workflow pane has no workflow to show. What it must NOT
-  // do is demand the FILE exist — a repo without one is the normal starting point, and the
-  // pane offers to create it (see the launcher's probe, which stops at the directory).
-  const missing = planPaneSetup(input({ kind: "workflow", repo: "  " }));
-  assert.ok(!missing.ok && missing.focus === "repo");
-  assert.match(missing.ok ? "" : missing.error, /repositor/i);
-
-  const res = planPaneSetup(input({ kind: "workflow", repo: " C:/Projects/loomux ", name: " flow " }));
-  assert.ok(res.ok);
-  assert.deepEqual(res.plan, { kind: "workflow", root: "C:/Projects/loomux", name: "flow" });
-});
-
 test("every content kind is a content kind — the predicate the form hides fields off", () => {
   // The form hides its CLI / count / worktree / autopilot / shell fields off this ONE
   // predicate rather than listing the kinds at each site. A kind missing from it would
   // silently render an agent's fields on a pane that can never spawn a process.
-  for (const kind of ["files", "editor", "git", "workflow"] as const) {
+  for (const kind of ["files", "editor", "git"] as const) {
     assert.equal(isContentKind(kind), true, `${kind} must be a content kind`);
   }
-  for (const kind of ["agent", "orchestrator", "terminal"] as const) {
+  for (const kind of ["agent", "terminal"] as const) {
     assert.equal(isContentKind(kind), false);
   }
 });
@@ -245,7 +215,7 @@ test("isContentKind names exactly the PTY-less kinds — the ones that spawn not
   // pane system keys "no PTY, ever" off the same idea. A kind added to one list and not
   // the other is how a content pane ends up being asked which shell it wants.
   assert.deepEqual(
-    (["agent", "orchestrator", "terminal", "files", "editor", "git"] as const).filter(isContentKind),
+    (["agent", "terminal", "files", "editor", "git"] as const).filter(isContentKind),
     ["files", "editor", "git"]
   );
 });
@@ -482,70 +452,6 @@ test("an unknown remote CLI warns rather than refusing — it is a remote progra
   const res = planPaneSetup(input({ kind: "ssh", sshProfile: sshProfile({ defaultCli: "aider" }) }));
   assert.ok(res.ok);
 });
-
-// --- the #887/#888 boundary: SSH panes are never orchestration members ---
-
-test("an SSH pane can never be given an orchestration identity — the #888 boundary", () => {
-  // THE guardrail this slice owes. An SSH pane as a group member is not a feature
-  // that degrades, it is one that breaks silently: worktrees are local dirs made
-  // by local git, the MCP server is loopback-only, and the gh shim reaches only
-  // locally-spawned children — so a remote worker's `gh pr merge` would face NO
-  // merge gate at all. Refusal, not best-effort.
-  //
-  // Every marker refuses ON ITS OWN, so a spawn carrying half an identity is
-  // refused too: a group with no role, a role with no group, a bare agent id.
-  for (const orch of [
-    { orchGroup: "g1" },
-    { orchRole: "worker" },
-    { orchAgent: "a1" },
-    { orchGroup: "g1", orchRole: "worker", orchAgent: "a1" },
-  ]) {
-    const refusal = sshOrchestrationRefusal({ ssh: true, ...orch });
-    assert.ok(refusal, `an ssh pane carrying ${JSON.stringify(orch)} must be refused`);
-    assert.match(refusal ?? "", /#887|SSH panes are solo/);
-  }
-});
-
-test("…and the guardrail refuses ONLY that combination", () => {
-  // The other half: an ordinary orchestration pane (the overwhelmingly common
-  // case) and an ordinary SSH pane both have to keep working. A guard that
-  // refused either would have failed loudly in the app rather than quietly here,
-  // but it would also have made the test above vacuous.
-  assert.equal(sshOrchestrationRefusal({ ssh: false, orchGroup: "g1", orchRole: "worker" }), null);
-  assert.equal(sshOrchestrationRefusal({ ssh: true }), null);
-  assert.equal(sshOrchestrationRefusal({ ssh: true, orchGroup: null, orchRole: null, orchAgent: null }), null);
-  assert.equal(sshOrchestrationRefusal({ ssh: false }), null);
-  // …including when the two sides are read together: an orchestration pane
-  // relaunched as an orchestration pane is still perfectly ordinary.
-  assert.equal(sshOrchestrationRefusal({ orchGroup: "g1" }, { orchGroup: "g1", orchRole: "worker" }), null);
-});
-
-test("the guardrail reads BOTH sides by the same rule — either signal, from either side", () => {
-  // PR #921 review (rev-441): the guard used to read ssh-ness from the options
-  // OR the pane, but the orchestration identity from the options ALONE. That
-  // asymmetry is a hole the width of one relaunch — an already-orchestrated pane
-  // relaunched with `ssh` in its options carries its group on the PANE and
-  // nothing in the options, so an opts-only read of the identity waves it through
-  // and starts an ssh client inside a live group member.
-  //
-  // All four crossings of {which side says ssh} × {which side says orchestrated}
-  // must refuse, or the rule isn't one rule.
-  const cases: [string, Parameters<typeof sshOrchestrationRefusal>][] = [
-    ["opts ssh + opts identity", [{ ssh: true, orchGroup: "g1" }, {}]],
-    ["opts ssh + PANE identity", [{ ssh: true }, { orchGroup: "g1" }]],
-    ["pane ssh + opts identity", [{ orchGroup: "g1" }, { ssh: true }]],
-    ["pane ssh + PANE identity", [{}, { ssh: true, orchGroup: "g1" }]],
-  ];
-  for (const [label, args] of cases) {
-    assert.ok(sshOrchestrationRefusal(...args), `${label} must be refused`);
-  }
-  // And per-field, not just for `orchGroup`: a role or a bare agent id on the
-  // pane is as much an orchestration identity as a group is.
-  assert.ok(sshOrchestrationRefusal({ ssh: true }, { orchRole: "worker" }));
-  assert.ok(sshOrchestrationRefusal({ ssh: true }, { orchAgent: "a1" }));
-});
-
-// --- no silent data loss: a typed value is honoured or refused, never dropped ---
 
 test("an out-of-range port is REFUSED, not silently dropped on the way to ssh", () => {
   // The defect this pins (PR #921 review, rev-441): normalization is right to
@@ -1033,11 +939,11 @@ test("todo is a content kind, and is the only one that does not need a root", ()
   // Two predicates, two questions, and the pane machinery keys on the first
   // while the setup rule keys on the second. Asserted against the same list so
   // a sixth content kind added to one and not the other reddens.
-  const content = ["files", "editor", "git", "workflow", "todo"] as const;
+  const content = ["files", "editor", "git", "todo"] as const;
   for (const k of content) {
     assert.equal(isContentKind(k), true, `${k} should be a content kind`);
   }
-  for (const k of ["agent", "orchestrator", "terminal", "ssh"] as const) {
+  for (const k of ["agent", "terminal", "ssh"] as const) {
     assert.equal(isContentKind(k), false, `${k} is not a content kind`);
   }
   assert.deepEqual(
@@ -1056,7 +962,7 @@ test("the four rooted content kinds still refuse a blank path", () => {
   // The control for the test above: lifting `todo` out of the shared branch must
   // not have loosened it for the kinds it still covers. Without this, deleting
   // the `if (!repo)` guard would pass every assertion in this file.
-  for (const kind of ["files", "editor", "git", "workflow"] as const) {
+  for (const kind of ["files", "editor", "git"] as const) {
     const res = planPaneSetup(input({ kind, repo: "   " }));
     assert.equal(res.ok, false, `${kind} must still demand a folder`);
     assert.equal(res.ok === false && res.focus, "repo");
@@ -1074,7 +980,7 @@ test("the rootless branch is decided by the predicate, for every content kind", 
   // from a list of kinds it remembers, so there is no second list to keep in
   // step: for every content kind, a blank repo must plan iff that kind does not
   // need a root. Adding a kind to one side and not the other cannot pass.
-  const content: PaneKind[] = ["files", "editor", "git", "workflow", "todo"];
+  const content: PaneKind[] = ["files", "editor", "git", "todo"];
   let rootless = 0;
   let rooted = 0;
   for (const kind of content) {
@@ -1092,7 +998,7 @@ test("the rootless branch is decided by the predicate, for every content kind", 
   // The population control (#1209): this loop's shape passes vacuously if the
   // list empties, and it proves nothing about the DIVERGENCE unless both arms
   // actually ran — one arm alone is a guard that only ever sees one rule.
-  assert.ok(rooted >= 4, `only ${rooted} rooted kinds exercised`);
+  assert.ok(rooted >= 3, `only ${rooted} rooted kinds exercised`);
   assert.ok(rootless >= 1, `only ${rootless} rootless kinds exercised — this guard saw one rule`);
   assert.equal(rooted + rootless, content.length);
 });

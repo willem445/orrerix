@@ -1,7 +1,7 @@
 // Pure connect-gesture reducer + per-channel color/number assignment for #271's
-// cross-workspace channel UI. DOM-free (node:test loadable), mirrors watchline.ts /
-// orchbadge.ts. Holds no state itself: there is at most one armed connect gesture live
-// at a time, globally, across every tab, and orchestration.ts keeps that single
+// cross-workspace channel UI. DOM-free (node:test loadable). Holds no state itself:
+// there is at most one armed connect gesture live at a time, globally, across every
+// tab, and channels.ts keeps that single
 // module-level `pending` variable — calling `reduceConnect` on every fired
 // `PaneMenuAction` to get the next pending state plus whatever backend call (if any)
 // needs to happen. Keeping the reducer pure (explicit state in, next state + effect
@@ -33,9 +33,9 @@ export type ConnectEffect =
  *  already-live channel, orthogonal to the connect gesture. */
 /** The pane-menu actions this reducer is about — every one EXCEPT the watch
  *  toggle (#3319), which is a local mark on one pane with no channel meaning
- *  at all, the quick-run controls (#3679), and the terminal-mode reset
- *  (#3894), which acts on one pane's xterm instance and nothing else, and
- *  "Back to launcher", which replaces one pane in its own tab.
+ *  at all, the terminal-mode reset (#3894), which acts on one pane's xterm
+ *  instance and nothing else, and "Back to launcher", which replaces one pane
+ *  in its own tab.
  *
  *  Subtracted from `PaneMenuAction` rather than listed, so a NEW connect action
  *  is covered here the moment it is declared and only a deliberate second
@@ -45,7 +45,7 @@ export type ConnectEffect =
  *  the exclusion was found rather than assumed. */
 export type ConnectAction = Exclude<
   PaneMenuAction,
-  { kind: "toggle-watch" } | { kind: "quick-control" } | { kind: "reset-terminal-modes" } | { kind: "back-to-launcher" }
+  { kind: "toggle-watch" } | { kind: "reset-terminal-modes" } | { kind: "back-to-launcher" }
 >;
 
 export function reduceConnect(
@@ -74,25 +74,10 @@ export function reduceConnect(
           ? { kind: "set-sender", channelId: action.pane.channelId, newSenderAgent: action.pane.agentId }
           : { kind: "none" },
       };
-    case "promote":
-      // #407: promotion is not a channel action — it has no effect here — but it
-      // does invalidate an arm pointing at THIS pane: the promotion retires the
-      // pane's `__solo__` identity (backend-side, `PromoteConfig.solo_agent_id`),
-      // so completing that arm afterwards would name a dead agent. Same rule
-      // `disconnect` already applies to its own source, and the same direction of
-      // error: an arm cleared once too often costs one right-click, while an arm
-      // that outlives its identity costs a failure the human can't read. Cleared
-      // on the GESTURE rather than on a successful promotion, because the reducer
-      // is pure — it sees the action, never the outcome.
-      return {
-        pending: pending && action.soloAgentId !== null && pending.agentId === action.soloAgentId ? null : pending,
-        effect: { kind: "none" },
-      };
     case "fork":
-    case "fork-delegate":
-      // #3318 F1 (F2 for a delegate): a fork is not a channel action AND, unlike `promote` above,
-      // it retires nothing — the source pane keeps its process, its session
-      // and its `__solo__` identity, which is the gesture's whole contract. So
+      // #3318 F1: a fork is not a channel action AND it retires nothing — the
+      // source pane keeps its process, its session and its channel identity,
+      // which is the gesture's whole contract. So
       // an arm pointing at this pane is still valid afterwards and is left
       // exactly as it was; clearing it here would cost a right-click for no
       // reason. (The CHILD gets its own freshly-minted identity at open and is
@@ -105,7 +90,7 @@ export function reduceConnect(
  *  finding 1): the armed pane can close — or its agent can die, kept open only
  *  as an exit banner — mid-gesture, and `pending` is a plain identity value
  *  with no dispose hook of its own to un-arm it. `isAlive` is supplied by the
- *  caller (orchestration.ts, from `Pane.isDisposed`) since a pane's liveness
+ *  caller (channels.ts, from `Pane.isDisposed`) since a pane's liveness
  *  isn't something a DOM-free module can observe itself; this only decides
  *  what the result SHOULD be once that fact is known. Called lazily on the
  *  next menu-open rather than wired to a close callback — the backend would
@@ -119,10 +104,8 @@ export function dropIfStale(pending: PendingConnect | null, isAlive: boolean): P
 
 // ---------- per-channel color/number chip (#271: distinguish concurrent channels) ----------
 
-// Reuses orchbadge.ts's GROUP_COLORS palette values (kept as a separate literal here,
-// not an import: orchbadge.ts's palette is keyed by insertion-order group id, this one
-// by a channel's OWN numeric suffix — different indexing scheme, same visual set, and
-// importing would suggest a coupling that doesn't exist).
+// Colors come from the shared identity palette, indexed by the channel's own
+// backend-assigned display number.
 const CHANNEL_COLORS = [
   IDENTITY.azure,
   IDENTITY.jade,
@@ -148,7 +131,7 @@ export function channelColor(displayNumber: number): string {
 }
 
 /** The pane header chip's text for a channel — short enough to sit before the title
- *  without crowding the role badge, and numbered (not just colored) so the indicator
+ *  without crowding the pane name, and numbered (not just colored) so the indicator
  *  still disambiguates concurrent channels for a human who can't easily tell two
  *  similar accent colors apart. */
 export function channelChipLabel(displayNumber: number): string {

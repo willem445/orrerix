@@ -34,14 +34,12 @@ import { showContextMenu, type MenuItem } from "./contextmenu";
 import type { ContentPaneKind, EmbedKind, Pane } from "./pane";
 
 /** What to CALL each content kind when a message has to name it ("the git view isn't
- *  available in a workflow pane"). A table rather than a ternary chain, so a fifth kind
+ *  available in a to-do pane"). A table rather than a ternary chain, so a new kind
  *  is a row and not a nested conditional nobody re-reads. */
 const CONTENT_KIND_LABEL: Record<ContentPaneKind, string> = {
   files: "file explorer",
   editor: "file editor",
   git: "git",
-  workflow: "workflow",
-  structured: "structured agent",
   todo: "to-do list",
 };
 
@@ -50,11 +48,7 @@ export const EMBED_KINDS: readonly EmbedKind[] = [
   "decisions",
   "git",
   "issues",
-  "audit",
-  "group",
   "editor",
-  "timeline",
-  "tokens",
   "transfer",
 ];
 
@@ -64,10 +58,6 @@ const EMBED_TOGGLE_LABEL: Record<EmbedKind, string> = {
   tasks: "The task board",
   git: "The git view",
   issues: "The issues view",
-  audit: "The audit log",
-  timeline: "The progress timeline",
-  tokens: "The token charts",
-  group: "The group lifecycle panel",
   editor: "The file editor",
   decisions: "The needs-you panel",
   transfer: "The file transfer view",
@@ -81,10 +71,6 @@ export const EMBED_TOGGLE_TITLE: Record<EmbedKind, string> = {
   tasks: "Task board (Alt+T)",
   git: "Git view (Alt+G)",
   issues: "GitHub issues (Alt+I)",
-  audit: "Audit log (Alt+A)",
-  timeline: "Progress timeline (Alt+W)",
-  tokens: "Token charts (Alt+K)",
-  group: "Group lifecycle (Alt+O)",
   editor: "File editor (Alt+F)",
   decisions: "Needs you — decisions & demos (Alt+Q)",
   transfer: "File transfer (remote machine panes)",
@@ -92,7 +78,7 @@ export const EMBED_TOGGLE_TITLE: Record<EmbedKind, string> = {
 
 /** One embeddable view's plumbing, registered once that view is lazily
  *  constructed. Lets the generic engine (`openView`/`closeView`/`toggleView`/
- *  `embedViewAtSide`/`reclampViewFloor`) treat all eight views uniformly
+ *  `embedViewAtSide`/`reclampViewFloor`) treat every view uniformly
  *  without hardcoding any one view's class. */
 interface EmbedEntry {
   /** The view's own floating-overlay host (unchanged pre-#361 mechanics). */
@@ -295,14 +281,6 @@ export class PaneEmbeds {
     return clampOverlayHeight(h, this.pane.termEl.clientHeight, floor ?? OVERLAY_MIN_H);
   }
 
-  /** The group panel's minimum content height — its measured fixed chrome so
-   *  every control (footer End/Pause, suspended banner) stays on-screen — never
-   *  below the shared baseline, and never so tall it can't fit the pane. */
-  groupFloor(): number {
-    const measured = this.pane.views.groupView?.minChromeHeight() ?? 0;
-    return Math.max(OVERLAY_MIN_H, measured);
-  }
-
   /** Re-apply `kind`'s floor to whichever host it's CURRENTLY shown in (#361
    *  generalizes what was originally `reclampGroupOverlay`, the only view
    *  whose floor can grow after it opens — the suspended banner appearing
@@ -475,8 +453,7 @@ export class PaneEmbeds {
 
   /** Open one of THIS pane's embeds and ask it to bring `target` into view.
    *
-   *  The generic hook behind every cross-embed citation on an orchestrator
-   *  pane: a NEEDS-YOU card naming `t-7` links to that board row, and (once
+   *  The generic hook behind every cross-embed citation on a pane: a NEEDS-YOU card naming `t-7` links to that board row, and (once
    *  #1091 slice G lands the board marker) a held board row links back to the
    *  question holding it. Both surfaces are embeds on this same pane, so this
    *  is intra-pane wiring — no backend command exists or is needed for it.
@@ -492,11 +469,10 @@ export class PaneEmbeds {
    *  is re-shown rather than closed — routing this through `toggleView` would
    *  make clicking a link on a visible board close it.
    *
-   *  Returns `false` when this pane cannot host that kind (a non-orchestrator
-   *  pane has no board), so a caller can render an inert label instead of a
+   *  Returns `false` when this pane cannot host that kind (a pane with no
+   *  repository board), so a caller can render an inert label instead of a
    *  link that goes nowhere. */
   requestEmbedFocus(kind: EmbedKind, target: string): boolean {
-    if (!this.pane.orchGroup) return false;
     // Fail closed on the gating button, the same test every `toggleXView`
     // makes: a hidden button means this pane does not offer that view at all.
     if (this.embedToggleBtn(kind)?.hidden !== false) return false;
@@ -794,14 +770,6 @@ export class PaneEmbeds {
         return this.pane.views.tasksBtn;
       case "decisions":
         return this.pane.views.decisionsBtn;
-      case "audit":
-        return this.pane.views.auditBtn;
-      case "timeline":
-        return this.pane.views.timelineBtn;
-      case "tokens":
-        return this.pane.views.tokensBtn;
-      case "group":
-        return this.pane.views.groupBtn;
       case "git":
         return this.pane.views.gitBtn;
       case "issues":
@@ -965,77 +933,13 @@ export class PaneEmbeds {
     this.pane.events.onRecordChanged(this.pane);
   }
 
-  /** Reapply persisted embed preferences (#361) — called once, right after
-   *  a resumed/restored orch pane is wired up with its group, so every view
-   *  that was docked and open when the layout was captured comes back the
-   *  same way, on the same side. Entries naming a kind this pane can't show
-   *  right now (the gating button is hidden) are silently skipped — restore
-   *  doesn't carry this far for git/issues either (see main.ts's
-   *  `resumeDormantGroup`); only orchestration-family kinds
-   *  (tasks/audit/group) are ever restored this way today — see
-   *  `PersistedPane.embeds`'s decode. */
-  restoreEmbeds(embeds: readonly { view: EmbedKind; side: EmbedSide; share: number }[]): void {
-    if (!this.pane.orchGroup) return;
-    for (const e of embeds) {
-      switch (e.view) {
-        case "tasks":
-          if (this.pane.views.tasksBtn.hidden) continue;
-          this.pane.views.ensureTasksView();
-          break;
-        case "decisions":
-          if (this.pane.views.decisionsBtn.hidden) continue;
-          this.pane.views.ensureDecisionsView();
-          break;
-        case "audit":
-          if (this.pane.views.auditBtn.hidden) continue;
-          this.pane.views.ensureAuditView();
-          break;
-        case "timeline":
-          if (this.pane.views.timelineBtn.hidden) continue;
-          this.pane.views.ensureTimelineView();
-          break;
-        case "tokens":
-          if (this.pane.views.tokensBtn.hidden) continue;
-          this.pane.views.ensureTokensView();
-          break;
-        case "group":
-          if (this.pane.views.groupBtn.hidden) continue;
-          this.pane.views.ensureGroupView();
-          break;
-        case "git":
-          // Restoring a group's orchestrator pane means it's PTY-backed by
-          // definition (a content pane is never `kind === "orch"`), so git's
-          // button is never CSS-hidden here the way tasks/audit/group's own
-          // JS-gated buttons can be — no `.hidden` check needed.
-          this.pane.views.ensureGitView();
-          break;
-        case "editor":
-          this.pane.views.ensureFileEditView();
-          break;
-        default:
-          continue; // issues isn't captured for restore today — see RESTORABLE_EMBED_KINDS
-      }
-      this.ensureEmbedHost();
-      const entry = this.embedRegistry.get(e.view)!;
-      const slot = this.embedSlots![e.side];
-      slot.kind = e.view;
-      slot.frac = clampEmbedFrac(e.share);
-      entry.setPanelActive(true);
-      this.openView(e.view);
-      this.syncEmbedToggleButton(e.view);
-    }
-  }
-
-  /** Whichever overlay (git / tasks / audit / group) is currently covering
+  /** Whichever overlay (git / issues / tasks / needs-you / editor / transfer) is currently covering
    *  the terminal. */
   activeOverlay(): HTMLElement | null {
     if (this.pane.views.gitOverlay && !this.pane.views.gitOverlay.hidden) return this.pane.views.gitOverlay;
     if (this.pane.views.issuesOverlay && !this.pane.views.issuesOverlay.hidden) return this.pane.views.issuesOverlay;
     if (this.pane.views.tasksOverlay && !this.pane.views.tasksOverlay.hidden) return this.pane.views.tasksOverlay;
     if (this.pane.views.decisionsOverlay && !this.pane.views.decisionsOverlay.hidden) return this.pane.views.decisionsOverlay;
-    if (this.pane.views.auditOverlay && !this.pane.views.auditOverlay.hidden) return this.pane.views.auditOverlay;
-    if (this.pane.views.timelineOverlay && !this.pane.views.timelineOverlay.hidden) return this.pane.views.timelineOverlay;
-    if (this.pane.views.groupOverlay && !this.pane.views.groupOverlay.hidden) return this.pane.views.groupOverlay;
     if (this.pane.views.fileEditOverlay && !this.pane.views.fileEditOverlay.hidden) return this.pane.views.fileEditOverlay;
     if (this.pane.views.transferOverlay && !this.pane.views.transferOverlay.hidden) return this.pane.views.transferOverlay;
     return null;

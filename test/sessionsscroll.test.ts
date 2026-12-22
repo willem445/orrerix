@@ -3,16 +3,13 @@
 //
 // This is a test about CSS and DOM wiring, which is unusual here (the repo validates DOM wiring by
 // hand) and deliberate, for the same reason `hiddenrule.test.ts` is: the defect lived in the one
-// place this view's unit tests could never look. `sessionfilter.ts`, `orchlist.ts` and
-// `sessionmeta.ts` were all correct and all tested; `sessions.ts` rendered exactly the rows they
-// decided on. The Orchestration tab still could not be scrolled, because `.orch-list` was a
-// `flex: none` SIBLING of the one element carrying `overflow-y` (#1563 slice B), inside a
-// fixed-height flex column. A `flex: none` item does not shrink, so the orchestrations group took
-// its whole content height out of the column and the rows above the fold had nowhere to scroll to.
-// Mine looked fine only because it renders no orchestration rows at all, so that sibling was empty
-// there.
+// place this view's unit tests could never look. `sessionmeta.ts` was correct and tested;
+// `sessions.ts` rendered exactly the rows it decided on. A list still could not be scrolled when
+// it was a `flex: none` SIBLING of the one element carrying `overflow-y`, inside a fixed-height
+// flex column: a `flex: none` item does not shrink, so it took its whole content height out of the
+// column and the rows above the fold had nowhere to scroll to.
 //
-// WHAT IS PINNED, AND WHY IN THIS SHAPE. The property is structural, not cosmetic: a list mounted
+// // WHAT IS PINNED, AND WHY IN THIS SHAPE. The property is structural, not cosmetic: a list mounted
 // as a sibling of the scroll box is unreachable content, whatever it is called. So both halves
 // default-deny rather than enumerate:
 //
@@ -86,7 +83,6 @@ function appendedTo(src: string, receiver: string): string[] {
 const FIXED_CHROME: Record<string, string> = {
   "sessions-head": "the heading and its refresh button - one row, always",
   "sessions-search": "the filter input - one line, always",
-  "sessions-mode": "the Mine/Orchestration tablist - two tabs, always",
 };
 
 const SCROLL_BOX = "sessions-scroll";
@@ -95,7 +91,7 @@ test("the session browser mounts one scroll box, and nothing else that can grow"
   const children = appendedTo(SRC, "this.el");
   // Positive control: the parse really read the append, and really resolved the classes. An empty
   // or short list would satisfy every set assertion below for the wrong reason.
-  assert.ok(children.length >= 4, `resolved only ${children.length} children of the panel body`);
+  assert.ok(children.length >= 3, `resolved only ${children.length} children of the panel body`);
   assert.equal(new Set(children).size, children.length, "a class is mounted twice in the body");
 
   const allowed = new Set([...Object.keys(FIXED_CHROME), SCROLL_BOX]);
@@ -116,10 +112,10 @@ test("the session browser mounts one scroll box, and nothing else that can grow"
 
 test("every list the browser renders is inside that scroll box", () => {
   const inScroller = appendedTo(SRC, "this.scrollEl");
-  // The three things this browser LISTS. Each grows without bound: as many orchestration groups,
-  // as many sessions, and a footnote that appears under them. The set is required, not merely
-  // permitted - moving one out is the #2334 defect, and it must fail here as well as above.
-  for (const c of ["orch-list", "sessions-list", "sessions-delegate-toggle"]) {
+  // The one thing this browser LISTS grows without bound: as many sessions as the disk holds. It
+  // is required, not merely permitted - moving it out is the #2334 defect, and it must fail here
+  // as well as above.
+  for (const c of ["sessions-list"]) {
     assert.ok(inScroller.includes(c), `.${c} is not inside .${SCROLL_BOX}`);
   }
 });

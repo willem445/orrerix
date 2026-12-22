@@ -18,7 +18,7 @@ nav_order: 13
 ---
 
 Press **`Alt+J`** for your task list, in a pane beside your work. It is a
-to-do app with one thing no to-do app has: **the agents you launch write to the
+to-do app with one thing no to-do app has: **agents launched with [Orrerix tools](orrerix-tools.html) write to the
 same list**, and every row says which one touched it.
 
 `Alt+J` opens a to-do pane in the current tab, or jumps to the one already
@@ -167,10 +167,9 @@ between them, the list is quietly re-spaced in the same step.
 
 ## Who did what
 
-**A coloured dot before the title means an agent touched that row**, in that
-agent's role colour — the same colour that role has in the session list and the
-group roster. Hover it for the agent's name; under the title, a faint
-`worker-3 · 12m` says who and how long ago.
+**A dot before the title means an agent touched that row.** Hover it for the
+agent's name; under the title, a faint `agent-3 · 12m` says who and how long ago.
+A dot that has no colour means an agent whose role this version does not know.
 
 **A row with no dot is yours.** Absence is the human: colouring the common case
 would make the marks mean "someone" instead of "which agent".
@@ -231,12 +230,12 @@ lying about how much work there is.
 
 ## What agents can do to your list
 
-Agents you launch get seven tools — list, get, add, update, complete, delete
+Agents launched with Orrerix tools get seven tools — list, get, add, update, complete, delete
 and restore — and they reach **the global list and their own project's list**,
 never another project's. Restore is there so an agent can put back something it
 deleted by mistake; their instructions say that a row **you** deleted stays
 deleted unless you ask for it back. Every write shows up in your pane immediately, with the agent's dot
-on it, and every one is in that group's audit log.
+on it.
 
 The list lives outside any repository, so nothing here can end up in a commit.
 

@@ -2,8 +2,7 @@
 //
 // Each tab is a `Workspace`: one `Grid` + its own minimize dock (the DOM/Grid
 // half lives in workspace.ts). `TabManager` owns the ordered tab list, the
-// active tab, the "never zero tabs" invariant, and the routing maps that send an
-// orchestration group / pty to the right tab.
+// active tab, and the "never zero tabs" invariant.
 //
 // This file has NO Tauri/xterm/Grid imports so it runs under `node --test`
 // (CLAUDE.md: pure logic here, DOM wiring validated by hand). TabManager is
@@ -45,13 +44,11 @@ export interface ManagedWorkspace {
   /** Capture the tab's minimized (docked) panes — outside the layout tree, so
    *  restored separately rather than silently dropped (#194 P4). */
   captureDocked(): PersistedPane[];
-  /** Classify every pane in the tab for the live per-tab agent counter and the
-   *  orchestration markers (#194 P4). */
+  /** Classify every pane in the tab for the live per-tab agent counter (#194 P4). */
   paneInfos(): TabPaneInfo[];
   /** Does any pane in this tab hold unsaved editor edits (#217)? Closing the tab
    *  disposes every pane in it, which would destroy them — so the tab bar treats such
-   *  a close as DESTRUCTIVE and makes the human confirm, the same arm-and-confirm an
-   *  orchestration tab already gets. Reports; never prompts (the teardown is
+   *  a close as DESTRUCTIVE and makes the human confirm with an arm-and-confirm. Reports; never prompts (the teardown is
    *  synchronous, so a question that pops its own modal is no use here). */
   hasUnsavedWork(): boolean;
   /** Tear the workspace down and kill its panes' PTYs (tab closed). */
@@ -93,13 +90,9 @@ export class TabManager<T extends ManagedWorkspace> {
   private seq = 0;
   private listeners = new Set<TabsListener>();
 
-  // Group→tab routing: spawn / focus / group-ended events resolve their target
-  // tab through this. The router (main.ts's OrchWiring, fed by orchestration.ts's
-  // backend listeners) populates and reads it; maintained here so add/close keep
-  // it consistent in one place. (There is deliberately no pty→tab side-map: the
-  // focus/exit/rename paths scan live panes via findPaneByPty, which can't go
-  // stale on a pane close the way a maintained map would — see tabroute.ts.)
-  private groupToWs = new Map<string, string>();
+  // (There is deliberately no pty→tab side-map: the focus/exit paths scan live
+  // panes via findPaneByPty, which can't go stale on a pane close the way a
+  // maintained map would — see tabroute.ts.)
   /** Per-tab attention badge state, refreshed from the backend attention scan by
    *  the router; read by the tab bar. Absent = no attention. */
   private attn = new Map<string, TabAttn>();
@@ -251,56 +244,6 @@ export class TabManager<T extends ManagedWorkspace> {
     this.moveTab(this.activeId, from + delta);
   }
 
-  // ---------- orchestration routing ----------
-
-  /** Bind an orchestration group to the tab that owns it. The router calls this
-   *  on first sight of a group (spawn request), on launching an orchestrator into
-   *  a fresh tab, and on restoring a group's session (main.ts). */
-  bindGroup(groupId: string, workspaceId: string): void {
-    this.groupToWs.set(groupId, workspaceId);
-  }
-  workspaceForGroup(groupId: string): T | undefined {
-    const id = this.groupToWs.get(groupId);
-    return id ? this.get(id) : undefined;
-  }
-  /** The FIRST group a tab owns (inverse of bindGroup), or null for a plain
-   *  tab. A tab can own more than one (#485) — this answers "is this an
-   *  orchestration tab, and which group represents it" for the tab strip's
-   *  badge and the close guard. Anything that acts ON a group (resuming it,
-   *  rejoining a session into it) must NOT use this: it picks one binding out
-   *  of a possibly-larger set, which is exactly how #485's cross-group
-   *  contamination started. Use `groupsForWorkspace`, or the group recorded on
-   *  the pane you are acting on.
-   *
-   *  KNOWN, UNCHANGED BY #485: `tabbar.ts`'s status poll (the `✦agents · $cost`
-   *  chip) and its tab-menu pause/resume item are on this first-match too, so on
-   *  a two-group tab they report and act on the FIRST group only. That predates
-   *  #485 (a two-group tab was already reachable via `restoreSession`'s
-   *  active-tab fallback) and is a display/control limitation, not a session-integrity
-   *  one — naming it here so the next reader doesn't mistake this doc comment
-   *  for a claim that every caller was audited and fixed. */
-  groupForWorkspace(workspaceId: string): string | null {
-    for (const [g, wid] of this.groupToWs) if (wid === workspaceId) return g;
-    return null;
-  }
-  /** EVERY group bound to a tab, in binding order (#485) — a tab holds two
-   *  whenever an orchestrator is launched into a split of an orchestration tab,
-   *  or a restored group falls back into the active tab. Empty for a plain tab. */
-  groupsForWorkspace(workspaceId: string): string[] {
-    const out: string[] = [];
-    for (const [g, wid] of this.groupToWs) if (wid === workspaceId) out.push(g);
-    return out;
-  }
-  /** Forget one group's route without touching its tab (#1316). `forgetRoutes`
-   *  below only runs on tab CLOSE — a tab commonly outlives the group it once
-   *  routed (the human keeps it open after the group ends), so that binding
-   *  would otherwise survive for the life of the window. Called by the
-   *  `orch-group-ended` handler alongside the pane close that event already
-   *  drives. A no-op if the group was never bound. */
-  forgetGroup(groupId: string): void {
-    this.groupToWs.delete(groupId);
-  }
-
   // ---------- per-tab attention ----------
 
   /** Replace the whole per-tab attention set from an attention scan and emit.
@@ -340,25 +283,16 @@ export class TabManager<T extends ManagedWorkspace> {
     this.emit();
   }
 
-  /** Snapshot the tab set for persistence: each tab's name/color/owning group and
+  /** Snapshot the tab set for persistence: each tab's name/color and
    *  its captured pane LAYOUT (#194), which tab was active, and the remembered
    *  restore preference. Live PTY/buffer contents are NOT captured (tabstore.ts). */
   snapshot(): PersistedTabs {
-    const tabs = this.workspaces.map((w) => {
-      // EVERY bound group (#485), not just the first: a two-group tab that
-      // persisted one binding came back with the second group unrouted, its
-      // panes landing in a freshly minted background tab. `groupId` still
-      // rides along for an older build to read (tabstore derives it).
-      const groupIds = this.groupsForWorkspace(w.id);
-      return {
-        name: w.name,
-        color: w.color,
-        groupId: groupIds[0] ?? null,
-        groupIds,
-        layout: w.captureLayout(),
-        docked: w.captureDocked(),
-      };
-    });
+    const tabs = this.workspaces.map((w) => ({
+      name: w.name,
+      color: w.color,
+      layout: w.captureLayout(),
+      docked: w.captureDocked(),
+    }));
     const activeIndex = Math.max(
       0,
       this.workspaces.findIndex((w) => w.id === this.activeId)
@@ -391,7 +325,6 @@ export class TabManager<T extends ManagedWorkspace> {
   }
 
   private forgetRoutes(workspaceId: string): void {
-    for (const [g, wid] of this.groupToWs) if (wid === workspaceId) this.groupToWs.delete(g);
     this.attn.delete(workspaceId);
   }
 

@@ -37,8 +37,7 @@ export function showRestoreSplash(host: HTMLElement = document.body): Promise<Sp
     body.textContent =
       "orrerix can bring back every tab and its pane layout, and reopen the agent " +
       "sessions that were live — resuming a session loads its context but spends " +
-      "nothing until you send a prompt. Orchestration groups come back dormant, " +
-      "with a Resume button.";
+      "nothing until you send a prompt.";
 
     const rememberWrap = document.createElement("label");
     rememberWrap.className = "restore-splash-remember";

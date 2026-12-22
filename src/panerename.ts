@@ -15,7 +15,7 @@ export interface RenameCommitOps {
   /** The input's current (untrimmed) value. */
   value: () => string;
   /** Whether the input is still attached to the live document. A `false` here
-   *  means the edit ended *involuntarily* — an orchestrator-driven grid/dock
+   *  means the edit ended *involuntarily* — a grid/dock
    *  restructure moved the pane's subtree and blurred the input — rather than by
    *  an explicit Enter/click. See {@link makeRenameCommit}. */
   isConnected: () => boolean;
@@ -33,7 +33,7 @@ export interface RenameCommitOps {
  *
  *  - Escape (save=false) wins over the trailing blur-save, so cancel truly
  *    cancels instead of being overwritten by the blur committing the edit.
- *  - An *involuntary* end — blur fired because an orchestrator-driven grid/dock
+ *  - An *involuntary* end — blur fired because a grid/dock
  *    restructure detached the input mid-edit (`isConnected()` is false) — is
  *    treated as a cancel, never a save. Only an explicit commit while the input
  *    is still on the document (Enter, or a real click-away blur) persists the

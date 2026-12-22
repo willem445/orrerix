@@ -5,7 +5,7 @@
 //
 // These are the parts worth pinning because they are the parts that can be
 // wrong without looking wrong: a projection that quietly includes a settled
-// question, a compose step that re-words a label the orchestrator will read
+// question, a compose step that re-words a label the agent will read
 // back verbatim, a submit gate that lets through a string the backend will
 // reject at 2001 characters. The DOM half (`decisionsview.ts`) is validated by
 // hand, per this repo's convention.
@@ -26,8 +26,6 @@ import {
   composeAnswer,
   EMPTY_DRAFT,
   EMPTY_VIEW,
-  feedbackRoute,
-  feedbackSubmitStep,
   freeTextAllowed,
   isCleared,
   isDismissedRow,
@@ -51,13 +49,11 @@ import {
   toggleChoice,
   type AnswerDraft,
   type DemoTask,
-  type FeedbackSubmitState,
   type NeedsYouItem,
   type NeedsYouView,
   type OrchQuestion,
 } from "../src/decisions.ts";
 import {
-  canApprove,
   DEMO_STATUSES,
   isAwaitingHuman,
   isDemoGated,
@@ -392,10 +388,8 @@ test("an item's card reads the board LIVE — it never carries a snapshot", () =
   // owning the facts. Move the row and the same item renders the new truth.
   const before = linkTask("t-1", [task({ id: "t-1", status: "prototype", demo_path: "C:/wt/x" })]);
   assert.equal(before!.status, "prototype");
-  assert.equal(before!.canProceed, true);
   const after = linkTask("t-1", [task({ id: "t-1", status: "human-testing", demo_path: "C:/wt/x" })]);
-  assert.equal(after!.status, "human-testing");
-  assert.equal(after!.canProceed, false, "the item did not remember the old status");
+  assert.equal(after!.status, "human-testing", "the item did not remember the old status");
 });
 
 test("a missing task DEGRADES the join to null — it never throws and never guesses", () => {
@@ -459,112 +453,6 @@ test("a joined row carries the recorded path, and says nothing when none was rec
   // way rather than rendering a blank mono chip.
   const blank = linkTask("t-3", [task({ id: "t-3", status: "prototype", demo_path: "  " })])!;
   assert.equal(blank.path, null);
-});
-
-test("feedback on a prototype routes to the note verb, NOT the merge-gate one", () => {
-  // The defect this pins: `orch_request_changes` calls `ensure_at_merge_gate`,
-  // which admits only MERGE_GATE_STATUSES (pr / human-testing). Sending it at a
-  // `prototype` row is refused EVERY time — and the dialog had already closed,
-  // so the human's typed findings were gone with no way back. A prototype is
-  // the #147 demo gate, so the answer is a verb the backend accepts, not a
-  // hidden button.
-  const proto = linkTask("t-1", [task({ status: "prototype" })])!;
-  assert.equal(proto.feedback, "note");
-  const testing = linkTask("t-1", [task({ status: "human-testing" })])!;
-  assert.equal(testing.feedback, "merge-gate");
-});
-
-test("every joinable row has a working feedback verb — a card is never half-actionable", () => {
-  // Totality is the property, not the two cases above: a future status that
-  // reached a card with no accepted verb would silently drop the human's input
-  // again, so there is deliberately no third "cannot" value. Widened past the
-  // demo gate on purpose — an item can now name ANY board row, so the verb has
-  // to be total over the whole status set rather than over two of them.
-  for (const s of STATUSES) {
-    const d = linkTask("t-x", [task({ id: "t-x", status: s })])!;
-    assert.ok(
-      d.feedback === "merge-gate" || d.feedback === "note",
-      `${s} has no feedback route`
-    );
-  }
-});
-
-test("the feedback route mirrors the backend's merge-gate predicate, not a second spelling", () => {
-  // `canApprove` IS the frontend's mirror of `ensure_at_merge_gate`, and the
-  // board's own Changes button already gates on it. Stated as a relation so
-  // that changing one and not the other reddens here rather than shipping a
-  // panel that disagrees with the board about the same backend guard.
-  for (const s of STATUSES) {
-    assert.equal(
-      feedbackRoute(s) === "merge-gate",
-      canApprove(s),
-      `${s} disagrees with canApprove`
-    );
-  }
-});
-
-// ---------- the feedback dialog's submit gate ----------
-//
-// The dialog closes on SUCCESS rather than before the write, so `submit` is
-// reachable a second time while the first write is still in the air — a plain
-// double Ctrl+Enter, which is what a human does when a dialog does not visibly
-// respond. Every crossing of {route} × {inFlight} × {findingsLanded} is pinned
-// below, because a guard that reads one input and not the other is a bypass
-// exactly the width of the asymmetry.
-
-const fresh: FeedbackSubmitState = { inFlight: false, findingsLanded: false };
-
-test("a second submit while the first write is outstanding is a no-op, on BOTH routes", () => {
-  // The defect: two concurrent chains for one decision. On a merge-gate row
-  // that is two `orch_request_changes` calls — two `Requested changes: …` notes
-  // on one task and two `[orrerix]` deliveries the orchestrator must reconcile.
-  const busy = { ...fresh, inFlight: true };
-  assert.equal(feedbackSubmitStep("merge-gate", busy), "ignore");
-  assert.equal(feedbackSubmitStep("note", busy), "ignore");
-  // ...and it stays a no-op whatever the OTHER input says, so the guard cannot
-  // be walked around by getting one call of the two-call chain through.
-  assert.equal(feedbackSubmitStep("merge-gate", { inFlight: true, findingsLanded: true }), "ignore");
-  assert.equal(feedbackSubmitStep("note", { inFlight: true, findingsLanded: true }), "ignore");
-});
-
-test("a retry after a PARTIAL merge-gate failure re-runs only the call that failed", () => {
-  // The merge-gate route is a two-call chain. If `orch_request_changes` lands
-  // and the status flip then fails, the dialog re-enables Send — and a retry
-  // that re-ran the whole chain would record the human's findings twice for one
-  // failure they did not cause.
-  assert.equal(
-    feedbackSubmitStep("merge-gate", { inFlight: false, findingsLanded: true }),
-    "status-only"
-  );
-  assert.equal(feedbackSubmitStep("merge-gate", fresh), "findings-then-status");
-});
-
-test("the note route is one call, so nothing about it is ever partially done", () => {
-  // `findingsLanded` is merge-gate state; the note route must not read it, or a
-  // stale flag would silently downgrade a real note to a status flip the note
-  // route deliberately never performs.
-  assert.equal(feedbackSubmitStep("note", fresh), "note");
-  assert.equal(feedbackSubmitStep("note", { inFlight: false, findingsLanded: true }), "note");
-});
-
-test("the gate is not simply closed — a first press on an idle dialog always writes", () => {
-  // The negative control. Without it, `() => "ignore"` passes every assertion
-  // above, and a dialog that refuses every submit is a worse defect than the
-  // duplicate write this gate exists to stop.
-  for (const route of ["merge-gate", "note"] as const) {
-    assert.notEqual(
-      feedbackSubmitStep(route, fresh),
-      "ignore",
-      `${route}: an idle dialog's first press must do something`
-    );
-  }
-});
-
-test("Proceed offers only on a prototype — the same guard the backend enforces", () => {
-  const proto = linkTask("t-1", [task({ status: "prototype" })])!;
-  const testing = linkTask("t-1", [task({ status: "human-testing" })])!;
-  assert.equal(proto.canProceed, true);
-  assert.equal(testing.canProceed, false, "human-testing takes feedback, not a promote");
 });
 
 test("a row leaves the panel when its ITEM resolves, not when its task moves", () => {

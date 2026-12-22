@@ -1,7 +1,7 @@
-// Pure clamp for the floating orchestration-overlay splitter height (the git /
-// tasks / audit / group panels that hover over an orchestrator pane's terminal).
+// Pure clamp for the floating overlay splitter height (the git / tasks /
+// decisions panels that hover over an agent pane's terminal).
 // No DOM imports, so it's unit-testable under `node --test` (mirrors
-// spawnexpiry.ts / layout.ts). paneembeds.ts's `overlayClamp` calls this.
+// layout.ts). paneembeds.ts's `overlayClamp` calls this.
 //
 // The overlay FLOATS over the terminal and never resizes the PTY (hard
 // constraint 1). The clamp enforces two invariants at EVERY splitter position,

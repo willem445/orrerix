@@ -75,36 +75,6 @@ const VIEWS: ViewRow[] = [
     why: "orch-questions-changed + orch-tasks-changed + orch-needs-you-changed, and one board write can fire two of them (the demo-gate hook inside upsert_task). Gated by src/wakegate.ts (#1318).",
   },
   {
-    kind: "audit",
-    source: "src/auditview.ts",
-    woken: true,
-    why: "a 1.5 s live-follow setInterval. Opt-in and cleared on dispose, but neither of those is a close, so a closed-while-following panel polled orch_audit for the rest of the session until #1318 wired hide().",
-  },
-  {
-    kind: "timeline",
-    source: "src/timelineview.ts",
-    woken: true,
-    why: "the same 1.5 s follow toggle as the audit log's, and the view that had this wiring right first (#361 rev-38).",
-  },
-  {
-    kind: "tokens",
-    source: "src/tokenchartsview.ts",
-    woken: true,
-    why:
-      "a 30 s live-follow setInterval, the same opt-in follow toggle shape as the audit " +
-      "log's and the timeline's — armed by the toggle, cleared by the toggle, by a " +
-      "close/eviction (TokenChartsView.hide) and by dispose(), and gated behind a hidden " +
-      "window by PollGate. A tick is one orch_usage_series read of a file that only grows, " +
-      "plus one orch_tasks read; the shared AuditStore read it also takes is the pane's, " +
-      "not a second one (#1317).",
-  },
-  {
-    kind: "group",
-    source: "src/groupview.ts",
-    woken: true,
-    why: "a 2 s poll started by show() itself — ONE invoke a tick since #1608, ten before it. #361 rev-38 NB2 is where this hook came from.",
-  },
-  {
     kind: "editor",
     source: "src/fileedit.ts",
     woken: true,

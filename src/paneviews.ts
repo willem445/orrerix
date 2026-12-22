@@ -1,6 +1,5 @@
-// The nine secondary views a pane can show, split out of pane.ts (#3498 F1): git,
-// issues, task board, needs-you, audit, timeline, token charts, group and the file
-// editor — each one's lazy construction, its registration into the embed
+// The secondary views a pane can show, split out of pane.ts (#3498 F1): git,
+// issues, task board, needs-you, the file editor and file transfer — each one's lazy construction, its registration into the embed
 // registry, its toggle, and its header button. Where each view SHOWS (overlay or
 // slot) is PaneEmbeds' job (paneembeds.ts); this file is split from it only so
 // neither exceeds the 1,500-line TS class ceiling (test/filebudget.test.ts).
@@ -8,41 +7,26 @@
 // A satellite of `Pane`: DOM glue, hand-validated like pane.ts itself. Design
 // note: docs/design/embedded-panels.md; layout conventions: docs/design/module-layout.md.
 
-import { invoke } from "./transport.ts";
 import { GitView } from "./gitview";
 import { IssuesView } from "./issuesview";
 import { TasksView } from "./tasksview";
 import { DecisionsView } from "./decisionsview";
-import { AuditView } from "./auditview";
-import { AuditStore } from "./auditstore";
-import type { AuditEntry } from "./auditsummary";
-import { TimelineView } from "./timelineview";
-import { TokenChartsView } from "./tokenchartsview";
-import { GroupView } from "./groupview";
 import { EMBED_MIN_PANEL_PX } from "./embedsplit";
 import { FileEditView } from "./fileedit";
 import { TransferView } from "./transferview";
 import { icon } from "./icons.ts";
 import { EMBED_TOGGLE_TITLE } from "./paneembeds";
 import type { Pane } from "./pane";
-import { boardFor, soloBoardGroup } from "./soloboard";
+import { soloBoardGroup } from "./soloboard";
 
 export const ICON_BTN_PX = 13;
 const TASKS_ICON = icon("list-checks", ICON_BTN_PX);
-// NEEDS-YOU panel (#1091, Alt+Q): a raised hand — the group asking for the
+// NEEDS-YOU panel (#1091, Alt+Q): a raised hand — an agent asking for the
 // human, rather than offering them help.
 const DECISIONS_ICON = icon("hand", ICON_BTN_PX);
 const GIT_ICON = icon("git-graph", ICON_BTN_PX);
 // Issues view (Alt+I): a dot inside a circle — GitHub's open-issue glyph.
 const ISSUES_ICON = icon("circle-dot", ICON_BTN_PX);
-// Progress timeline (#608): the audit log's chart sibling.
-const TIMELINE_ICON = icon("chart-gantt", ICON_BTN_PX);
-// Token charts (#2011): spend over time and per feature — the audit log's
-// cost sibling, so a chart glyph distinct from the timeline's gantt.
-const TOKENS_ICON = icon("chart-column", ICON_BTN_PX);
-// Audit viewer: a clock/history glyph for the group's audit-log timeline.
-const AUDIT_ICON = icon("clock-fading", ICON_BTN_PX);
-const GROUP_ICON = icon("users", ICON_BTN_PX);
 // File-editor overlay (#174): a page with a pencil, to read as "edit files"
 // distinct from the external-editor </> glyph above.
 const FILES_ICON = icon("file-pen", ICON_BTN_PX);
@@ -60,43 +44,15 @@ export class PaneViews {
   issuesView: IssuesView | null = null;
   issuesOverlay: HTMLElement | null = null;
   issuesBtn!: HTMLButtonElement;
-  /** Task board (orchestrator panes only), same overlay mechanics. */
+  /** Task board (a solo pane with a repository board), same overlay mechanics. */
   tasksView: TasksView | null = null;
   tasksOverlay: HTMLElement | null = null;
   tasksBtn: HTMLButtonElement;
-  /** NEEDS-YOU panel (orchestrator panes only, #1091), same overlay
-   *  mechanics — pending human decisions and demo-gated board rows. */
+  /** NEEDS-YOU panel (#1091), same overlay mechanics — pending human decisions
+   *  and demo-gated board rows. */
   decisionsView: DecisionsView | null = null;
   decisionsOverlay: HTMLElement | null = null;
   decisionsBtn: HTMLButtonElement;
-  /** This pane's ONE `orch_audit` read (#1317), shared by the audit viewer
-   *  and the progress timeline — two views on one file that each used to
-   *  fetch it, parse it and hold their own 5000-row copy of it, at the same
-   *  1.5 s follow cadence. Created with the first view that needs it and
-   *  released with this pane; see `AuditStore` for why it is per-pane rather
-   *  than a module-level map keyed by group. */
-  private auditStore: AuditStore | null = null;
-  /** Audit-log viewer (any orchestration pane), same overlay mechanics. */
-  auditView: AuditView | null = null;
-  auditOverlay: HTMLElement | null = null;
-  auditBtn: HTMLButtonElement;
-  /** Progress timeline (#608) — the same group-scoped audit data as the audit
-   *  log plus gh issue/PR lifecycle, on a time axis. Same overlay mechanics
-   *  as every other embeddable view; nothing here resizes the terminal. */
-  timelineView: TimelineView | null = null;
-  timelineOverlay: HTMLElement | null = null;
-  timelineBtn: HTMLButtonElement;
-
-  /** Token charts (#2011) — the group's persisted usage series, plotted.
-   *  Shares the pane's ONE `orch_audit` read with the audit viewer and the
-   *  timeline (#1317); its own series read is a separate command. */
-  private tokensView: TokenChartsView | null = null;
-  private tokensOverlay: HTMLElement | null = null;
-  tokensBtn: HTMLButtonElement;
-  /** Group lifecycle panel (orchestrator panes only), same mechanics. */
-  groupView: GroupView | null = null;
-  groupOverlay: HTMLElement | null = null;
-  groupBtn: HTMLButtonElement;
   /** File-editor overlay (#174): file tree + code editor + search/replace.
    *  Unlike the others it is UNGATED — present in every pane type, plain
    *  terminals included. Same no-resize overlay mechanics. */
@@ -114,7 +70,7 @@ export class PaneViews {
     this.tasksBtn.className = "pane-btn";
     this.tasksBtn.innerHTML = TASKS_ICON;
     this.tasksBtn.title = EMBED_TOGGLE_TITLE.tasks;
-    this.tasksBtn.hidden = true; // shown for orchestrator panes in start()
+    this.tasksBtn.hidden = true; // shown once the pane has a repository board (`syncSoloBoardBtns`)
     this.tasksBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.toggleTasksView();
@@ -125,56 +81,13 @@ export class PaneViews {
     this.decisionsBtn.className = "pane-btn";
     this.decisionsBtn.innerHTML = DECISIONS_ICON;
     this.decisionsBtn.title = EMBED_TOGGLE_TITLE.decisions;
-    this.decisionsBtn.hidden = true; // shown for orchestrator panes in start()
+    this.decisionsBtn.hidden = true; // shown once the pane has a repository board (`syncSoloBoardBtns`)
     this.decisionsBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.toggleDecisionsView();
     });
     header.appendChild(this.decisionsBtn);
 
-    this.auditBtn = document.createElement("button");
-    this.auditBtn.className = "pane-btn";
-    this.auditBtn.innerHTML = AUDIT_ICON;
-    this.auditBtn.title = EMBED_TOGGLE_TITLE.audit;
-    this.auditBtn.hidden = true; // shown for orchestration panes in start()
-    this.auditBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleAuditView();
-    });
-    header.appendChild(this.auditBtn);
-
-    this.timelineBtn = document.createElement("button");
-    this.timelineBtn.className = "pane-btn";
-    this.timelineBtn.innerHTML = TIMELINE_ICON;
-    this.timelineBtn.title = EMBED_TOGGLE_TITLE.timeline;
-    this.timelineBtn.hidden = true; // shown for orchestration panes in start()
-    this.timelineBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleTimelineView();
-    });
-    header.appendChild(this.timelineBtn);
-
-    this.tokensBtn = document.createElement("button");
-    this.tokensBtn.className = "pane-btn";
-    this.tokensBtn.innerHTML = TOKENS_ICON;
-    this.tokensBtn.title = EMBED_TOGGLE_TITLE.tokens;
-    this.tokensBtn.hidden = true; // shown for orchestration panes in start()
-    this.tokensBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleTokensView();
-    });
-    header.appendChild(this.tokensBtn);
-
-    this.groupBtn = document.createElement("button");
-    this.groupBtn.className = "pane-btn";
-    this.groupBtn.innerHTML = GROUP_ICON;
-    this.groupBtn.title = EMBED_TOGGLE_TITLE.group;
-    this.groupBtn.hidden = true; // shown for orchestrator panes in start()
-    this.groupBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.toggleGroupView();
-    });
-    header.appendChild(this.groupBtn);
   }
 
   /** Constructor wiring that runs later in the header's build order than the rest. */
@@ -204,7 +117,7 @@ export class PaneViews {
     header.appendChild(this.gitBtn);
 
     // File-editor overlay (#174). Unconditional — every pane type gets it,
-    // including plain terminals (unlike the orchestration-gated buttons above).
+    // including plain terminals (unlike the board buttons above).
     // Except a files pane, which IS this surface already.
     this.fileEditBtn = document.createElement("button");
     this.fileEditBtn.className = "pane-btn pty-only";
@@ -239,19 +152,17 @@ export class PaneViews {
     this.pane.scheduleHeaderSync();
   }
 
-  /** The group and mode the Tasks and Decisions views open on: an orchestrator's own,
-   *  or — for a standalone pane started with Orrerix tools — its repository's (#3968). */
-  private board() {
-    return boardFor(this.pane.orchGroup, this.pane.channelAgentInfo);
+  /** The group the Tasks and Decisions views open on: a standalone pane started with
+   *  Orrerix tools has its repository's (#3968); one without has no board. */
+  private board(): string | null {
+    return soloBoardGroup(this.pane.channelAgentInfo);
   }
 
   /** Show the Tasks and Decisions buttons on a standalone pane that has a repository
-   *  board, and hide them on one that has not. An orchestration pane's buttons belong
-   *  to `applyOrchIdentity`, so this leaves them alone. Called wherever the pane
-   *  learns its channel identity (`start`, `setChannelAgent`). */
+   *  board, and hide them on one that has not. Called wherever the pane learns its
+   *  channel identity (`start`, `setChannelAgent`). */
   syncSoloBoardBtns(): void {
-    if (this.pane.orchGroup) return;
-    const hide = soloBoardGroup(this.pane.channelAgentInfo) === null;
+    const hide = this.board() === null;
     if (this.tasksBtn.hidden === hide && this.decisionsBtn.hidden === hide) return;
     this.tasksBtn.hidden = hide;
     this.decisionsBtn.hidden = hide;
@@ -264,9 +175,6 @@ export class PaneViews {
     this.issuesView?.dispose();
     this.tasksView?.dispose();
     this.decisionsView?.dispose();
-    this.auditView?.dispose();
-    this.timelineView?.dispose();
-    this.groupView?.dispose();
     this.fileEditView?.dispose();
     this.transferView?.dispose();
   }
@@ -334,7 +242,8 @@ export class PaneViews {
     if (this.issuesView) return;
     this.issuesView = new IssuesView({
       getCwd: () => this.pane.cwdRaw,
-      getGroupId: () => this.pane.orchGroup,
+      // No orchestration group exists any more, so the veto spelling is the repo's own.
+      getGroupId: () => null,
       onClose: () => this.toggleIssuesView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("issues", anchor),
     });
@@ -356,9 +265,9 @@ export class PaneViews {
     });
   }
 
-  /** Toggle the task board open/closed (`Alt+T`, and the board's own ✕) — in
-   *  EITHER mode. Which mode/side it opens in is a separate, persisted
-   *  preference (see `embedViewAtSide`); this never changes it. */
+  /** Toggle the task board open/closed (`Alt+T`, and the board's own ✕). Which
+   *  mode/side it opens in is a separate, persisted preference (see
+   *  `embedViewAtSide`); this never changes it. */
   toggleTasksView(): void {
     if (!this.board() || this.tasksBtn.hidden) return;
     this.ensureTasksView();
@@ -369,9 +278,7 @@ export class PaneViews {
    *  (#361). */
   ensureTasksView(): void {
     if (this.tasksView) return;
-    const board = this.board()!;
-    this.tasksView = new TasksView(board.group, {
-      mode: board.mode,
+    this.tasksView = new TasksView(this.board()!, {
       onClose: () => this.toggleTasksView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("tasks", anchor),
       takeFocus: () => this.pane.embeds.pendingFocus.take("tasks"),
@@ -404,8 +311,8 @@ export class PaneViews {
     });
   }
 
-  /** Toggle the NEEDS-YOU panel open/closed (`Alt+Q`, and the panel's own ✕) —
-   *  in EITHER mode, exactly like the board's own toggle. */
+  /** Toggle the NEEDS-YOU panel open/closed (`Alt+Q`, and the panel's own ✕),
+   *  exactly like the board's own toggle. */
   toggleDecisionsView(): void {
     if (!this.board() || this.decisionsBtn.hidden) return;
     this.ensureDecisionsView();
@@ -416,9 +323,7 @@ export class PaneViews {
    *  `embedRegistry` (#361, #1091 slice C). */
   ensureDecisionsView(): void {
     if (this.decisionsView) return;
-    const board = this.board()!;
-    this.decisionsView = new DecisionsView(board.group, {
-      mode: board.mode,
+    this.decisionsView = new DecisionsView(this.board()!, {
       onClose: () => this.toggleDecisionsView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("decisions", anchor),
       // The panel-to-board direction of the focus hook: a card citing `t-N`
@@ -447,198 +352,6 @@ export class PaneViews {
       hide: () => this.decisionsView!.hide(),
       setPanelActive: (active) => this.decisionsView!.setPanelActive(active),
       floorPx: () => EMBED_MIN_PANEL_PX,
-    });
-  }
-
-  /** Toggle the audit-log viewer overlay (any orchestration pane). Same
-   *  no-resize overlay mechanics as the git/task views; only one overlay is
-   *  open at a time. */
-  toggleAuditView(): void {
-    if (!this.pane.orchGroup || this.auditBtn.hidden) return;
-    this.ensureAuditView();
-    this.pane.embeds.toggleView("audit");
-  }
-
-  /** This pane's shared `orch_audit` read (#1317), created on first use.
-   *
-   *  Bound to `orchGroup` the same way the two views that read it are — they
-   *  capture it at construction too — so there is one store per pane per
-   *  group's worth of views, and nothing keyed, nothing to prune, and no
-   *  release rule beyond the pane's own teardown (INV-8a). `orchGroup` is
-   *  non-null at every call site: both callers are reached only through a
-   *  `toggle*View` that returns early without one. */
-  private ensureAuditStore(): AuditStore {
-    if (!this.auditStore) {
-      const groupId = this.pane.orchGroup!;
-      this.auditStore = new AuditStore(() => invoke<AuditEntry[]>("orch_audit", { groupId }));
-    }
-    return this.auditStore;
-  }
-
-  /** Lazily construct the audit view and register it into `embedRegistry`
-   *  (#361). */
-  ensureAuditView(): void {
-    if (this.auditView) return;
-    this.auditView = new AuditView(this.pane.orchGroup!, {
-      onClose: () => this.toggleAuditView(),
-      onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("audit", anchor),
-      store: this.ensureAuditStore(),
-    });
-    this.auditOverlay = document.createElement("div");
-    this.auditOverlay.className = "git-overlay";
-    this.auditOverlay.hidden = true;
-    this.auditOverlay.append(this.auditView.el, this.pane.embeds.makeOverlayDivider(() => this.auditOverlay!));
-    this.pane.el.appendChild(this.auditOverlay);
-    this.pane.embeds.embedRegistry.set("audit", {
-      overlayEl: this.auditOverlay,
-      viewEl: this.auditView.el,
-      show: () => this.auditView!.show(),
-      // Stops a live-follow poll that a close/eviction otherwise left running
-      // for the rest of the session (#1318) — the same wiring the timeline's
-      // identical follow toggle has always had.
-      hide: () => this.auditView!.hide(),
-      setPanelActive: (active) => this.auditView!.setPanelActive(active),
-      floorPx: () => EMBED_MIN_PANEL_PX,
-    });
-  }
-
-  /** Toggle the progress-timeline overlay (#608, any orchestration pane).
-   *  Same no-resize overlay mechanics as the audit log it sits beside: it
-   *  floats over the terminal, and docking it goes through the shared #361
-   *  embed path — no ConPTY resize is introduced by this view. */
-  toggleTimelineView(): void {
-    if (!this.pane.orchGroup || this.timelineBtn.hidden) return;
-    this.ensureTimelineView();
-    this.pane.embeds.toggleView("timeline");
-  }
-
-  /** Lazily construct the progress timeline and register it into
-   *  `embedRegistry` (#361). */
-  ensureTimelineView(): void {
-    if (this.timelineView) return;
-    this.timelineView = new TimelineView(this.pane.orchGroup!, {
-      onClose: () => this.toggleTimelineView(),
-      onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("timeline", anchor),
-      store: this.ensureAuditStore(),
-      // Read live, not snapshotted at open time — the same contract the group
-      // panel's workflow preview uses (#316). An orchestrator pane's cwd IS
-      // the group's repo.
-      getRepo: () => this.pane.cwdRaw,
-    });
-    this.timelineOverlay = document.createElement("div");
-    this.timelineOverlay.className = "git-overlay";
-    this.timelineOverlay.hidden = true;
-    this.timelineOverlay.append(
-      this.timelineView.el,
-      this.pane.embeds.makeOverlayDivider(() => this.timelineOverlay!)
-    );
-    this.pane.el.appendChild(this.timelineOverlay);
-    this.pane.embeds.embedRegistry.set("timeline", {
-      overlayEl: this.timelineOverlay,
-      viewEl: this.timelineView.el,
-      show: () => this.timelineView!.show(),
-      // Stops the follow poll on close/eviction — the leak #361 rev-38 found
-      // on the group panel. The general rule this is one instance of lives on
-      // `EmbedEntry.hide` as of #1318; it sat here, on one view's registration,
-      // from #648 until then, which is most of why three later views missed it.
-      hide: () => this.timelineView!.hide(),
-      setPanelActive: (active) => this.timelineView!.setPanelActive(active),
-      floorPx: () => EMBED_MIN_PANEL_PX,
-    });
-  }
-
-  /** Toggle the token-charts overlay (#2011, any orchestration pane).
-   *  Same no-resize overlay mechanics as the timeline it sits beside: it
-   *  floats over the terminal, and docking it goes through the shared #361
-   *  embed path — no ConPTY resize is introduced by this view (constraint 1). */
-  toggleTokensView(): void {
-    if (!this.pane.orchGroup || this.tokensBtn.hidden) return;
-    this.ensureTokensView();
-    this.pane.embeds.toggleView("tokens");
-  }
-
-  /** Lazily construct the token charts and register them into
-   *  `embedRegistry` (#361). */
-  ensureTokensView(): void {
-    if (this.tokensView) return;
-    this.tokensView = new TokenChartsView(this.pane.orchGroup!, {
-      onClose: () => this.toggleTokensView(),
-      onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("tokens", anchor),
-      store: this.ensureAuditStore(),
-      // Read live, never snapshotted — the same contract every other view
-      // here takes on a pane-owned answer.
-      isBoardVisible: () => this.pane.embeds.isViewVisible("tasks"),
-    });
-    this.tokensOverlay = document.createElement("div");
-    this.tokensOverlay.className = "git-overlay";
-    this.tokensOverlay.hidden = true;
-    this.tokensOverlay.append(
-      this.tokensView.el,
-      this.pane.embeds.makeOverlayDivider(() => this.tokensOverlay!)
-    );
-    this.pane.el.appendChild(this.tokensOverlay);
-    this.pane.embeds.embedRegistry.set("tokens", {
-      overlayEl: this.tokensOverlay,
-      viewEl: this.tokensView.el,
-      show: () => this.tokensView!.show(),
-      // Stops the 30 s follow poll on close/eviction — the leak #361 rev-38
-      // found on the group panel, and the rule `EmbedEntry.hide` carries.
-      hide: () => this.tokensView!.hide(),
-      setPanelActive: (active) => this.tokensView!.setPanelActive(active),
-      floorPx: () => EMBED_MIN_PANEL_PX,
-    });
-  }
-
-  /** Toggle the group lifecycle panel overlay (orchestrator panes). Same
-   *  no-resize overlay mechanics as the other views; only one is open. */
-  toggleGroupView(): void {
-    if (!this.pane.orchGroup || this.groupBtn.hidden) return;
-    this.ensureGroupView();
-    this.pane.embeds.toggleView("group");
-  }
-
-  /** Lazily construct the group lifecycle view and register it into
-   *  `embedRegistry` (#361) — its floor is its own measured chrome
-   *  (`groupFloor`), not the generic default, so the footer/suspended
-   *  banner never clip in either hosting mode. */
-  ensureGroupView(): void {
-    if (this.groupView) return;
-    this.groupView = new GroupView(this.pane.orchGroup!, {
-      onClose: () => this.toggleGroupView(),
-      // Mirror the header's fold-group toggle inside the lifecycle panel (#46).
-      onToggleMinimize: () => this.pane.events.onToggleGroupMinimize(this.pane),
-      // Content grew (e.g. the suspended banner appeared) — re-clamp
-      // whichever host is currently active so the footer never slides under
-      // overflow:hidden (#83 rev-58; generalized to embed mode by #361).
-      onResize: () => this.pane.embeds.reclampViewFloor("group"),
-      // The orchestrator pane's cwd IS the group's repo (create_orchestration
-      // opens it there) — the workflow toggle's ON-confirm preview reads it
-      // live rather than snapshotting at open time (#316).
-      getRepo: () => this.pane.cwdRaw,
-      // The header picker's *Edit…* (#1689 slice D2): the same call the file
-      // browser's "Open in workflow pane" makes, one caller over.
-      onEditWorkflow: (opts) => this.pane.events.onOpenWorkflowPane(this.pane, opts),
-      onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("group", anchor),
-    });
-    this.groupOverlay = document.createElement("div");
-    this.groupOverlay.className = "git-overlay";
-    this.groupOverlay.hidden = true;
-    this.groupOverlay.append(
-      this.groupView.el,
-      this.pane.embeds.makeOverlayDivider(() => this.groupOverlay!, () => this.pane.embeds.groupFloor())
-    );
-    this.pane.el.appendChild(this.groupOverlay);
-    this.pane.embeds.embedRegistry.set("group", {
-      overlayEl: this.groupOverlay,
-      viewEl: this.groupView.el,
-      show: () => this.groupView!.show(),
-      // Stops the poll timer `show()` starts (#361 rev-38 NB2) — without
-      // this, every close/eviction left it running, and swapping the embed
-      // slot turned what was a rare pre-existing leak into an easy one to
-      // hit on every reopen.
-      hide: () => this.groupView!.hide(),
-      setPanelActive: (active) => this.groupView!.setPanelActive(active),
-      floorPx: () => this.pane.embeds.groupFloor(),
     });
   }
 
@@ -675,8 +388,6 @@ export class PaneViews {
     this.fileEditView = new FileEditView({
       getCwd: () => this.pane.cwdRaw,
       onClose: () => this.toggleFileEditView(),
-      isAgentWorktree: () =>
-        this.pane.orchRoleName === "worker" || this.pane.orchRoleName === "reviewer",
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("editor", anchor),
       isDocked: () => this.pane.embeds.sideOf("editor") !== null,
     });

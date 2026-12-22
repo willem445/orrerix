@@ -27,7 +27,7 @@
 // even occupied.
 
 // Deliberately no cross-module import (every other pure, node:test-covered
-// module in this codebase — layout.ts, overlaysize.ts, spawnexpiry.ts,
+// module in this codebase — layout.ts, overlaysize.ts,
 // taskboard.ts — is self-contained): tsc's build forbids the explicit `.ts`
 // extension an intra-src import would need for `node --test` to resolve it
 // directly (TS5097), so a bare specifier here would work for one runner and

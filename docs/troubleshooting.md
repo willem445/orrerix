@@ -64,8 +64,7 @@ page.
 
 ## `gh` not found or not authenticated
 
-The [GitHub issues view](features/github-issues.html) and the orchestration PR
-workflow both go through the `gh` CLI. If the panel says `gh` is missing or you're
+The [GitHub issues view](features/github-issues.html) goes through the `gh` CLI. If the panel says `gh` is missing or you're
 not logged in:
 
 - Install the [GitHub CLI](https://cli.github.com/).
@@ -77,9 +76,8 @@ looks like an orrerix bug.
 
 ## An agent CLI isn't found
 
-Agent panes drive the `claude`, `copilot`, `opencode` and `pi` CLIs, and an
-orchestration group drives whichever of them its roles name — orrerix doesn't
-bundle any of them. The launcher warns inline when a selected role's CLI isn't
+Agent panes drive the `claude`, `copilot`, `opencode` and `pi` CLIs — orrerix
+doesn't bundle any of them. The launcher warns inline when the selected CLI isn't
 installed. Make sure the CLI is on your `PATH` (open a fresh terminal and run
 `claude --version` / `copilot --version` / `opencode --version` /
 `pi --version`).
@@ -116,7 +114,7 @@ there when it spawns a Copilot pane, keyed by the repository's git root:
 - `{ "kind": "mcp", "serverName": "orrerix", "toolName": null }` under
   `tool_approvals`, which approves every orrerix tool for that repository.
 
-A group created before the rename has `loomux` in its own generated config and
+A pane created before the rename has `loomux` in its own generated config and
 its grant recorded under that name. Both keep working — the server accepts
 either identity — so there is nothing to edit by hand.
 
@@ -128,20 +126,6 @@ instead, which an unattended agent has no one to answer.
 Note that a Copilot Business or Enterprise administrator can block
 allow-all-permissions options outright; orrerix can't override that policy, and
 the targeted grants above are what keep such a pane usable at all.
-
-## A group that was running when I updated behaves oddly
-
-Agents are briefed once, at spawn, with the vocabulary of the version that
-spawned them. The rename in v1.2 changed strings agents are told to recognise —
-most visibly the `[orrerix]` prefix on notices orrerix types into a pane, which
-those agents were told to look for as `[loomux]`.
-
-Nothing is lost and nothing needs repairing: recorded sessions, saved tabs,
-audit logs and queued deliveries are all still read under either name. But an
-agent that was already running may not react to a notice it does not recognise.
-**Finish (or end) a running group before updating**, and spawn its replacements
-afterwards — a freshly spawned agent gets the current vocabulary even inside an
-older group.
 
 ## macOS: "app is damaged and can't be opened"
 
@@ -163,7 +147,7 @@ Linux key that profile on the app's identity, which changed in **1.2.0-beta7**
 as the last step of the rename — so the profile has to move, and that version
 moves it on first launch. Every later 1.2.0 build is already past it.
 
-**Everything else is untouched.** Groups, task boards, tabs, SSH profiles and
+**Everything else is untouched.** Task boards, tabs, SSH profiles and
 logs live under the data folder below, not in the browser profile.
 
 - **Windows and Linux — automatic, with one exception.** The old folder
@@ -195,23 +179,18 @@ Right-click the pane's header → **Reset terminal modes**. See
 Orrerix keeps durable state and logs under your platform data dir
 (`%LOCALAPPDATA%\loomux\` on Windows; the equivalent app-data dir elsewhere):
 
-- `orchestration/<group>/` — per-group `state.json`, `audit.jsonl`,
-  `agents.json`, and rendered role instructions.
+- `orchestration/<board>/` — the [Orrerix tools](features/orrerix-tools.html) task
+  boards and decision inboxes, one folder per repository. Older builds also
+  kept agent-group state and audit logs here; orrerix now ignores them and leaves
+  them on disk.
 - `logs/` — crash forensics and a rotating breadcrumb log (see below).
 - `whisper/` — the opt-in voice runtime and models, if you installed them.
 
-If a group's `audit.jsonl` grows large, note that orrerix **rotates** it (the
-prior generation is `audit.1.jsonl`, read alongside the current one in the audit
-viewer). Ending a group can optionally remove each agent's worktree to reclaim
-disk (branches are always kept).
-
-Durable files (the task board, group state, and friends) are written
+Durable files (the task board and friends) are written
 **atomically** — a same-directory temp file renamed over the original — so a
 failed write (full disk, crash) can never destroy the previous good copy.
-Each worker worktree keeps its own build cache (e.g. a multi-GB `target/` in a
-Rust repo) — orrerix does not share or dedup build caches across worktrees, and
-warns each group's orchestrator once when the workspace drive drops below ~5 GB
-free. Details in
+Each git worktree keeps its own build cache (e.g. a multi-GB `target/` in a
+Rust repo) — orrerix does not share or dedup build caches across worktrees. Details in
 [docs/design/durability-and-disk.md](https://github.com/willem445/orrerix/blob/main/docs/design/durability-and-disk.md).
 
 ## Crash logs
@@ -228,13 +207,8 @@ crash log. Forensics live under `<data dir>/loomux/logs/`:
   system allocator refused, with the size and alignment it refused. This one is
   **created empty at every launch** and stays empty unless that happens, so an
   empty file is normal and means nothing went wrong.
-  Two of the larger periodic reads, the token-chart series and the audit
-  timeline, don't crash when memory runs short. They skip that refresh and
-  record a `poll-read-failed` line in the group's audit log (and a breadcrumb)
-  instead. While that lasts, the token chart or the audit viewer can be blank
-  for a refresh or two.
 - `breadcrumbs.log` — a rotating record of lifecycle events (pane/PTY open/close,
-  agent spawn/exit, delivery outcomes) with **no prompt content**.
+  agent spawn/exit) with **no prompt content**.
 
 ### When there is no crash log at all
 

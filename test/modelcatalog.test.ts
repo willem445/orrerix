@@ -1,25 +1,22 @@
 // The shared model catalog (#935 slice B) — the one answer to "which models may
-// this CLI be pinned to?", consumed by the launcher's per-role selector and (next
-// slice) the workflow pane's block editor.
+// this CLI be pinned to?", consumed by the launcher's model pickers.
 //
 // What these defend is not "the merge concatenates two arrays" but the ways a
 // merged suggestion list silently costs a human the model they chose:
 //
-//   1. A ROLE DEFAULT THAT SURVIVES THE MERGE. `pickerSelection` falls to its
+//   1. A CURATED ROW THAT SURVIVES THE MERGE. `pickerSelection` falls to its
 //      `custom…` branch for a value outside the list, so a merge that dropped a
-//      curated default would open the form on a hand-typed id — looking exactly
-//      like a human's own choice (`orchclis.test.ts` names the same failure for
-//      the curated list alone).
+//      curated row would open the form on a hand-typed id — looking exactly
+//      like a human's own choice.
 //   2. THE INHERIT ROW STAYING FINDABLE, AND STAYING SELECTED. `INHERIT_MODEL` is
 //      the empty id: the "send no --model at all" row that is the honest default
 //      on opencode (#722). It is both the row a long probed list would bury and
 //      the value a falsiness check would mistake for "nothing chosen" — and
 //      either mistake ends with loomux pinning a model over the one the human
 //      configured.
-//   3. NO CURATED FALLBACK FOR A CLI WITH NO ROW. The block editor's CLI list is
-//      wider than the launcher's (`gemini` is a WORKFLOW_CLIS member with no
-//      ORCH_CLIS row), so a catalog that fell back to the first row would offer
-//      claude's aliases as gemini models.
+//   3. NO CURATED FALLBACK FOR A CLI WITH NO ROW. `gemini` has no curated row, so
+//      a catalog that fell back to the first row would offer claude's aliases as
+//      gemini models.
 //   4. IDS VERBATIM. opencode's are `provider_id/model_id` and the `/` is part of
 //      the id (#722) — a merge that normalized one would produce a model that
 //      does not exist.
@@ -40,8 +37,7 @@ import {
   type CliProbe,
 } from "../src/modelcatalog.ts";
 import { detailFor, type ModelDetail } from "../src/modelcatalog.ts";
-import { INHERIT_MODEL, ORCH_CLIS } from "../src/orchclis.ts";
-import { ORCH_ROLES } from "../src/roster.ts";
+import { INHERIT_MODEL, CURATED_CLIS } from "../src/curatedmodels.ts";
 import { modelLabel } from "../src/modelnames.ts";
 
 const probe = (models: string[]): CliProbe => ({ available: true, models, error: null });
@@ -74,28 +70,27 @@ test("a CLI that reports nothing degrades to the curated list, not to an empty m
   );
 });
 
-test("every role default survives a merge that reports an unrelated catalog", () => {
+test("every curated row survives a merge that reports an unrelated catalog", () => {
   // The failure this pins: a probe returns 40 ids, the merge keeps only those,
-  // and the role's default is no longer on the menu — so the picker opens on
-  // `custom…` with the default prefilled, which reads as the human's own typing.
+  // and a curated row is no longer on the menu — so the picker opens on
+  // `custom…` with that id prefilled, which reads as the human's own typing.
   const reported = ["a/one", "b/two", "c/three"];
-  for (const cli of ORCH_CLIS) {
+  for (const cli of CURATED_CLIS) {
     const merged = mergeModelOptions(cli.models, reported);
-    for (const { key } of ORCH_ROLES) {
-      const dflt = cli.defaults[key];
+    for (const model of cli.models) {
       assert.ok(
-        merged.includes(dflt),
-        `${cli.id}'s ${key} default ${JSON.stringify(dflt)} must still be offered after a merge: ${JSON.stringify(merged)}`
+        merged.includes(model),
+        `${cli.id}'s curated row ${JSON.stringify(model)} must still be offered after a merge: ${JSON.stringify(merged)}`
       );
       // And it must still SELECT as itself rather than falling to the custom
       // branch — the two halves of the same failure.
-      assert.equal(pickerSelection(merged, dflt).selected, dflt);
+      assert.equal(pickerSelection(merged, model).selected, model);
     }
   }
 });
 
 test("the inherit row is pinned first, never buried under a probed catalog (#722)", () => {
-  const opencode = ORCH_CLIS.find((c) => c.id === "opencode")!;
+  const opencode = CURATED_CLIS.find((c) => c.id === "opencode")!;
   const reported = ["opencode/gpt-5.1-codex", "anthropic/claude-sonnet-4.6", "openai/gpt-5.2"];
   const merged = mergeModelOptions(opencode.models, reported);
   assert.equal(
@@ -133,7 +128,7 @@ test("ids cross the merge verbatim — the `/` is part of an opencode id (#722)"
 // carry it whole.
 
 test("pi's probed rows merge behind the pinned inherit row (#2126 P4)", () => {
-  const pi = ORCH_CLIS.find((c) => c.id === "pi")!;
+  const pi = CURATED_CLIS.find((c) => c.id === "pi")!;
   assert.deepEqual(pi.models, [INHERIT_MODEL], "the curated row is the inherit row alone (P2)");
   // What `parse_models_from_table` produces from pi's table, in listed order.
   const reported = [
@@ -151,11 +146,9 @@ test("pi's probed rows merge behind the pinned inherit row (#2126 P4)", () => {
   );
   assert.equal(merged.filter((m) => m === INHERIT_MODEL).length, 1);
   assert.deepEqual(merged.slice(1), reported, "everything else keeps the probe-leads order");
-  // And every role default (inherit, on pi) still SELECTS as itself rather
-  // than falling to the custom branch — the other half of the same failure.
-  for (const { key } of ORCH_ROLES) {
-    assert.equal(pickerSelection(merged, pi.defaults[key]).selected, INHERIT_MODEL);
-  }
+  // And the inherit row still SELECTS as itself rather than falling to the
+  // custom branch — the other half of the same failure.
+  assert.equal(pickerSelection(merged, INHERIT_MODEL).selected, INHERIT_MODEL);
 });
 
 test("a two-slash pi id passes the merge and the label verbatim (#2126 P4)", () => {
@@ -175,13 +168,11 @@ test("a two-slash pi id passes the merge and the label verbatim (#2126 P4)", () 
 // ── curated lookup ──────────────────────────────────────────────────────────
 
 test("a CLI with no curated row suggests nothing rather than another CLI's aliases", () => {
-  // `gemini` is a WORKFLOW_CLIS member with no ORCH_CLIS row. `orchCliFor` would
-  // hand back the FIRST row for it (that fallback exists for the launcher's own
-  // Agent field, where the select is restricted to ORCH_CLIS ids) — here it would
-  // offer `sonnet`/`opus`/`haiku`/`fable` as gemini models.
+  // `gemini` has no curated row. A fallback to the FIRST row would offer
+  // `sonnet`/`opus`/`haiku`/`fable` as gemini models.
   assert.deepEqual(curatedModels("gemini"), []);
   assert.deepEqual(curatedModels("nope-not-a-cli"), []);
-  assert.deepEqual(curatedModels("claude"), ORCH_CLIS.find((c) => c.id === "claude")!.models);
+  assert.deepEqual(curatedModels("claude"), CURATED_CLIS.find((c) => c.id === "claude")!.models);
   // And it is a copy: a caller that sorts what it got must not reorder the menu
   // every other surface renders.
   const got = curatedModels("claude");
@@ -285,7 +276,7 @@ test("a CLI whose curated row already carries the blank row gets no second one",
 });
 
 test("a CLI with nothing to offer stays empty, so the picker opens on its custom input", () => {
-  // `gemini` is a WORKFLOW_CLIS member with no ORCH_CLIS row, and today's
+  // `gemini` has no curated row, and today's
   // `--help` parser reports nothing for it either. A lone "(unset)" row in front
   // of an empty menu would be a dropdown whose only purpose is to be escaped
   // from; an empty custom box already means what the blank row means.
@@ -733,9 +724,8 @@ test("a rejected detection degrades instead of reaching a render path", async ()
 });
 
 test("detection adds rows to the menu and never removes one", async () => {
-  // The property `orchclis.test.ts` names, carried to the new source: a role's
-  // default is drawn from the curated list, and a default that fell off the menu
-  // opens the picker on its `custom…` branch — which reads as a human's typing.
+  // A curated row that fell off the menu opens the picker on its `custom…`
+  // branch — which reads as a human's typing.
   const catalog = new ModelCatalog(
     async () => probe([]),
     async () => ({ models: [detail({ id: "opus[1m]" }), detail({ id: "haiku" })], error: null })

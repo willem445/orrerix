@@ -1,6 +1,6 @@
 // Unit tests for the new-pane focus decision (issue #117). The bug: a pane
-// spawned programmatically by the orchestrator (MCP spawn_agent →
-// orch-spawn-request → openPane) grabbed keyboard focus, pulling the cursor away
+// spawned programmatically (a spawn request handled by openPane) grabbed keyboard
+// focus, pulling the cursor away
 // from the pane the human was typing in. Focus must move to a new pane only when
 // the human opened it directly — with the one exception that an empty grid still
 // focuses so the app is never left without an active terminal. This pins that
@@ -12,25 +12,23 @@ import {
   shouldRestoreFocus,
   shouldPreserveMaximize,
   revealPlan,
-  liveSessionAction,
   type RevealStep,
 } from "../src/panefocus.ts";
 
 test("a human-initiated pane on a populated grid takes focus", () => {
-  // Split button, launcher fleet, session restore, launching an orchestrator.
+  // Split button, launcher fleet, session restore.
   assert.equal(shouldFocusNewPane(true, false), true);
 });
 
-test("an orchestrator-driven spawn on a populated grid does NOT take focus", () => {
+test("a background spawn on a populated grid does NOT take focus", () => {
   // The regression this fixes: the human is typing in another pane and the
-  // cursor must stay put when the orchestrator spawns a worker.
+  // cursor must stay put when a background spawn opens a pane.
   assert.equal(shouldFocusNewPane(false, false), false);
 });
 
-test("an orchestrator-driven spawn onto an empty grid still takes focus", () => {
+test("a background spawn onto an empty grid still takes focus", () => {
   // No existing pane to leave focus on — focusing anyway is correct, or the app
-  // would have no active terminal. (Not a real path today since the orchestrator
-  // pane opens first, but the rule must be safe if it ever is.)
+  // would have no active terminal. (Not a real path today, but the rule must be safe if it ever is.)
   assert.equal(shouldFocusNewPane(false, true), true);
 });
 
@@ -70,7 +68,7 @@ test("don't restore focus to an element the relayout removed", () => {
 });
 
 // --- preserve-maximize decision (issue #155) ---
-// The bug: with a pane maximized, an orchestrator-driven spawn collapsed the
+// The bug: with a pane maximized, a background spawn collapsed the
 // fullscreen view because openPane exits maximize before growing the split tree.
 // A background spawn must keep the human's fullscreen; a human open still exits
 // it (they asked for a pane and want to see the layout). This pins that rule;
@@ -98,9 +96,9 @@ test("a human open with nothing maximized has no fullscreen to preserve", () => 
 });
 
 // --- reveal plan (#2365) ---
-// The defect: nothing removed the orchestrator pane — a maximized sibling HID
-// it, and every "go to this pane" path (Agents row → deps.focus, orch-focus →
-// OrchWiring.focusPty, the Sessions live row) was maximize- and dock-blind, so
+// The defect: nothing removed the agent pane — a maximized sibling HID
+// it, and every "go to this pane" path (Agents row → deps.focus, a backend
+// focus request, the Sessions live row) was maximize- and dock-blind, so
 // setActive flipped a class nobody could see and focus() ran on a display:none
 // textarea. These pin the ORDERED plan the reveal executes; grid.ts's DOM
 // wiring is validated by hand, as ever.
@@ -201,75 +199,6 @@ test("no plan ever contains a removing step", () => {
   assert.equal(crossings, 24);
 });
 
-// --- what a live-group session row does (#2365) ---
-
-test("a live group whose orchestrator pane is in this window reveals it", () => {
-  assert.equal(
-    liveSessionAction({ groupLive: true, paneInWindow: true, isOrchestratorRow: true }),
-    "reveal"
-  );
-});
-
-test("a live group with no pane in this window explains instead of calling a resume that refuses", () => {
-  // resume_orch_session's pre-check returns "already has a live orchestrator —
-  // focus its pane instead" (commands/panes.rs). Calling into a known refusal to render
-  // its error as a toast is a round-trip that can only fail.
-  assert.equal(
-    liveSessionAction({ groupLive: true, paneInWindow: false, isOrchestratorRow: true }),
-    "explain"
-  );
-});
-
-test("a dead group with a leftover pane in this window still resumes", () => {
-  // Negative control: `paneInWindow` alone must never short-circuit the
-  // resume. A dormant placeholder card from a restored tab set is exactly this
-  // state, and it is the resume path's own case.
-  assert.equal(
-    liveSessionAction({ groupLive: false, paneInWindow: true, isOrchestratorRow: true }),
-    "resume"
-  );
-});
-
-test("a dead group with nothing open resumes", () => {
-  assert.equal(
-    liveSessionAction({ groupLive: false, paneInWindow: false, isOrchestratorRow: true }),
-    "resume"
-  );
-});
-
-test("a worker row in a live group still rejoins, however the orchestrator pane is placed", () => {
-  // The backend refusal this stands in for is role-gated: mod.rs reads
-  // `if record.role == "orchestrator" { if record.group_live { … } }`, so a
-  // worker/reviewer row in a live group is REJOINED, not refused. Short-
-  // circuiting it to a reveal of the orchestrator pane would be a regression
-  // dressed as a fix — the human asked for that worker, not for the
-  // orchestrator. Both pane placements, so the reveal arm cannot leak in.
-  for (const paneInWindow of [true, false]) {
-    assert.equal(
-      liveSessionAction({ groupLive: true, paneInWindow, isOrchestratorRow: false }),
-      "resume",
-      `paneInWindow=${paneInWindow}`
-    );
-  }
-});
-
-test("every crossing of the live-session decision is one of the three actions", () => {
-  let crossings = 0;
-  for (const groupLive of [true, false]) {
-    for (const paneInWindow of [true, false]) {
-      for (const isOrchestratorRow of [true, false]) {
-        crossings++;
-        const action = liveSessionAction({ groupLive, paneInWindow, isOrchestratorRow });
-        assert.ok(["reveal", "resume", "explain"].includes(action));
-        // Only a LIVE orchestrator row may skip the resume — the one rule the
-        // backend actually enforces.
-        if (action !== "resume") assert.ok(groupLive && isOrchestratorRow);
-      }
-    }
-  }
-  assert.equal(crossings, 8);
-});
-
 // --- who asked: the constraint-1 gate on the two resizing steps (#2365 review
 // round 2, B1) ---
 //
@@ -277,14 +206,12 @@ test("every crossing of the live-session decision is one of the three actions", 
 // PTY (`Grid.restore` "triggers a single genuine fit" and makes its new siblings
 // fit too; `exitMaximize` re-seats the pane that "alone issues one debounced
 // fit"). Constraint 1 permits that from a discrete human click and bars it from
-// anything else — and `orch-focus`, the one caller of `OrchWiring.focusPty`, is
-// emitted only by `Registry::focus_agent`, reached only from the `focus_agent`
-// MCP tool, which no human gates. So the agent half of every crossing must
-// produce neither step. Same ruling as `shouldPreserveMaximize` (#155) above.
+// anything else — and a focus request that arrives from the backend has no human
+// gating it. So the agent half of every crossing must produce neither step. Same ruling as `shouldPreserveMaximize` (#155) above.
 
 test("an agent-initiated reveal never exits the human's fullscreen", () => {
-  // The failure B1 describes: the human maximizes a worker pane to read a long
-  // transcript, the orchestrator calls focus_agent mid-run, and the app drops
+  // The failure B1 describes: the human maximizes an agent pane to read a long
+  // transcript, a focus request arrives mid-run, and the app drops
   // out of fullscreen and repaints the very scrollback they maximized to read.
   const plan = revealPlan({
     tabIsActive: true,

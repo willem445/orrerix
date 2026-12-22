@@ -6,15 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  approvableSelection,
   blockedTaskMap,
   blockingAncestor,
   boardMarker,
   boardUsesDeps,
   boardUsesHierarchy,
   buildTree,
-  canApprove,
-  canProceed,
   childCounts,
   containerIds,
   clearableCount,
@@ -34,7 +31,6 @@ import {
   UNLABELLED_KIND,
   type BoardFilter,
   settledIds,
-  grantableCount,
   hasMissingParent,
   indentLevel,
   isAwaitingHuman,
@@ -57,7 +53,6 @@ import {
   subtreeAllDone,
   visibleRows,
   PROTOTYPE_STATUS,
-  REQUEST_CHANGES_STATUS,
   retainExisting,
   retainExistingKeys,
   STATUSES,
@@ -133,7 +128,7 @@ test("retainExisting keeps only selected ids that still name a row", () => {
 });
 
 test("retainExisting drops ids whose rows vanished from the board", () => {
-  // The human ticked t-2, then the orchestrator deleted it out from under them.
+  // The human ticked t-2, then an agent deleted it out from under them.
   const live = retainExisting(new Set(["t-1", "t-2"]), [{ id: "t-1" }]);
   assert.deepEqual([...live], ["t-1"]);
   // Count drives the "delete selected (N)" button — it must not outlive the row.
@@ -151,27 +146,11 @@ test("retainExisting returns a fresh set, not the input", () => {
   assert.notEqual(live, selected);
 });
 
-// --- prototype status + proceed workflow (#147) ---
+// --- prototype status (#147) ---
 
 test("prototype is offered in the status picker", () => {
   // The picker must expose the status or the human can never park a demo item.
   assert.ok(STATUSES.includes(PROTOTYPE_STATUS));
-});
-
-test("only a prototype is proceed-eligible (Proceed button gate)", () => {
-  assert.equal(canProceed("prototype"), true);
-  // Every other status the board knows about must NOT show Proceed.
-  for (const s of STATUSES) {
-    if (s === "prototype") continue;
-    assert.equal(canProceed(s), false, `${s} must not be proceed-eligible`);
-  }
-});
-
-test("proceed-eligibility does not match look-alike statuses", () => {
-  // Guards against a substring/loose match sweeping up near-misses.
-  assert.equal(canProceed("prototyped"), false);
-  assert.equal(canProceed("proto"), false);
-  assert.equal(canProceed(""), false);
 });
 
 test("a prototype is highlighted as awaiting the human", () => {
@@ -187,39 +166,25 @@ test("a prototype is highlighted as awaiting the human", () => {
   assert.equal(isAwaitingHuman("done"), false);
 });
 
-// --- task activity state (#339, refined: active requires a LIVE agent) ---
+// --- task activity state (#339) ---
 //
-// The first cut of this highlight keyed off status alone. A human live-
-// testing it found the exact gap that leaves: an assignee chip left over
-// from a killed/resumed/reassigned session read as indistinguishable from a
-// live agent actually at the keyboard. taskActivityState is the single
-// source of truth this pins: a working-status task is ACTIVE only when its
-// assignee is in the live-agent set, otherwise it's IDLE — assigned, working
-// status, but nobody is actually there.
+// A working-status task reads ACTIVE when it has an assignee and IDLE when nobody has taken it.
+// The board no longer knows which agents are live, so an assignee is the whole signal.
 
-test("in-progress/review with a LIVE assignee is active", () => {
-  const live = new Set(["w-2"]);
-  assert.equal(taskActivityState("in-progress", "w-2", live), "active");
-  assert.equal(taskActivityState("review", "rev-1", new Set(["rev-1"])), "active");
-});
-
-test("in-progress/review with an assignee that is NOT live is idle, not active", () => {
-  // The human's exact complaint: an old assignee on a reopened/stalled task
-  // must never masquerade as active work.
-  const live = new Set(["w-9"]);
-  assert.equal(taskActivityState("in-progress", "w-2", live), "idle");
-  assert.equal(taskActivityState("review", "rev-1", new Set()), "idle");
+test("in-progress/review with an assignee is active", () => {
+  assert.equal(taskActivityState("in-progress", "w-2"), "active");
+  assert.equal(taskActivityState("review", "rev-1"), "active");
 });
 
 test("in-progress/review with no assignee at all is idle, not active", () => {
-  assert.equal(taskActivityState("in-progress", null, new Set(["w-2"])), "idle");
-  assert.equal(taskActivityState("review", undefined, new Set(["w-2"])), "idle");
-  assert.equal(taskActivityState("in-progress", "", new Set(["w-2"])), "idle");
+  assert.equal(taskActivityState("in-progress", null), "idle");
+  assert.equal(taskActivityState("review", undefined), "idle");
+  assert.equal(taskActivityState("in-progress", ""), "idle");
 });
 
-test("done is always done, regardless of assignee or liveness", () => {
-  assert.equal(taskActivityState("done", "w-2", new Set(["w-2"])), "done");
-  assert.equal(taskActivityState("done", null, new Set()), "done");
+test("done is always done, regardless of assignee", () => {
+  assert.equal(taskActivityState("done", "w-2"), "done");
+  assert.equal(taskActivityState("done", null), "done");
 });
 
 test("queued and the human-gated statuses get no activity state", () => {
@@ -227,123 +192,14 @@ test("queued and the human-gated statuses get no activity state", () => {
   // already get isAwaitingHuman's own amber treatment, so this stays null
   // rather than layering a second, competing treatment on the same row.
   for (const s of ["queued", "pr", "human-testing", "blocked", "prototype"]) {
-    assert.equal(taskActivityState(s, "w-2", new Set(["w-2"])), null, `${s} must get no activity state`);
+    assert.equal(taskActivityState(s, "w-2"), null, `${s} must get no activity state`);
   }
 });
 
 test("activity state does not match look-alike statuses", () => {
-  const live = new Set(["w-2"]);
-  assert.equal(taskActivityState("in-progress-ish", "w-2", live), null);
-  assert.equal(taskActivityState("predone", "w-2", live), null);
-  assert.equal(taskActivityState("", "w-2", live), null);
-});
-
-// --- merge-gate Approve visibility + request-changes reopening (#339) ---
-
-test("Approve shows only for pr/human-testing", () => {
-  assert.equal(canApprove("pr"), true);
-  assert.equal(canApprove("human-testing"), true);
-  for (const s of STATUSES) {
-    if (s === "pr" || s === "human-testing") continue;
-    assert.equal(canApprove(s), false, `${s} must not show Approve`);
-  }
-});
-
-test("Approve gate does not match look-alike statuses", () => {
-  assert.equal(canApprove("pr-ish"), false);
-  assert.equal(canApprove("human-testing-done"), false);
-  assert.equal(canApprove(""), false);
-});
-
-test("request-changes reopens to a status Approve does not show for", () => {
-  // The state-honesty guarantee, pinned directly: whatever status a
-  // request-changes reopen lands on, Approve must not show for it — a
-  // reopened task can never keep displaying a stale Approve button.
-  assert.equal(canApprove(REQUEST_CHANGES_STATUS), false);
-  // And it's a real, pickable status, not a made-up one the picker lacks.
-  assert.ok(STATUSES.includes(REQUEST_CHANGES_STATUS as (typeof STATUSES)[number]));
-});
-
-// --- bulk merge-gate approve: what a selection actually authorizes (#507) ---
-
-const board = [
-  { id: "t-1", status: "queued" },
-  { id: "t-2", status: "pr" },
-  { id: "t-3", status: "in-progress" },
-  { id: "t-4", status: "human-testing" },
-  { id: "t-5", status: "pr" },
-];
-
-test("bulk approve narrows a mixed selection to the rows at the merge gate", () => {
-  // The board has ONE selection, shared with delete-selected, so a human can
-  // tick a queued row and a PR row in the same pass. What Approve acts on —
-  // and what the button counts — must be only the gate rows, or the count
-  // promises grants it will not (and must not) issue.
-  const picked = approvableSelection(["t-1", "t-2", "t-3", "t-4"], board);
-  assert.deepEqual(
-    picked.map((t) => t.id),
-    ["t-2", "t-4"]
-  );
-});
-
-test("bulk approve returns board order, not tick order", () => {
-  // The confirm dialog lists these rows; reading top-to-bottom must match the
-  // board above it, whatever order the human clicked the checkboxes in.
-  const picked = approvableSelection(["t-5", "t-2", "t-4"], board);
-  assert.deepEqual(
-    picked.map((t) => t.id),
-    ["t-2", "t-4", "t-5"]
-  );
-});
-
-test("bulk approve ignores ticked ids that no longer name a row", () => {
-  // Selection is frontend-only and can outlive its rows (the orchestrator
-  // edits the board under it). A vanished id must never be sent for approval.
-  const picked = approvableSelection(["t-2", "t-99"], board);
-  assert.deepEqual(
-    picked.map((t) => t.id),
-    ["t-2"]
-  );
-});
-
-test("bulk approve is empty when nothing ticked is at the gate", () => {
-  // Drives the button's hidden state: no gate rows ticked, no affordance.
-  assert.deepEqual(approvableSelection(["t-1", "t-3"], board), []);
-  assert.deepEqual(approvableSelection([], board), []);
-});
-
-test("bulk approve accepts exactly the statuses a single Approve does", () => {
-  // Bulk must never widen the gate: whatever canApprove admits for one row is
-  // exactly what a selection admits, status for status.
-  for (const s of STATUSES) {
-    const rows = [{ id: "t-x", status: s }];
-    assert.equal(
-      approvableSelection(["t-x"], rows).length === 1,
-      canApprove(s),
-      `${s}: bulk selection and single Approve must agree`
-    );
-  }
-});
-
-test("the grant count is the linked-PR count, not the selection size", () => {
-  // #507 review N2: the board's tooltip states how many one-time merge grants
-  // are about to be issued. A gate row with no PR is approved but never
-  // granted, so counting the selection would promise authority the backend
-  // will not issue — a claim the code doesn't honor.
-  const picked = [
-    { id: "t-2", status: "pr", pr: "#7" },
-    { id: "t-4", status: "human-testing", pr: null },
-    { id: "t-5", status: "pr", pr: "https://github.com/o/r/pull/9" },
-  ];
-  assert.equal(picked.length, 3);
-  assert.equal(grantableCount(picked), 2);
-});
-
-test("a blank PR ref counts as no PR", () => {
-  // Whitespace is not a link. Keeps the count honest against a field someone
-  // cleared by selecting the text rather than deleting the row's value.
-  assert.equal(grantableCount([{ pr: "" }, { pr: "   " }, { pr: undefined }, {}]), 0);
-  assert.equal(grantableCount([]), 0);
+  assert.equal(taskActivityState("in-progress-ish", "w-2"), null);
+  assert.equal(taskActivityState("predone", "w-2"), null);
+  assert.equal(taskActivityState("", "w-2"), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -638,7 +494,7 @@ test("children render under their container, at depth, in board order", () => {
 });
 
 test("display order is derived, so a child stored above its container still nests", () => {
-  // tasks.json order is PRIORITY order and the orchestrator writes rows in
+  // tasks.json order is PRIORITY order and an agent writes rows in
   // whatever order work arrives — a child added before its epic must not
   // render detached above it.
   const board = [row("t-9", "queued", "t-1"), row("t-1"), row("t-2")];
@@ -1103,15 +959,6 @@ test("the kind vocabulary mirrors the backend's TASK_KINDS, in order", () => {
   assert.deepEqual([...KINDS], ["epic", "feature", "story", "task"]);
 });
 
-test("a PR ref the backend cannot resolve is still counted as linked", () => {
-  // Deliberate, and the reason the tooltip says "one per LINKED PR": only the
-  // backend resolves a ref to the number a grant is keyed on, so the board
-  // counts what it can actually see rather than duplicating that parser here
-  // and drifting from it. Such an item lands in the notice's
-  // no-PR-number-could-be-resolved sentence instead.
-  assert.equal(grantableCount([{ pr: "TBD" }]), 1);
-});
-
 // --- board marker + deep-link (#1091 slice G) ---
 
 test("the t-N -> q-N map cites only pending questions with a real task field", () => {
@@ -1193,7 +1040,7 @@ test("finished work sinks below the live work, and live priority order is untouc
   // The human's ask (#1152): on a 400-row board the items anyone can act on
   // must not be scattered among hundreds of done rows. What must NOT change is
   // the drag order among the live ones — board order IS priority order, and
-  // "top = next" is a contract the orchestrator reads.
+  // "top = next" is a contract the agent reads.
   const board = [
     orow("t-1", "done", { updated_ms: 10 }),
     orow("t-2", "queued"),
@@ -1303,7 +1150,7 @@ test("cleared rows drop out of the list and come back on request — nothing is 
 
 test("reopening a cleared task brings it straight back, with no repair pass", () => {
   // The stamp alone must not hide a row: `isCleared` honours it only while the
-  // row is still `done`, so the orchestrator moving an archived task back to
+  // row is still `done`, so an agent moving an archived task back to
   // in-progress cannot leave live work invisible on the human's board.
   const reopened = orow("t-1", "in-progress", { cleared_ms: 999 });
   assert.equal(isCleared(reopened), false);
@@ -1370,7 +1217,7 @@ test("one reorder step is one step ON SCREEN, skipping the rows the board sank",
 test("a reorder never moves a settled row out of its own stored position", () => {
   // The display rule is a projection. If a click rewrote the array into
   // relevant-first order it would be silently re-prioritising rows on the
-  // orchestrator's own queue file as a side effect of a view preference.
+  // the backend's own queue file as a side effect of a view preference.
   const board = [
     orow("t-1", "done", { updated_ms: 1 }),
     orow("t-2", "queued"),
@@ -1600,7 +1447,7 @@ test("the sprint picker offers the board's sprints plus the next unused one", ()
 
 test("the sprint picker can start the first sprint on a board that runs none", () => {
   // Without the next-number entry the first sprint could only ever be set by
-  // the orchestrator, and a board whose sprints were all finished could never
+  // an agent, and a board whose sprints were all finished could never
   // open another — the picker would be a control that does nothing on exactly
   // the boards a human most wants to use it on.
   const fresh = [sprintRow("t-1", "queued"), sprintRow("t-2", "queued")];
@@ -1778,7 +1625,7 @@ test("the board's status vocabulary is the backend's, read out of the Rust sourc
   // never restate it.
   //
   // This vocabulary is load-bearing in more places than the pickers it feeds:
-  // `isAwaitingHuman`, `isDemoGated`, `canApprove` and `taskActivityState` are
+  // `isAwaitingHuman`, `isDemoGated` and `taskActivityState` are
   // all swept over `STATUSES` by the tests in this file, so a status the board
   // has never heard of is a status none of those sweeps ever judges.
   const src = readFileSync(RUST_LADDER, "utf8");

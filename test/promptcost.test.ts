@@ -8,7 +8,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  composeCostLine,
   costContextFor,
   estimatePromptCost,
   estimateTokens,
@@ -145,8 +144,6 @@ test("an unknown context gives no warm or cold figure — never an estimate of z
   const rows = promptCostRows(r, e, ctx()).map((row) => row.label);
   assert.ok(rows.includes("No context reading for this pane yet"), rows.join("\n"));
   assert.ok(rows.some((l) => l.includes("context unknown")), rows.join("\n"));
-  // The compose strip shows nothing rather than a line built on a missing C.
-  assert.equal(composeCostLine(r, e, ctx()), null);
 });
 
 test("no price is tokens only: every dollar figure is null, never zero", () => {
@@ -200,18 +197,6 @@ test("a typed prompt that cannot be counted is left out and said so", () => {
   const inputs = rows[rows.length - 1];
   assert.match(inputs.label, /typed 7000 chars, not counted/);
   assert.match(inputs.reason, /left out of the figures rather than guessed/);
-  // The compose line says so ITSELF — it is what is read while typing, and its
-  // tooltip is not. Without the notice the line is byte-identical to the one
-  // for an empty draft.
-  const typed = composeCostLine(r, e, ctx({ promptChars: 7_000 }));
-  const empty = composeCostLine(r, estimatePromptCost(r, hot60, 0), ctx({ promptChars: 0 }));
-  assert.match(typed?.text ?? "", / \(typed not counted\)$/);
-  assert.doesNotMatch(typed?.text ?? "", /incl\./);
-  assert.doesNotMatch(empty?.text ?? "", /typed/, "nothing typed, nothing said about typing");
-  assert.notEqual(typed?.text, empty?.text);
-  // Control: a prompt that CAN be counted is counted, and wears no such notice.
-  const counted = composeCostLine(reading(), estimatePromptCost(reading(), hot60, 2_500), ctx());
-  assert.doesNotMatch(counted?.text ?? "", /not counted/);
 });
 
 test("a tiered model is priced at the tier the whole request falls in", () => {
@@ -439,11 +424,6 @@ test("a pane whose chip reads no state is still priced: cold, warm and fresh, no
   assert.match(rowsFor(r, ctx())[1].reason, /The last wake above is what a real request on this pane read and wrote./);
   // Nothing on the surface claims a present state.
   assert.doesNotMatch(rows.map((row) => row.label).join("\n"), /Send now|\bnow\b|inferred\)/);
-  // The compose line carries the same three figures and says the state is unknown.
-  assert.equal(
-    composeCostLine(r, e, c)?.text,
-    "est. next: cold 400k written · ~$3.20  |  warm 400k read · ~$0.08  |  fresh 50k written · ~$0.40 (cache state unknown)"
-  );
   // The write rate still follows the row's TTL: the same pane on a five-minute
   // TTL prices the cold figure at $5 a million, not $8.
   const r5 = reading({ ttlMinutes: 5 });
@@ -504,35 +484,30 @@ test("the state and the time left are the chip's, the TTL is the row's, and each
   assert.equal(costContextFor({ reading: reading(), chip: { state: "cold", ageMs: 90 * min }, ...args })?.unknownWhy, null);
 });
 
-test("images queued in the compose strip are said to be left out, on the row and on the line", () => {
+test("queued images are said to be left out, on the row", () => {
   const r = reading();
   const withImages = (attachments: number, promptChars: number) => ctx({ attachments, promptChars });
   const inputs = (c: CostContext) => {
     const rows = rowsFor(r, c);
     return rows[rows.length - 1];
   };
-  const line = (c: CostContext) =>
-    composeCostLine(r, estimatePromptCost(r, { state: c.state, ttlMinutes: c.ttlMinutes }, c.promptChars), c)?.text ?? "";
-
   // Two images beside a typed draft.
   assert.equal(
     inputs(withImages(2, 2_500)).label,
     "Inputs: context 400k · typed ≈ 1k · 2 images attached, not counted · claude-opus-5-5 list price 2026-10-09 · 1h cache writes"
   );
   assert.match(inputs(withImages(2, 2_500)).reason, /sent as file paths for the agent to read; neither those lines nor what reading the images costs is in these figures/);
-  assert.match(line(withImages(2, 2_500)), / incl\. ≈1k typed \(2 images not counted\)$/);
   // An images-only draft is not "nothing to send".
   assert.match(inputs(withImages(1, 0)).label, /nothing typed · 1 image attached, not counted/);
-  assert.match(line(withImages(1, 0)), / \(1 image not counted\)$/);
   // The figures themselves do not move: the images are in none of them.
   assert.deepEqual(rowsFor(r, withImages(2, 2_500))[1], rowsFor(r, withImages(0, 2_500))[1]);
   // Control: no images, no mention anywhere.
-  assert.doesNotMatch(inputs(withImages(0, 2_500)).label + inputs(withImages(0, 2_500)).reason + line(withImages(0, 2_500)), /image/);
+  assert.doesNotMatch(inputs(withImages(0, 2_500)).label + inputs(withImages(0, 2_500)).reason, /image/);
 });
 
 // ── words ───────────────────────────────────────────────────────────────────
 
-/** The surface an orchestrator pane's menu is shown on: a hot hour-long cache
+/** The surface a pane's menu is shown on: a hot hour-long cache
  *  and 2,500 characters in the compose strip. */
 function ctx(over: Partial<CostContext> = {}): CostContext {
   return {
@@ -632,36 +607,6 @@ test("a family-ceiling price says the figure may be high", () => {
   const rows = rowsFor(reading({ priceBasis: "family-ceiling", priceModel: "claude-opus-9" }), ctx());
   assert.match(rows[0].reason, /not in the price table, so its family's highest current price is used/);
   assert.doesNotMatch(rowsFor(reading(), ctx())[0].reason, /highest current price/);
-});
-
-test("the compose line is one line: now, the other state, and fresh", () => {
-  const r = reading();
-  const line = (c: CostContext) =>
-    composeCostLine(r, estimatePromptCost(r, { state: c.state, ttlMinutes: c.ttlMinutes }, c.promptChars), c);
-  const hot = line(ctx());
-  assert.equal(
-    hot?.text,
-    "est. next: now 400k read + 1k written · ~$0.09  |  cold 401k written · ~$3.21  |  fresh 51k written · ~$0.41 incl. ≈1k typed"
-  );
-  assert.doesNotMatch(hot?.text ?? "", /\n/);
-  // The tooltip is the menu's own rows, so the two surfaces cannot disagree.
-  assert.equal(
-    hot?.title,
-    rowsFor(r, ctx())
-      .map((row) => `${row.label}\n  ${row.reason}`)
-      .join("\n")
-  );
-  const cold = line(ctx({ state: "cold" }));
-  assert.match(cold?.text ?? "", /^est\. next: now 401k written · ~\$3\.21 {2}\| {2}warm 400k read \+ 1k written/);
-  // No state claimed: the first figure is called warm, not now.
-  const unknown = line(ctx({ state: "unknown", unknownWhy: "no-request" }));
-  assert.equal(
-    unknown?.text,
-    "est. next: cold 401k written · ~$3.21  |  warm 400k read + 1k written · ~$0.09  |  fresh 51k written · ~$0.41 incl. ≈1k typed (cache state unknown)"
-  );
-  assert.doesNotMatch(unknown?.text ?? "", /\bnow\b/);
-  // Nothing typed: no "incl." tail.
-  assert.doesNotMatch(line(ctx({ promptChars: 0 }))?.text ?? "", /incl\./);
 });
 
 test("figures are written tokens first, and a tiny cost is never printed as zero", () => {

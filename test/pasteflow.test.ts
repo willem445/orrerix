@@ -105,7 +105,7 @@ test("keyDisposition: an unrelated key is 'pass'", () => {
 //
 // keyDisposition takes NO pane-kind input at all — there is nothing in its
 // signature to distinguish "plain terminal pane" from "agent pane" from
-// "orchestrator pane". These tests pin that directly: a plain terminal
+// "agent pane". These tests pin that directly: a plain terminal
 // pane's keydown and an agent pane's keydown, built from identical
 // (event, setting, selection) inputs, are passed through the exact same
 // call and MUST produce the exact same disposition — there is no branch

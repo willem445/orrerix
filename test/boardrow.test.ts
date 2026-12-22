@@ -5,8 +5,8 @@
 // so the human can read a task's NAME in a normal-width docked pane, so every
 // assertion here is a property that would go false if that stopped being true —
 // the name leading the line, nothing ranked below it preceding it, the "almost
-// never used" chrome staying off the compact line in BOTH states, and Approve
-// still being reachable once the row is open.
+// never used" chrome staying off the compact line in BOTH states, and the
+// expand still revealing it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -25,8 +25,7 @@ import {
 } from "../src/boardrow.ts";
 
 /** The fields the human's ladder puts behind the expand, quoted from #2937:
- *  "assignee, session, sprint, links, deps, notes, the Approve / Changes /
- *  Proceed buttons, kind". Named here rather than derived from the module, so
+ *  "assignee, session, sprint, links, deps, notes, kind". Named here rather than derived from the module, so
  *  the test disagrees with the module when the module changes. */
 const NEVER_COMPACT: readonly RowField[] = [
   "assignee",
@@ -35,9 +34,6 @@ const NEVER_COMPACT: readonly RowField[] = [
   "kind",
   "depPicker",
   "notes",
-  "approve",
-  "changes",
-  "proceed",
 ];
 
 test("the name and the id lead the compact row, ahead of everything else", () => {
@@ -110,11 +106,10 @@ test("the chrome the human almost never uses never reaches the compact line, ope
   }
 });
 
-test("Approve, Changes and Proceed stay reachable once the row is expanded", () => {
-  // The acceptance criterion's own carve-out: they move, they are not removed,
-  // and their gating on status is the renderer's and is untouched by the ladder.
+test("the dependency and nest pickers stay reachable once the row is expanded", () => {
+  // They move behind the expand, they are not removed.
   const { detail } = rowLayout(true);
-  for (const f of ["approve", "changes", "proceed", "start"] as const) {
+  for (const f of ["depPicker", "nest"] as const) {
     assert.ok(detail.includes(f), `${f} is unreachable when the row is expanded`);
     assert.equal(rowShows(f, true), true);
   }

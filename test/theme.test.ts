@@ -427,117 +427,12 @@ test("no value from the retired Tokyo Night palette survives anywhere in src/", 
   );
 });
 
-// --- the role table, and the channel a position sits on (#879 slice B) --------------------
+// --- the channel a position sits on (#879 slice B) --------------------
 
 /** Every `--token` a rule body names, in source order. */
 function tokensIn(body: string): string[] {
   return [...body.matchAll(/var\(\s*(--[a-z0-9-]+)/g)].map((m) => m[1]);
 }
-
-test("one role table: every surface that names an agent role paints it the same hue", () => {
-  // THE CLAIM THIS TEST EXISTS FOR. The design note says "a role colour is the same thing
-  // wherever it appears, or it is not identity, it is decoration", and three separate
-  // surfaces name a role: the session browser's badges, the group roster's chips, and the
-  // workflow pane's nodes and chips. Before slice B two of them disagreed with each other —
-  // the session browser painted a reviewer green and an orchestrator violet while the roster
-  // painted an orchestrator azure — and nothing anywhere noticed, because a role's colour is
-  // only ever WRONG relative to another file.
-  //
-  // The table is written out here as the design's own claim, and deliberately NOT derived
-  // from one of the surfaces: deriving it from the stylesheet would make any surface that
-  // drifted define the answer for the others, which is the exact failure being caught.
-  const TABLE: Record<string, string> = {
-    orchestrator: "--id-azure",
-    worker: "--id-jade",
-    reviewer: "--id-violet",
-    planner: "--id-amber",
-    // #1161. The constraint that governs a ROLE hue is distinctness from the other
-    // ROLE hues — a roster puts them side by side — and orchid is the furthest from
-    // the four above. Rose is the destructive-action dye and lime sits too close to
-    // the worker's jade.
-    manager: "--id-orchid",
-    // #2519. The same constraint one class on: cyan is the one identity hue
-    // distinct from the five above (rose and lime are spoken for by the
-    // manager's own argument, and orchid is the manager's).
-    lead: "--id-cyan",
-    // #3679. The first role to SHARE a hue, and the constraint above is why it
-    // may: distinctness is owed to the roles a role sits beside, and a quick
-    // root and an orchestrator are never in one group — a group has one root
-    // class. Six identity hues are spoken for and the two left are the
-    // destructive dye and one too close to the worker's.
-    quick: "--id-azure",
-  };
-
-  // The role list comes from the TYPE, so a fifth role cannot be added to the app and
-  // silently skipped here.
-  const union = read("../src/orchbadge.ts").match(/export type OrchRole =([^;]+);/);
-  assert.ok(union, "orchbadge.ts no longer declares the OrchRole union");
-  const roles = [...union[1].matchAll(/"([a-z]+)"/g)].map((m) => m[1]);
-  assert.deepEqual(
-    [...roles].sort(),
-    Object.keys(TABLE).sort(),
-    "OrchRole and the role colour table have drifted apart — one of them gained a role"
-  );
-
-  const css = stripCssComments(read("../src/styles.css"));
-  // `complete: true` for the two surfaces that render a chip for EVERY role: a role with no
-  // rule there renders uncoloured, which is the planner bug this test was written for.
-  // The workflow chips only ever exist for the roles workflowview.ts emits, so that surface
-  // is checked for agreement, not for coverage.
-  const SURFACES = [
-    { what: "session badge", re: /\.session-badge\.orch-role\.([a-z]+)\s*\{([^}]*)\}/g, complete: true },
-    { what: "group roster", re: /\.group-role\.role-([a-z]+)\s*\{([^}]*)\}/g, complete: true },
-    // #1161 review N6: `complete: true`, which it was not before. `renderNode`
-    // classes a node `wf-node-${isBlockKind(kind) ? kind : "unknown"}`, so the
-    // workflow canvas draws a node for EVERY declared block whose kind the pane
-    // knows — a role with no rule falls through to `.wf-node`'s neutral --line
-    // stroke and reads as no role at all, which is the same failure as the
-    // uncoloured planner badge one surface up. Deleting `.wf-node-planner` or
-    // `.wf-node-worker` was silently green until this flipped; both now redden,
-    // and `styles.css`'s claim that this test "reads all four surfaces and fails
-    // on a role that ... is missing" is true of this one for the first time.
-    { what: "workflow node", re: /\.wf-node-([a-z]+)\s*\{([^}]*)\}/g, complete: true },
-    // #3263 S4: the To-Do pane's attribution dot, a FIFTH surface that names a
-    // role. `complete: true` for the reason the roster and the workflow node are:
-    // `todopane.ts` classes the dot `role-<role>` for EVERY agent actor the store
-    // carries, so a role with no rule here falls through to the base rule's
-    // neutral ink and reads as "an agent this build cannot classify" — which is a
-    // real and different state the pane reserves for a role a NEWER orrerix wrote,
-    // and handing a role this build DOES know to that state is exactly the
-    // uncoloured-planner bug this test exists for.
-    { what: "todo attribution dot", re: /\.tdp-dot\.role-([a-z]+)\s*\{([^}]*)\}/g, complete: true },
-    // The chips stay `complete: false`, and that is not an oversight: they are
-    // the SCAFFOLD PREVIEW (`workflowview.ts`'s three hardcoded rows), not a
-    // per-block render, so they only ever exist for the roles that preview
-    // names. Agreement where a rule exists is all this surface can promise.
-    { what: "workflow chip", re: /\.wf-chip-([a-z]+)\s*\{([^}]*)\}/g, complete: false },
-  ];
-
-  const wrong: string[] = [];
-  for (const { what, re, complete } of SURFACES) {
-    const seen = new Set<string>();
-    for (const [, role, body] of css.matchAll(re)) {
-      if (!(role in TABLE)) continue; // .wf-node-unknown, .wf-node-ghost, .wf-node-title …
-      seen.add(role);
-      const used = [...new Set(tokensIn(body))];
-      const off = used.filter((t) => t !== TABLE[role]);
-      if (off.length) {
-        wrong.push(`${what} "${role}" names ${off.join(", ")}, the table says ${TABLE[role]}`);
-      }
-    }
-    if (complete) {
-      for (const role of roles) {
-        if (!seen.has(role)) {
-          wrong.push(
-            `${what} has no rule for "${role}" — that badge renders uncoloured, so the one ` +
-              "role table is not what ships"
-          );
-        }
-      }
-    }
-  }
-  assert.deepEqual(wrong, [], `the role table is not honoured:\n${wrong.join("\n")}`);
-});
 
 test("an overlay that covers live content paints a translucent wash, never an opaque fill", () => {
   // These six rules all sit OVER something the user still has to perceive: the drop
@@ -579,73 +474,6 @@ test("an overlay that covers live content paints a translucent wash, never an op
     [],
     "these overlays sit over content the user must still see, and now hide it:\n" +
       opaque.join("\n")
-  );
-});
-
-test("the structured pane's three role positions each stay in their own channel", () => {
-  // #2891 S4. The pane below adds the app's densest colour surface, and the
-  // channel guard one test down is a GENERAL one: it compares a position's
-  // variants against EACH OTHER, so a position whose every variant reached for
-  // the same wrong channel would pass it clean. That is #1344's lesson — a
-  // guard's green is evidence about its POPULATION, not about its property —
-  // so the three role positions this surface introduces are named here and
-  // pinned to a channel by NAME rather than by internal agreement.
-  //
-  //  - the warp (pane edge) and the gutter segment answer "what is this agent
-  //    doing" — DESIGN.md §3: the gutter's vocabulary is the six state dyes AND
-  //    NOTHING ELSE, and an event that is not an agent state is marked by form;
-  //  - a tool card's family answers "which KIND of thing is this" — identity;
-  //  - the CLI chip answers "which PROGRAM runs here" — identity's sub-table.
-  const css = stripCssComments(read("../src/styles.css"));
-  const POSITIONS: Array<{ what: string; re: RegExp; want: "state" | "id" | "cli"; min: number }> = [
-    {
-      what: "the pane-edge warp",
-      re: /\.spane\[data-state="[a-z]+"\]\s*\{\s*--spane-warp:\s*var\((--[a-z0-9-]+)\)/g,
-      want: "state",
-      min: 6,
-    },
-    {
-      what: "the transcript gutter segment",
-      re: /\.spane-row\[data-seg="[a-z]+"\]\s*\{\s*--spane-seg:\s*var\((--[a-z0-9-]+)\)/g,
-      want: "state",
-      min: 6,
-    },
-    {
-      what: "a tool card's family",
-      re: /\.spane-tool\[data-family="[a-z]+"\]\s*\{\s*--spane-tool-hue:\s*var\((--[a-z0-9-]+)\)/g,
-      want: "id",
-      min: 5,
-    },
-    {
-      what: "the CLI chip",
-      re: /\.spane-cli\[data-cli="[a-z]+"\]\s*\{\s*--spane-cli-hue:\s*var\((--[a-z0-9-]+)\)/g,
-      want: "cli",
-      min: 8,
-    },
-  ];
-  const wrong: string[] = [];
-  for (const p of POSITIONS) {
-    const tokens = [...css.matchAll(p.re)].map((m) => m[1]!);
-    // The population control: a renamed class or a reshaped rule would make
-    // every one of these scans match nothing and report a clean surface.
-    assert.ok(
-      tokens.length >= p.min,
-      `${p.what}: found ${tokens.length} rules, expected at least ${p.min} — ` +
-        "the scan is blind, not the stylesheet clean"
-    );
-    for (const t of tokens) {
-      const ok =
-        p.want === "state" ? t.startsWith("--state-")
-        : p.want === "id" ? t.startsWith("--id-")
-        : t.startsWith("--cli-");
-      if (!ok) wrong.push(`${p.what} names ${t}, which is not the ${p.want} channel`);
-    }
-  }
-  assert.deepEqual(
-    wrong,
-    [],
-    "the structured pane crossed a channel — DESIGN.md §3 is the argument, and widening " +
-      "the gutter's vocabulary is an edit to docs/design/ui-redesign.md first:\n" + wrong.join("\n")
   );
 });
 
@@ -1323,7 +1151,7 @@ test("no per-CLI hue can be mistaken for the ink it is drawn beside", () => {
 });
 
 test("one CLI table: every surface that names a CLI paints it that CLI's own token", () => {
-  // The twin of "one role table" above, and it exists because loomux had TWO answers to this
+  // It exists because loomux had TWO answers to this
   // question. The session list dyed its claude / copilot / opencode chips `--id-amber` /
   // `--id-azure` / `--id-jade` while the pane mark dyed every CLI the fleet violet, so the
   // same program was three colours depending on where you looked — and a Copilot chip was
@@ -1877,7 +1705,6 @@ test("the accent paints marks, never grounds — every gold background is argued
     ".pane-embed-divider.dragging": "same, inside a pane",
     // --- marks whose whole area IS the mark. A chip this small is a glyph with a box round
     //     it, not a surface something else sits on.
-    ".pane-badge": "the group role chip; gold is only its FALLBACK — a grouped pane paints --group-color",
     ".pane-channel": "the cross-pane channel chip, same fallback shape",
     ".git-chip.head": "the HEAD chip in the git bar — one word on a pill",
     ".fileedit-hit-badge": "the per-file match count, a two-digit pill",
@@ -1887,25 +1714,16 @@ test("the accent paints marks, never grounds — every gold background is argued
     ".git-commit-btn:hover:not(:disabled)": "primary action, hover",
     ".fileedit-save:hover:not(:disabled)": "primary action, hover",
     ".fileedit-find-icon:hover": "opens the find panel — the action this toolbar exists for",
-    ".dormant-btn": "the resume-group button, the only control on an otherwise empty pane",
+    ".dormant-btn": "the resume button, the only control on an otherwise empty pane",
     ".dormant-btn:hover": "same button, hover — it deepens a colour the button already owns",
     ".restore-splash-btn.primary": "restore-the-session, on the splash",
     ".restore-splash-btn.primary:hover": "same button, hover",
-    ".wf-btn-primary": "primary action in the workflow editor",
-    ".spane-btn-primary:hover":
-      "primary action in a structured pane's request card, hover — a 9% wash under gold ink",
-    // --- carets. theme.ts's own token comment names the caret as an accent position:
-    //     a caret's whole area IS the mark, and it is 7px wide.
-    ".spane-caret": "the structured pane's streaming caret — a 7px mark, not a surface",
     // --- on-states: the human turned this on, and the fill is the answer to "is it on?".
     ".issues-toggle.on": "filter toggle, on",
-    ".issues-mode-tab.on, .sessions-mode-tab.on": "mode tab, on (Issues/PRs, and #2116's Mine/Orchestration)",
+    ".issues-mode-tab.on": "mode tab, on (Issues/PRs)",
     ".tasks-head .pane-btn.sprint-lens.on": "sprint lens, on",
     ".tasks-filter .pane-btn.filter-chip.on": "board filter chip, on",
     ".agents-chip.active": "Agents-tab state filter chip, on — same on-state as the board's",
-    ".audit-follow.on": "follow-the-tail, on",
-    ".timeline-follow.on": "follow-the-tail, on",
-    ".tokens-follow.on": "follow-the-tail, on — the same on-state, one view over",
     // --- search matches: highlighting the thing you searched for is the accent's job.
     ".fileedit-editor-host .cm-wsMatch, .fileedit-editor-host .cm-searchMatch":
       "occurrences of the query in the open file",

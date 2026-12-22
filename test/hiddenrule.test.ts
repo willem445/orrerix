@@ -1,13 +1,10 @@
-// `hidden` means hidden — the stylesheet invariant the workflow pane's live bug was made of (#222).
+// `hidden` means hidden — the stylesheet invariant (#222).
 //
-// This is a test about CSS, which is unusual here and deliberate. The workflow pane's surface rules
-// (workflowpane.ts) were CORRECT and unit-tested, and `render()` obeyed them exactly: one surface,
-// `hidden` on the other two. The pane still showed all three at once in the real app — an error
-// banner over a workflow that had loaded and validated, and a live "Create workflow" button that
-// then scaffolded over that workflow — because `hidden` doesn't hide anything the stylesheet has
-// given a `display` to. Author declarations outrank the UA stylesheet's `[hidden] { display: none }`
-// by ORIGIN, before specificity is even consulted. The bug lived in the one place the pane's tests
-// could never look.
+// This is a test about CSS, which is unusual here and deliberate. A view's rules can be CORRECT and
+// unit-tested, and its `render()` can set `hidden` exactly as designed, and the surface still shows
+// in the real app, because `hidden` doesn't hide anything the stylesheet has given a `display` to.
+// Author declarations outrank the UA stylesheet's `[hidden] { display: none }` by ORIGIN, before
+// specificity is even consulted. The bug lives in the one place a view's tests can never look.
 //
 // WHAT GUARANTEES THE FIX, AND WHAT THESE TESTS ACTUALLY CHECK (rev-17 F2). The fix is one
 // declaration — `[hidden] { display: none !important }` — and its strength comes from `!important`,
@@ -16,7 +13,7 @@
 //   * An IMPORTANT author declaration beats every NORMAL author declaration. Full stop. Specificity
 //     and source order are only consulted between declarations of equal importance, so a normal
 //     `display` rule cannot defeat the guard no matter how baroque its selector — `#a .b > .c:hover`
-//     loses to it exactly as `.wf-body` does. That is a proof from the cascade, not an assumption,
+//     loses to it exactly as any single class does. That is a proof from the cascade, not an assumption,
 //     and it is why the compound-selector model below is allowed to skip complex selectors: what it
 //     skips has already lost.
 //   * The ONE thing that can defeat the guard is ANOTHER IMPORTANT `display` declaration, which
@@ -83,7 +80,7 @@ test("the guard exists: `hidden` is enforced with `!important`, not left to sour
 
 test("the guard is the ONLY important `display` in the stylesheet — nothing can out-rank it", () => {
   // THE HOLE THIS CLOSES (rev-17 F2). The cascade model below reads compound selectors, so an
-  // important `display` hung on a DESCENDANT selector (`.pane .wf-body { display: flex !important }`)
+  // important `display` hung on a DESCENDANT selector (`.pane .some-surface { display: flex !important }`)
   // would defeat the guard while every other test in this file stayed green. This one cannot miss
   // it: it reads every declaration in the file, whatever the selector, and admits exactly one.
   //
@@ -171,52 +168,18 @@ test("hiding an element hides it — no class rule may out-rank the `hidden` att
   );
 });
 
-test("the workflow pane's surfaces are mutually exclusive ON SCREEN, not just in the rules", () => {
-  // The live bug, named. `render()` picks ONE surface (paneSurface) and sets `hidden` on the other
-  // two — and the human still saw the error surface, the start surface AND a loaded workflow stacked
-  // in one pane, because all three are `display: flex`. The rules were never the problem.
-  for (const cls of ["wf-start", "wf-body", "wf-findings"]) {
-    assert.equal(
-      computedDisplay([cls], true),
-      "none",
-      `.${cls} is a workflow-pane surface — hiding it must hide it`
-    );
-  }
-
-  // Same for the pane's two PRIMARY surfaces, which had the same defect and would have shown the raw
-  // YAML stacked on top of the canvas: `applySurface()` hides whichever one the YAML toggle is not
-  // currently on, the same way. (These were three tabs until #880 killed the tab split; the toggle
-  // inherited the mechanism, so it inherited the hazard.)
-  for (const cls of ["wf-yaml", "wf-graph"]) {
-    assert.equal(computedDisplay([cls], true), "none", `.${cls} is a primary surface`);
-  }
-
-  // …and the view's own root, which is how `hide()` is supposed to work at all.
-  assert.equal(computedDisplay(["wf"], true), "none");
-});
-
-test("the two elements outside the pane that were hiding wrong are hidden now too", () => {
-  // Found by sweeping the app for elements toggled via `.hidden` whose class carries a `display`
-  // (rev-17 F1 — the first sweep missed the second of these, and said so in a PR body). Both had
-  // been quietly ignoring their own `hidden` since the day they were written:
-  //
-  //   .group-auto-meter — groupview's budget meter, whose own comment reads `Off ⇒ hidden`.
-  //   .tab-close        — the tab ✕, hidden on a single tab (`never zero tabs`). Visible, it was a
-  //                       DEAD control: `TabBar.requestClose` floors at `count <= 1` and returns.
-  //
-  // They are pinned here because they are the app's whole population of this bug, and the next one
-  // to join them should have to walk past a test that says so.
-  assert.equal(computedDisplay(["group-auto-meter"], true), "none");
+test("toggled surfaces really disappear when hidden", () => {
+  // The rule exists for the surfaces a view shows and hides with `el.hidden`. A class that gives
+  // one of them a `display` would keep it on screen, and the code that "hid" it could not tell.
+  // The tab strip's ✕ is hidden on a single tab (`never zero tabs`); visible, it was a DEAD
+  // control, because `TabBar.requestClose` floors at `count <= 1` and returns.
   assert.equal(computedDisplay(["tab-close"], true), "none");
+  assert.equal(computedDisplay(["fileedit-empty"], true), "none");
 });
 
 test("a surface that is NOT hidden still lays out as it was designed to", () => {
   // The other half, and the reason the fix is `[hidden]`-scoped rather than dropping the `display`
   // rules: the surfaces are flex containers and must stay flex containers. A guard that fixed the
-  // bug by making the pane's layout collapse would be a worse bug wearing a passing test.
-  assert.equal(computedDisplay(["wf-body"], false), "flex");
-  assert.equal(computedDisplay(["wf-start"], false), "flex");
-  assert.equal(computedDisplay(["wf-findings"], false), "flex");
+  // bug by making a layout collapse would be a worse bug wearing a passing test.
   assert.equal(computedDisplay(["tab-close"], false), "inline-flex");
-  assert.equal(computedDisplay(["group-auto-meter"], false), "inline-flex");
 });

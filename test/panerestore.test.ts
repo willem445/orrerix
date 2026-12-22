@@ -17,7 +17,6 @@ import {
   hasForkSession,
   agentForkCommand,
   canForkCli,
-  canForkDelegateCli,
   forkPremintsChild,
   forkPaneName,
   forkIdFlags,
@@ -25,15 +24,12 @@ import {
   forkTypedCommand,
   FORK_PREMINTS_CHILD_ID,
   shouldRespawnFresh,
-  findResumedPaneIndex,
   programFromRestore,
   normalizeAgentProgram,
   sessionCliFromCommand,
   SOLO_MCP_CLIS,
   isSoloMcpCli,
   LEAD_AGENT_DISALLOW_RE,
-  LEAD_CLIS,
-  isLeadCli,
   shouldWatchCopilotOnRestore,
   AUTO_RESUME_AGENTS,
   type RestoreAction,
@@ -48,15 +44,11 @@ const pane = (over: Partial<PersistedPane>): PersistedPane => ({
   command: null,
   argv: null,
   shellKind: null,
-  role: null,
   sessionId: null,
-  groupId: null,
   file: null,
   sshProfileId: null,
-  lead: false,
   forkOf: null,
   watched: false,
-  embeds: [],
   ...over,
 });
 
@@ -181,161 +173,54 @@ test("a rootless editor/git record surfaces null for the caller to fail soft on"
   });
 });
 
-// ---------- workflow (#222) ----------
+// ---------- legacy kinds: orchestration and the workflow editor ----------
+//
+// Neither kind exists any more, but a snapshot written by an earlier build can
+// still hold one. Each comes back as the welcome form in its own slot, so the
+// tab keeps its shape and its other panes (see `PersistedPaneKind`).
 
-test("a workflow pane reopens over its repo, on the workflow file it was editing", () => {
-  // The file rides the same field the editor's does (a PATH, never a buffer), so a pane
-  // opened on a NON-default workflow (from the browser's "Open in workflow pane") comes
-  // back on that one rather than silently on `.loomux/workflow.yml`.
+test("an orchestration pane from an earlier build restores as the welcome form, never a spawn", () => {
+  for (const role of ["orchestrator", "worker", "reviewer"]) {
+    // The legacy fields a snapshot still carries are read by nothing.
+    const legacy = { ...pane({ paneKind: "orch", name: role, cwd: "/repo", sessionId: "s-1" }), role, groupId: "g-1" };
+    assert.deepEqual(planPaneRestore(legacy as PersistedPane), { type: "welcome-legacy", name: role, legacy: "orch" });
+  }
+});
+
+test("a workflow pane from an earlier build restores as the welcome form too", () => {
   assert.deepEqual(
-    planPaneRestore(
-      pane({ paneKind: "workflow", name: "workflow.yml", cwd: "C:/Projects/loomux", file: ".loomux/workflow.yml" })
-    ),
-    {
-      type: "open-workflow",
-      name: "workflow.yml",
-      root: "C:/Projects/loomux",
-      file: ".loomux/workflow.yml",
-    }
-  );
-  // No file recorded → null, and the caller opens the repo's default. Not an error.
-  assert.deepEqual(planPaneRestore(pane({ paneKind: "workflow", name: "w", cwd: "/repo" })), {
-    type: "open-workflow",
-    name: "w",
-    root: "/repo",
-    file: null,
-  });
-  // A stray session id must not send a viewer down an agent path (same rule as its siblings).
-  assert.equal(
-    planPaneRestore(
-      pane({ paneKind: "workflow", name: "w", cwd: "/repo", sessionId: "abc", command: "claude" }),
-      () => true
-    ).type,
-    "open-workflow"
+    planPaneRestore(pane({ paneKind: "workflow", name: "workflow.yml", cwd: "/repo", file: ".loomux/workflow.yml" })),
+    { type: "welcome-legacy", name: "workflow.yml", legacy: "workflow" }
   );
 });
 
-test("an orchestration pane ALWAYS restores dormant — never auto-resumed", () => {
-  // The one credit/process-storm-sensitive case (#83/#78): a group is only ever
-  // revived by the human via resumeOrchSession, so restore must not spawn it.
-  const action = planPaneRestore(pane({ paneKind: "orch", name: "orchestrator", cwd: "/repo", role: "orchestrator" }));
-  assert.deepEqual(action, {
-    type: "dormant-group",
-    name: "orchestrator",
-    sessionId: null,
-    role: "orchestrator",
-    groupId: null,
-    embeds: [],
-  });
-});
-
-test("the placeholder carries WHICH group it belongs to (#485)", () => {
-  // A tab can hold panes from two orchestration groups. Without this the
-  // resume can only ask the TAB which group a placeholder belongs to, and a
-  // tab has one binding — so one group's orchestrator is dropped and its
-  // delegates rejoin the other. The action carries the pane's OWN group so
-  // the resume can partition on it.
-  const orch = planPaneRestore(
-    pane({ paneKind: "orch", name: "orch-b", sessionId: "s-orch-b", role: "orchestrator", groupId: "group-b" })
-  );
-  assert.deepEqual(orch, {
-    type: "dormant-group",
-    name: "orch-b",
-    sessionId: "s-orch-b",
-    role: "orchestrator",
-    groupId: "group-b",
-    embeds: [],
-  });
-  const worker = planPaneRestore(
-    pane({ paneKind: "orch", name: "w-b", sessionId: "s-w-b", role: "worker", groupId: "group-b" })
-  );
-  assert.equal(
-    worker.type === "dormant-group" && worker.groupId,
-    "group-b",
-    "a delegate names its own group too — that is what makes a wrong-group rejoin refusable"
-  );
-});
-
-test("even with a session id, a group stays dormant (the rule is keyed on kind, not id)", () => {
-  // A worker pane could carry a resumable session id; auto-resuming it would be
-  // exactly the process storm we refuse. Kind wins over the presence of an id.
-  const action = planPaneRestore(pane({ paneKind: "orch", name: "worker-1", cwd: "/wt", sessionId: "xyz-1", role: "worker" }));
-  assert.deepEqual(action, {
-    type: "dormant-group",
-    name: "worker-1",
-    sessionId: "xyz-1",
-    role: "worker",
-    groupId: null,
-    embeds: [],
-  });
-});
-
-test("captured embed preferences (#361), one per docked side, ride the dormant placeholder", () => {
-  // Carried the same way role/sessionId are, so main.ts's resumeDormantGroup can
-  // match them back to the resumed pane and reapply them (Pane.restoreEmbeds).
-  const embeds = [
-    { view: "group" as const, side: "bottom" as const, share: 0.4 },
-    { view: "tasks" as const, side: "left" as const, share: 0.3 },
-  ];
+test("a legacy kind is welcome whatever else the record carries — the rule is keyed on the kind", () => {
+  // A session id and a command ride along on an old orchestration record; auto-resuming
+  // them would respawn a group member with no group behind it.
   const action = planPaneRestore(
-    pane({ paneKind: "orch", name: "orchestrator", sessionId: "s1", role: "orchestrator", embeds })
+    pane({ paneKind: "orch", name: "w", cwd: "/wt", sessionId: "xyz-1", command: "claude" }),
+    () => true
   );
-  assert.deepEqual(action, {
-    type: "dormant-group",
-    name: "orchestrator",
-    sessionId: "s1",
-    role: "orchestrator",
-    groupId: null,
-    embeds,
-  });
+  assert.equal(action.type, "welcome-legacy");
 });
 
-test("git and editor dock preferences ride the dormant placeholder too (#361 scope increase)", () => {
-  const embeds = [
-    { view: "git" as const, side: "left" as const, share: 0.3 },
-    { view: "editor" as const, side: "right" as const, share: 0.35 },
-  ];
-  const action = planPaneRestore(
-    pane({ paneKind: "orch", name: "orchestrator", sessionId: "s1", role: "orchestrator", embeds })
+test("a layout holding a legacy pane beside live ones plans every leaf", () => {
+  // The unknown-kind failure this protects against collapses the WHOLE tab to one
+  // welcome pane; here the legacy leaf alone becomes one.
+  const leaf = (p: PersistedPane): PersistedLayoutNode => ({ kind: "leaf", weight: 1, pane: p });
+  const steps = planLayoutRestore({
+    kind: "split",
+    dir: "row",
+    weight: 1,
+    children: [
+      leaf(pane({ paneKind: "orch", name: "old-orch" })),
+      leaf(pane({ paneKind: "terminal", name: "shell", cwd: "/repo", shellKind: "gitbash" })),
+    ],
+  });
+  assert.deepEqual(
+    steps.map((s) => s.action.type),
+    ["welcome-legacy", "spawn-terminal"]
   );
-  assert.deepEqual(action, {
-    type: "dormant-group",
-    name: "orchestrator",
-    sessionId: "s1",
-    role: "orchestrator",
-    groupId: null,
-    embeds,
-  });
-});
-
-// ---------- #361 whole-group resume: locating the resumed pane ----------
-
-test("findResumedPaneIndex matches a live pane by session id", () => {
-  const candidates = [
-    { isDormant: false, sessionId: "other" },
-    { isDormant: false, sessionId: "s1" },
-  ];
-  assert.equal(findResumedPaneIndex(candidates, "s1"), 1);
-});
-
-test("a dormant placeholder carrying the SAME session id never shadows the live match", () => {
-  // The exact bug this predicate exists to prevent: the tab's own dormant
-  // ORCH placeholder for this member is still in the tree when resume looks
-  // for it, and it carries the identical captured session id — that's the
-  // whole point of a captured record. Listed FIRST here on purpose: a naive
-  // `.find(p => p.sessionId === sessionId)` returns index 0 (the stale
-  // placeholder); only excluding dormant candidates reaches the live pane.
-  const candidates = [
-    { isDormant: true, sessionId: "s1" }, // the stale dormant placeholder
-    { isDormant: false, sessionId: "s1" }, // the freshly resumed live pane
-  ];
-  assert.equal(findResumedPaneIndex(candidates, "s1"), 1);
-});
-
-test("no live match at all (only a dormant one, or none) yields -1, not a false positive", () => {
-  assert.equal(findResumedPaneIndex([{ isDormant: true, sessionId: "s1" }], "s1"), -1);
-  assert.equal(findResumedPaneIndex([{ isDormant: false, sessionId: "other" }], "s1"), -1);
-  assert.equal(findResumedPaneIndex([], "s1"), -1);
 });
 
 test("AUTO_RESUME_AGENTS is the adopted default (the one-line all-dormant flip)", () => {
@@ -1499,7 +1384,7 @@ test("the second+ child of a split carries the dir; the first child never re-ope
     [
       { type: "spawn-terminal", rel: null, dir: "row" }, // left (root fill)
       { type: "resume-agent", rel: 0, dir: "row" }, // column subtree entry, opened in ROW beside left
-      { type: "dormant-group", rel: 1, dir: "column" }, // bottom, opened in COLUMN beside top
+      { type: "welcome-legacy", rel: 1, dir: "column" }, // bottom (a legacy orch leaf), opened in COLUMN beside top
     ]
   );
   // The weighted subtree's weight (3) is carried, not dropped.
@@ -1648,36 +1533,19 @@ test("an ssh pane whose profile was never recorded restores dormant with a null 
   assert.equal(action.type === "dormant-ssh" ? action.profileId : "unreachable", null);
 });
 
-test("GUARDRAIL: a persisted ssh leaf can NEVER restore into an orchestration identity (#887/#888)", () => {
-  // tabs.json is a plain file a human can hand-edit, and restore is the one path
-  // that turns a file on disk into a spawn — so this is where an ssh pane could
-  // otherwise acquire a group. The record below carries every orchestration field
-  // the schema has room for; the restore action must carry none of them onward.
-  //
-  // If a future edit copies the dormant-GROUP arm's shape into the ssh arm (the
-  // plausible mistake — they are adjacent and look alike), this goes red.
-  const action = planPaneRestore(
-    pane({
-      paneKind: "ssh",
-      name: "remote box",
-      sshProfileId: "prof-1",
-      lead: false,
-      forkOf: null,
-      watched: false,
-      sessionId: "s-1",
-      role: "worker",
-      groupId: "loomux-deadbeef",
-    })
-  );
+test("a persisted ssh leaf restores as itself whatever legacy fields ride along", () => {
+  // tabs.json is a plain file a human can hand-edit. A record written by an earlier build
+  // can carry an orchestration role and group; the restore action carries none of them.
+  const legacy = {
+    ...pane({ paneKind: "ssh", name: "remote box", sshProfileId: "prof-1", sessionId: "s-1" }),
+    role: "worker",
+    groupId: "loomux-deadbeef",
+  };
+  const action = planPaneRestore(legacy as PersistedPane);
   assert.equal(action.type, "dormant-ssh");
   const serialized = JSON.stringify(action);
   assert.ok(!serialized.includes("worker"), `no orchestration ROLE may survive restore: ${serialized}`);
-  assert.ok(
-    !serialized.includes("loomux-deadbeef"),
-    `no orchestration GROUP may survive restore: ${serialized}`
-  );
-  // Belt: the shape itself has no room for one, so a later reader can see the
-  // boundary is structural rather than a filter that has to be remembered.
+  assert.ok(!serialized.includes("loomux-deadbeef"), `no orchestration GROUP may survive restore: ${serialized}`);
   assert.ok(!("role" in action) && !("groupId" in action) && !("embeds" in action));
 });
 
@@ -2148,48 +2016,6 @@ test("a persisted lead plans an agent restore that says it is one (#2519 C2)", (
   assert.equal(planPaneRestore(rec({ sessionId: null, lead: false })).lead, false, "an ordinary dormant Start");
 });
 
-test("LEAD_CLIS is exactly the set `lead_mcp_args` has an arm for (#2519 C2)", () => {
-  // The frontend gate and the backend's flag builder are two spellings of one
-  // fact, and the failure of a hand-typed copy is silent in BOTH directions: a
-  // CLI offered the toggle with no arm gets an internal-error toast ("loomux
-  // has no lead command-line flags for <cli>"), and a CLI that gained an arm
-  // with no entry here stays hidden for no reason anyone would find.
-  //
-  // So the set is READ out of the Rust rather than restated. The extraction is
-  // itself an instrument, so it carries its own controls: the function must
-  // exist, and the arms it yields must be non-empty and must not include the
-  // wildcard.
-  const rust = readFileSync(new URL("../src-tauri/src/orchestration/solopane.rs", import.meta.url), "utf8");
-  const start = rust.indexOf("fn lead_mcp_args(");
-  assert.notEqual(start, -1, "lead_mcp_args must still exist — this pin has no subject otherwise");
-  const body = rust.slice(start, rust.indexOf("\n}", start));
-  const arms = [...body.matchAll(/^\s*"([a-z]+)" => /gm)].map((m) => m[1]);
-  assert.ok(arms.length > 0, "the arm scan found something (positive control)");
-  assert.ok(!arms.includes("_"), "the wildcard fallthrough is not an arm — it is the refusal");
-  assert.deepEqual([...arms].sort(), [...LEAD_CLIS].sort(), "the launcher offers exactly the CLIs the backend can serve");
-
-  // …and the gap this list exists for is real: codex CAN take an argv MCP seam
-  // (it is in SOLO_MCP_CLIS) and still has no lead arm. If that ever changes,
-  // the assertion above fails first and this line is the explanation.
-  assert.ok(SOLO_MCP_CLIS.includes("codex" as never), "codex has an argv MCP seam");
-  assert.equal(isLeadCli("codex"), false, "…and is still not lead-capable");
-
-  // TWO BACKEND STATEMENTS, and this list must agree with BOTH. The arm set
-  // above is one; #2819 added the other, a refusal of codex BY NAME inside
-  // `lead_prepare` (`registry/solo.rs`, naming #2833 as the follow-up that lifts it). They can drift
-  // from each other — a codex arm added without deleting the refusal would be a
-  // lead that is refused despite having flags — so the frontend gate is checked
-  // against each, and the two are checked against one another here.
-  const solo = readFileSync(new URL("../src-tauri/src/orchestration/registry/solo.rs", import.meta.url), "utf8");
-  const refusesCodexByName = /if cli == "codex"/.test(solo) && /codex cannot host a lead pane yet/.test(solo);
-  assert.equal(
-    refusesCodexByName,
-    !arms.includes("codex"),
-    "the named refusal and the arm set say the same thing about codex"
-  );
-  assert.equal(refusesCodexByName, !isLeadCli("codex"), "…and the launcher gate says it too");
-});
-
 // ---------- #3319 AC3 on the LAYOUT path (rev-final B1) ----------
 
 test("#3319 AC3: planLayoutRestore carries each leaf's OWN watch to its own step", () => {
@@ -2454,7 +2280,6 @@ test("agy: the restore grammar names agy as its own program (#3919 S1)", () => {
 test("agy: a typed /fork is Solo only, and its bare command is /fork (#3919 S3)", () => {
   assert.equal(canForkCli("agy"), true);
   assert.equal(forkTypedCommand("agy"), "/fork");
-  assert.equal(canForkDelegateCli("agy"), false);
 });
 
 test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows, row by row", () => {

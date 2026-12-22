@@ -1,7 +1,7 @@
 // The per-pty router's retention policy (#1301) — ptyroute.ts.
 //
 // What these pin is not "the map works". It is the three properties whose
-// absence made a many-hour orchestration session run the webview out of heap,
+// absence made a many-hour session run the webview out of heap,
 // each of which is invisible to a test of any single call:
 //
 //   1. An OWNER holds at most one attachment. The leak was a pane that

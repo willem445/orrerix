@@ -11,7 +11,6 @@ import {
   cacheAgeFor,
   cacheChipLabel,
   cacheGapTitle,
-  cacheIdentityFor,
   cacheIdentityOfPane,
   cacheChipTitle,
   cacheState,
@@ -169,15 +168,12 @@ test("a row with no request on record says which kind of source it is missing", 
   assert.deepEqual(cacheAgeFor(withSource("transcript"), id), { reading: null, gap: "no-request-yet" }, "a first sighting folds no wake");
 });
 
-test("a pane's cache identity is its orchestration agent, else its channel agent", () => {
-  const orch = { group: "lead-group", agentId: "lead-1" };
+test("a pane's cache identity is its channel agent", () => {
   const channel = { group: "__solo__", agentId: "solo-3" };
-  assert.deepEqual(cacheIdentityFor(orch, channel), orch, "an orchestration identity wins");
-  assert.deepEqual(cacheIdentityFor(null, channel), channel, "a solo or adopted pane is keyed by its channel agent");
-  assert.equal(cacheIdentityFor(null, null), null, "a terminal pane has neither");
-  const solo = { orchGroupId: null, orchAgentId: null, channelAgentGroupId: "__solo__", channelAgentAgentId: "solo-3" };
+  const solo = { channelAgentGroupId: "__solo__", channelAgentAgentId: "solo-3" };
   assert.deepEqual(cacheIdentityOfPane(solo), channel, "a solo pane reads its channel identity off the pane");
   assert.equal(cacheIdentityOfPane({ ...solo, channelAgentAgentId: null }), null, "half an identity is no identity");
+  assert.equal(cacheIdentityOfPane({ channelAgentGroupId: null, channelAgentAgentId: null }), null, "a terminal pane has none");
 });
 
 test("the tooltip names exactly what is missing", () => {
@@ -202,16 +198,11 @@ import { sessionToReport, type HumanPaneIdentity, type ReportedSession } from ".
 
 const soloSeven: HumanPaneIdentity = { agentId: "solo-7", role: "solo" };
 
-test("a restored solo or lead pane that has its session reports it", () => {
+test("a restored solo pane that has its session reports it", () => {
   assert.deepEqual(
     sessionToReport({ humanIdentity: soloSeven, sessionId: "s1", reported: null }),
     { agentId: "solo-7", sessionId: "s1" },
     "a solo pane"
-  );
-  assert.deepEqual(
-    sessionToReport({ humanIdentity: { agentId: "lead-1", role: "lead" }, sessionId: "s2", reported: null }),
-    { agentId: "lead-1", sessionId: "s2" },
-    "a lead pane"
   );
 });
 

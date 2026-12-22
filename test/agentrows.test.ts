@@ -4,7 +4,7 @@
 //
 // The fixtures are built to DISCRIMINATE, not merely to pass (CLAUDE.md #1182):
 // `the ladder's fixtures vary every field the predicate reads` below enumerates
-// the ten inputs `deriveAgentState` actually consults and fails if the corpus
+// the seven inputs `deriveAgentState` actually consults and fails if the corpus
 // happens to hold any one of them constant — a field every fixture shares is an
 // unpinned axis, and the suite would stay green over a rung that stopped
 // reading it.
@@ -12,9 +12,8 @@
 // Red arm (mechanically): reorder any two rungs in `deriveAgentState` and
 // `the ladder walks down in precedence order` reddens on that pair; drop the
 // `!facts.welcome` term from the dead rung and `a welcome pane is not dead`
-// reddens alone; make the orch idle rung ignore `bytesInWindow` and
-// `an orch pane the roster calls idle is still working while it paints`
-// reddens alone.
+// reddens alone; make the idle rung ignore `bytesInWindow` and
+// `a pane nobody has prompted is working while it paints` reddens alone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -27,9 +26,6 @@ import {
   matchesFilter,
   sortRows,
   needsYouCount,
-  parentKey,
-  parentKeyIn,
-  leadIndex,
   type AgentOrder,
   type AgentRow,
   type AgentState,
@@ -48,27 +44,25 @@ type FactsPatch = Partial<Omit<PaneFacts, "activity">> & {
   activity?: Partial<PaneFacts["activity"]>;
 };
 
-/** A live orchestration worker mid-turn: the `working` default, and the base
+/** A live agent pane mid-turn: the `working` default, and the base
  *  every fixture below departs from in exactly the fields its own rung reads. */
 function facts(patch: FactsPatch = {}): PaneFacts {
   const { activity, ...rest } = patch;
   return {
     key: "pane-1",
     name: "w-1",
-    kind: "orch",
+    kind: "agent",
     tab: { id: "ws-1", title: "loomux", index: 0 },
     harness: "claude",
     // The launch line the header resolves its own mark from, carried on the
     // facts so the row and the header share one resolution (#2371 review round
     // 2, W1). Built from a COMMAND, the way `Pane.agentMarkInput` builds it.
     mark: { command: "claude", argv: null, knownCli: null, remote: false },
-    orch: { group: "g", agentId: "w-1", role: "worker" },
     sessionId: "s-1",
     alive: true,
     dormant: false,
     welcome: false,
     attention: null,
-    held: null,
     // #3319: unwatched unless a case says otherwise. Spelled out because this
     // file is outside tsconfig's `include`, so a missing required field reads
     // as `undefined` at runtime rather than failing to compile.
@@ -79,7 +73,6 @@ function facts(patch: FactsPatch = {}): PaneFacts {
       bytesInWindow: ACTIVITY_FLOOR_BYTES * 2,
       lastHumanInputMs: T0 - 5000,
       atPrompt: false,
-      rosterIdle: false,
       ...activity,
     },
   };
@@ -93,20 +86,14 @@ const LADDER: { why: string; state: AgentState; facts: PaneFacts }[] = [
     state: "dead",
     facts: facts({
       alive: false,
-      held: "human-input",
       attention: { reason: "waiting", detail: null },
-      activity: { atPrompt: true, rosterIdle: true, bytesInWindow: 0 },
+      activity: { atPrompt: true, bytesInWindow: 0 },
     }),
   },
   {
     why: "a dormant restore placeholder",
     state: "dormant",
-    facts: facts({ alive: false, dormant: true, held: "human-input" }),
-  },
-  {
-    why: "loomux is withholding a delivery to this pane",
-    state: "held",
-    facts: facts({ held: "human-input", attention: { reason: "blocked", detail: "why" } }),
+    facts: facts({ alive: false, dormant: true, attention: { reason: "blocked", detail: null } }),
   },
   {
     why: "an urgent attention reason — wedged, will not un-wedge itself",
@@ -121,14 +108,13 @@ const LADDER: { why: string; state: AgentState; facts: PaneFacts }[] = [
   {
     why: "a decision waiting on the human's own pace",
     state: "question",
-    facts: facts({ attention: { reason: "gate", detail: "task is review" } }),
+    facts: facts({ attention: { reason: "question", detail: "1 pending question" } }),
   },
   {
     // #2367: a `report` reason means the agent called `report(...)` and is
-    // waiting on the ORCHESTRATOR — the header chip already words it
-    // "✓ reported". It is not a human decision, so it gets its own rung
-    // instead of reading as `question`.
-    why: "a report waits on the orchestrator, not on a human decision",
+    // waiting on its reader — the header chip already words it "✓ reported".
+    // It is not a human decision, so it gets its own rung instead of `question`.
+    why: "a report waits on its reader, not on a human decision",
     state: "reported",
     facts: facts({ attention: { reason: "report", detail: null } }),
   },
@@ -143,39 +129,28 @@ const LADDER: { why: string; state: AgentState; facts: PaneFacts }[] = [
     facts: facts({ attention: null, activity: { atPrompt: true } }),
   },
   {
-    why: "an orch pane the roster calls idle, painting nothing",
-    state: "idle",
-    facts: facts({ activity: { rosterIdle: true, bytesInWindow: 0 } }),
-  },
-  {
-    // #2195 review B1 / N1. This is the crossing nothing discriminated before:
-    // a non-orchestration pane the human has never typed into, PAINTING. The
-    // first draft read the floor on the orch arm only, so this fixture returned
-    // `idle` — an autopilot-restored solo agent pane reported idle for its whole
-    // working run. The ten-axis pin could not see it: `bytesInWindow` varied
-    // across the corpus, but only on the branch that already read it.
-    why: "a non-orch pane nobody has prompted is WORKING while it paints",
+    // #2195 review B1 / N1: a pane the human has never typed into, PAINTING. An
+    // autopilot-restored solo agent pane must read working for its whole run,
+    // not idle — the floor on `bytesInWindow` is what says so.
+    why: "a pane nobody has prompted is WORKING while it paints",
     state: "working",
     facts: facts({
       kind: "agent",
-      orch: null,
       harness: "copilot",
       activity: {
         lastHumanInputMs: null,
-        rosterIdle: null,
         bytesInWindow: ACTIVITY_FLOOR_BYTES,
       },
     }),
   },
   {
-    why: "a basic pane nobody has ever prompted",
+    why: "a pane nobody has ever prompted",
     state: "idle",
     facts: facts({
       kind: "agent",
-      orch: null,
       harness: null,
       sessionId: null,
-      activity: { lastHumanInputMs: null, rosterIdle: null, lastOutputMs: null, bytesInWindow: 0 },
+      activity: { lastHumanInputMs: null, lastOutputMs: null, bytesInWindow: 0 },
     }),
   },
   {
@@ -185,14 +160,13 @@ const LADDER: { why: string; state: AgentState; facts: PaneFacts }[] = [
       kind: "terminal",
       alive: false,
       welcome: true,
-      orch: null,
       harness: null,
       sessionId: null,
-      activity: { lastHumanInputMs: null, rosterIdle: null, lastOutputMs: null, bytesInWindow: 0 },
+      activity: { lastHumanInputMs: null, lastOutputMs: null, bytesInWindow: 0 },
     }),
   },
   {
-    // A content pane (files / editor / git / workflow) has no PTY BY DESIGN and
+    // A content pane (files / editor / git / to-do) has no PTY BY DESIGN and
     // is live the moment it exists — `tabPaneInfo()` says so explicitly.
     //
     // Scope, stated because it is narrower than it looks: this pins what the
@@ -207,10 +181,9 @@ const LADDER: { why: string; state: AgentState; facts: PaneFacts }[] = [
     facts: facts({
       kind: "files",
       alive: true,
-      orch: null,
       harness: null,
       sessionId: null,
-      activity: { lastHumanInputMs: null, rosterIdle: null, lastOutputMs: null, bytesInWindow: 0 },
+      activity: { lastHumanInputMs: null, lastOutputMs: null, bytesInWindow: 0 },
     }),
   },
   {
@@ -227,7 +200,7 @@ for (const row of LADDER) {
 }
 
 test("the ladder's fixtures vary every field the predicate reads", () => {
-  // The ten inputs `deriveAgentState` consults, each as a reading off one
+  // The seven inputs `deriveAgentState` consults, each as a reading off one
   // fixture. A field with only one distinct value across the whole corpus is an
   // axis nothing pins: the ladder could stop reading it and every case above
   // would still pass. #1182 is that failure exactly, so it is asserted rather
@@ -238,11 +211,8 @@ test("the ladder's fixtures vary every field the predicate reads", () => {
     { name: "alive", read: (f) => f.alive },
     { name: "dormant", read: (f) => f.dormant },
     { name: "welcome", read: (f) => f.welcome },
-    { name: "held", read: (f) => f.held },
     { name: "attention.reason", read: (f) => f.attention?.reason ?? null },
-    { name: "orch", read: (f) => f.orch === null },
     { name: "activity.atPrompt", read: (f) => f.activity.atPrompt },
-    { name: "activity.rosterIdle", read: (f) => f.activity.rosterIdle },
     { name: "activity.bytesInWindow", read: (f) => f.activity.bytesInWindow },
     { name: "activity.lastHumanInputMs", read: (f) => f.activity.lastHumanInputMs },
   ];
@@ -258,7 +228,7 @@ test("the ladder's fixtures vary every field the predicate reads", () => {
   const reached = new Set(LADDER.map((r) => r.state));
   assert.deepEqual(
     [...reached].sort(),
-    ["attention", "dead", "dormant", "held", "idle", "question", "reported", "turn-done", "working"],
+    ["attention", "dead", "dormant", "idle", "question", "reported", "turn-done", "working"],
     "the ladder corpus no longer covers every AgentState",
   );
 });
@@ -269,31 +239,24 @@ test("the ladder walks down in precedence order", () => {
   // that the rung named really outranks the ones below it — not that the lower
   // ones happened to be absent.
   const every: FactsPatch = {
-    held: "human-input",
     attention: { reason: "blocked", detail: "d" },
-    activity: { atPrompt: true, rosterIdle: true, bytesInWindow: 0, lastHumanInputMs: null },
+    activity: { atPrompt: true, bytesInWindow: 0, lastHumanInputMs: null },
   };
   const walk: { patch: FactsPatch; state: AgentState }[] = [
     { patch: { ...every, alive: false }, state: "dead" },
     { patch: { ...every, alive: false, dormant: true }, state: "dormant" },
-    { patch: { ...every }, state: "held" },
-    { patch: { ...every, held: null }, state: "attention" },
-    { patch: { ...every, held: null, attention: { reason: "gate", detail: null } }, state: "question" },
-    // #2367: the reported rung sits between question and turn-done — the agent
-    // has called in, but nothing is waiting on the human.
-    { patch: { ...every, held: null, attention: { reason: "report", detail: null } }, state: "reported" },
-    { patch: { ...every, held: null, attention: { reason: "waiting", detail: null } }, state: "turn-done" },
-    { patch: { ...every, held: null, attention: null }, state: "turn-done" },
-    {
-      patch: { ...every, held: null, attention: null, activity: { ...every.activity, atPrompt: false } },
-      state: "idle",
-    },
+    { patch: { ...every }, state: "attention" },
+    { patch: { ...every, attention: { reason: "question", detail: null } }, state: "question" },
+    // #2367: the reported rung sits between question and turn-done.
+    { patch: { ...every, attention: { reason: "report", detail: null } }, state: "reported" },
+    { patch: { ...every, attention: { reason: "waiting", detail: null } }, state: "turn-done" },
+    { patch: { ...every, attention: null }, state: "turn-done" },
+    { patch: { ...every, attention: null, activity: { ...every.activity, atPrompt: false } }, state: "idle" },
     {
       patch: {
         ...every,
-        held: null,
         attention: null,
-        activity: { ...every.activity, atPrompt: false, rosterIdle: false },
+        activity: { ...every.activity, atPrompt: false, lastHumanInputMs: T0 },
       },
       state: "working",
     },
@@ -312,57 +275,21 @@ test("a welcome pane is not dead", () => {
   assert.equal(deriveAgentState(facts({ alive: false })), "dead");
 });
 
-test("an orch pane the roster calls idle is still working while it paints", () => {
-  // `idle_since_ms` means "the reaper would call this idle" (#2089), which is a
-  // claim about assignments, not about the terminal. A pane genuinely painting
-  // output is working whatever the roster thinks.
-  const painting = facts({ activity: { rosterIdle: true, bytesInWindow: ACTIVITY_FLOOR_BYTES } });
+test("a pane nobody has prompted is working while it paints, idle once it is quiet", () => {
+  // The floor is the line: at it the pane is painting, one byte under it reads
+  // the other way. Both fixtures share every other field, so only the floor moves
+  // the answer (#2195 review B1).
+  const painting = facts({ activity: { lastHumanInputMs: null, bytesInWindow: ACTIVITY_FLOOR_BYTES } });
   assert.equal(deriveAgentState(painting), "working");
-  // The floor is the line, so one byte under it reads the other way.
-  const quiet = facts({ activity: { rosterIdle: true, bytesInWindow: ACTIVITY_FLOOR_BYTES - 1 } });
+  const quiet = facts({ activity: { lastHumanInputMs: null, bytesInWindow: ACTIVITY_FLOOR_BYTES - 1 } });
   assert.equal(deriveAgentState(quiet), "idle");
 });
 
-test("the floor guard applies to BOTH idle branches, not just the orch one", () => {
-  // #2195 review B1. The four crossings of {orch, non-orch} x {painting, quiet},
-  // asserted together so neither arm can lose the floor on its own. Building
-  // them from one base means the reading is about those two axes and nothing
-  // else — the disjoint-literal failure #1300 names is what this avoids.
-  const at = (orch: PaneFacts["orch"], bytes: number): AgentState =>
-    deriveAgentState(
-      facts({
-        orch,
-        activity: {
-          bytesInWindow: bytes,
-          // Both idleness signals say "idle" on both arms, so the ONLY thing
-          // that can move the answer below is the floor.
-          rosterIdle: true,
-          lastHumanInputMs: null,
-        },
-      }),
-    );
-  const ORCH = { group: "g", agentId: "w-1", role: "worker" };
-  const QUIET = ACTIVITY_FLOOR_BYTES - 1;
-  const PAINTING = ACTIVITY_FLOOR_BYTES;
-  assert.equal(at(ORCH, QUIET), "idle");
-  assert.equal(at(null, QUIET), "idle");
-  assert.equal(at(ORCH, PAINTING), "working");
-  assert.equal(at(null, PAINTING), "working", "the non-orch arm must read the floor too (B1)");
-});
-
-test("a basic pane that HAS been prompted is working, not idle", () => {
-  // The roster covers no basic pane, so "never prompted" is the only idleness
-  // evidence available for one — and it is a one-way door.
-  const prompted = facts({ orch: null, activity: { lastHumanInputMs: T0, rosterIdle: null } });
+test("a pane that HAS been prompted is working, not idle", () => {
+  // "Never prompted" is the only idleness evidence there is, and it is a one-way
+  // door.
+  const prompted = facts({ activity: { lastHumanInputMs: T0 } });
   assert.equal(deriveAgentState(prompted), "working");
-});
-
-test("an orch pane is never judged idle by the basic pane's rule", () => {
-  // An orchestration pane nobody has typed into is the NORMAL case — the
-  // orchestrator spawns it and the agent works unattended. Reading the basic
-  // rule on it would report every unattended worker as idle.
-  const unattended = facts({ activity: { lastHumanInputMs: null, rosterIdle: false } });
-  assert.equal(deriveAgentState(unattended), "working");
 });
 
 test("an unknown attention reason does not fall into the urgent or question rungs", () => {
@@ -375,14 +302,11 @@ test("an unknown attention reason does not fall into the urgent or question rung
 // --- the row projection -----------------------------------------------------
 
 test("toAgentRow carries the identity fields through and derives the state", () => {
-  const row = toAgentRow(facts({ name: "reviewer", attention: { reason: "gate", detail: "d" } }), 3);
+  const row = toAgentRow(facts({ name: "reviewer", attention: { reason: "question", detail: "d" } }), 3);
   assert.deepEqual(row, {
     key: "pane-1",
     name: "reviewer",
     harness: "claude",
-    group: "g",
-    agentId: "w-1",
-    role: "worker",
     state: "question",
     watched: false,
     // #3407: a literal with no reading is "not covered" — null, never undefined.
@@ -390,11 +314,6 @@ test("toAgentRow carries the identity fields through and derives the state", () 
     notes: 3,
     tab: { id: "ws-1", title: "loomux", index: 0 },
     mark: { command: "claude", argv: null, knownCli: null, remote: false },
-    // #2519: null BY CONSTRUCTION here, and the assertion is the point rather
-    // than a shape update — one pane's facts cannot answer which lead it is
-    // under, so `toAgentRow` must not pretend to. `agentRows` is where the
-    // fleet is in scope and the parent is filled in (see the tests below it).
-    parent: null,
   });
 });
 
@@ -438,11 +357,8 @@ test("the tab a reading named is carried onto the row, and so is its absence", (
   assert.equal(toAgentRow(facts({ tab: null })).tab, null);
 });
 
-test("a pane with no orchestration identity flattens to nulls, not to undefined", () => {
-  const row = toAgentRow(facts({ orch: null, harness: null }));
-  assert.equal(row.group, null);
-  assert.equal(row.agentId, null);
-  assert.equal(row.role, null);
+test("a pane with no harness flattens to null, not to undefined", () => {
+  const row = toAgentRow(facts({ harness: null }));
   assert.equal(row.harness, null);
   assert.equal(row.notes, null, "notes default to 'not loaded', which is not 0");
 });
@@ -452,9 +368,6 @@ function row(name: string, state: AgentState, tab: TabRef | null = null): AgentR
     key: `k-${name}`,
     name,
     harness: "claude",
-    group: "g",
-    agentId: name,
-    role: "worker",
     state,
     notes: null,
     tab,
@@ -479,8 +392,7 @@ test("sortRows orders by state urgency, then by name, without mutating its input
     row("gamma", "dead"),
     row("delta", "turn-done"),
     row("epsilon", "question"),
-    // #2367: pins the reported rung's position in STATE_ORDER — after
-    // question, before turn-done.
+    // #2367: pins the reported rung's position — after question, before turn-done.
     row("kappa", "reported"),
   ];
   const before = input.map((r) => r.name);
@@ -496,10 +408,9 @@ test("needsYouCount counts the two states a person must act on", () => {
   const rows = [
     row("a", "attention"),
     row("b", "question"),
-    // #2367: a reported pane waits on the ORCHESTRATOR, not on the human —
-    // it must not raise the badge.
+    // #2367: a reported pane waits on its reader, not on the human — it must not
+    // raise the badge.
     row("i", "reported"),
-    row("c", "held"),
     row("d", "turn-done"),
     row("e", "working"),
     row("f", "idle"),
@@ -509,7 +420,7 @@ test("needsYouCount counts the two states a person must act on", () => {
   // Non-vacuous by construction: the corpus holds one row per state, so a
   // predicate that counted nothing (or everything) fails here rather than
   // passing on an empty list.
-  assert.equal(rows.length, 9);
+  assert.equal(rows.length, 8);
   assert.equal(needsYouCount(rows), 2);
   // The positive control for the exclusion above: a question row DOES count,
   // so the assertion is about `reported` and not about some other field.
@@ -708,8 +619,8 @@ test("the needs-you badge is unchanged by grouping, in either order", () => {
     row("a2", "question", WS.alpha),
     row("m1", "working", WS.mike),
     row("m2", "question", WS.mike),
-    row("z1", "held", WS.zulu),
-    row("u1", "reported", null),
+    row("z1", "turn-done", WS.zulu),
+    row("u1", "idle", null),
   ];
   const flat = needsYouCount(rows);
   // Positive control for the count itself: it is 3 and not 0, so the equalities
@@ -740,7 +651,7 @@ test("the needs-you badge is unchanged by grouping, in either order", () => {
 // `agentRows` skip the filter and the badge test reddens.
 
 /** A plain terminal the human opened and typed into: no launch line, no
- *  orchestration identity, no session-store CLI — and painting above the floor,
+ *  agent launch line, no session-store CLI — and painting above the floor,
  *  which is exactly what made the ladder call it `working` (#2514). */
 function shell(patch: FactsPatch = {}): PaneFacts {
   return facts({
@@ -748,7 +659,6 @@ function shell(patch: FactsPatch = {}): PaneFacts {
     name: "bash",
     kind: "terminal",
     harness: null,
-    orch: null,
     sessionId: null,
     mark: { command: null, argv: null, knownCli: null, remote: false },
     ...patch,
@@ -786,47 +696,14 @@ test("a content pane is not an agent row (#2514)", () => {
   // caught them too. `kind` is not what excludes them: the three membership
   // arms are, and a content pane satisfies none. That is why the loop varies
   // the kind and asserts the same answer rather than pretending it is read.
-  for (const kind of ["files", "editor", "git", "workflow"]) {
+  for (const kind of ["files", "editor", "git", "todo"]) {
     assert.equal(isAgentPane(shell({ kind, name: kind })), false, `a ${kind} pane is not an agent`);
   }
 });
 
-test("an orchestration pane with no harness is still an agent row (#2514)", () => {
-  // A manager arrives through the repo's workflow file and may carry no CLI
-  // loomux launched it with; the group is the evidence.
-  const pane = shell({ name: "mgr", orch: { group: "g", agentId: null, role: "manager" } });
-  assert.equal(pane.harness, null);
-  assert.equal(isAgentPane(pane), true);
-});
-
-test("an SSH pane whose profile declares the far-end CLI is an agent row (#2514)", () => {
-  // Production shape: `Pane.facts()` sets `harness` to `agentCli ??
-  // sshDefaultCli`, so a declared far-end CLI lands on BOTH this and
-  // `mark.knownCli` — two arms carry it, and writing the fixture with only one
-  // of them would be pinning a pane that cannot exist. The catalog arm is
-  // pinned ALONE on the local `codex` pane below, which `harness` cannot carry.
-  const pane = shell({
-    name: "prod",
-    harness: "claude",
-    mark: { command: "ssh prod", argv: null, knownCli: "claude", remote: true },
-  });
-  assert.equal(isAgentPane(pane), true);
-});
-
-test("an SSH pane that declares no far-end CLI is not an agent row (#2514)", () => {
-  // Deliberate, and the honest answer: nothing here says an agent is running.
-  // The launch line is the TRANSPORT — reading `ssh` as the pane's CLI is the
-  // confident-wrong-answer `agenticons.ts` exists to refuse — and the profile
-  // named nothing. RESIDUAL, stated in `docs/design/agents-tab.md`: a human who
-  // SSHes out and starts an agent BY HAND gets no row until the profile
-  // declares one. Declaring it is the fix; guessing is not.
-  const pane = shell({ name: "box", mark: { command: "ssh box", argv: null, knownCli: null, remote: true } });
-  assert.equal(isAgentPane(pane), false);
-});
-
 test("the three launchable CLIs no session store covers are still agent rows (#2514)", () => {
   // THE ARM `harness` CANNOT CARRY, and the reason the predicate is not just
-  // `harness !== null || orch !== null`. `sessionCliFromCommand` is a closed
+  // `harness !== null`. `sessionCliFromCommand` is a closed
   // FIVE-name membership test — it is matched against `listSessions()` rows —
   // while the launcher starts panes on eight CLIs. Resting membership on it
   // would drop these three out of the tab AND out of the badge: an agent asking
@@ -887,7 +764,7 @@ test("the badge and the list are read off one filtered array (#2514)", () => {
   // `agentRows`, so a pane cannot be excluded from the list and still counted.
   const panes = [
     shell({ key: "p-shell" }),
-    shell({ key: "p-question", harness: "claude", attention: { reason: "gate", detail: null } }),
+    shell({ key: "p-question", harness: "claude", attention: { reason: "question", detail: null } }),
   ];
   const rows = agentRows(panes);
   assert.deepEqual(rows.map((r) => r.key), ["p-question"]);
@@ -1036,7 +913,7 @@ test("a wrapper launch line is not an agent row, and that is the stated residual
   // half.
   const wrapped = shell({
     mark: { command: 'bash -lc "claude"', argv: null, knownCli: null, remote: false },
-    attention: { reason: "gate", detail: null },
+    attention: { reason: "question", detail: null },
   });
   assert.equal(deriveAgentState(wrapped), "question", "positive control: it IS a pane wanting the human");
   assert.equal(needsYouCount(agentRows([wrapped])), 0, "…and membership costs the badge, not just the row");
@@ -1162,234 +1039,4 @@ test("a catalog row cannot be rewritten in place either (#2514 review round 3, p
   for (const a of AGENTS) {
     assert.equal(LAUNCHABLE_AGENT_PROGRAMS.has(a.command), a.command !== "", `${a.id}`);
   }
-});
-
-// ---------- lead nesting (#2519 C1) ----------
-// `parentKey` is the Agents tab's indent input (C2 renders it): the pane key of
-// the lead pane a worker reports to, or null when it nests under nobody. The
-// relationship is (same group, same tab): a lead's children join the lead's
-// group and open in the lead's tab, so BOTH must match — group alone would
-// cross tabs, tab alone would hand a child to an unrelated lead that happens
-// to share the tab.
-
-test("a worker spawned by a lead nests under that lead's pane", () => {
-  const lead = facts({
-    key: "lead-pane",
-    name: "lead-1",
-    orch: { group: "g-lead", agentId: "lead-1", role: "lead" },
-  });
-  const child = facts({
-    key: "child-pane",
-    name: "w-9",
-    orch: { group: "g-lead", agentId: "w-9", role: "worker" },
-  });
-  assert.equal(parentKey(child, [lead, child]), "lead-pane");
-});
-
-test("two leads in two tabs don't cross — each child nests under its own lead", () => {
-  // NOTE (B1, #2678 review round 4): this test's two leads differ in GROUP as
-  // well as tab, so it discriminates only against "the first lead in the
-  // fleet" matching — it cannot see the tab half of the relationship on its
-  // own. The colliding fixtures below (same group, different tab; tab null
-  // with the lead present) are what hold the tab half up.
-  const leadA = facts({
-    key: "lead-a",
-    tab: { id: "ws-a", title: "A", index: 0 },
-    orch: { group: "g-a", agentId: "lead-1", role: "lead" },
-  });
-  const childA = facts({
-    key: "child-a",
-    tab: { id: "ws-a", title: "A", index: 0 },
-    orch: { group: "g-a", agentId: "w-2", role: "worker" },
-  });
-  const leadB = facts({
-    key: "lead-b",
-    tab: { id: "ws-b", title: "B", index: 1 },
-    orch: { group: "g-b", agentId: "lead-2", role: "lead" },
-  });
-  const childB = facts({
-    key: "child-b",
-    tab: { id: "ws-b", title: "B", index: 1 },
-    orch: { group: "g-b", agentId: "w-3", role: "worker" },
-  });
-  const fleet = [leadA, childA, leadB, childB];
-  assert.equal(parentKey(childA, fleet), "lead-a");
-  assert.equal(parentKey(childB, fleet), "lead-b");
-  // And the negative control on the pair: a group mismatch never resolves,
-  // whichever order the fleet is walked in.
-  const orphan = facts({
-    key: "orphan",
-    tab: { id: "ws-a", title: "A", index: 0 },
-    orch: { group: "g-c", agentId: "w-4", role: "worker" },
-  });
-  assert.equal(parentKey(orphan, fleet), null);
-});
-
-// The tab half of the relationship, held by fixtures whose operands COLLIDE
-// (#1182/#1300): under group-only matching BOTH of the next two tests fail
-// (the worker resolves to the lead's key instead of null), which is exactly
-// the implementation the function's doc forbids. `fleet` really is cross-tab
-// by construction — `groupRows` buckets one flat row list by tab id — so a
-// lead-group worker in a different tab is reachable, not hypothetical.
-test("a worker of a lead's group sitting in a DIFFERENT tab nests under nobody (B1)", () => {
-  const lead = facts({
-    key: "lead-a",
-    tab: { id: "ws-a", title: "A", index: 0 },
-    orch: { group: "g-a", agentId: "lead-1", role: "lead" },
-  });
-  const movedWorker = facts({
-    key: "moved-worker",
-    tab: { id: "ws-b", title: "B", index: 1 },
-    orch: { group: "g-a", agentId: "w-2", role: "worker" },
-  });
-  assert.equal(parentKey(movedWorker, [lead, movedWorker]), null);
-});
-
-test("a worker with NO tab in a group whose lead is present nests under nobody (B1)", () => {
-  const lead = facts({
-    key: "lead-a",
-    tab: { id: "ws-a", title: "A", index: 0 },
-    orch: { group: "g-a", agentId: "lead-1", role: "lead" },
-  });
-  const tablessWorker = facts({
-    key: "tabless-worker",
-    tab: null,
-    orch: { group: "g-a", agentId: "w-2", role: "worker" },
-  });
-  assert.equal(parentKey(tablessWorker, [lead, tablessWorker]), null);
-});
-
-test("a pane with no orch identity nests under nobody", () => {
-  const plain = facts({ key: "plain-pane", orch: null });
-  assert.equal(parentKey(plain, [plain]), null);
-});
-
-test("a worker in an ORCHESTRATOR group nests under nobody — even with a lead pane in the same tab", () => {
-  // The discriminator against tab-only matching: an orchestrator's worker
-  // shares a tab with an unrelated lead here, and must still resolve to null,
-  // because the lead is not of ITS group.
-  const orchestrator = facts({
-    key: "orch-pane",
-    orch: { group: "g-orch", agentId: "orch-1", role: "orchestrator" },
-  });
-  const worker = facts({
-    key: "worker-pane",
-    orch: { group: "g-orch", agentId: "w-4", role: "worker" },
-  });
-  const unrelatedLead = facts({
-    key: "lead-pane",
-    orch: { group: "g-lead", agentId: "lead-1", role: "lead" },
-  });
-  const fleet = [orchestrator, worker, unrelatedLead];
-  assert.equal(parentKey(worker, fleet), null);
-  assert.equal(parentKey(orchestrator, fleet), null, "an orchestrator is nobody's child either");
-});
-
-test("a lead pane nests under nobody — including under itself", () => {
-  const lead = facts({
-    key: "lead-pane",
-    orch: { group: "g-lead", agentId: "lead-1", role: "lead" },
-  });
-  assert.equal(parentKey(lead, [lead]), null);
-});
-
-test("needsYouCount is unchanged by lead nesting — the badge counts as it always did", () => {
-  // Positive control: children of a lead reach the badge through the same
-  // states every pane has; a lead and its children never inflate (a report
-  // waits on the lead, not on the human) and never deflate the count.
-  const lead = facts({
-    key: "lead-pane",
-    orch: { group: "g-lead", agentId: "lead-1", role: "lead" },
-  });
-  const wedged = facts({
-    key: "wedge-pane",
-    orch: { group: "g-lead", agentId: "w-2", role: "worker" },
-    attention: { reason: "blocked", detail: "an error" },
-  });
-  const asking = facts({
-    key: "ask-pane",
-    orch: { group: "g-lead", agentId: "w-3", role: "worker" },
-    attention: { reason: "gate", detail: "task is review" },
-  });
-  const reporting = facts({
-    key: "report-pane",
-    orch: { group: "g-lead", agentId: "w-4", role: "worker" },
-    attention: { reason: "report", detail: null },
-  });
-  const rows = agentRows([lead, wedged, asking, reporting]);
-  assert.equal(rows.length, 4, "the lead and every child are agent rows (orch identity)");
-  assert.equal(needsYouCount(rows), 2, "attention + question, exactly as without a lead");
-});
-
-// ---------- #2519 C2: the render-side index and the row's `parent` ----------
-
-test("leadIndex and parentKey answer identically — one rule, two shapes", () => {
-  // `parentKey` (per row, linear) and `parentKeyIn` (per render, indexed) are
-  // the SAME rule: the second exists only so a render does not re-scan the
-  // fleet once per row. A test that exercised one and not the other would let
-  // them drift, so every fixture in this file's lead corpus is run through
-  // both, including the ones that answer null.
-  const lead = facts({ key: "lead-pane", orch: { group: "g-lead", agentId: "lead-1", role: "lead" } });
-  const child = facts({ key: "child", orch: { group: "g-lead", agentId: "w-9", role: "worker" } });
-  const stranger = facts({ key: "stranger", orch: { group: "g-other", agentId: "w-2", role: "worker" } });
-  const otherTab = facts({
-    key: "other-tab",
-    tab: { id: "ws-2", title: "B", index: 1 },
-    orch: { group: "g-lead", agentId: "w-3", role: "worker" },
-  });
-  const fleet = [lead, child, stranger, otherTab];
-  const index = leadIndex(fleet);
-  for (const f of fleet) {
-    assert.equal(parentKeyIn(f, index), parentKey(f, fleet), `the two forms agree on ${f.key}`);
-  }
-  // …and a positive control on the corpus itself: if every fixture answered
-  // null, the loop above would pass over an index that never matched anything.
-  assert.equal(parentKeyIn(child, index), "lead-pane", "the corpus really does contain a nesting child");
-  assert.equal(parentKeyIn(otherTab, index), null, "…and one the tab half correctly refuses");
-});
-
-test("leadIndex keeps the FIRST lead of a (group, tab) pair, as a linear scan would", () => {
-  // The backend's one-root-per-group invariant forbids two leads in one group,
-  // so this input cannot arise — which is exactly why the tie-break is pinned
-  // rather than left to `Map.set`'s last-wins. A projection must be total, and
-  // "total" here means answering what the rule it replaced would have.
-  const first = facts({ key: "lead-first", orch: { group: "g", agentId: "lead-1", role: "lead" } });
-  const second = facts({ key: "lead-second", orch: { group: "g", agentId: "lead-2", role: "lead" } });
-  const child = facts({ key: "child", orch: { group: "g", agentId: "w-1", role: "worker" } });
-  const fleet = [first, second, child];
-  assert.equal(parentKeyIn(child, leadIndex(fleet)), "lead-first");
-  assert.equal(parentKey(child, fleet), "lead-first", "the linear scan says the same");
-});
-
-test("agentRows fills in `parent` from the WHOLE reading it was handed", () => {
-  // The row-level half of the same rule: the Agents tab renders its indent off
-  // `AgentRow.parent`, and nothing else on the row can answer it.
-  const lead = facts({ key: "lead-pane", name: "lead-1", orch: { group: "g-lead", agentId: "lead-1", role: "lead" } });
-  const child = facts({ key: "child", name: "w-9", orch: { group: "g-lead", agentId: "w-9", role: "worker" } });
-  const rows = agentRows([lead, child]);
-  assert.equal(rows.length, 2, "both panes are rows (positive control: the projection ran)");
-  assert.equal(rows.find((r) => r.key === "child")?.parent, "lead-pane");
-  assert.equal(rows.find((r) => r.key === "lead-pane")?.parent, null, "a lead is nobody's child");
-});
-
-test("a lead pane is always a row — what lets agentRows index the reading it filters", () => {
-  // `agentRows` builds its lead index over the FULL reading and then filters
-  // the rows, so a lead that `isAgentPane` excluded would still be a parent.
-  // The reverse is what would break the RENDER: a lead that is not a row has
-  // no element for its children to sit under. That cannot happen while an
-  // orchestration identity is `isAgentPane`'s widest arm — pinned here, so
-  // narrowing that rule reddens a test rather than orphaning children.
-  //
-  // The fixture strips every OTHER reason a pane could qualify: no harness, and
-  // a mark naming no launchable CLI. What is left is the orch arm alone.
-  const bareLead = facts({
-    key: "lead-pane",
-    harness: null,
-    mark: { command: "some-unknown-binary", argv: null, knownCli: null, remote: false },
-    orch: { group: "g-lead", agentId: "lead-1", role: "lead" },
-  });
-  assert.equal(isAgentPane(bareLead), true, "a lead qualifies on its orchestration identity alone");
-  // The negative control: the same pane with the identity removed is NOT a row,
-  // which is what proves the assertion above is carried by the orch arm.
-  assert.equal(isAgentPane({ ...bareLead, orch: null }), false);
 });

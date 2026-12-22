@@ -235,7 +235,7 @@ test("the live-recomputed reasons offer no dismiss control", () => {
 
 test("a stranded chip with no agent identity offers no dismiss", () => {
   // The backend releases the badge by agent id (`orch_dismiss_stranded`), so a
-  // plain pane — which has no orchestration identity — has nothing to send.
+  // plain pane — which has no channel identity — has nothing to send.
   // Offering the control anyway would be a click that silently fails.
   assert.equal(attentionDismiss("stranded", null).dismissible, false);
   assert.equal(attentionDismiss("stranded", "").dismissible, false, "an empty id is no id");

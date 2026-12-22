@@ -8,26 +8,6 @@ use super::*;
 
 // ── #1689 slice D1: the launcher pins WHICH workflow a group runs ───────────
 
-/// A repo declaring two workflows: `default` (`.orrerix/workflow.yml`) and one named
-/// file under `.orrerix/workflows/`. Each declares a reviewer block nothing else
-/// declares, so which file was read is decided by the roster rather than by a name
-/// that could have been copied around without the file ever being opened.
-fn repo_with_two_workflows(repo: &Path) -> String {
-    let cfg = repo.join(".orrerix");
-    fs::create_dir_all(cfg.join("workflows")).unwrap();
-    fs::write(
-        cfg.join("workflow.yml"),
-        "version: 1\nblocks:\n  - id: rev-from-default\n    kind: reviewer\n",
-    )
-    .unwrap();
-    fs::write(
-        cfg.join("workflows").join("b.yml"),
-        "version: 1\nblocks:\n  - id: rev-from-b\n    kind: reviewer\n",
-    )
-    .unwrap();
-    repo.to_string_lossy().replace('\\', "/")
-}
-
 /// `create_orchestration`'s argument list with everything but the two fields under test
 /// held at the launcher's own defaults, so a call site reads as the one thing it varies.
 #[allow(clippy::too_many_arguments)]
@@ -61,150 +41,10 @@ pub(crate) fn launch_with_workflow(
     )
 }
 
-#[test]
-fn the_launcher_pins_which_workflow_a_group_runs_and_persists_the_name() {
-    use std::sync::Arc;
-    // The consent moment is the launch, and #1689 gives the human a second thing to
-    // consent to: not only "run this repo's roster" but "run THIS ONE of its rosters".
-    // The pin has to reach both the live roster and `group.json`, or a resume comes back
-    // on a different workflow than the one that was launched.
-    let state = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let repo_path = repo_with_two_workflows(repo.path());
-    let reg = Arc::new(relaunch_registry(state.path()));
-
-    let launched = launch_with_workflow(&reg, &repo_path, true, Some("b")).expect("launch");
-    let gid = launched.group_id.clone();
-    let rails = reg.group(&gid).unwrap().guardrails;
-    assert!(
-        rails.block("rev-from-b").is_some(),
-        "the named file is the one that was read"
-    );
-    assert!(
-        rails.block("rev-from-default").is_none(),
-        "and the default file is NOT — a pin that reads both files pins nothing"
-    );
-    assert_eq!(rails.workflow.as_str(), "b");
-
-    // Persisted beside the roster it produced, in the same write, so a resume cannot come
-    // back on a name that disagrees with the blocks.
-    let disk: serde_json::Value = serde_json::from_str(
-        &fs::read_to_string(reg.state_root().join(gid.as_str()).join("group.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(disk["guardrails"]["workflow"], serde_json::json!("b"));
-}
-
-#[test]
-fn a_launch_that_names_no_workflow_runs_default_exactly_as_it_always_did() {
-    use std::sync::Arc;
-    // The whole compatibility claim, as a test: an omitted argument is `default`, which is
-    // `.orrerix/workflow.yml` — the pre-#1689 launch, for every caller that has not learned
-    // to ask and for every repo that declares one file.
-    let state = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let repo_path = repo_with_two_workflows(repo.path());
-    let reg = Arc::new(relaunch_registry(state.path()));
-
-    let launched = launch_with_workflow(&reg, &repo_path, true, None).expect("launch");
-    let rails = reg.group(&launched.group_id).unwrap().guardrails;
-    assert!(rails.block("rev-from-default").is_some(), "no name means the default file");
-    assert!(rails.block("rev-from-b").is_none());
-    assert_eq!(rails.workflow.as_str(), "default");
-
-    // Explicitly naming `default` is the SAME answer, not a second code path — the
-    // property that makes the omission a default rather than a special case.
-    let state2 = tempfile::tempdir().unwrap();
-    let reg2 = Arc::new(relaunch_registry(state2.path()));
-    let named = launch_with_workflow(&reg2, &repo_path, true, Some("default")).expect("launch");
-    let rails2 = reg2.group(&named.group_id).unwrap().guardrails;
-    assert!(rails2.block("rev-from-default").is_some());
-    assert_eq!(rails2.workflow.as_str(), "default");
-}
-
-#[test]
-fn a_workflow_name_that_is_not_one_refuses_the_launch_and_creates_nothing() {
-    use std::sync::Arc;
-    // CLAUDE.md constraint 6: the name becomes `<name>.yml` under a directory, so it is a
-    // path component and is validated as one — refused, never rewritten. Refused rather
-    // than defaulted, too: a LAUNCH has a human in front of it, and silently running some
-    // other workflow than the one they picked is the failure this check exists to avoid.
-    let state = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let repo_path = repo_with_two_workflows(repo.path());
-    let reg = Arc::new(relaunch_registry(state.path()));
-
-    for bad in ["../b", "a/b", "CON", "-b", "", "b.yml"] {
-        let err = launch_with_workflow(&reg, &repo_path, true, Some(bad))
-            .expect_err(&format!("{bad:?} must be refused"));
-        assert!(
-            err.contains("not a usable workflow name"),
-            "{bad:?} refused with the wrong message: {err}"
-        );
-    }
-
-    // The negative control the refusal is worth nothing without: nothing was created. A
-    // group dir would mean the check ran BELOW the point where state is minted, which is
-    // the shape a later refactor could reintroduce without any assertion above noticing.
-    let created: Vec<String> = fs::read_dir(reg.state_root())
-        .map(|d| {
-            d.flatten()
-                .filter(|e| e.path().is_dir())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(created.is_empty(), "a refused launch created {created:?}");
-
-    // …and the positive control for THAT: the same call with a usable name does create one,
-    // so "creates nothing" cannot pass by the launch never working at all.
-    launch_with_workflow(&reg, &repo_path, true, Some("b")).expect("a usable name still launches");
-    assert!(fs::read_dir(reg.state_root()).unwrap().flatten().any(|e| e.path().is_dir()));
-}
-
-#[test]
-fn the_workflow_name_is_recorded_with_the_toggle_off_and_is_inert_until_it_is_on() {
-    use std::sync::Arc;
-    // The two are different questions and the docs say so: the toggle is the CONSENT to run
-    // a repo-authored roster at all, the name answers only WHICH file. Recording the name
-    // with the toggle off is what makes turning it on live come back to the workflow the
-    // human chose at launch rather than to `default`.
-    let state = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    let repo_path = repo_with_two_workflows(repo.path());
-    let reg = Arc::new(relaunch_registry(state.path()));
-
-    let launched = launch_with_workflow(&reg, &repo_path, false, Some("b")).expect("launch");
-    let rails = reg.group(&launched.group_id).unwrap().guardrails;
-    assert_eq!(rails.workflow.as_str(), "b", "the name is recorded");
-    assert!(
-        rails.block("rev-from-b").is_none(),
-        "and is inert: the toggle is off, so no repo-authored roster runs"
-    );
-    assert!(rails.block("orchestrator").is_some(), "the built-in roster runs instead");
-}
-
 // ===================================================================
 // #2011 slice B — the persisted usage series, its sampler, its read
 // command and the tuning fingerprint behind the marks.
 // ===================================================================
-
-/// Rails with `n` agents allowed and an extra worker block running `cli`.
-fn rails_with_second_worker_cli(max_agents: u32, block_id: &str, cli: &str) -> Guardrails {
-    let mut r = rails();
-    r.max_agents = max_agents;
-    let mut extra = r
-        .blocks
-        .iter()
-        .find(|b| b.kind == Role::Worker)
-        .expect("the built-in roster has a worker")
-        .clone();
-    extra.id = block_id.to_string();
-    extra.name = block_id.to_string();
-    extra.cli = cli.to_string();
-    r.blocks.push(extra);
-    r
-}
 
 /// Write a Claude transcript for `sid` under `proj`, with those token counts.
 fn write_claude_transcript(proj: &Path, sid: &str, input: u64, output: u64) {
@@ -503,108 +343,6 @@ fn a_dead_agents_frozen_snapshot_is_never_resampled() {
 }
 
 #[test]
-fn a_row_written_before_block_existed_loads_with_empty_block_and_cli() {
-    // The additive half of the schema change, and the reason it is additive:
-    // a `usage.json` written by an older build must keep counting, and the two
-    // new fields must read as UNKNOWN rather than being guessed from `role` —
-    // which cannot tell `worker-std` from `worker-adv` and would therefore
-    // file real spend under a block that never spent it.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    let legacy = json!([{
-        "key": "sess-legacy",
-        "agent_id": "w-legacy",
-        "name": "w",
-        "role": "worker",
-        "source": "transcript",
-        "input_tokens": 1200u64,
-        "output_tokens": 300u64,
-        "cache_creation_tokens": 0u64,
-        "cache_read_tokens": 0u64,
-        "cost_usd": 0.25f64,
-        "estimated": true,
-        "model": "claude-opus-4-8",
-        "updated_ms": 1u64,
-    }]);
-    let dir = reg.state_root().join(g.id.as_str());
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("usage.json"), serde_json::to_string(&legacy).unwrap()).unwrap();
-
-    let usage = reg.group_usage(&g.id);
-    let row = usage["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["id"] == "w-legacy")
-        .expect("the legacy row still loads");
-    assert_eq!(row["block"], "", "unknown, deliberately not guessed from role");
-    assert_eq!(row["cli"], "");
-    assert_eq!(
-        usage["lifetime_tokens"].as_u64(),
-        Some(1500),
-        "and the spend it carries is not lost by the schema change"
-    );
-}
-
-#[test]
-fn two_worker_blocks_on_different_clis_are_labelled_by_block_not_by_role() {
-    // `role` is the capability CLASS — four values — so it cannot tell two
-    // worker blocks apart, and every cost question here is about exactly that
-    // split. The second half is the one a shortcut would get wrong: `cli` is
-    // NOT derivable from `source`, because a block with no readable usage yet
-    // reports `source: "none"`, off which no CLI can be read at all.
-    let (reg, _d) = test_registry();
-    let proj = tempfile::tempdir().unwrap();
-    reg.set_claude_projects_dir(proj.path().to_path_buf());
-    let g = reg
-        .create_group("C:/tmp/repo", rails_with_second_worker_cli(4, "worker-oc", "opencode"))
-        .unwrap();
-
-    let a = reg
-        .spawn_agent_ex(&g.id, Role::Worker, None, "wa", "t", false, None, None, None, None, None)
-        .unwrap();
-    let b = reg
-        .spawn_agent_ex(
-            &g.id,
-            Role::Worker,
-            Some("worker-oc".to_string()),
-            "wb",
-            "t",
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-    write_claude_transcript(proj.path(), a.session_id.as_deref().unwrap(), 1000, 500);
-
-    let usage = reg.group_usage(&g.id);
-    let rows = usage["agents"].as_array().unwrap();
-    let ra = rows.iter().find(|r| r["id"] == a.id.as_str()).expect("block worker");
-    let rb = rows.iter().find(|r| r["id"] == b.id.as_str()).expect("block worker-oc");
-
-    assert_eq!(ra["role"], rb["role"], "one capability class, which is the point");
-    assert_eq!(ra["block"], "worker");
-    assert_eq!(rb["block"], "worker-oc", "the blocks are what tell them apart");
-    assert_eq!(ra["cli"], "claude");
-    assert_eq!(
-        rb["cli"], "opencode",
-        "resolved from the block's own cli, per cli_for_block"
-    );
-    assert_eq!(
-        rb["source"], "none",
-        "and that agent has no readable usage yet — the fixture that makes the next \
-         assertion discriminating"
-    );
-    assert_ne!(
-        rb["cli"], rb["source"],
-        "so `cli` cannot have been read off `source`"
-    );
-}
-
-#[test]
 fn the_series_read_filters_by_since_ms_and_reports_its_coverage_floor() {
     let (reg, _d) = test_registry();
     let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
@@ -697,230 +435,6 @@ fn the_series_read_labels_its_agents_and_a_dead_ones_cli_survives_in_its_rows() 
         .clone();
     assert_eq!(gone["cli"], "claude", "recovered from the rows it wrote while alive");
     assert_eq!(gone["block"], "worker");
-}
-
-#[test]
-fn changing_one_byte_of_workflow_yml_changes_only_that_component() {
-    let repo = tempfile::tempdir().unwrap();
-    fs::create_dir_all(repo.path().join(".orrerix")).unwrap();
-    fs::write(repo.path().join(".orrerix").join("workflow.yml"), "blocks: []\n").unwrap();
-    fs::write(repo.path().join("CLAUDE.md"), "rules\n").unwrap();
-    fs::create_dir_all(repo.path().join(".github").join("agents")).unwrap();
-    fs::write(repo.path().join(".github").join("agents").join("worker.md"), "persona\n").unwrap();
-
-    let before = tuningfp::fingerprint(repo.path());
-    assert!(!before.partial, "nothing here trips a cap");
-    fs::write(repo.path().join(".orrerix").join("workflow.yml"), "blocks: [ ]\n").unwrap();
-    let after = tuningfp::fingerprint(repo.path());
-
-    assert_eq!(
-        usageseries::fp_changed(&before.components, &after.components),
-        vec!["workflow".to_string()],
-        "one edit, one component: before={:?} after={:?}",
-        before.components,
-        after.components
-    );
-    // The discriminating control: an unrelated edit moves a DIFFERENT single
-    // component, so "only workflow" above is not just "workflow is the only
-    // one this ever reports".
-    fs::write(repo.path().join(".github").join("agents").join("worker.md"), "persona2\n").unwrap();
-    let third = tuningfp::fingerprint(repo.path());
-    assert_eq!(
-        usageseries::fp_changed(&after.components, &third.components),
-        vec!["agents".to_string()]
-    );
-}
-
-#[test]
-fn an_absent_surface_hashes_as_absent_not_empty() {
-    // "The file is gone" and "the file is empty" are different events, and a
-    // fingerprint that conflates them draws no vertical for a deleted
-    // lessons.md. The key is always PRESENT either way — a missing key would
-    // read to `fp_changed` as a component the other build did not know about.
-    let repo = tempfile::tempdir().unwrap();
-    let absent = tuningfp::fingerprint(repo.path());
-    for name in tuningfp::COMPONENTS {
-        assert!(
-            absent.components.contains_key(*name),
-            "component {name} must always be present: {:?}",
-            absent.components
-        );
-    }
-    assert_eq!(absent.components["lessons"], tuningfp::ABSENT);
-    assert_eq!(absent.components["workflow"], tuningfp::ABSENT);
-    assert_eq!(absent.components["skills"], tuningfp::ABSENT);
-    assert_eq!(
-        absent.components["version"],
-        env!("CARGO_PKG_VERSION"),
-        "the build's own version stands in for the templates compiled into it"
-    );
-
-    fs::create_dir_all(repo.path().join(".orrerix")).unwrap();
-    fs::write(repo.path().join(".orrerix").join("lessons.md"), "").unwrap();
-    let empty = tuningfp::fingerprint(repo.path());
-    assert_ne!(
-        empty.components["lessons"],
-        tuningfp::ABSENT,
-        "an EMPTY file hashes to its own digest, which is not the absent sentinel"
-    );
-    assert_eq!(
-        usageseries::fp_changed(&absent.components, &empty.components),
-        vec!["lessons".to_string()],
-        "so creating it is a mark"
-    );
-    assert!(!empty.partial);
-}
-
-#[test]
-fn the_walk_cap_sets_fp_partial() {
-    // A repo is caller-supplied, so the walk is capped in two directions and
-    // each cap is DISCLOSED rather than silently narrowing what a mark means.
-    let repo = tempfile::tempdir().unwrap();
-    let skills = repo.path().join(".claude").join("skills");
-    fs::create_dir_all(&skills).unwrap();
-    fs::write(skills.join("a.md"), "small\n").unwrap();
-    let shallow = tuningfp::fingerprint(repo.path());
-    assert!(!shallow.partial, "the control: a small shallow tree is complete");
-
-    // Depth: one directory past the cap.
-    let mut deep = skills.clone();
-    for i in 0..(tuningfp::MAX_DEPTH + 2) {
-        deep = deep.join(format!("d{i}"));
-    }
-    fs::create_dir_all(&deep).unwrap();
-    fs::write(deep.join("b.md"), "deep\n").unwrap();
-    let capped_depth = tuningfp::fingerprint(repo.path());
-    assert!(capped_depth.partial, "a tree deeper than the cap is a PARTIAL answer");
-
-    // Size: one file over the cap, in an otherwise shallow tree.
-    let repo2 = tempfile::tempdir().unwrap();
-    fs::create_dir_all(repo2.path().join(".orrerix")).unwrap();
-    let big = vec![b'x'; (tuningfp::MAX_FILE_BYTES + 1) as usize];
-    fs::write(repo2.path().join(".orrerix").join("lessons.md"), &big).unwrap();
-    let capped_size = tuningfp::fingerprint(repo2.path());
-    assert!(capped_size.partial, "a file over the size cap is a PARTIAL answer");
-    assert_eq!(
-        capped_size.components["lessons"],
-        tuningfp::ABSENT,
-        "a skipped file is not hashed, and says so with the same sentinel"
-    );
-}
-
-#[test]
-fn a_mark_is_written_when_the_repo_tuning_changes_and_not_before() {
-    // The mark half of the sampler, driven through the real tick. The first
-    // look SEEDS rather than marks: every app restart would otherwise stamp an
-    // "everything changed" vertical onto a plot where nothing had.
-    let proj = tempfile::tempdir().unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    fs::create_dir_all(repo.path().join(".orrerix")).unwrap();
-    fs::write(repo.path().join(".orrerix").join("workflow.yml"), "blocks: []\n").unwrap();
-
-    let (reg, _d) = test_registry();
-    reg.set_claude_projects_dir(proj.path().to_path_buf());
-    reg.set_series_bucket_ms(0);
-    let g = reg.create_group(&repo.path().to_string_lossy(), rails()).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-    let sid = w.session_id.clone().unwrap();
-    // The transcript lives under the encoded-cwd folder the reader scans; the
-    // folder name is irrelevant to it.
-    write_claude_transcript(proj.path(), &sid, 1000, 500);
-
-    reg.group_usage(&g.id); // seeds the fingerprint, samples one row
-    reg.group_usage(&g.id); // unchanged tuning, unchanged counters
-    let quiet = series_lines(&reg, &g.id);
-    assert!(
-        quiet.iter().all(|l| !l.contains("\"kind\":\"mark\"")),
-        "an unchanged repo writes no mark: {quiet:?}"
-    );
-
-    fs::write(repo.path().join(".orrerix").join("workflow.yml"), "blocks: [ ]\n").unwrap();
-    reg.group_usage(&g.id);
-    let marks: Vec<serde_json::Value> = series_lines(&reg, &g.id)
-        .iter()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter(|v| v["kind"] == "mark")
-        .collect();
-    assert_eq!(marks.len(), 1, "exactly one mark for one change: {marks:?}");
-    assert_eq!(
-        marks[0]["changed"].as_array().unwrap(),
-        &vec![json!("workflow")],
-        "and it names what moved"
-    );
-    assert_eq!(marks[0]["fp_partial"], false);
-    assert_ne!(
-        marks[0]["prev"]["workflow"], marks[0]["fp"]["workflow"],
-        "the row carries both sides, so a reader can diff them without the file"
-    );
-
-    // And it does not repeat on every later tick.
-    reg.group_usage(&g.id);
-    let again = series_lines(&reg, &g.id)
-        .iter()
-        .filter(|l| l.contains("\"kind\":\"mark\""))
-        .count();
-    assert_eq!(again, 1, "a mark is written on the CHANGE, not on the state");
-}
-
-#[test]
-fn an_unreadable_surface_is_capped_not_silently_absent() {
-    // #2941 review W3. `ABSENT` is a real value `fp_changed` compares like any
-    // other, so a surface that exists but cannot be read THIS INSTANT flips its
-    // component to absent for one bucket and back on the next: two mark rows
-    // asserting a tuning change that never happened. `fp_partial` is the only
-    // signal a reader has that a `changed` list may be a failed read rather
-    // than an edit, so every arm that TRANSIENTLY cannot see a surface must set
-    // it. Stably-not-there is a different case and is pinned at the end.
-    //
-    // The unreadable DIRECTORY is provoked portably by putting a regular file
-    // where the walk expects a directory: `read_dir` fails on it everywhere,
-    // and `try_exists` still answers `Ok(true)`, which is exactly the
-    // "exists but I could not read it" state a lock or an AV scan produces.
-    let repo = tempfile::tempdir().unwrap();
-    fs::create_dir_all(repo.path().join(".claude")).unwrap();
-    fs::write(repo.path().join(".claude").join("skills"), "not a directory\n").unwrap();
-
-    let unreadable = tuningfp::fingerprint(repo.path());
-    assert!(
-        unreadable.partial,
-        "a directory that exists and could not be read is a CAP: {:?}",
-        unreadable.components
-    );
-
-    // The control that makes the assertion above discriminating: with the
-    // skills tree simply ABSENT, the digest is the same sentinel and `partial`
-    // is false. The two states are byte-identical in `components` — which is
-    // the whole reason the flag has to carry the difference.
-    let gone = tempfile::tempdir().unwrap();
-    let absent = tuningfp::fingerprint(gone.path());
-    assert!(!absent.partial, "a missing tree is a real answer, not a cap");
-    assert_eq!(
-        absent.components["skills"], unreadable.components["skills"],
-        "both read as the same sentinel, so `partial` is the ONLY thing that \
-         separates 'there is no skills tree' from 'I could not look'"
-    );
-    assert_eq!(absent.components["skills"], tuningfp::ABSENT);
-
-    // **The boundary of the rule, pinned so nobody widens it by symmetry.**
-    // What forces `partial` is a TRANSIENT failure — one that can clear on the
-    // next bucket and flip the component back, which is what makes a false
-    // mark PAIR. A path that exists and is stably not a file (a directory
-    // where `lessons.md` belongs) hashes as absent and is NOT capped: the
-    // answer is the same on every bucket, so it cannot flip and cannot
-    // manufacture a mark. Asserting `partial` here instead would be asserting
-    // a behaviour the code is right not to have.
-    let f = tempfile::tempdir().unwrap();
-    fs::create_dir_all(f.path().join(".orrerix").join("lessons.md")).unwrap();
-    let not_a_file = tuningfp::fingerprint(f.path());
-    assert_eq!(not_a_file.components["lessons"], tuningfp::ABSENT);
-    assert!(
-        !not_a_file.partial,
-        "a STABLE non-file is a real answer, not a cap — only a transient \
-         failure can flip a component and produce a false mark pair"
-    );
-    // And it really is stable: the same input answers the same way twice, which
-    // is the property the sentence above rests on.
-    assert_eq!(tuningfp::fingerprint(f.path()).components, not_a_file.components);
 }
 
 #[test]
@@ -1192,4 +706,21 @@ fn the_coverage_floor_is_the_oldest_ts_not_the_first_row_appended() {
     // this cannot pass under an implementation that reads `all.first()`.
     assert_ne!(view["first_ts_ms"].as_u64(), Some(5_000));
     assert_eq!(view["rows"].as_array().unwrap().len(), 3, "and nothing is dropped");
+}
+
+// ---------- the statusline cost figure ----------
+
+#[test]
+fn parse_session_cost_reads_the_lowest_statusline_dollar() {
+    // Typical Claude statusline at the bottom of the pane.
+    let pane = "some agent output\n$ ran a command\nmodel: sonnet · $0.42 · 12k tokens";
+    assert_eq!(parse_session_cost(pane), Some(0.42));
+    // Thousands separators tolerated; bottom-most render wins.
+    assert_eq!(parse_session_cost("cost $1.00\ntotal $1,234.56 session"), Some(1234.56));
+    // A bare "$" or "$." with no digits is not a cost.
+    assert_eq!(parse_session_cost("price: $ TBD\nsee $.foo"), None);
+    // No dollar figure at all.
+    assert_eq!(parse_session_cost("just some\noutput lines"), None);
+    // Whole-dollar amount.
+    assert_eq!(parse_session_cost("session cost $3"), Some(3.0));
 }

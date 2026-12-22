@@ -1824,3 +1824,29 @@ pub struct TaskPatch {
     pub claim: bool,
 }
 
+
+/// The prefix every stale-`link_etag` refusal opens with (#1349). Load-bearing
+/// TEXT, not decoration: the human board matches on it to tell "the row moved
+/// under you, re-read and re-apply" from every other refusal `upsert_task` can
+/// return (a cycle, a cap, an unknown id), which are the human's own mistake and
+/// must not be silently retried. `test/taskboard.test.ts` reads this const out
+/// of this source so the two spellings cannot drift.
+pub const STALE_LINK_ETAG_PREFIX: &str = "the board changed under you";
+
+/// `skip_serializing_if` for the derived child counts (#958) — a row with no
+/// children omits the keys entirely, the way an empty link array does.
+fn count_is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// `skip_serializing_if` for `AgentTaskView`'s borrowed slices — the borrowed
+/// form of `Vec::is_empty`, which serde cannot use through a `&[T]` field (it
+/// passes `&&[T]`).
+///
+/// Generic over the element type since #1273: the view now borrows a slice of
+/// `TaskLink` alongside the two `String` link arrays, and a second monomorphic
+/// copy of a one-line predicate is exactly the kind of drift-prone duplication
+/// that ends with the two disagreeing about what empty means.
+fn borrowed_slice_is_empty<T>(v: &&[T]) -> bool {
+    v.is_empty()
+}

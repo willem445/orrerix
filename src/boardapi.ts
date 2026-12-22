@@ -89,7 +89,7 @@ export const answerQuestion = (groupId: string, id: string, answer: string): Pro
  *  which may merely clear are two decisions, not one.
  *
  *  The row settles as `dismissed` and carries no `answer`, ever. The
- *  orchestrator is told in words that nothing was decided, so it releases the
+ *  agent is told in words that nothing was decided, so it releases the
  *  hold rather than reading a decision into it, and re-asks only if it still
  *  needs one.
  *
@@ -139,7 +139,7 @@ export const needsYouList = (groupId: string): Promise<NeedsYouView> =>
  *  `note` is optional and must be `null` rather than `""` when the human typed
  *  nothing — the backend REFUSES an empty note (`validate_resolution`), because
  *  a note-less resolve is the quiet tidy and deliberately delivers no pane
- *  notice, while a note is sanitized and delivered to the orchestrator.
+ *  notice, while a note is sanitized and delivered to the agent.
  *  `resolveNote` in `decisions.ts` is the one place that mapping happens.
  *
  *  **Resolving does not move the task.** It clears the attention row; the board

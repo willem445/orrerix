@@ -262,7 +262,7 @@ const STREAMS: StreamRow[] = [
     cite: "src/refreshgate.ts",
     reason:
       "Emitted on every questions.json write — an ask, an answer, a withdraw, a prune — so " +
-      "its rate is set by the orchestrator, not by a clock. Both the NEEDS-YOU panel and the " +
+      "its rate is set by the agent, not by a clock. Both the NEEDS-YOU panel and the " +
       "task board (#1091 slice G's board-marker chip) refresh through their OWN " +
       "CoalescingRefresh (#743 S5): single-flight with a trailing-edge merge, so a burst costs " +
       "each open view the refetch already in flight plus exactly one more, and the trailing " +
@@ -593,7 +593,7 @@ interface TimerHit {
 }
 
 /** `listen(`, `listen<T>(` — including the multi-line form where the event
- *  name is on the next line (`orchestration.ts`'s longer generics). The
+ *  name is on the next line (a long generic type). The
  *  `\b` refuses `unlisten(`. */
 const LISTEN_CALL_SRC = "\\blisten\\s*(?:<[\\s\\S]*?>)?\\s*\\(";
 /** …with the event name as a literal: capture 1 is the quote, capture 2 the name. */

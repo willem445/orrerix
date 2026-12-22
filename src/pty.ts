@@ -57,8 +57,8 @@ export interface SessionInfo {
   cwd: string;
   modified_ms: number;
   resume_command: string;
-  /** Orchestration identity detected from the transcript's loomux
-   *  signatures — fallback for sessions predating the durable roster. */
+  /** Role recorded on the transcript by an earlier build's orchestration
+   *  (wire field name). The session list hides rows that carry one. */
   orch_role?: string | null;
   orch_group?: string | null;
 }
@@ -335,17 +335,6 @@ export const loadSshProfiles = (): Promise<string | null> =>
  *  `saveUiTabs`. */
 export const saveSshProfiles = (contents: string): Promise<void> =>
   invoke("save_ssh_profiles", { contents });
-
-/** Load the saved quick-task instruction presets (#3679), or null on first run /
- *  after a corrupt file was quarantined backend-side. Opaque JSON here too —
- *  `quickpresets.ts` owns the schema. */
-export const loadQuickPresets = (): Promise<string | null> =>
-  invoke<string | null>("load_quick_presets");
-
-/** Persist the quick-task instruction presets atomically. Same best-effort
- *  contract as `saveUiTabs`. */
-export const saveQuickPresets = (contents: string): Promise<void> =>
-  invoke("save_quick_presets", { contents });
 
 /** Load the persisted task-board view preferences (#1270) — which containers
  *  each group's board has collapsed and which filters it has armed — or null on

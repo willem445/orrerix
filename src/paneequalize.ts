@@ -4,7 +4,7 @@
 // with", which is what makes the policy testable under `node --test`.
 //
 // Deliberately no cross-module import, matching every other pure module here
-// (layout.ts, overlaysize.ts, embedsplit.ts, spawnexpiry.ts): tsc forbids the
+// (layout.ts, overlaysize.ts, embedsplit.ts): tsc forbids the
 // explicit `.ts` extension a bare intra-src import would need for the node
 // runner to resolve it (TS5097), so a shared helper would work for one runner
 // and not the other.

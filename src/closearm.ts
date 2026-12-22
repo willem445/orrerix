@@ -15,8 +15,8 @@
  *  deliberate confirm does not feel blocked. */
 export const CLOSE_ARM_MIN_MS = 400;
 
-/** The armed state ends after this. Matches the arm window that the group
- *  view's "End orchestration" button uses. */
+/** The armed state ends after this. Matches the arm window of the tab strip's
+ *  two-click close. */
 export const CLOSE_ARM_WINDOW_MS = 4000;
 
 /** What one close click does.

@@ -25,8 +25,8 @@
 // It is a sibling of `settings.json` rather than a key inside it for the reason
 // #887 gave for `sshprofiles.json` and #1270 for `boardprefs.json`: a
 // multi-entry keyed structure with its own lifecycle does not belong in a flat
-// bag of app-wide scalars. It is NOT in a group directory either — a basic
-// (non-orchestration) pane has no group, and a note would then have two homes.
+// bag of app-wide scalars. It is NOT in a group directory either — a plain
+// pane has no group, and a note would then have two homes.
 //
 // The session id is a MAP KEY here and never a path — no `.join`, so hard
 // constraint 6's surface is untouched by this file and by the two commands
@@ -54,8 +54,8 @@ export {
 export const SESSION_LOG_VERSION = 1;
 
 /** How many session records to keep. Keyed by session id, so without a cap this
- *  file grows forever: an orchestration group mints a session per delegate and
- *  a new one on every rejoin (`sessionfilter.ts`), so a machine that has run a
+ *  file grows forever: an earlier build's orchestration minted a session per delegate and
+ *  a new one on every rejoin, so a machine that has run a
  *  few fleets would accumulate thousands of records for panes nobody named and
  *  nobody wrote about.
  *

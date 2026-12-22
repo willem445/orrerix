@@ -2,28 +2,22 @@
 // decision and the push-to-talk state machine. Kept here so both are unit-
 // testable in Node (test/voice.test.ts); the DOM wiring lives in voicecontrol.ts.
 
-/** Where a finished transcript should land, decided at capture START from what
- *  currently holds focus:
- *   - "compose"  → the focused steer/compose textbox (insert at caret);
+/** Where a finished transcript should land, decided at capture START:
  *   - "terminal" → the active pane's terminal (paste into its PTY, no newline);
  *   - "none"     → nothing focusable to receive it → don't start. */
-export type VoiceTargetKind = "compose" | "terminal" | "none";
+export type VoiceTargetKind = "terminal" | "none";
 
-/** Decide the target kind. A focused compose box wins (the human is clearly
- *  composing there); otherwise the active pane's terminal receives it; with
- *  nowhere to put it, we refuse to start (rather than record into the void). */
+/** Decide the target kind: the active pane's terminal receives it; with nowhere
+ *  to put it, we refuse to start (rather than record into the void). */
 export function resolveVoiceTargetKind(opts: {
-  composeFocused: boolean;
   hasActivePane: boolean;
   /** Does the active pane have an OPEN terminal to paste into? Not every pane
    *  does: a file-explorer pane (#214) never has one, and a welcome / dormant pane
    *  hasn't opened one yet. Aiming a transcript at those means pasting into an
    *  unopened xterm — the words just vanish. Better to refuse the capture up front
-   *  than to record, transcribe, and silently drop it. Ignored when a compose box
-   *  is focused (that path doesn't touch the terminal). */
+   *  than to record, transcribe, and silently drop it. */
   paneHasTerminal: boolean;
 }): VoiceTargetKind {
-  if (opts.composeFocused) return "compose";
   if (opts.hasActivePane && opts.paneHasTerminal) return "terminal";
   return "none";
 }

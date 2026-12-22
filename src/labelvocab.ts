@@ -26,7 +26,7 @@
 export interface VocabScope {
   /** Repository root, or null before the first resolve. */
   repo: string | null;
-  /** The pane's orchestration group id, or null for a plain pane. */
+  /** The pane's board group id, or null for a plain pane. */
   group: string | null;
 }
 

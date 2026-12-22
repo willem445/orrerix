@@ -1,4 +1,4 @@
-// The solo and lead pane's session report (#3831): one backend command that
+// The solo pane's session report (#3831): one backend command that
 // records a session id the backend does not yet hold, and the one decision
 // every caller goes through. A pane reports wherever its identity is set and
 // from the session-identified hook, so a restored or launched pane is covered
@@ -12,13 +12,11 @@ import { sessionToReport, type HumanPaneIdentity, type ReportedSession } from ".
  *  does not import pane.ts, and so is not part of the pane's import cycle. */
 export interface SessionReportPane {
   readonly sessionId: string | null;
-  readonly orchRole: string | null;
-  readonly orchAgentId: string | null;
   readonly channelAgentRole: string | null;
   readonly channelAgentAgentId: string | null;
 }
 
-/** Record a solo or lead pane's session id (#3831), so the cache-age chip can
+/** Record a solo pane's session id (#3831), so the cache-age chip can
  *  read its usage from its own transcript. Callers go through
  *  `reportHumanSession`, which decides whether a pane has anything to report.
  *  The backend answers the same id again with success, and refuses a different
@@ -31,20 +29,17 @@ export const humanPaneSession = (agentId: string, sessionId: string): Promise<vo
  *  (agent, session) pair once (#3831). */
 const humanSessionReported = new WeakMap<object, ReportedSession>();
 
-/** A solo or lead pane's identity for the session report, read off the pane's own
+/** A solo pane's identity for the session report, read off the pane's own
  *  fields (#3831). A restored pane needs no special case: its identity is set the
  *  way a launched one's is. */
 function humanIdentityOf(pane: SessionReportPane): HumanPaneIdentity | null {
-  if (pane.orchRole === "lead" && pane.orchAgentId !== null) {
-    return { agentId: pane.orchAgentId, role: "lead" };
-  }
   if (pane.channelAgentRole === "solo" && pane.channelAgentAgentId !== null) {
     return { agentId: pane.channelAgentAgentId, role: "solo" };
   }
   return null;
 }
 
-/** Report a solo or lead pane's session to the backend, when the pane has one the
+/** Report a solo pane's session to the backend, when the pane has one the
  *  backend does not already hold (#3831). Called wherever the pane's identity is
  *  set, and from the session-identified hook. So a session known when the identity
  *  is set is reported then, and one learned later is reported by the hook. Best-

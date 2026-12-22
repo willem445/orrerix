@@ -5,7 +5,7 @@
 // tests is extracted into DOM-free pure modules").
 //
 // WHY A PROJECTION AT ALL. Every fact below already exists on `Pane`, as a
-// dozen scattered getters (`name`, `agentCli`, `orchGroupId`, `sessionId`,
+// dozen scattered getters (`name`, `agentCli`, `sessionId`,
 // `attention`, `isDormant`, `isWelcome`, `tabPaneInfo()`, ...). A view that
 // read them one by one would be coupled to `Pane`'s shape and untestable
 // without a DOM; `Pane.facts()` hands over one frozen reading instead, and
@@ -100,15 +100,11 @@ export interface PaneFacts {
    *  stay a projection of state the pane already holds, so the SVG is built by
    *  whoever actually draws it, at the size they draw it. */
   readonly mark: AgentMarkInput;
-  /** This pane's orchestration identity, or null for every pane that has none
-   *  (a plain shell, a bare agent pane, an SSH pane — which can never carry
-   *  one at all). */
-  readonly orch: { readonly group: string; readonly agentId: string | null; readonly role: string | null } | null;
   /** The agent session id this pane has recorded, if any (#440). */
   readonly sessionId: string | null;
   /** This pane is functional — `tabPaneInfo().live`, which is the repo's one
    *  answer to that question. True for a running PTY, and also for a CONTENT
-   *  pane (files, editor, git, workflow), which has no PTY by design and is
+   *  pane (files, editor, git, to-do), which has no PTY by design and is
    *  live the moment it exists. False for a welcome form, a dormant
    *  placeholder, and a pane whose process has exited — the ladder tells those
    *  three apart on its own rungs, and only the last is a failure. */
@@ -121,8 +117,6 @@ export interface PaneFacts {
    *  text the scan attached; the label/urgency mapping stays in
    *  `attention.ts`, which this module imports rather than re-listing. */
   readonly attention: { readonly reason: string; readonly detail: string | null } | null;
-  /** The delivery-held reason (#246), or null when nothing is held. */
-  readonly held: string | null;
   /** The HUMAN's watch on this pane (#3319) — the one field here that no
    *  backend reading produces. It sits beside `attention` rather than inside
    *  it on purpose: a consumer asking "does this pane want me" must not be
@@ -143,7 +137,6 @@ export interface PaneFacts {
 export type AgentState =
   | "dead"
   | "dormant"
-  | "held"
   | "attention"
   | "question"
   | "reported"
@@ -168,12 +161,11 @@ const STATE_ORDER: Record<AgentState, number> = {
   attention: 0,
   question: 1,
   reported: 2,
-  held: 3,
-  "turn-done": 4,
-  working: 5,
-  idle: 6,
-  dormant: 7,
-  dead: 8,
+  "turn-done": 3,
+  working: 4,
+  idle: 5,
+  dormant: 6,
+  dead: 7,
 };
 
 /** Read a pane's facts as one state. A precedence ladder: the FIRST rung that
@@ -194,41 +186,26 @@ export function deriveAgentState(facts: PaneFacts): AgentState {
   if (!facts.alive && !facts.dormant && !facts.welcome) return "dead";
   // 2. Dormant: a restore placeholder. Nothing is running, by design.
   if (facts.dormant) return "dormant";
-  // 3. Held: loomux is withholding a delivery to this pane (#246). Above
-  //    attention because it is a state loomux ITSELF created and can explain.
-  if (facts.held !== null) return "held";
-  // 4/5/6. The backend's attention reading, split by class at `attention.ts`'s
+  // 3/4/5. The backend's attention reading, split by class at `attention.ts`'s
   //    own line: urgent means wedged and it will not un-wedge itself; a decision
-  //    waits on the human's own pace; a report (#2367) waits on the ORCHESTRATOR
-  //    — nothing is owed by the human, so it takes its own rung below question.
+  //    waits on the human's own pace; a report (#2367) waits on the agent's
+  //    reader — nothing is owed by the human, so it takes its own rung below
+  //    question.
   const reason = facts.attention?.reason ?? null;
   if (reason !== null && attentionPresentation(reason).urgent) return "attention";
   if (reason !== null && DECISION_REASONS.has(reason)) return "question";
   if (reason !== null && REPORT_REASONS.has(reason)) return "reported";
-  // 7. Turn done: either the scan says `waiting` right now, or it said so at
+  // 6. Turn done: either the scan says `waiting` right now, or it said so at
   //    some point and nothing has since disproved it (the latch — see
   //    `paneactivity.ts` for why the focus ack must not disprove it).
   if (reason === "waiting" || facts.activity.atPrompt) return "turn-done";
-  // 8. Idle. TWO conditions, and the first is common to every pane kind on
-  //    purpose (#2195 review B1). A pane painting above the floor is not idle,
-  //    whatever else is true of it — hoisted out of the branches rather than
-  //    repeated inside one of them, because a guard that reads a signal on one
-  //    arm and not its sibling is a bypass exactly the width of that asymmetry
-  //    (CLAUDE.md: a guard reads every one of its inputs by one rule). The
-  //    first draft read it on the orch arm alone, and an unattended
-  //    non-orchestration agent pane — `main.ts`'s resume-agent / fresh-agent /
-  //    plain-session-restore all open one with a command and no orchGroup —
-  //    therefore read `idle` for its entire working run.
-  if (facts.activity.bytesInWindow < ACTIVITY_FLOOR_BYTES) {
-    //  The SECOND condition is what differs, because the available evidence
-    //  differs. An orchestration pane has the roster's own reading ("the reaper
-    //  would call this idle"). A pane the roster does not cover has one fact
-    //  left once the floor above has been applied: nobody has ever prompted it.
-    const quietlyIdle =
-      facts.orch !== null ? facts.activity.rosterIdle === true : facts.activity.lastHumanInputMs === null;
-    if (quietlyIdle) return "idle";
+  // 7. Idle: a pane painting above the activity floor is not idle, whatever else
+  //    is true of it, and a pane the roster does not cover has one fact left once
+  //    the floor has been applied: nobody has ever prompted it.
+  if (facts.activity.bytesInWindow < ACTIVITY_FLOOR_BYTES && facts.activity.lastHumanInputMs === null) {
+    return "idle";
   }
-  // 9. Working is the DEFAULT, and the honest reading of it is "no evidence of
+  // 8. Working is the DEFAULT, and the honest reading of it is "no evidence of
   //    a prompt" rather than "measured to be busy". The docs say so.
   return "working";
 }
@@ -249,16 +226,14 @@ export function deriveAgentState(facts: PaneFacts): AgentState {
  *  was never the right one to ask. Membership is a separate question and gets a
  *  separate function (#2514).
  *
- *  THREE arms, and the second and third differ in WHO IS CLAIMING:
+ *  TWO arms, and they differ in WHO IS CLAIMING:
  *
- *  1. `orch` — an orchestration pane is an agent whatever it was launched
- *     with, and a manager pane can carry no harness at all.
- *  2. `harness` on a remote pane is a far-end CLI a HUMAN declared, and it is
+ *  1. `harness` on a remote pane is a far-end CLI a HUMAN declared, and it is
  *     held to the BADGE's answer — `declaresAnAgent`, below.
- *  3. the launch line is loomux's own INFERENCE, and it is held to the
+ *  2. the launch line is loomux's own INFERENCE, and it is held to the
  *     LAUNCHER'S OWN CATALOG — `namesLaunchableCli`, below.
  *
- *  ARM 3 IS NOT OPTIONAL AND ARM 2 CANNOT STAND IN FOR IT. `harness` is
+ *  ARM 2 IS NOT OPTIONAL AND ARM 1 CANNOT STAND IN FOR IT. `harness` is
  *  `sessionCliFromCommand`, a closed FOUR-name membership test built to match
  *  `listSessions()` rows — it answers `null` for `codex`, `gemini`,
  *  `hermes` and `ante`, which are four of the eight CLIs the launcher can
@@ -275,7 +250,6 @@ export function deriveAgentState(facts: PaneFacts): AgentState {
  *  loomux does not recognise is NOT a row — the same answer the human gets from
  *  the launcher, which offers exactly these eight. */
 export function isAgentPane(facts: PaneFacts): boolean {
-  if (facts.orch !== null) return true;
   if (declaresAnAgent(facts.harness)) return true;
   return namesLaunchableCli(markProgram(facts.mark));
 }
@@ -339,9 +313,6 @@ export interface AgentRow {
   readonly key: string;
   readonly name: string;
   readonly harness: string | null;
-  readonly group: string | null;
-  readonly agentId: string | null;
-  readonly role: string | null;
   readonly state: AgentState;
   readonly notes: number | null;
   /** The tab this row's pane lives in (#2371), or null when the reading named
@@ -351,15 +322,6 @@ export interface AgentRow {
    *  from `PaneFacts.mark`, which is the pane header's own input. NOT
    *  `harness`: see that field for the divergence reading it caused. */
   readonly mark: AgentMarkInput;
-  /** The pane key of the lead this row's pane reports to (#2519 C2), or null
-   *  when it nests under nobody — `parentKey`'s answer, carried on the row so
-   *  the view renders an indent without re-deriving the relationship.
-   *
-   *  Set by `agentRows` alone, from the WHOLE reading it was handed. A caller
-   *  building rows from a pre-filtered list would silently lose every parent
-   *  whose lead the filter dropped, which is why `toAgentRow` cannot compute
-   *  it: that function sees one pane and has no fleet to ask. */
-  readonly parent: string | null;
   /** The human's watch (#3319), straight off `PaneFacts.watched`. A second
    *  axis beside `state`, never part of it. */
   readonly watched: boolean;
@@ -374,9 +336,6 @@ export function toAgentRow(facts: PaneFacts, notes: number | null = null): Agent
     key: facts.key,
     name: facts.name,
     harness: facts.harness,
-    group: facts.orch?.group ?? null,
-    agentId: facts.orch?.agentId ?? null,
-    role: facts.orch?.role ?? null,
     state: deriveAgentState(facts),
     // Carried through UNCHANGED, and never folded into `state` (#3319). The
     // state ladder is the agent's own rung and its order drives the badge and
@@ -388,9 +347,6 @@ export function toAgentRow(facts: PaneFacts, notes: number | null = null): Agent
     notes,
     tab: facts.tab,
     mark: facts.mark,
-    // Null here by construction: one pane's facts cannot answer "which lead is
-    // it under" — that needs the fleet. `agentRows` fills it in below.
-    parent: null,
   };
 }
 
@@ -407,19 +363,7 @@ export function toAgentRow(facts: PaneFacts, notes: number | null = null): Agent
  *  parameter no caller supplies is a claim about a caller that does not
  *  exist. `toAgentRow` still takes one for the caller that will. */
 export function agentRows(facts: readonly PaneFacts[]): AgentRow[] {
-  // THE FULL READING, not the filtered list (#2519 C1 review's standing
-  // instruction). `isAgentPane` is a membership rule about which panes get a
-  // ROW; the index's question is which panes can be a PARENT, and the two are
-  // not the same question even where they happen to agree.
-  //
-  // TODAY THEY DO AGREE, and this does not lean on it: a lead pane carries an
-  // orchestration identity, which is `isAgentPane`'s first and widest arm, so
-  // no lead can currently be filtered out here. That coincidence is a fact
-  // about `isAgentPane`, pinned as one in `test/agentrows.test.ts`
-  // ("a lead pane is always a row"), so narrowing that rule reddens a test
-  // instead of silently orphaning every child under a lead.
-  const index = leadIndex(facts);
-  return facts.filter(isAgentPane).map((f) => ({ ...toAgentRow(f), parent: parentKeyIn(f, index) }));
+  return facts.filter(isAgentPane).map((f) => toAgentRow(f));
 }
 
 /** A filter chip's selection: one state, or everything. */
@@ -542,87 +486,10 @@ export function groupRows(rows: readonly AgentRow[], order: AgentOrder): AgentGr
 }
 
 /** How many rows are actually waiting on the human — the badge number. The two
- *  states that mean "a person must do something", and no others: `held` is
- *  loomux's own doing and clears itself, `turn-done` is a finished turn nobody
- *  is blocked on, and `reported` (#2367) is waiting on the ORCHESTRATOR, not on
- *  the human — a report never raises the badge. `dead`/`dormant` want nothing. */
+ *  states that mean "a person must do something", and no others: `turn-done` is
+ *  a finished turn nobody is blocked on, and `reported` (#2367) waits on the
+ *  agent's reader, not on the human — a report never raises the badge.
+ *  `dead`/`dormant` want nothing. */
 export function needsYouCount(rows: readonly AgentRow[]): number {
   return rows.filter((r) => r.state === "attention" || r.state === "question").length;
-}
-
-/** The pane key of the lead pane this pane reports to, or null when it nests
- *  under nobody (#2519 C1) — the Agents tab's child-indent input (C2 renders
- *  it; this module only decides what it MEANS, like every projection here).
- *
- *  The relationship is (same group, same tab), and BOTH halves are load-
- *  bearing. A lead's children join the lead's group (`spawn_agent` from a lead
- *  places them in it) and open in the lead's tab (C2 registers the tab as the
- *  group's owner), so:
- *
- *  - group alone is not enough — `groupRows` already scopes everything to one
- *    tab block, and an indent rendered from a cross-tab match would point at a
- *    parent that is not on screen;
- *  - tab alone is not enough — a worker of an ORCHESTRATOR group can share a
- *    tab with an unrelated lead, and it nests under nobody.
- *
- *  Only `worker`-class panes can be children: the backend refuses a lead every
- *  other kind, and a lead (role `"lead"`), an orchestrator, a manager or a
- *  plain pane resolves to null even when the group/tab pair matches its own
- *  record — nobody is their own parent. Matching reads exactly the fields
- *  `PaneFacts` already projects (orch group + role, tab id); no caller-side
- *  filtering of leads is required, and none should be added — the population
- *  the scan runs over is the whole fleet the caller hands in.
- *
- *  Each field it reads has a fixture that varies it (the lead-nesting corpus
- *  in `test/agentrows.test.ts`, the #1182 rule): the null-orch gate, the
- *  worker-role gate, the group pair, and the tab pair — the tab half held by
- *  fixtures whose operands COLLIDE (same group, different tab; tab null with
- *  the lead present), both red under group-only matching. The two-leads test
- *  cannot hold that half: its leads differ in group as well as tab. */
-export function parentKey(facts: PaneFacts, fleet: readonly PaneFacts[]): string | null {
-  return parentKeyIn(facts, leadIndex(fleet));
-}
-
-/** Every lead in one reading, indexed by the (group, tab) pair its children
- *  match on — built ONCE per render instead of re-scanned per row (#2519 C1
- *  review, the O(n^2) note this slice is the caller for).
- *
- *  TWO LEVELS rather than one map on a joined key, because a join has to
- *  promise that no separator can appear in either half, and this needs no such
- *  promise: group ids and tab ids are compared as whole strings at their own
- *  level, so no pair of distinct (group, tab) can collide however either is
- *  spelled.
- *
- *  FIRST WINS, and that is not an arbitrary tie-break: it is what makes this
- *  index and a linear scan answer identically for every input, including the
- *  pathological one (two lead panes sharing a group AND a tab, which the
- *  backend's one-root-per-group invariant forbids and this module must still
- *  be total about). `Map.set` overwrites, so the guard is explicit rather than
- *  implied by insertion order. */
-export function leadIndex(fleet: readonly PaneFacts[]): LeadIndex {
-  const index = new Map<string, Map<string, string>>();
-  for (const p of fleet) {
-    if (p.orch === null || p.orch.role !== "lead" || p.tab === null) continue;
-    let byTab = index.get(p.orch.group);
-    if (byTab === undefined) {
-      byTab = new Map<string, string>();
-      index.set(p.orch.group, byTab);
-    }
-    if (!byTab.has(p.tab.id)) byTab.set(p.tab.id, p.key);
-  }
-  return index;
-}
-
-/** Lead pane keys by group, then by tab — `leadIndex`'s output, named so the
- *  two functions that speak it agree on one type. */
-export type LeadIndex = ReadonlyMap<string, ReadonlyMap<string, string>>;
-
-/** `parentKey` against a prebuilt `leadIndex` — THE one implementation of the
- *  rule, so the per-row and per-render forms cannot drift apart. */
-export function parentKeyIn(facts: PaneFacts, index: LeadIndex): string | null {
-  const orch = facts.orch;
-  if (orch === null || orch.role !== "worker") return null;
-  const tab = facts.tab;
-  if (tab === null) return null;
-  return index.get(orch.group)?.get(tab.id) ?? null;
 }

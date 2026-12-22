@@ -28,7 +28,7 @@
 // a lineage that read vendor fields would mean something different per CLI.
 
 /** Where a parent pointer was read from. Order is precedence (`buildForkIndex`). */
-export type PointerSource = "pane" | "roster" | "log";
+export type PointerSource = "pane" | "log";
 
 /** One recorded "this session was forked from that one". */
 export interface ForkPointer {
@@ -38,7 +38,7 @@ export interface ForkPointer {
 }
 
 /** The pointers, joined. `known` is every session anything has a record of — a
- *  browser row, an open pane, a roster row, a sessions-log record — which is
+ *  browser row, an open pane, a sessions-log record — which is
  *  what separates a parent that is merely a ROOT from one nobody knows at all. */
 export interface ForkIndex {
   parentOf: ReadonlyMap<string, string>;
@@ -49,11 +49,11 @@ export interface ForkIndex {
   conflicts: readonly { child: string; kept: string; ignored: string; source: PointerSource }[];
 }
 
-const PRECEDENCE: Record<PointerSource, number> = { pane: 0, roster: 1, log: 2 };
+const PRECEDENCE: Record<PointerSource, number> = { pane: 0, log: 1 };
 
 /** Join every source's pointers into one index.
  *
- *  **Precedence: pane, then roster, then log.** The three copies are written
+ *  **Precedence: pane, then log.** The two copies are written
  *  from one value at one gesture, so they agree by construction; the order only
  *  decides a disagreement nobody should ever see (a hand-edited file), and the
  *  live pane — the one the human is looking at — is the one it keeps.
@@ -219,15 +219,11 @@ export function forkTreeRows(
  *  pointer on yet, and its crumb reads `Pane.forkedFrom` directly instead. */
 export function gatherForkPointers(records: {
   panes?: Iterable<{ sessionId: string | null; forkOf: string | null }>;
-  roster?: Iterable<{ session_id: string; forked_from?: string | null }>;
   log?: Iterable<[string, { fork_of?: string }]>;
 }): ForkPointer[] {
   const out: ForkPointer[] = [];
   for (const p of records.panes ?? []) {
     if (p.sessionId && p.forkOf) out.push({ child: p.sessionId, parent: p.forkOf, source: "pane" });
-  }
-  for (const r of records.roster ?? []) {
-    if (r.session_id && r.forked_from) out.push({ child: r.session_id, parent: r.forked_from, source: "roster" });
   }
   for (const [id, rec] of records.log ?? []) {
     if (id && rec.fork_of) out.push({ child: id, parent: rec.fork_of, source: "log" });
@@ -237,19 +233,18 @@ export function gatherForkPointers(records: {
 
 /** What a session is called, for a crumb or a "fork of …" line. The first
  *  source that has a non-blank answer wins: the open pane's name (the human's
- *  latest word), the sessions log's recorded pane name, the roster's agent
- *  name, the CLI store's transcript title — and, with none, the short id, so a
+ *  latest word), the sessions log's recorded pane name, the CLI store's
+ *  transcript title — and, with none, the short id, so a
  *  dangling parent is still NAMED rather than blank. */
 export function sessionDisplayName(
   id: string,
   sources: {
     paneName?: (id: string) => string | undefined;
     loggedName?: (id: string) => string | undefined;
-    agentName?: (id: string) => string | undefined;
     title?: (id: string) => string | undefined;
   }
 ): string {
-  for (const read of [sources.paneName, sources.loggedName, sources.agentName, sources.title]) {
+  for (const read of [sources.paneName, sources.loggedName, sources.title]) {
     const v = read?.(id)?.trim();
     if (v) return v;
   }

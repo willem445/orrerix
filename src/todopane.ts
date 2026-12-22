@@ -186,7 +186,7 @@ const CHEV_SVG =
   'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
 
 /** Element builder. Attributes by name, text as `text`, children flattened —
- *  the mock's `el()`, which is also `structuredpane.ts`'s shape. Never
+ *  the mock's `el()`. Never
  *  `innerHTML` for CONTENT: only the four icon constants above go in that way,
  *  and each is a literal in this file. */
 function el<K extends keyof HTMLElementTagNameMap>(

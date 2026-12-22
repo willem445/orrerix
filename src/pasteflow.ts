@@ -109,7 +109,7 @@ export function isConditionalCopyKey(e: PasteKeyEvent): boolean {
  *  in. It means a LIVE selection — `selectionIsLive` below, never a bare
  *  `!!term.getSelection()` (#3595) — same discipline as
  *  `plainCtrlVPastes` reading `settings.ts`'s live value. This function is
- *  identical for every pane kind (plain terminal, agent, orchestrator) —
+ *  identical for every pane kind (plain terminal, agent) —
  *  there is no pane-kind branch anywhere in this module or in panecompose.ts's
  *  keydown wiring, deliberately: see the pane-kind/selection matrix in
  *  pasteflow.test.ts, which pins that a terminal pane and an agent pane

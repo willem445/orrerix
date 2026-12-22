@@ -216,7 +216,7 @@ export function knobState(
  *  This is the payload rule, not a display rule: a control that has been disabled
  *  under the human (they picked `xhigh`, then switched the role to copilot; they
  *  picked `1m`, then switched the model to haiku) still holds its old value in
- *  the DOM, and that value must never reach `create_orchestration`. */
+ *  the DOM, and that value must never reach the launch payload. */
 export function knobValue(state: KnobState, picked: string): string {
   const v = picked.trim();
   return state.enabled && v !== "" && state.values.includes(v) ? v : "";

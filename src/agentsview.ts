@@ -63,7 +63,7 @@ export interface AgentsViewDeps {
   /** Every pane in the window, as facts, read fresh. */
   facts(): PaneFacts[];
   /** Focus the pane carrying this key: switch to its tab, make it active,
-   *  focus it — the same three steps the `orch-focus` route takes. */
+   *  focus it. */
   focus(key: string): void;
   /** The rows changed in a way the tab badge cares about. */
   onCountChanged(count: number): void;
@@ -134,7 +134,7 @@ export class AgentsView {
   private tickTimer: number | undefined;
   private gate: PollGate = new PollGate({
     arm: () => {
-      // Defensive clear-before-arm, the same shape `groupview.ts` keeps: a
+      // Defensive clear-before-arm, the same shape the other poll-owning views keep: a
       // stray leftover timer would double the cadence rather than restart it.
       if (this.tickTimer !== undefined) clearInterval(this.tickTimer);
       this.tickTimer = window.setInterval(() => this.refresh(), AGENTS_TICK_MS);
@@ -509,7 +509,7 @@ export class AgentsView {
     // finding 1). `Pane.key` is `readonly` and survives `respawnFresh`, so this
     // element outlives a respawn that rewrites the launch line — and `harness`
     // is `sessionCliFromCommand`, which answers null for half of `AGENTS`. A
-    // `codex` pane promoted in place to a `gemini` orchestrator therefore moved
+    // `codex` pane relaunched as a `gemini` one therefore moved
     // the header's badge and left the row's alone, forever: the W1 divergence
     // reappearing in the paint cache instead of in the derivation.
     const markKeyNow = markKey(row.mark);
@@ -525,14 +525,7 @@ export class AgentsView {
       this.paintState(els.state, row.state);
       els.el.className = `agents-item state-${row.state}`;
     }
-    // AFTER the state block, never inside it: that block rewrites `className`
-    // wholesale and is guarded on the STATE changing, so a child-ness that
-    // arrived on a tick where the state did not (a lead pane binding its group
-    // while its worker sits `idle`) would be painted and then wiped, or never
-    // painted at all. `classList.toggle` with an explicit second argument is
-    // idempotent, so running it every tick costs nothing and cannot drift.
-    els.el.classList.toggle("child", row.parent !== null);
-    // AFTER the state block for the same reason `child` is (#3319): that block
+    // AFTER the state block, never inside it (#3319): that block
     // rewrites `className` wholesale and is guarded on the state CHANGING, so a
     // watch toggled on a tick where the state did not move would be painted and
     // then wiped. `toggle` with an explicit second argument is idempotent.

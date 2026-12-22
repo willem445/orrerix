@@ -1358,32 +1358,27 @@ fn the_debt_tier_rules_still_bite_while_the_tier_is_empty() {
 /// appears once, ending at the `[` whose entries are the batch.
 const POLL_SITES: &[(&str, &str, &str)] = &[
     (
-        "src/groupview.ts",
-        "private async load(): Promise<void> {",
-        "GroupView.load() -- the group view's 2 s poll",
-    ),
-    (
         "src/tabbar.ts",
         "private async pollStatusOnce(): Promise<void> {",
         "TabBar.pollStatusOnce() -- the 4 s tab-strip loop",
     ),
 ];
 
-/// The commands a poll site is ALLOWED to reach: the two that are served from
+/// The commands a poll site is ALLOWED to reach: the one that is served from
 /// the published snapshot (#1608, plan #1600 §3 Phase 1). Everything else on a
 /// fixed cadence acquires a registry mutex on an unbounded `lock_safe`, which
 /// is the whole mechanism §1.2 establishes.
-const SNAPSHOT_SERVED: &[&str] = &["orch_group_view", "orch_strip_view"];
+const SNAPSHOT_SERVED: &[&str] = &["orch_strip_view"];
 
 /// The frontend's `wrapperName -> "backend_command"` map, read out of
-/// `src/orchestration.ts`'s `invoke<...>("...")` calls: walk BACK from each
+/// `src/boardapi.ts`'s `invoke<...>("...")` calls: walk BACK from each
 /// `invoke` to the nearest preceding `export const NAME`, which is the shape
 /// every wrapper there uses. A wrapper this cannot resolve is simply absent,
 /// and the non-vacuity assertions below are what stop an absent mapping from
 /// reading as a pass.
 fn frontend_command_map() -> BTreeMap<String, String> {
-    let src = std::fs::read_to_string(crate_root().join("../src/orchestration.ts"))
-        .expect("src/orchestration.ts is the one place a wrapper names its command");
+    let src = std::fs::read_to_string(crate_root().join("../src/boardapi.ts"))
+        .expect("src/boardapi.ts is the one place a polled wrapper names its command");
     let mut map = BTreeMap::new();
     let mut at = 0usize;
     while let Some(i) = src[at..].find("invoke<") {
@@ -1529,8 +1524,8 @@ fn strip_ts_comments(text: &str) -> String {
 /// snapshot (`views.load(`, `orchestration/views.rs`).
 ///
 /// **Why this reads the FRONTEND.** `SYNC_COMMANDS` can say what a command
-/// costs but not how often it is called, and that fact lives in `groupview.ts`
-/// and `tabbar.ts`. Which is precisely how those five passed two rounds of
+/// costs but not how often it is called, and that fact lives in `tabbar.ts`
+/// (and, when the group view still existed, `groupview.ts`). Which is precisely how those five passed two rounds of
 /// classification (#752's conversions and #743's census) as correctly `cheap`
 /// and still froze the app. Making the poll SITE an input is what stops the
 /// next one from quietly acquiring a member that reaches the registry.
@@ -1543,27 +1538,25 @@ fn no_command_on_a_fixed_cadence_poll_path_is_synchronous() {
 
     // Non-vacuity FIRST, so nothing below can pass over an empty set.
     assert!(
-        map.len() >= 20,
+        map.len() >= 5,
         "the wrapper map resolved only {} entries -- the invoke shape changed and this test is \
          now checking almost nothing",
         map.len()
     );
-    // Two named specimens, for two different reasons. `groupSummary` is the
-    // wrapper #1595 was about; it is no longer ON a poll path (#1608 took it
-    // off), and it stays here because the extractor must still be able to
-    // resolve an ordinary wrapper. `groupView` is what the group view polls
-    // NOW, so a rename that silently stopped the map resolving it would
-    // otherwise leave the loop below with nothing to check.
+    // Two named specimens, for two different reasons. `questionsList` is an ordinary wrapper
+    // that is not on a poll path, and it stays here because the extractor must still be able to
+    // resolve one. `stripView` is what the tab strip polls NOW, so a rename that silently
+    // stopped the map resolving it would otherwise leave the loop below with nothing to check.
     assert_eq!(
-        map.get("groupSummary").map(String::as_str),
-        Some("orch_group_summary"),
-        "the wrapper map must resolve the command #1595 was about, or its resolution of \
-         anything else is not evidence"
+        map.get("questionsList").map(String::as_str),
+        Some("orch_questions_list"),
+        "the wrapper map must resolve an ordinary wrapper, or its resolution of anything else is \
+         not evidence"
     );
     assert_eq!(
-        map.get("groupView").map(String::as_str),
-        Some("orch_group_view"),
-        "the wrapper map must resolve the command the group view polls TODAY, or the poll-site \
+        map.get("stripView").map(String::as_str),
+        Some("orch_strip_view"),
+        "the wrapper map must resolve the command the tab strip polls TODAY, or the poll-site \
          loop below resolves nothing and every assertion in it passes vacuously"
     );
     assert!(

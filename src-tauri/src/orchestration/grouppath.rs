@@ -195,3 +195,9 @@ pub fn solo_group_for_cwd(cwd: &str) -> Option<(GroupId, String)> {
     let id = format!("{SOLO_REPO_GROUP_PREFIX}{slug}-{:016x}", fnv1a64(key.as_bytes()));
     GroupId::parse(&id).ok().map(|g| (g, plain_path(&root)))
 }
+
+/// Every id [`solo_group_for_cwd`] mints starts with this. No other minter's id
+/// can: [`group_id_for_repo`] ends in `-` and exactly eight hex digits, and
+/// this one ends in `-` and sixteen, so the two families never name one
+/// directory.
+pub const SOLO_REPO_GROUP_PREFIX: &str = "solo-";

@@ -1791,6 +1791,21 @@ pub const STRANDED_ORPHAN_REASON: &str = "stranded-submit-not-replayable";
 /// all): `OrchRegistry::queue_orphans` merges it under the snapshot
 /// derivation, which carries payloads this one cannot.
 
+
+/// A persisted group id that fails [`GroupId::parse`] reads as `None` rather
+/// than failing the whole entry (rev-440 N3). See [`QueuedDelivery::group`].
+fn lenient_group_id<'de, D>(de: D) -> Result<Option<crate::groupid::GroupId>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(de)?;
+    Ok(raw.and_then(|s| crate::groupid::GroupId::parse(&s).ok()))
+}
+
+fn archive_line_version() -> u32 {
+    ARCHIVE_LINE_VERSION
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

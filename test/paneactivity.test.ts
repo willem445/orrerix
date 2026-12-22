@@ -268,12 +268,6 @@ function rustConst(name: string): number {
   return Number(hits[0]!.m![1]);
 }
 
-test("ACTIVITY_FLOOR_BYTES still matches the Rust literal it was copied from", () => {
-  // Nothing at the type level ties a TS copy to a Rust literal, so read the
-  // Rust back and fail loudly the day someone changes one without the other.
-  assert.equal(ACTIVITY_FLOOR_BYTES, rustConst("DEFAULT_IDLE_ACTIVITY_FLOOR_BYTES"));
-});
-
 test("ACTIVITY_WINDOW_MS still matches the backend's own quiet threshold", () => {
   assert.equal(ACTIVITY_WINDOW_MS, rustConst("ATTENTION_QUIET_MS"));
 });

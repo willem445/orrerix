@@ -603,7 +603,7 @@ pub struct GhLabelVocabulary {
 #[tauri::command]
 #[allow(unused_variables)] // `repo` stays so the wire contract is unchanged
 pub async fn gh_label_vocabulary(repo: String) -> GhLabelVocabulary {
-    gh_label_vocabulary_sync()
+    run_blocking(move || Ok(gh_label_vocabulary_sync())).await.unwrap_or_else(|_| gh_label_vocabulary_sync())
 }
 
 #[doc(hidden)] // pub for integration tests: resolve a vocabulary without a Tauri runtime

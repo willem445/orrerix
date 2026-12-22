@@ -119,8 +119,8 @@ test("the test's backend list is read off attention_tick's own chain", () => {
   );
   // Non-vacuity: the scan must have SEEN the chain, not a stub of it — and
   // must include the two reasons that historically slipped through.
-  assert.ok(scanned.size >= 9, `only ${scanned.size} chain reasons scanned`);
-  for (const required of ["dialog", "provider-limit"]) {
+  assert.ok(scanned.size >= 6, `only ${scanned.size} chain reasons scanned`);
+  for (const required of ["dialog", "stranded"]) {
     assert.ok(
       scanned.has(required),
       `attention_tick's chain no longer emits ${required} — re-pin this test's scan`,

@@ -348,7 +348,6 @@ const CITATION_ALLOWLIST: ReadonlyArray<{ file: string; reason: string }> = [
   { file: "CLAUDE.md", reason: "states the rule — \"There is no `doc/`\" — and names `demo/feedback` as a label. Naming a retired root while saying it is retired is the point." },
   { file: "docs/_config.yml", reason: "the `exclude:` comment explains the fold it implements: \"one documentation root instead of two (`doc/` and `docs/`)\"." },
   { file: "test/repolayout.test.ts", reason: "this file: BANNED_PREFIXES names both roots, and these rows quote them. A guard cannot forbid the string it is written in." },
-  { file: "src-tauri/tests/fixtures/pre222/README.md", reason: "the re-bless log — dated history of what each blessing changed. Rewriting an entry to today's spelling would falsify the record it exists to keep." },
   { file: "docs/design/rebrand-external.md", reason: "a by-root census explicitly labelled \"at analysis time\"; the figures are a measurement of a past tree, not a pointer into this one." },
   { file: "test/prbodycheck.test.ts", reason: "the assertion over `test/fixtures/prbodycheck/diff.txt`, a CAPTURED real diff. It must keep the captured spelling, and the assertion says so inline." },
   { file: "test/filematch.test.ts", reason: "synthetic path literals in a ranking fixture (`doc/restore.md`). They are test data standing for any path, not references to this repo's tree." },

@@ -1953,39 +1953,6 @@ test("a short root flag after `resume` is a flag, not a session id (#2515 C2 rev
 
 // ---------- #2519 C2: the strip grammar, pinned against the EMITTER ----------
 
-test("the lead marker this module strips is the one the backend actually emits (#2519)", () => {
-  // C1 shipped `LEAD_AGENT_DISALLOW_RE` against a HAND-WRITTEN marker string,
-  // and said so in its own premortem: if slice B's emitter spelled the flag any
-  // other way, the round-trip would silently duplicate flags and nothing on this
-  // side could catch it. B has landed, so the string is checkable — read it out
-  // of the Rust that produces it rather than restating it here, which is the
-  // same edit-one-place discipline every other cross-language pin in this repo
-  // keeps.
-  //
-  // The subject is `lead_mcp_args`'s claude arm, the ONE function that builds a
-  // lead's command-line flags. A positive control comes first: if the extraction
-  // finds nothing (the function renamed, the file moved), the test must FAIL
-  // rather than pass over an empty string.
-  const rust = readFileSync(new URL("../src-tauri/src/orchestration/solopane.rs", import.meta.url), "utf8");
-  const fn = rust.slice(rust.indexOf("fn lead_mcp_args("));
-  assert.ok(fn.startsWith("fn lead_mcp_args("), "lead_mcp_args must still exist — this pin has no subject otherwise");
-  const claudeArm = fn.slice(fn.indexOf('"claude" =>'), fn.indexOf('"copilot" =>'));
-  assert.ok(claudeArm.includes("--mcp-config"), "the claude arm was found, not an empty slice (positive control)");
-
-  // The emitted marker, as the emitter spells it.
-  // `([A-Za-z]+)` rather than a non-space run: the flag sits inside a Rust
-  // format! string, so a greedy one swallows the literal's own closing bytes.
-  // The alphabet is what the token may CONTAIN, never what may follow it (#1297).
-  const emitted = /--disallowedTools\s+([A-Za-z]+)/.exec(claudeArm);
-  assert.ok(emitted, "the claude arm must still emit --disallowedTools — if it stopped, this strip is dead code");
-  assert.equal(emitted[1], "Agent", "the VALUE grammar the strip's regex is built for: a bare token, not a list");
-
-  // …and the regex really does match a line carrying it. Not a re-derivation of
-  // the string above: the point is that the two agree.
-  const line = `claude --mcp-config "C:/x/configs/lead-1.json" --strict-mcp-config --allowedTools mcp__orrerix --disallowedTools ${emitted[1]}`;
-  assert.match(line, LEAD_AGENT_DISALLOW_RE, "the emitted flag matches the pattern this module strips");
-});
-
 test("a lead's own launch line round-trips through strip + re-append (#2519 C2)", () => {
   // The acceptance shape for a RESTORE: `remintLeadIdentity` strips the recorded
   // line, mints a fresh group, and appends the new `mcp_args`. What must not

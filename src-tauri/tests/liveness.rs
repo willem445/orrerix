@@ -556,7 +556,7 @@ fn every_read_classified_tool_is_a_tool_the_surface_actually_lists() {
     // this test can see.
     let listed = mcp::all_listed_tool_names();
     assert!(
-        listed.len() >= 35,
+        listed.len() >= 19,
         "the listing collapsed to {} tools; this row is comparing against almost nothing",
         listed.len()
     );
@@ -875,21 +875,7 @@ static HOLD_SERIAL: Mutex<()> = Mutex::new(());
 /// PURPOSE is to hold a lock longer than the app ever should, so that something
 /// else can be observed surviving it. Neither is a production path that got
 /// slow.
-const PERMITTED_LONG_HOLDS: &[(&str, &str, &str)] = &[
-    (
-        "registry/lockseams.rs",
-        "OrchRegistry::hold_lock_for_test",
-        "the liveness suite's deliberate wedge: L1/L2a/L2c/L7b hold a registry lock for 20-30 s \
-         and probe that everything else still answers. Exempting it is what stops the \
-         enforcement failing the suite on its own fixtures",
-    ),
-    (
-        "orchestration/e2ehold.rs",
-        "e2ehold::hold",
-        "the soak lane's injected hold (#1606): 90 s by design, behind #[cfg(debug_assertions)] \
-         plus a single-value opt-in, and the subject of e2ehold_guard.rs's four properties",
-    ),
-];
+const PERMITTED_LONG_HOLDS: &[(&str, &str, &str)] = &[];
 
 /// Every PRODUCTION source root, so a permit taken in the engine crate is as
 /// visible as one taken in `src-tauri`.

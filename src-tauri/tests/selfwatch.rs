@@ -729,3 +729,24 @@ fn a_watchdog_report_is_one_line_a_human_can_read() {
         spacey.detail()
     );
 }
+
+/// This file's ONE registry construction (#464), and the reason it is a helper
+/// rather than a `let` inside the test.
+///
+/// state on the instance, so a registry built without them falls through to the
+/// REAL `~/.claude/agents` and `~/.copilot/agents` and a spawn against it writes
+/// a generated agent file into the developer's own profile — which is how the
+/// suite once left 1,111 stray files there. `orchestration/guards.rs`'s
+/// file under `tests/` for raw constructions and permits exactly one per
+/// sanctioned helper, so this file is listed there with a count of 1.
+///
+/// The test below only holds a lock and spawns nothing, so the leak could not
+/// fire from here today. That is not the standard: the guard is default-deny
+/// because "this particular test does not spawn" is a fact about today's body,
+/// and the next edit to it is exactly what the guard is for.
+fn test_registry() -> (Arc<loomux_lib::orchestration::OrchRegistry>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = loomux_lib::orchestration::OrchRegistry::new(dir.path().to_path_buf());
+    reg.set_port(45999);
+    (Arc::new(reg), dir)
+}

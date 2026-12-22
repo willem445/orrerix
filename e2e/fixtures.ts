@@ -280,7 +280,7 @@ function rmSafely(dir: string): void {
  *
  *  `seedDataDir` runs AFTER the fresh temp data dir is created and BEFORE
  *  the app is spawned — the only window in which a synthetic on-disk corpus
- *  (sessions, orchestration groups, audit logs) can exist before the app's
+ *  (sessions, notes, task boards) can exist before the app's
  *  boot listing path reads it. It may RETURN extra environment variables,
  *  which is what a corpus whose location depends on the data dir needs —
  *  `extraEnv` alone cannot express that, because a spec declares it before

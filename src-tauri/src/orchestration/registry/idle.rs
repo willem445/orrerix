@@ -448,8 +448,7 @@ impl OrchRegistry {
                     .unwrap_or_default();
                 let masked = mask_loomux_notices_with_record(t, &delivered);
                 let shaped = prompt_wait_detected(&masked);
-                let limit = providerlimit::limit_in_tail(&masked);
-                (a.id.clone(), PaneTailSignals { shaped, limit })
+                (a.id.clone(), PaneTailSignals { shaped })
             })
             .collect();
 
@@ -500,7 +499,6 @@ impl OrchRegistry {
         // exists to remove, so this is a chosen trade rather than an oversight.
         // Under the pre-#1702 shape it could not happen: the tick held `agents`
         // across the whole loop, which serialised `mark_dead` against it.
-        let reports = self.attn_reports.lock_safe().clone();
         let mut quiet = self.attn_quiet.lock_safe();
         let mut waiting_ack = self.attn_waiting_ack.lock_safe();
         // #496 PR-C: latched stranded-delivery state, raised by the late
@@ -514,113 +512,6 @@ impl OrchRegistry {
         // in this phase at all any more (#1702), and describing an order that
         // no longer exists is how the next reader re-creates it.
         let mut question_held = self.attn_question_held.lock_safe();
-
-        // #2811 S5a — WHICH pane wears the single provider-limit chip, decided
-        // here because this is the first point that can see what would outrank
-        // it (#3178 review B1).
-        //
-        // A provider limit stops every pane on that provider at once, and four
-        // identical red chips need one remedy once — so the item is raised ONCE
-        // per (group, provider), with `detail` carrying how many panes were
-        // stopped so the one chip still tells the truth about the blast radius.
-        //
-        // But the reason chain below runs PER PANE, and `held-dialog` and
-        // `blocked` both outrank `provider-limit`. Only the carrier holds a
-        // `limit_chip` entry; every other affected pane falls through. So a
-        // carrier chosen without consulting those latches could be a pane that
-        // then renders `blocked`, and the group would show NO provider-limit
-        // chip at all while three of its panes sat stopped — the change's own
-        // rationale, inverted, and #576's self-latch one layer up.
-        //
-        // Hence: prefer a candidate that nothing outranks, and fall back to the
-        // lowest id only when EVERY affected pane is outranked. Within each
-        // class the pick is the lowest-sorting agent id, which is deterministic
-        // where the roster's own iteration order (a `HashMap`'s) is not.
-        //
-        // **The fallback still loses the chip, and that is disclosed rather
-        // than hidden**: when every affected pane is already showing `blocked`
-        // or `held-dialog`, those are urgent reasons that summon the human to
-        // this same group anyway, so what is lost is the provider attribution,
-        // not the alarm. Raising a second chip instead would reintroduce
-        // exactly the per-pane spam the one-chip rule exists to prevent.
-        // `a_provider_limit_is_subsumed_when_every_affected_pane_is_outranked`
-        // pins that arm so the disclosure cannot go quietly false.
-        //
-        // Keyed on the provider DETECTED IN THE TEXT rather than on the block's
-        // model prefix, which is the one place this deviates from plan-2504 §3
-        // S5a — see `docs/design/attention-provider-limit.md`. pi and opencode
-        // surface OpenRouter's refusal verbatim, so a pane whose model reads
-        // `opencode/...` is stopped by OpenRouter's limit; keying on the prefix
-        // would file it under a third "provider" that has no remedy and would
-        // not merge with the OpenRouter panes it must be counted with.
-        // Computed as an owned set rather than read through a closure over the
-        // `question_held` guard: the per-agent loop below MUTATES that guard,
-        // and a closure still holding a shared borrow of it is a borrowck
-        // question this does not need to have.
-        //
-        // The membership rule is exactly the arms ABOVE `provider-limit` in the
-        // chain below. A reason added above it must be added here too, or the
-        // carrier can be swallowed again — `provider_limit_sits_under_blocked_
-        // and_over_stranded_and_waiting` and
-        // `the_single_chip_avoids_a_pane_whose_blocked_latch_would_swallow_it`
-        // are what fail if the two drift.
-        let outranked: HashSet<&str> = roster
-            .iter()
-            .map(|a| a.id.as_str())
-            .filter(|id| question_held.contains(*id) || reports.get(*id).copied() == Some("blocked"))
-            .collect();
-        let mut limited_by_key: HashMap<(String, &'static str), (Option<String>, String, usize)> =
-            HashMap::new();
-        for a in &roster {
-            if a.status != AgentStatus::Running {
-                continue;
-            }
-            let Some(limit) = signals.get(&a.id).and_then(|s| s.limit) else { continue };
-            let entry = limited_by_key
-                .entry((a.group.to_string(), limit.provider))
-                .or_insert_with(|| (None, a.id.clone(), 0));
-            entry.2 += 1;
-            // `.0` is the best UNOUTRANKED candidate, `.1` the best of any.
-            if !outranked.contains(a.id.as_str()) && entry.0.as_ref().is_none_or(|best| a.id < *best) {
-                entry.0 = Some(a.id.clone());
-            }
-            if a.id < entry.1 {
-                entry.1 = a.id.clone();
-            }
-        }
-        // agent id -> (the provider row, how many panes in its group it stopped).
-        let limit_chip: HashMap<String, (&'static providerlimit::Provider, usize)> = limited_by_key
-            .into_iter()
-            .filter_map(|((_, provider_id), (unblocked, any, panes))| {
-                providerlimit::provider(provider_id)
-                    .map(|p| (unblocked.unwrap_or(any), (p, panes)))
-            })
-            .collect();
-
-        // #2811 S5b — publish what this scan found, for the review driver.
-        //
-        // EVERY limited pane, not just the carrier: the chip is deduped to one
-        // per (group, provider) because a human needs one alarm, and a DRIVE
-        // needs to know whether ITS OWN panes are stopped. Handing the driver
-        // the carrier alone would hold whichever drive happened to own the
-        // lowest-sorting id and leave every other affected drive to time out —
-        // the sixty-minute stall this slice exists to remove, reintroduced by a
-        // presentation decision.
-        //
-        // Written whole, so a pane that recovered stops appearing and there is
-        // no clearing path to remember. Taken after the `limit_chip` build and
-        // before the per-agent loop: this is a map of its own, so it adds no
-        // ordering against the attention maps phase 3 already holds.
-        *self.attn_provider_limit.lock_safe() = roster
-            .iter()
-            .filter(|a| a.status == AgentStatus::Running)
-            .filter_map(|a| {
-                signals
-                    .get(&a.id)
-                    .and_then(|s| s.limit)
-                    .map(|l| (a.id.clone(), l.provider.to_string()))
-            })
-            .collect();
 
         let mut out = Vec::new();
         for a in &roster {
@@ -670,7 +561,6 @@ impl OrchRegistry {
                 // means this agent had no tail this tick.
                 && signals.get(&a.id).map(|s| s.shaped).unwrap_or(false);
 
-            let report = reports.get(a.id.as_str()).copied();
             let (reason, detail): (&'static str, String) = if question_held.contains(a.id.as_str()) {
                 // #946 Q4 / #1091 slice H: outranks even `blocked`, because
                 // a live dialog holding this pane's delivery pipe stalls
@@ -683,26 +573,6 @@ impl OrchRegistry {
                     "{} is holding on a blocking dialog — every report queued behind it is stuck too",
                     a.name
                 ))
-            } else if report == Some("blocked") {
-                ("blocked", format!("{} reported blocked — it needs you", a.name))
-            } else if let Some((p, panes)) = limit_chip.get(a.id.as_str()) {
-                // #2811 S5a. Ranked directly under `blocked` and above every
-                // other wedge, on the same argument `stranded` makes against
-                // `waiting` and one step further: a provider-limited pane will
-                // not un-wedge itself, and — unlike `stranded` or `dialog`,
-                // which one Enter in that pane clears — nothing done IN the
-                // terminal clears this one at all. It is also the only reason
-                // here whose blast radius is the whole group. Only `blocked`
-                // (an agent that explicitly said so) and `held-dialog` (which
-                // strands every other pane's reports too) outrank it.
-                let noun = if *panes == 1 { "pane" } else { "panes" };
-                (
-                    "provider-limit",
-                    format!(
-                        "{} limit reached — {panes} {noun} stopped; {}",
-                        p.display, p.remedy
-                    ),
-                )
             } else if self
                 .structured_pane(&a.id)
                 .is_some_and(|p| p.awaiting_human())
@@ -721,8 +591,6 @@ impl OrchRegistry {
                 ("stranded", stranded_detail(&a.name, note.blocker))
             } else if waiting {
                 ("waiting", format!("{} is waiting on a prompt", a.name))
-            } else if report == Some("done") {
-                ("report", format!("{} reported done — review & merge", a.name))
             } else if let Some(&count) = question_of.get(a.id.as_str()) {
                 // Non-urgent amber, like `gate` — a question is a decision
                 // waiting on the human's own pace, not a wedged pane.
@@ -849,33 +717,6 @@ impl OrchRegistry {
         out
     }
 
-    /// Decide which current attention items warrant a fresh desktop toast:
-    /// their group opted in, the reason is an event (not the persistent `gate`
-    /// board state, which the board highlight already surfaces), and this
-    /// (agent, reason) hasn't been toasted yet. Records only what actually
-    /// fires — so enabling notifications surfaces already-pending attention —
-    /// and prunes cleared/changed entries so a fresh onset toasts again.
-    /// Returns the agent ids to toast; pure w.r.t. the OS, so the policy is
-    /// testable without firing a real notification.
-    pub fn attention_toast_targets(&self, items: &[AttentionItem]) -> Vec<String> {
-        let notify = self.notify_groups.lock_safe().clone();
-        let mut toasted = self.attn_emitted.lock_safe();
-        let mut fire = Vec::new();
-        for i in items {
-            let already = toasted.get(&i.agent_id).map(|p| p == i.reason).unwrap_or(false);
-            if !already && i.reason != "gate" && notify.contains(i.group.as_str()) {
-                fire.push(i.agent_id.clone());
-                toasted.insert(i.agent_id.clone(), i.reason.to_string());
-            }
-        }
-        // Drop ledger entries whose attention cleared or whose reason changed,
-        // so the same pane can toast again on a genuinely new onset.
-        let current: HashMap<&str, &str> =
-            items.iter().map(|i| (i.agent_id.as_str(), i.reason)).collect();
-        toasted.retain(|id, reason| current.get(id.as_str()) == Some(&reason.as_str()));
-        fire
-    }
-
     /// One full attention cycle: read pty snapshots, compute the attention set,
     /// fire toasts for newly-attention panes in opted-in groups, and push the
     /// whole set to the frontend. Called on a timer by `start_attention`.
@@ -909,22 +750,6 @@ impl OrchRegistry {
         let items = self.attention_scan(
             now, &outputs, &tails, &last_inputs, &p_out, &p_tails, &p_ins, &agent_ptys,
         );
-        for id in self.attention_toast_targets(&items) {
-            if let Some(i) = items.iter().find(|i| i.agent_id == id) {
-                // #904: `AttentionItem.group` is a display slot and is EMPTY
-                // for a plain pane. Parse rather than trust: an empty id used
-                // to resolve to `root.join("")` — the orchestration root
-                // itself — so a toast for a group-less pane would have
-                // appended to an `audit.jsonl` in the root. Unreachable today
-                // (only real groups are in `notify_groups`) and now
-                // unreachable by construction. The toast still fires.
-                if let Ok(g) = GroupId::parse(&i.group) {
-                    self.audit(&g, brand::AUDIT_ACTOR, "attention-toast",
-                        json!({ "agent": i.agent_id, "reason": i.reason }));
-                }
-                notify_desktop(&format!("orrerix · {}", i.name), &i.detail);
-            }
-        }
         // #1702: bound BEFORE the branch, for `emit_session_learned`'s reason
         // one screen up — an `if let` scrutinee's temporaries live for the whole
         // body in edition 2021, so branching on `self.app.lock_safe().clone()`

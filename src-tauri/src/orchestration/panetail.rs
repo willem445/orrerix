@@ -32,9 +32,6 @@ pub(in crate::orchestration) struct PaneTailSignals {
     /// The pane's tail looks like an interactive prompt awaiting an answer
     /// (`prompt_wait_detected`) — one input to the `waiting` reason.
     pub(in crate::orchestration) shaped: bool,
-    /// The provider spend/usage limit this pane is sitting on, if any
-    /// (`providerlimit::limit_in_tail`).
-    pub(in crate::orchestration) limit: Option<&'static providerlimit::LimitPattern>,
 }
 
 /// One pane's attention-scan tail: a BOUNDED raw read of its output ring,

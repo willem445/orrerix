@@ -629,24 +629,6 @@ pub struct OrchRegistry {
     /// desktop toast only once per attention onset (the event itself is
     /// re-emitted every tick and the frontend badges idempotently).
     pub(super) attn_emitted: TrackedMutex<HashMap<String, String>>,
-    /// **agent id → the [`providerlimit`] provider id whose refusal that pane is
-    /// showing** (#2811 S5b), rewritten WHOLE by every `attention_tick`.
-    ///
-    /// The review driver holds a drive whose panes are stopped on a provider's
-    /// spend limit, and it must not grow a pane-text reader of its own to know
-    /// that: plan-2504 is explicit that the attention scan owns the one
-    /// pane-text classifier, and a second scanner would be a second answer that
-    /// can disagree with the chip the human is looking at. So the scan — which
-    /// already computes this every three seconds, off the MASKED tail, with the
-    /// paragraph-start anchor — publishes what it found and `rdtick` reads it.
-    ///
-    /// **Rewritten whole rather than updated**, so a pane that recovered simply
-    /// stops appearing and no clearing path has to be remembered. An empty map
-    /// therefore means "no pane is limited" AND "the scan has not run", which
-    /// are deliberately the same answer here: both are `None` in
-    /// `DriveFacts::provider_limited`, and that field's doc argues the fail
-    /// direction — a drive is never held on a reading orrerix could not make.
-    pub(super) attn_provider_limit: TrackedMutex<HashMap<String, String>>,
     /// Attention routing (#496 PR-C): agent id → the stranded-delivery state
     /// of its pane — a delivery the late monitor declared `Failed`, and
     /// whether loomux is self-healing it or needs the human. Latched (unlike
@@ -685,55 +667,6 @@ pub struct OrchRegistry {
     /// beside each other in `attention_tick`'s `reason` match, never merged
     /// into one.
     pub(super) attn_question_held: TrackedMutex<HashSet<String>>,
-    /// Groups with desktop notifications enabled (durable `notify` marker file).
-    pub(super) notify_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Autonomous mode (#83): groups whose orchestrator is idle-ticked to run its
-    /// monitoring/intake cadence unattended. Durable via an `autonomous` marker
-    /// file whose *content* is the enable-time usage-token anchor (see
-    /// `set_autonomous` / `autonomy_anchor`), so budget metering survives restarts.
-    pub(super) autonomous_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Autonomous mode (#83): groups where the orchestrator may merge an
-    /// adequately-tested PR itself instead of holding at the human merge gate.
-    /// Default OFF (absent) = today's behavior (human merges). Durable
-    /// `auto_merge` marker file, mirroring `notify`/`paused`. The behavior lives
-    /// in the orchestrator template; the backend stores/exposes the flag and
-    /// mirrors it into the orchestrator's kickoff config.
-    pub(super) auto_merge_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Autonomous mode (#83): groups where the orchestrator may publish a
-    /// release/tag itself (`gh release …`, pushing a `v*` tag) instead of needing a
-    /// per-tag human grant. **Independent of `auto_merge`** — the human can allow
-    /// auto-merge while keeping releases manual, or opt into both. Default OFF
-    /// (absent), so turning autonomous on never surprise-publishes. Durable
-    /// `auto_release` marker; gated behind autonomous exactly like `auto_merge`.
-    pub(super) auto_release_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Full autonomy (#778): groups whose orchestrator self-selects eligible work
-    /// on its idle tick instead of waiting for the human's opt-in label funnel.
-    /// A dependent toggle of autonomous mode exactly like `auto_merge` /
-    /// `auto_release` — enabling requires autonomous ON, and autonomous-off or a
-    /// budget suspension force-clears it. Durable `full_autonomy` marker whose
-    /// *content* is the enable-time goal string (the autonomous marker's
-    /// anchor-in-content precedent: consent and its parameter captured together).
-    pub(super) full_autonomy_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Supervised dangerous mode (#83): groups where the human — present and
-    /// supervising — has authorized the orchestrator to merge/release itself
-    /// WITHOUT being autonomous. Default OFF. **Mutually exclusive with
-    /// `autonomous`**: enabling autonomous force-clears this, and enabling this is
-    /// rejected while autonomous. Durable `dangerous_mode` marker; the gate's single
-    /// decision point allows a privileged action via `(dangerous && !autonomous)`.
-    pub(super) dangerous_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Groups that opted BACK OUT of the #260 default (delegate panes open
-    /// docked/minimized so a burst of spawns doesn't crowd the orchestrator
-    /// out of focus) and want every spawned pane to open expanded into the
-    /// split tree, matching pre-#260 behavior. Default OFF (absent) = the new
-    /// minimize-on-spawn default applies; presence is the opt-out, so this
-    /// set's *meaning* is inverted from `notify_groups`/`autonomous_groups`
-    /// (there, presence enables a default-off feature; here, presence
-    /// disables a default-on one). Durable `spawn_expanded` marker file.
-    pub(super) spawn_expanded_groups: TrackedMutex<HashSet<GroupId>>,
-    /// Autonomous mode (#83): per-group idle-tick delivery timestamps (Unix-ms)
-    /// for the `MAX_IDLE_TICKS_PER_HOUR` backstop; pruned to the trailing hour on
-    /// each check. The runaway analogue of `spawn_times`.
-    pub(super) idle_tick_times: TrackedMutex<HashMap<GroupId, Vec<u64>>>,
     /// Which opencode-store degrade (#722) has already been audited for a
     /// group, so a persistent one costs one line instead of one per poll.
     ///
@@ -791,13 +724,6 @@ pub struct OrchRegistry {
     /// per-live-agent, in-memory only (see `notify.rs`'s module doc and the
     /// design note's persistence rationale).
     pub(super) watches: TrackedMutex<HashMap<String, notify::Watch>>,
-    /// Named lock resources (#858): per-group live lock state, keyed by group
-    /// id and built lazily from that group's declared `resources:` block. Same
-    /// lifetime class as `watches` — **in-memory only, deliberately**: every
-    /// pane that could have held a lock dies with the process, so a lock file
-    /// surviving a restart could only ever describe holders that no longer
-    /// exist.
-    pub(super) locks: TrackedMutex<HashMap<GroupId, locks::LockTable>>,
     /// Cross-workspace channels (#271): human-connected sets of two-or-more
     /// agent panes that may span different groups, keyed by channel id. Same
     /// lifetime class as `watches` — in-memory only, no persistence across a
@@ -1027,5 +953,12 @@ impl OrchRegistry {
                 on_refused()
             }
         }
+    }
+}
+
+impl OrchRegistry {
+    /// The in-memory record of one group, if it is registered.
+    pub fn group(&self, id: &str) -> Option<GroupInfo> {
+        self.groups.lock_safe().get(id).cloned()
     }
 }

@@ -235,8 +235,8 @@ impl OrchRegistry {
         text: &str,
         pty_id: u32,
         id: u64,
-        reason: RefusalReason,
     ) {
+        let reason = "unprocessable";
         let removed = self.queues.mutate(group, self, |queues| {
             let removed = match queues.get_mut(&pty_id) {
                 Some(q) if q.front().is_some_and(|f| f.id == id) => {
@@ -257,9 +257,8 @@ impl OrchRegistry {
         });
         if removed {
             self.audit(group, brand::AUDIT_ACTOR, "delivery-dropped", json!({
-                "id": id, "reason": reason.as_str(), "to": agent_id, "from": from,
+                "id": id, "reason": reason, "to": agent_id, "from": from,
                 "bytes": text.len(), "preview": queue::dropped_payload_preview(text),
-                "consequence": reason.consequence(),
             }));
         } else {
             // #633: the branch that used to write NOTHING. The pop is
@@ -277,43 +276,13 @@ impl OrchRegistry {
             // still there), and `front_door_refusals` skips it for that same
             // reason — one loss, one row.
             self.audit(group, brand::AUDIT_ACTOR, "delivery-withdraw-missed", json!({
-                "queued_id": id, "reason": reason.as_str(), "to": agent_id, "from": from,
+                "queued_id": id, "reason": reason, "to": agent_id, "from": from,
                 "pty": pty_id,
                 "consequence": "the sender was told this delivery failed, but the entry was no \
                                 longer at the front of the queue and is STILL QUEUED — it is \
                                 reported as an orphan by id, not as a refusal",
             }));
         }
-    }
-
-    /// #633: audit a delivery `deliver_prompt_as` refused BEFORE it ever
-    /// reached the queue — a dead target, or one with no terminal bound yet.
-    ///
-    /// Deliberately shaped like `enqueue_text`'s `queue-full-at-call` line so
-    /// `front_door_refusals` reads one row shape, with two differences that are
-    /// facts rather than omissions: no `id` (nothing was minted, so nothing for
-    /// `queue::orphaned_queue_entries` to open or close) and no `depth`/
-    /// `enqueue_reason` (admission was never attempted — a `0` there would be a
-    /// measurement nobody took, reading as "the pane was empty").
-    ///
-    /// It carries `text` in full, unlike the queue-full line, because it is
-    /// written BEFORE `deliver_prompt`'s own `prompt` line and so has nothing to
-    /// pair with. See `front_door_refusals`'s doc for why the `prompt` write is
-    /// not simply moved above these refusals instead.
-    pub(in crate::orchestration) fn audit_delivery_refused(
-        &self,
-        group: &GroupId,
-        agent_id: &str,
-        from: &str,
-        text: &str,
-        reason: RefusalReason,
-    ) {
-        self.audit(group, brand::AUDIT_ACTOR, "delivery-dropped", json!({
-            "to": agent_id, "reason": reason.as_str(), "from": from,
-            "bytes": text.len(), "preview": queue::dropped_payload_preview(text),
-            "text": text,
-            "consequence": reason.consequence(),
-        }));
     }
 
     /// #576: these bytes just went to `pty_id`. A line its producer marked
@@ -848,90 +817,6 @@ impl OrchRegistry {
         // than racing it. The recursion terminates by construction: a delivery
         // can only push depth UP, and the edge below is the one edge an
         // increase cannot produce.
-        if prev == queue::CapacityState::Full && state != queue::CapacityState::Full {
-            self.announce_refusal_roster(group, &agent_id);
-        }
-    }
-
-    /// #658: tell `agent_id`'s pane what it refused while its queue was full,
-    /// once per drain, in one bounded coalesced line.
-    ///
-    /// **The channel is chosen the way #578 chose it.** An orchestrator's own
-    /// pane cannot be told by a delivery — a prompt about that pane's blocked
-    /// deliveries queues behind the very block it reports — so the roster is
-    /// parked in [`OrchNoticeInbox`] and rides back on the orchestrator's next
-    /// MCP tool result. Every other pane is told by an ordinary delivery. Both
-    /// carry the identical string, so the recipient reads the same words
-    /// whichever way it arrived.
-    ///
-    /// **It obeys the cap it reports on.** The delivery goes in under
-    /// [`queue::EnqueueReason::RefusalRoster`], whose `cap_headroom` is zero —
-    /// unlike the pause-loss notice, this one fires on the edge where depth just
-    /// came DOWN, so it has room by construction and needs no exemption. If a
-    /// concurrent arrival takes that slot anyway the roster is refused like
-    /// anything else, the audit line says `delivered: false`, the watermark does
-    /// NOT advance, and the same refusals are re-derived at the next drain.
-    ///
-    /// **Not marked maskable, and that is a decision (#661).**
-    /// `mark_notice_maskable` is a per-field producer promise that every span of
-    /// a notice was composed by loomux or called in by an agent OTHER than the
-    /// recipient. This line fails that on its face: its previews are payload
-    /// text authored by whoever sent the refused delivery, echoed back into the
-    /// recipient's own pane. Claiming them would let a sender place chosen text
-    /// into another pane's masked record — the injection surface the
-    /// default-closed rule exists to keep shut — so the roster keeps the
-    /// default, exactly as the queue notices next to it do
-    /// (`deliver_relayed_to_root`'s why-comment). The cost of not
-    /// opting in is a gate that holds slightly too long, never a release.
-    /// Distinct, despite the shared vocabulary, from the single-line rule
-    /// [`OrchNoticeInbox::park`] asserts: that is #576's pane-tail masking of
-    /// loomux's OWN framing, which this line satisfies by leading with
-    /// [`NOTICE_MARKER`] and never wrapping to a second line.
-    ///
-    /// Reads the audit window rather than any in-memory tally — see
-    /// [`refusal_roster`] for why the log is the record. That read happens on
-    /// this edge only, never per delivery.
-    fn announce_refusal_roster(&self, group: &GroupId, agent_id: &str) {
-        let (entries, window_truncated) = self.audit_log_windowed(group);
-        let roster = refusal_roster(&entries, agent_id, window_truncated);
-        // Nothing was refused since the last roster — the ordinary case, and
-        // the one that must add nothing to a pane and no line to the log. Same
-        // early return, for the same reason, as `announce_pause_suppression`'s.
-        let Some(text) = refusal_roster_notice(&roster) else { return };
-        let target_is_orchestrator =
-            self.agent(agent_id).map(|a| a.role == Role::Orchestrator).unwrap_or(false);
-        let outcome = if target_is_orchestrator {
-            self.orch_notice_inbox
-                .lock_safe()
-                .entry(group.clone())
-                .or_default()
-                .park(&text);
-            Ok(())
-        } else {
-            self.deliver_prompt_as(
-                agent_id, &text, brand::AUDIT_ACTOR, Delivery::MidSession,
-                queue::EnqueueReason::RefusalRoster,
-            )
-        };
-        self.audit(group, brand::AUDIT_ACTOR, REFUSAL_ROSTER_ACTION, json!({
-            "to": agent_id,
-            "count": roster.items.len(),
-            "total": roster.total,
-            "omitted": roster.omitted,
-            "resent": roster.items.iter().filter(|i| i.resent).count(),
-            // The watermark itself (#658). Read back by the NEXT roster, and
-            // only off a line that also says `delivered: true`.
-            "through_ms": roster.through_ms,
-            "at_through": roster.at_through,
-            "window_truncated": roster.window_truncated,
-            "channel": if target_is_orchestrator { "orchestrator-inbox" } else { "pane-delivery" },
-            "delivered": outcome.is_ok(),
-            "error": outcome.as_ref().err(),
-            // #578's rule: a relay held in memory is one a restart loses, so
-            // the line carries the text it relayed rather than a record that
-            // one existed. Capped like every other notice the log quotes.
-            "text": text.chars().take(NOTICE_AUDIT_TEXT_CAP).collect::<String>(),
-        }));
     }
 
     /// Pop `id` off the FRONT of `pty_id`'s queue if it's still there (the

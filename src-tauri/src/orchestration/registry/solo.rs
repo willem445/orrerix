@@ -183,11 +183,6 @@ impl OrchRegistry {
                     Path::new(cwd),
                     Containment::None,
                     false,
-                    // No block, so no knobs — and no argv-seam CLI reached
-                    // from here reads them anyway: codex, the one that would,
-                    // is handled above.
-                    workflow::ModelKnobs::default(),
-                    &PersonaInject::default(),
                 )?
                 .path;
             let args = match cli {

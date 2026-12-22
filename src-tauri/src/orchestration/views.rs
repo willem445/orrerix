@@ -105,7 +105,7 @@ use loomux_engine::published::{Published, Stamped};
 
 use crate::obs::LockExt;
 
-use super::{mergeqview, GroupId, OrchRegistry, USAGE_POLL_MAX_AGE};
+use super::{GroupId, OrchRegistry, USAGE_POLL_MAX_AGE};
 
 /// How often the publisher recomputes. Equal to `USAGE_POLL_MAX_AGE`, so a
 /// payload served to the group view's 2 s poll is never staler than the memo
@@ -520,11 +520,9 @@ impl ViewPublisher {
         let started = Instant::now();
         let partial = Cell::new(false);
 
-        let summary = Self::section(
-            &partial,
-            || previous.map(|p| p.summary.clone()).unwrap_or(Value::Null),
-            || reg.group_summary(group),
-        );
+        // The roster summary is not published any more: no group has a roster to
+        // summarise, and the frontend reads it as optional.
+        let summary = Value::Null;
         let usage = Self::section(
             &partial,
             || previous.map(|p| p.usage.clone()).unwrap_or(Value::Null),
@@ -543,67 +541,8 @@ impl ViewPublisher {
         // `view: None` is not a new degrade: it is the "not leased yet" state
         // both payload builders already render, and `viewstale.ts`'s
         // `view_ready` ladder already re-asks on it.
-        let view = if leased {
-            self.view_tier_computes.fetch_add(1, Ordering::Relaxed);
-            let prev = previous.and_then(|p| p.view.as_ref());
-            let tier_partial = Cell::new(false);
-            let mut tier = Some(GroupViewTier {
-                paused: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.paused),
-                    || reg.is_paused(group),
-                ),
-                notify: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.notify),
-                    || reg.notify_enabled(group),
-                ),
-                spawn_expanded: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.spawn_expanded),
-                    || reg.spawn_expanded(group),
-                ),
-                autonomy: Self::section(
-                    &partial,
-                    || prev.map(|v| v.autonomy.clone()).unwrap_or(Value::Null),
-                    || reg.autonomy_state_within(group, VIEW_USAGE_MAX_AGE),
-                ),
-                watches: Self::section(
-                    &partial,
-                    || prev.map(|v| v.watches.clone()).unwrap_or(Value::Null),
-                    || reg.group_watches(group),
-                ),
-                workflow: Self::section(
-                    &partial,
-                    || prev.map(|v| v.workflow.clone()).unwrap_or(Value::Null),
-                    || reg.workflow_status(group),
-                ),
-                merge_queue: Self::section(
-                    &partial,
-                    || prev.map(|v| v.merge_queue.clone()).unwrap_or(Value::Null),
-                    || mergeqview::merge_queue_view(&reg.group_dir(group)),
-                ),
-                locks: Self::section(
-                    &partial,
-                    || prev.map(|v| v.locks.clone()).unwrap_or(Value::Null),
-                    || reg.lock_state(group),
-                ),
-            });
-            // The tier is WITHHELD when a section of it went busy with nothing
-            // to inherit — `prev` is `None`, so the three booleans would have
-            // fabricated `false`. Its partial-ness still counts toward the
-            // group, because the group IS partial: it was asked for a view tier
-            // and could not produce one.
-            if tier_partial.get() {
-                partial.set(true);
-                if prev.is_none() {
-                    tier = None;
-                }
-            }
-            tier
-        } else {
-            None
-        };
+        let _ = leased;
+        let view: Option<GroupViewTier> = None;
 
         let partial = partial.get();
         // A group that kept a section's previous value keeps that value's AGE

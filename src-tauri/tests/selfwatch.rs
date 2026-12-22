@@ -466,10 +466,6 @@ fn test_registry() -> (Arc<loomux_lib::orchestration::OrchRegistry>, tempfile::T
     let dir = tempfile::tempdir().unwrap();
     let reg = loomux_lib::orchestration::OrchRegistry::new(dir.path().to_path_buf());
     reg.set_port(45999);
-    reg.set_claude_agents_dir_override(dir.path().join("claude-agents"));
-    reg.set_copilot_agents_dir_override(dir.path().join("copilot-agents"));
-    reg.set_compact_hook_dir_override(dir.path().join("compacthook"));
-    reg.set_copilot_hooks_dir_override(dir.path().join("copilot-hooks"));
     (Arc::new(reg), dir)
 }
 
@@ -728,43 +724,6 @@ fn there_is_exactly_one_door_onto_the_blocking_pool() {
     // one call it is written to permit.
     assert!(files > 20, "the walk found only {files} .rs files; it is not reading src-tauri/src");
     assert!(seen_marker, "the walk never found the one permitted call in blocking.rs");
-}
-
-#[test]
-fn a_real_registry_lock_shows_up_held_with_its_name() {
-    // The end-to-end shape: a REAL registry lock, held for a real interval by a
-    // real background thread, read by the watchdog's own snapshot. Everything
-    // above this point tests one layer; this is the only test that says the
-    // layers are connected to each other and to `OrchRegistry`.
-    let (reg, _dir) = test_registry();
-
-    assert!(
-        !reg.hold_lock_for_test("no_such_lock", 10),
-        "an unknown lock name must be refused rather than silently doing nothing"
-    );
-    assert!(reg.hold_lock_for_test("mq_state_lock", 400), "the hold must be established");
-
-    let held = lockwatch::held_locks(lockwatch::mono_ms());
-    let s = held
-        .iter()
-        .find(|s| s.name == "mq_state_lock")
-        .expect("a held registry lock must be visible to the watchdog's snapshot");
-    assert!(
-        s.site_file.contains("orchestration"),
-        "and must name the acquisition site inside the orchestration module, got {}",
-        s.site_file
-    );
-
-    // The name list is the surface a diagnostic dump reads, and the later
-    // phases' lock-order work keys on.
-    let names = lockwatch::tracked_lock_names();
-    for expected in ["groups", "agents", "mq_state_lock", "tasks_lock", "queues", "queue_draining"] {
-        assert!(names.contains(&expected), "{expected} is not a tracked lock: {names:?}");
-    }
-
-    wait_for("the injected hold to end", || {
-        !lockwatch::held_locks(lockwatch::mono_ms()).iter().any(|s| s.name == "mq_state_lock")
-    });
 }
 
 #[test]

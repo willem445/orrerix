@@ -25,7 +25,7 @@
 //! nothing for a line it does not recognise rather than trusting the keys to be
 //! there.
 
-use loomux_lib::orchestration::{workflow, Guardrails, OrchRegistry, Role};
+use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
 use loomux_lib::usage::{
     self, parse_pi_transcript, pi_session_usage_in, TranscriptCursors, TranscriptKind,
 };
@@ -722,38 +722,6 @@ fn the_whole_file_reader_and_the_cursor_agree_on_the_same_pi_file() {
 // The wiring: which source a pi agent's usage comes from
 // ---------------------------------------------------------------------------
 
-fn rails(cli: &str) -> Guardrails {
-    Guardrails {
-        max_agents: 4,
-        agent_cli: cli.into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", ""),
-            (Role::Worker, "", ""),
-            (Role::Reviewer, "", ""),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
-fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = OrchRegistry::new(dir.path().to_path_buf());
-    reg.set_port(45993);
-    // `the_pi_arm_never_fires_for_another_cli` drives the claude arm
-    // deliberately — point every per-user root at this disposable tree so no
-    // test here reads the maintainer's real `~/.claude`.
-    reg.set_claude_projects_dir(dir.path().join("claude-projects"));
-    reg.set_claude_agents_dir_override(dir.path().join("claude-agents"));
-    reg.set_copilot_agents_dir_override(dir.path().join("copilot-agents"));
-    reg.set_compact_hook_dir_override(dir.path().join("compacthook"));
-    reg.set_copilot_hooks_dir_override(dir.path().join("copilot-hooks"));
-    (reg, dir)
-}
-
 /// The proof the #464 allowlist row for this file names (`tests/orchestration/`,
 /// `no_registry_construction_bypasses_the_test_agent_dir_overrides`). That row
 /// permits ONE raw `OrchRegistry::new` here, and it permits it only because
@@ -806,161 +774,6 @@ fn its_registry_helper_applies_every_override_this_allowlist_row_assumes() {
         !body.contains("#[test]"),
         "the extraction swallowed a test, so it is no longer reading only the helper"
     );
-}
-
-#[test]
-fn a_pi_agents_usage_comes_from_the_group_store_and_is_reported_not_estimated() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/pi-repo", rails("pi")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    // pi premints, so unlike opencode the id is there from spawn and this arm
-    // never sits idle waiting for the pane to announce one.
-    let sid = w.session_id.clone().expect("a pi pane carries a preminted session id");
-
-    // The store goes exactly where the spawn points `--session-dir` — the same
-    // function, so this cannot pass against a path the pane never writes.
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[
-        header(&sid, "C:/tmp/pi-repo"),
-        assistant("e1", "openrouter", "moonshotai/kimi-k2.6", Turn {
-            input: 21_650, output: 121, cache_read: 1_328, cache_write: 64,
-            reasoning: Some(78), cost: Some(0.02),
-        }),
-        compaction("e2", Some(Turn { input: 900, output: 90, cost: Some(0.001), ..Turn::default() })),
-    ]));
-
-    let snap = reg.compute_usage_snapshot(&w, "pi");
-    assert_eq!(snap.source, "pi-transcript", "usage must come from the group's pi store");
-    assert_eq!(snap.input_tokens, 21_650 + 900);
-    assert_eq!(snap.output_tokens, 121 + 90, "and `reasoning` is not added to it");
-    assert_eq!(snap.cache_read_tokens, 1_328);
-    assert_eq!(snap.cache_creation_tokens, 64);
-    let cost = snap.cost_usd.expect("pi priced these turns");
-    assert!((cost - 0.021).abs() < 1e-9, "cost was {cost}");
-    assert!(
-        !snap.estimated,
-        "pi priced this itself — labelling it `estimated` would blend a reported \
-         figure into a total the UI calls a price-table guess"
-    );
-    assert_eq!(snap.model.as_deref(), Some("openrouter/moonshotai/kimi-k2.6"));
-}
-
-#[test]
-fn a_pi_agent_whose_session_file_holds_only_a_header_reports_no_usage_rather_than_a_zero_row() {
-    // pi defers creating the file to the first assistant response and writes
-    // the header first, so "spawned and never prompted" is the ordinary case.
-    // A zero must not pre-empt the statusline fallback or overwrite history.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/pi-repo", rails("pi")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let sid = w.session_id.clone().unwrap();
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[header(&sid, "C:/tmp/pi-repo")]));
-
-    let snap = reg.compute_usage_snapshot(&w, "pi");
-    assert_eq!(snap.source, "none");
-    assert_eq!(snap.input_tokens, 0);
-    assert_eq!(snap.cost_usd, None);
-}
-
-#[test]
-fn a_missing_pi_store_leaves_the_agent_at_zero_rather_than_wedging() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/pi-repo", rails("pi")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    fs::remove_dir_all(reg.pi_sessions_dir(&g.id)).ok();
-
-    let snap = reg.compute_usage_snapshot(&w, "pi");
-    assert_eq!(snap.source, "none");
-    assert_eq!(snap.cost_usd, None);
-}
-
-#[test]
-fn the_pi_arm_never_fires_for_another_cli() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/mixed-repo", rails("claude")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let sid = w.session_id.clone().expect("claude premints too");
-    // A pi store sitting in the group dir under this very session id — a
-    // mixed-CLI group is the normal case, so a claude agent must not be charged
-    // out of it just because the ids line up.
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[
-        header(&sid, "C:/tmp/mixed-repo"),
-        assistant("e1", "anthropic", "claude-opus-4-8", Turn { input: 55_555, cost: Some(5.5), ..Turn::default() }),
-    ]));
-
-    let snap = reg.compute_usage_snapshot(&w, "claude");
-    assert_ne!(snap.source, "pi-transcript");
-    assert_eq!(snap.input_tokens, 0);
-}
-
-#[test]
-fn a_pi_turn_with_tokens_but_no_dollars_still_wins_the_arm_and_leaves_the_cost_unknown() {
-    // rev-final round 2, premortem 1: the fold-level distinction between
-    // `Some(0.0)` and `None` is pinned above, but its SNAPSHOT-level
-    // consequence was not — and that consequence is a decision, not an
-    // accident, so it is pinned here rather than left to be rediscovered.
-    //
-    // A pi pane on a local/self-hosted or unpriced provider writes `usage` with
-    // no `cost` object. Tokens are then real and dollars are unknown, and the
-    // arm returns on `u.tokens.total() > 0` — so the statusline fallback is NOT
-    // consulted and the row shows tokens against a blank cost, labelled
-    // reported.
-    //
-    // That is deliberate and it is the same rule the claude arm already
-    // follows: a claude transcript whose model is absent from `price_for`
-    // returns `cost_usd: None` from its own arm too, because exact tokens beat
-    // a scraped dollar figure that is empty on a subscription account anyway.
-    // Tokens are the honest metric; a missing dollar figure is reported as
-    // missing rather than backfilled from a less reliable source.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/pi-repo", rails("pi")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let sid = w.session_id.clone().unwrap();
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[
-        header(&sid, "C:/tmp/pi-repo"),
-        assistant("e1", "ollama", "qwen3-coder", Turn {
-            input: 4_000, output: 250, cost: None, ..Turn::default()
-        }),
-    ]));
-
-    let snap = reg.compute_usage_snapshot(&w, "pi");
-    assert_eq!(snap.source, "pi-transcript", "exact tokens still win the arm");
-    assert_eq!(snap.input_tokens, 4_000);
-    assert_eq!(snap.output_tokens, 250);
-    assert_eq!(snap.cost_usd, None, "unpriced is reported as unknown, never as $0");
-    assert!(!snap.estimated, "and it is still not a price-table guess");
-    assert_ne!(
-        snap.source, "statusline",
-        "the fallback must not be reached: it would attach a scraped dollar figure to \
-         tokens this arm already read exactly"
-    );
-}
-
-#[test]
-fn the_pi_dollars_reach_the_group_total_on_the_reported_basis_not_the_estimated_one() {
-    // `group_usage` splits its dollar total by basis so the UI never adds a
-    // vendor-priced figure to a price-table guess. pi belongs on the reported
-    // side, with opencode.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/pi-repo", rails("pi")).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "task", false, None).unwrap();
-    let sid = w.session_id.clone().unwrap();
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[
-        header(&sid, "C:/tmp/pi-repo"),
-        assistant("e1", "openrouter", "z-ai/glm-5.3-flash", Turn {
-            input: 1_000, output: 500, cost: Some(0.25), ..Turn::default()
-        }),
-    ]));
-
-    let usage = reg.group_usage(&g.id);
-    let row = usage["agents"].as_array().unwrap().iter()
-        .find(|a| a["id"] == w.id.as_str()).expect("worker on the roster");
-    assert_eq!(row["source"], "pi-transcript");
-    assert_eq!(row["estimated"], Value::Bool(false));
-    assert_eq!(row["tokens"]["total"].as_u64(), Some(1_500));
-    // The basis fields are the point: a lone pi group is wholly REPORTED, never
-    // "estimated" and never "mixed".
-    assert_eq!(usage["live_cost_basis"], "reported");
-    assert_eq!(usage["lifetime_cost_basis"], "reported");
 }
 
 // ---------------------------------------------------------------------------

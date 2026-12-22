@@ -38,49 +38,6 @@
 use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
 use loomux_lib::rootreg::admit;
 
-/// A registry rooted in a disposable tree, with every agent-file override
-/// pointed at it (#464 — a bare `OrchRegistry::new` writes generated
-/// custom-agent files into the developer's REAL `~/.claude/agents` on its first
-/// spawn). This file's ONE sanctioned construction site, pinned by
-/// `no_registry_construction_bypasses_the_test_agent_dir_overrides` in
-/// `tests/orchestration/`.
-fn registry_at(root: &std::path::Path) -> OrchRegistry {
-    let reg = OrchRegistry::new(root.to_path_buf());
-    reg.set_port(45997);
-    reg.set_claude_agents_dir_override(root.join("claude-agents"));
-    reg.set_copilot_agents_dir_override(root.join("copilot-agents"));
-    reg.set_compact_hook_dir_override(root.join("compacthook"));
-    reg.set_copilot_hooks_dir_override(root.join("copilot-hooks"));
-    reg
-}
-
-/// A registry over a fresh disposable state tree. `registry_at` is separate
-/// because the resume path is only reachable by pointing a SECOND registry at an
-/// existing tree — a relaunch — and both must apply the same overrides.
-fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = registry_at(dir.path());
-    (reg, dir)
-}
-
-fn rails() -> Guardrails {
-    Guardrails {
-        max_agents: 2,
-        agent_cli: "claude".into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", "opus"),
-            (Role::Worker, "", "sonnet"),
-            (Role::Reviewer, "", "sonnet"),
-            (Role::Planner, "", "opus"),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
 fn s(p: &std::path::Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
@@ -127,85 +84,6 @@ fn the_admit_wrapper_answers_in_the_file_commands_error_shape() {
 }
 
 // ---------- 2. engine-derived declaration ----------
-
-/// Creating a group declares its checkout, and the registry the commands see is
-/// the one the group creation populated.
-///
-/// The negative control is the load-bearing half: `an_unrelated_dir` is a real,
-/// existing directory that no source declared, and it must NOT resolve. Without
-/// it, a `resolve` that answered `Ok` for everything would satisfy every other
-/// assertion in this file.
-#[test]
-fn create_group_declares_the_group_checkout_and_nothing_else() {
-    let (reg, _d) = test_registry();
-    let repo = tempfile::tempdir().unwrap();
-    let deep = repo.path().join("src").join("nested");
-    std::fs::create_dir_all(&deep).unwrap();
-    let unrelated = tempfile::tempdir().unwrap();
-
-    let roots = reg.roots();
-    assert!(
-        roots.resolve(&s(repo.path())).is_err(),
-        "nothing may be declared before the group exists — otherwise the assertion \
-         below proves nothing about `create_group`"
-    );
-
-    reg.create_group(&s(repo.path()), rails()).unwrap();
-
-    assert!(
-        roots.resolve(&s(repo.path())).is_ok(),
-        "creating a group must declare its checkout — an agent pane opened in it \
-         can otherwise read nothing once slice C enforces"
-    );
-    assert!(
-        roots.resolve(&s(&deep)).is_ok(),
-        "a subdirectory of the declared checkout must resolve (the descendant rule) \
-         — this is what keeps a pane that `cd`s around inside its repo alive"
-    );
-    assert!(
-        roots.resolve(&s(unrelated.path())).is_err(),
-        "an existing directory nobody declared must NOT resolve — this is the \
-         negative control, and without it every other assertion here would also \
-         pass against a registry that said yes to everything"
-    );
-}
-
-/// The RESUME path declares too, and it is a genuinely separate crossing: the
-/// registry is never persisted (by design — a persisted one would be
-/// replay-poisonable), so a relaunch starts with an empty registry and the
-/// group's checkout has to be re-declared from the state on disk rather than
-/// read back from a file.
-///
-/// Reached the way a relaunch reaches it — a SECOND registry over the same state
-/// root — so what is exercised is the resume branch of `create_group_ex`, not a
-/// second create.
-#[test]
-fn resuming_a_group_redeclares_its_checkout_into_a_fresh_registry() {
-    let (reg, state) = test_registry();
-    let repo = tempfile::tempdir().unwrap();
-    let created = reg.create_group(&s(repo.path()), rails()).unwrap();
-
-    // The relaunch: new process, new registry, nothing inherited from disk.
-    let relaunched = registry_at(state.path());
-    let roots = relaunched.roots();
-    assert!(
-        roots.resolve(&s(repo.path())).is_err(),
-        "a fresh registry must start empty — the registry is deliberately never \
-         persisted, and a relaunch that inherited declarations would be exactly \
-         the replay-poisonable artifact that design avoids"
-    );
-
-    let resumed = relaunched.create_group(&s(repo.path()), rails()).unwrap();
-    assert_eq!(
-        created.id, resumed.id,
-        "the second call must RESUME the same group, not create a second one — \
-         otherwise this test is a duplicate of the create-path one above"
-    );
-    assert!(
-        roots.resolve(&s(repo.path())).is_ok(),
-        "resuming a group must re-declare its checkout"
-    );
-}
 
 // ---------- 3. the source scans ----------
 

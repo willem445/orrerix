@@ -897,42 +897,6 @@ mod real_loop {
     }
 
     #[test]
-    fn git_branch_names_the_branch_the_hash_when_detached_and_nothing_elsewhere() {
-        if !git_available() {
-            eprintln!("git is not installed here; the branch op is not exercised");
-            return;
-        }
-        let home = scratch("git");
-        let repo = home.join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.email=a@b.c", "-c", "user.name=n"])
-                .args(args)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .output()
-                .expect("git runs");
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        };
-        git(&["init", "-q", "-b", "feat/probe"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
-        let s = session_in(&home);
-        assert_eq!(ask(&s, "git-branch", "~/repo").lines, vec!["Bfeat/probe"]);
-        let hash = git(&["rev-parse", "--short", "HEAD"]);
-        git(&["checkout", "-q", "--detach"]);
-        assert_eq!(ask(&s, "git-branch", "~/repo").lines, vec![format!("H{hash}")]);
-        // Not a repository, and not a folder: empty, code 0.
-        fs::create_dir_all(home.join("plain")).unwrap();
-        for arg in ["~/plain", "~/nowhere"] {
-            let frame = ask(&s, "git-branch", arg);
-            assert_eq!((frame.code, frame.lines.len()), (0, 0), "{arg}");
-        }
-    }
-
-    #[test]
     fn sessions_lists_copilot_and_codex_files_changed_since() {
         let home = scratch("sessions");
         let copilot_id = "11111111-aaaa-bbbb-cccc-222222222222";

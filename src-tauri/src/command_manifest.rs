@@ -84,25 +84,13 @@ pub const APP_COMMANDS: &[&str] = &[
     // gitwatch (2)
     "git_watch",
     "git_unwatch",
-    // orchestration (98 — COUNTED, by `scripts/command-roster.cjs`, which
+    // orchestration (32 — COUNTED, by `scripts/command-roster.cjs`, which
     // compares this number with the entries under it and with the protocol
     // note's roster table; `test/commandroster.test.ts` runs it. The
-    // parenthetical was hand-kept before that and read 94 over 95 entries.)
+    // parenthetical was hand-kept before that.)
     "agent_autopilot_flags",
     "agent_cli_knobs",
-    "create_orchestration",
-    "promote_to_orchestrator",
-    "bind_agent",
-    "orch_agent_renamed",
-    "orch_session_roles",
-    "orch_list_recorded",
-    "resume_orch_session",
     "orch_tasks",
-    "orch_audit",
-    "orch_usage_series",
-    "orch_merge_queue",
-    "orch_steer",
-    "orch_save_attachment",
     "orch_upsert_task",
     "orch_delete_task",
     "orch_delete_done_tasks",
@@ -111,52 +99,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "orch_delete_tasks",
     "orch_reorder_tasks",
     "orch_open_ref",
-    "orch_approve_task",
-    "orch_approve_tasks",
-    "orch_grant_merge",
-    "orch_grant_release",
-    "orch_request_changes",
-    "orch_start_task",
-    "orch_proceed_task",
-    "orch_pause_group",
-    "orch_resume_group",
-    "orch_group_paused",
-    "orch_ack_attention",
     "orch_ack_attention_pty",
-    "orch_dismiss_stranded",
-    "orch_notify_enabled",
-    "orch_set_notify",
-    "orch_spawn_expanded",
-    "orch_set_spawn_expanded",
-    "orch_set_max_agents",
-    "orch_set_autonomous",
-    "orch_set_auto_merge",
-    "orch_set_auto_release",
-    "orch_set_full_autonomy",
-    "orch_set_dangerous_mode",
-    "orch_set_autonomy_budget",
-    "orch_set_idle_tick_minutes",
-    "orch_set_idle_activity_floor",
-    "orch_set_compact_nudge_minutes",
-    "orch_request_compact",
-    "orch_set_compact_nudge_roles",
-    "orch_set_compact_nudge_min_context_percent",
-    "orch_set_compact_context_threshold",
-    "orch_autonomy",
-    "orch_group_usage",
-    "orch_group_summary",
-    "orch_group_view",
     "orch_strip_view",
-    "orch_workflow_preview",
-    "orch_workflow_list",
-    "orch_set_advanced_orchestrator",
-    "orch_workflow_switch_preview",
-    "orch_answer_pane_ui",
-    "orch_apply_workflow",
-    "orch_workflow_status",
-    "orch_group_watches",
-    "orch_lock_state",
-    "orch_mailbox_status",
     "orch_questions_list",
     "orch_question_answer",
     "orch_question_dismiss",
@@ -164,35 +108,20 @@ pub const APP_COMMANDS: &[&str] = &[
     "orch_needs_you_resolve",
     "orch_needs_you_dismiss",
     "orch_needs_you_clear",
-    "orch_end_group",
     "orch_channel_connect",
     "orch_channel_disconnect",
-    "orch_channel_list",
     "orch_channel_for_pane",
     "orch_channel_set_sender",
     "orch_solo_prepare",
     "orch_solo_bind",
-    "orch_lead_prepare",
-    "orch_lead_bind",
-    // #3679: the quick task — start a run, read it, act on it, and list the
-    // runs that have not ended.
-    "orch_quick_start",
-    "orch_quick_status",
-    "orch_quick_control",
-    "orch_quick_list",
     "orch_confirm_solo_copilot_autopilot",
     "orch_solo_adopt",
-    // #3831: the cache-age chip learns a solo or lead pane's session id.
+    // #3831: the cache-age chip learns a solo pane's session id.
     "orch_human_pane_session",
-    // #3318 F2: fork a delegate's session into a new agent pane.
-    "orch_fork_agent",
-    // #3318 F2 review round 1: the frontend's ack for a lead's self-fork.
-    "orch_fork_solo_result",
     // #3898: type copilot's `/fork <marker>` into a just-opened Solo fork pane.
     "orch_solo_fork_deliver",
-    // #3263 S3: the To-Do store's two commands. Orchestration-module
-    // commands like the rest, but not `orch_`-prefixed — the store is the
-    // human's, not a group's, and survives every group that reads it.
+    // #3263 S3: the To-Do store's two commands. Not `orch_`-prefixed — the
+    // store is the human's, not a pane's.
     "todo_snapshot",
     "todo_apply",
     // cliprobe (1)
@@ -226,17 +155,13 @@ pub const APP_COMMANDS: &[&str] = &[
     // obs (2)
     "take_startup_notice",
     "liveness_stamp",
-    // uistate (12)
+    // uistate (10)
     "load_ui_tabs",
     "save_ui_tabs",
     "load_settings",
     "save_settings",
     "load_ssh_profiles",
     "save_ssh_profiles",
-    // #3679: the quick task's saved instruction presets — user-level, like
-    // the SSH profiles above them.
-    "load_quick_presets",
-    "save_quick_presets",
     "load_board_prefs",
     "save_board_prefs",
     "load_session_log",

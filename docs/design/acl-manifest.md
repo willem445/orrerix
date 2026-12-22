@@ -81,13 +81,13 @@ codegen generates:
 | `gh-read` | 7 | auth status, issue/PR list and view, lifecycle activity |
 | `gh-write` | 4 | issue create/set-labels/comment, PR comment |
 | `gitwatch` | 2 | `git_watch`, `git_unwatch` |
-| `orch-read` | 26 | tasks, audit, session roles, autonomy/usage/summary, channel list, … |
-| `orch-control` | 59 | create/bind/steer/approve/grant-merge/grant-release, task & channel mgmt, autonomy settings, applying a named workflow to a live group, group lifecycle, solo and lead panes |
+| `orch-read` | 8 | repo task board, questions and needs-you lists, strip view, channel for a pane, per-CLI knobs, to-do snapshot |
+| `orch-control` | 24 | task board management, question and needs-you answers, channel connect/disconnect, solo pane prepare/bind/adopt, fork delivery, to-do apply |
 | `fileedit-read` | 5 | read file, list dir, search/list-files jobs |
 | `fileedit-write` | 2 | `ft_write_file`, `ft_replace` |
 | `filemgr-read` | 2 | `fm_list`, `fm_capabilities` |
 | `filemgr-write` | 7 | new folder/file, rename, delete, open, open-with, reveal |
-| `misc` | 24 | session listing, CLI probing, external editor, hashing, startup notice, UI tab state, voice |
+| `misc` | 32 | session listing, CLI probing, external editor, hashing, startup notice, UI tab state, voice |
 
 `src-tauri/permissions/sets/main-ui.toml` aggregates all 14 into one name
 (Tauri resolves a set's `permissions` list recursively, so a set can name

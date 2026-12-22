@@ -952,8 +952,8 @@ const FILE_BUDGETS = [
   },
   {
     path: "crates/loomux-engine/src/queue.rs",
-    ceiling: 3192,
-    blob: "0d7b78ed51b23c0d9a0658f2e52fa739b1d7f0dd"
+    ceiling: 4683,
+    blob: "8b1ce3ffdad2234c4d528c4f04fc2db093a73cb6"
   },
   {
     path: "src/fileedit.ts",

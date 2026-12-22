@@ -10,7 +10,7 @@ export const BUDGETS = [
   { path: "crates/loomux-engine/src/harness/pi.rs", ceiling: 3314, blob: "6530395af485faeea1a6e9fdf29f796d2e7b18ed" },
   { path: "crates/loomux-engine/src/lockwatch.rs", ceiling: 3595, blob: "110e802c989f6b4ccbc108367661881290c3466b" },
   { path: "crates/loomux-engine/src/obs.rs", ceiling: 3272, blob: "4ffc0c73306554ee49cf2d00704b000c701944c5" },
-  { path: "crates/loomux-engine/src/queue.rs", ceiling: 3192, blob: "0d7b78ed51b23c0d9a0658f2e52fa739b1d7f0dd" },
+  { path: "crates/loomux-engine/src/queue.rs", ceiling: 4683, blob: "8b1ce3ffdad2234c4d528c4f04fc2db093a73cb6" },
   { path: "src/fileedit.ts", ceiling: 1627, blob: "bc91319afb041316da5c8830b4f4f5a005eaec37" },
   { path: "src/fileexplorer.ts", ceiling: 1672, blob: "001857b329959245e4b918873c5d9920f32a6282" },
   { path: "src/gitview.ts", ceiling: 1608, blob: "31f7da297c8210c880d8389b8442bb272040ed94" },

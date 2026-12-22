@@ -974,36 +974,3 @@ fn context_the_scan_reaches_back_exactly_the_documented_bound_and_no_further() {
     assert_eq!(opencodedb::latest_assistant_context(&s.db(), SES).unwrap(), None, "one past the bound: not read");
 }
 
-fn summary_context(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str) -> serde_json::Value {
-    let s = reg.group_summary(group);
-    s["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent).unwrap()["context"].clone()
-}
-
-/// The actions `run_compact_nudge` audited for `agent`.
-fn audited(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str, action: &str) -> Vec<serde_json::Value> {
-    reg.audit_log(group)
-        .into_iter()
-        .filter(|e| e.action == action && e.detail["agent"] == agent)
-        .map(|e| e.detail)
-        .collect()
-}
-
-/// An opencode orchestrator with 150,000 tokens in context in a group that
-/// escalates at 50%. `over` is the group's window override.
-fn opencode_orchestrator_at_150k(over: Option<u64>) -> (OrchRegistry, tempfile::TempDir, loomux_lib::orchestration::GroupId, String) {
-    let (reg, d) = test_registry();
-    let rails = Guardrails {
-        compact_context_threshold_percent: 50,
-        compact_nudge_roles: vec!["orchestrator".into()],
-        context_window_tokens_override: over,
-        ..rails("opencode")
-    };
-    let g = reg.create_group("C:/tmp/opencode-escalate", rails).unwrap();
-    let o = reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    assert!(reg.associate_session(&g.id, &o.id, SES));
-    let db = reg.opencode_db_path(&g.id);
-    store(&db, &[Row { model: Some(JSON_MODEL), ..Row::new(SES) }]);
-    add_messages(&db, SES, &[msg("msg_0001", 1_000, assistant(Usage { input: 150_000, ..Usage::default() }))]);
-    (reg, d, g.id, o.id)
-}
-

@@ -1154,10 +1154,6 @@ fn the_codex_arm_never_fires_for_another_cli() {
 // #413 S4: the remembered rollout path, and escalation for a codex pane
 // ---------------------------------------------------------------------------
 
-fn audited(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str, action: &str) -> usize {
-    reg.audit_log(group).iter().filter(|e| e.action == action && e.detail["agent"] == agent).count()
-}
-
 // ---------------------------------------------------------------------------
 // #413 S5: codex's compaction-done signal, through the real tick
 // ---------------------------------------------------------------------------

@@ -16,7 +16,7 @@
 //!    now all routed through `group_dir_at`, driven end to end.
 
 use loomux_lib::orchestration::{
-    generated_agent_handle, group_id_for_repo, promptsubmit_marker_path, solo_group_for_cwd, GroupId,
+    group_id_for_repo, promptsubmit_marker_path, solo_group_for_cwd, GroupId,
     GroupIdError, OrchRegistry, PathSegment, SOLO_GROUP,
 };
 use loomux_lib::sessions::detect_orch_signature;
@@ -313,25 +313,6 @@ fn every_group_scoped_path_lands_under_the_orchestration_root() {
     );
 }
 
-/// The handle that becomes a FILE NAME under `~/.claude/agents` and
-/// `~/.copilot/agents` — the one interpolation whose blast radius is outside
-/// loomux's own root entirely.
-///
-/// The refusal is now the type's (see this section's opening note). What still
-/// needs asserting is that a handle built from a *valid* id carries no path
-/// separator of its own: this string is used as a filename, and `end_group`'s
-/// reclaim matches on its shape.
-#[test]
-fn the_generated_agent_handle_is_a_single_filename_component() {
-    let handle = generated_agent_handle(&GroupId::parse("g-1").unwrap(), "worker")
-        .expect("a valid group id must produce a handle");
-    assert_eq!(handle, "loomux-g-1-worker");
-    assert!(
-        !handle.contains('/') && !handle.contains('\\') && !handle.contains(".."),
-        "the handle is used as a FILE NAME under the user's CLI agents dir: {handle:?}"
-    );
-}
-
 /// **The single-assembly-point claim, as a test rather than as prose** (#904).
 ///
 /// The design note and `groupid.rs`'s module doc both say a group path is built
@@ -485,9 +466,6 @@ fn the_orchestration_root_is_joined_with_a_group_in_exactly_one_place() {
         // sanctioned separately in `tests/pathseg.rs`.
         "return Some(self.root.join(\"codex-home\"));",
         "self.root.join(\"agent-seq.json\")",
-        // Siblings of the root, not children of it.
-        "self.root.parent().unwrap_or(&self.root).join(\"ghshim\")",
-        "self.root.parent().unwrap_or(&self.root).join(\"compacthook\")",
         // Handing the root itself onward: `state_root()`, and two background
         // tasks that own a clone. None of these append a segment.
         "self.root.clone()",
@@ -765,14 +743,12 @@ fn every_group_taking_command_parses_its_id_at_the_boundary() {
         ("src/orchestration/mod.rs", 0),
         ("src/orchestration/commands/mod.rs", 0),
         ("src/orchestration/commands/attention.rs", 1),
-        ("src/orchestration/commands/autonomy.rs", 1),
         ("src/orchestration/commands/channels.rs", 1),
         ("src/orchestration/commands/guardrails.rs", 1),
         ("src/orchestration/commands/humanside.rs", 1),
         ("src/orchestration/commands/launch.rs", 1),
         ("src/orchestration/commands/mergegate.rs", 1),
         ("src/orchestration/commands/panes.rs", 1),
-        ("src/orchestration/commands/quick.rs", 1),
         ("src/orchestration/commands/tasks.rs", 1),
         ("src/gh.rs", 2),
     ];

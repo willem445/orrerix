@@ -21,8 +21,7 @@
 
 use loomux_lib::opencodedb::{self, Identified, Unavailable};
 use loomux_lib::orchestration::{
-    self, workflow, Guardrails, OrchRegistry, Role, SessionBaseline, SessionSearch,
-};
+    self, workflow, OrchRegistry, Role, };
 use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -325,49 +324,6 @@ fn a_sessions_recorded_directory_is_readable_for_resume() {
 // ---------------------------------------------------------------------------
 // 2. The wiring
 // ---------------------------------------------------------------------------
-
-fn rails(cli: &str) -> Guardrails {
-    Guardrails {
-        max_agents: 4,
-        agent_cli: cli.into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", ""),
-            (Role::Worker, "", ""),
-            (Role::Reviewer, "", ""),
-            (Role::Planner, "", ""),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
-/// A registry rooted at `root`, with every agent-dir override pointed at a
-/// scratch path under it. THE one raw `OrchRegistry::new` in this file: a
-/// second would leak a generated agent file into the real `~/.claude` /
-/// `~/.copilot` on its first spawn, which
-/// `no_registry_construction_bypasses_the_test_agent_dir_overrides`
-/// (tests/orchestration/, #464) refuses by scanning the source. Taking a
-/// `root` rather than minting its own tempdir is what lets a test open a
-/// SECOND registry over the SAME root  an app restart  without bypassing it.
-fn registry_at(root: &Path) -> OrchRegistry {
-    let reg = OrchRegistry::new(root.to_path_buf());
-    reg.set_port(45996);
-    reg.set_claude_projects_dir(root.join("claude-projects"));
-    reg.set_claude_agents_dir_override(root.join("claude-agents"));
-    reg.set_copilot_agents_dir_override(root.join("copilot-agents"));
-    reg.set_compact_hook_dir_override(root.join("compacthook"));
-    reg.set_copilot_hooks_dir_override(root.join("copilot-hooks"));
-    reg
-}
-
-fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = registry_at(dir.path());
-    (reg, dir)
-}
 
 // ---------------------------------------------------------------------------
 // 3. What an opencode pane could not do at all

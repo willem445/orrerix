@@ -739,29 +739,6 @@ fn rails(cli: &str) -> Guardrails {
     }
 }
 
-/// A roster whose worker CLASS defaults to claude and whose SECOND worker block
-/// runs pi — the #2167 shape, in the direction this slice adds.
-fn rails_second_worker_block_is_pi() -> Guardrails {
-    let mut g = rails("claude");
-    g.blocks.push(workflow::Block {
-        id: "worker-pi".into(),
-        name: "worker-pi".into(),
-        kind: Role::Worker,
-        cli: "pi".into(),
-        model: String::new(),
-        prompt: None,
-        profile: None,
-        allow: vec![],
-        role_hint: None,
-        effort: String::new(),
-        context: String::new(),
-        remote: None,
-        driver: None,
-        cache_ttl_minutes: None,
-    });
-    g
-}
-
 fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let reg = OrchRegistry::new(dir.path().to_path_buf());
@@ -1171,59 +1148,9 @@ fn context_a_model_missing_from_the_probe_has_no_window() {
     assert_eq!((signal.window_tokens, signal.window_rounded), (None, false), "no listing row, no window — never a guess");
 }
 
-fn summary_context(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str) -> Value {
-    let s = reg.group_summary(group);
-    s["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent).unwrap()["context"].clone()
-}
-
 // ---------------------------------------------------------------------------
 // #413 S4: compaction escalation for a pi pane, through the real tick
 // ---------------------------------------------------------------------------
-
-/// The actions `run_compact_nudge` audited for `agent`, in order.
-fn audited(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str, action: &str) -> Vec<Value> {
-    reg.audit_log(group)
-        .into_iter()
-        .filter(|e| e.action == action && e.detail["agent"] == agent)
-        .map(|e| e.detail)
-        .collect()
-}
-
-/// A pi orchestrator with 150,000 tokens in context, in a group whose
-/// escalation threshold is 50% — over it on any window up to 300K. `override`
-/// is the group's `context_window_tokens_override`. Returns the registry, the
-/// group and the orchestrator's id; the session file is written, so the next
-/// `run_compact_nudge` reads it.
-fn pi_orchestrator_at_150k(
-    over: Option<u64>,
-) -> (OrchRegistry, tempfile::TempDir, loomux_lib::orchestration::GroupId, String) {
-    let (reg, d) = test_registry();
-    let rails = Guardrails {
-        compact_context_threshold_percent: 50,
-        compact_nudge_roles: vec!["orchestrator".into()],
-        context_window_tokens_override: over,
-        ..rails("pi")
-    };
-    let g = reg.create_group("C:/tmp/pi-escalate", rails).unwrap();
-    let o = reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    let sid = o.session_id.clone().expect("a pi pane carries a preminted session id");
-    write_session(&reg.pi_sessions_dir(&g.id), &sid, &file(&[
-        header(&sid, "C:/tmp/pi-escalate"),
-        assistant("e1", "openrouter", "z-ai/glm-5.3-flash", Turn { input: 150_000, ..Turn::default() }),
-    ]));
-    (reg, d, g.id, o.id)
-}
-
-/// Far enough past any real spawn time that the quiet window has elapsed.
-const LULL_NOW: u64 = 1_000_000_000_000_000;
-
-/// [`pi_orchestrator_at_150k`] with the lull nudge on (20 quiet minutes) and
-/// the floor at its 50% smart default.
-fn pi_orchestrator_at_150k_with_lull(over: Option<u64>) -> (OrchRegistry, tempfile::TempDir, loomux_lib::orchestration::GroupId, String) {
-    let (reg, d, gid, oid) = pi_orchestrator_at_150k(over);
-    reg.set_compact_nudge_minutes(&gid, 20).unwrap();
-    (reg, d, gid, oid)
-}
 
 // ---------------------------------------------------------------------------
 // #413 S5: pi's compaction-done signal, through the real tick

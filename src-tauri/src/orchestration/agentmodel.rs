@@ -289,13 +289,6 @@ pub struct AttentionItem {
 pub struct AgentRecord {
     pub id: String,
     pub role: String,
-    /// The workflow block this agent was spawned from (#222). Persisted so a
-    /// session rejoin restores the agent's *identity* (its persona, CLI and
-    /// model), not merely its capability class. Additive: a roster row written
-    /// before blocks deserializes to empty, and the rejoin falls back to the
-    /// class's default block.
-    #[serde(default)]
-    pub block: String,
     pub name: String,
     /// Precedence tier of `name` (#95r). Persisted so a session rejoin restores
     /// the human's rename AND its "human beats orchestrator" tier, not just the

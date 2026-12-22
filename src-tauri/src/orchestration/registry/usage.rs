@@ -760,6 +760,8 @@ impl OrchRegistry {
         // tick's own readings unsaved (#3677). Effort comes from a
         // separate bounded context-signal read scoped to this group.
 
+        let context_signals = self.agent_context_signals_for_group(Some(group));
+
         let (mut live_cost, mut lifetime_cost) = (0.0f64, 0.0f64);
         let (mut live_cost_known, mut lifetime_cost_known) = (false, false);
         let (mut live_tokens, mut lifetime_tokens) = (0u64, 0u64);
@@ -882,7 +884,6 @@ impl OrchRegistry {
 
         json!({
             "group": group,
-            "cli": cli,
             "live_cost_usd": live_cost_known.then_some(live_cost),
             "lifetime_cost_usd": lifetime_cost_known.then_some(lifetime_cost),
             "live_cost_basis": Self::usage_cost_basis(live_est, live_rep),
@@ -908,5 +909,73 @@ impl OrchRegistry {
             (false, true) => Some("reported"),
             (false, false) => None,
         }
+    }
+}
+
+impl OrchRegistry {
+    /// The newest context reading of every running pane in `only_group`, read from
+    /// the pane's own CLI session store. Feeds the next-prompt estimate.
+    #[doc(hidden)] // pub for the codex, pi and opencode context-reader integration tests
+    pub fn agent_context_signals_for_group(
+        &self,
+        only_group: Option<&GroupId>,
+    ) -> HashMap<String, crate::usage::CompactionSignal> {
+        let rows: Vec<AgentEntry> = self
+            .agents
+            .lock_safe()
+            .values()
+            .filter(|agent| agent.status == AgentStatus::Running)
+            .filter(|agent| only_group.map_or(true, |group| &agent.group == group))
+            .filter(|agent| agent.session_id.is_some())
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return HashMap::new();
+        }
+        let candidates: Vec<(String, String, GroupId, String)> = rows
+            .into_iter()
+            .filter_map(|agent| {
+                let cli = self.cli_for_agent(&agent);
+                Some((agent.id.clone(), agent.session_id.clone()?, agent.group.clone(), cli))
+            })
+            .collect();
+        let claude_root = self
+            .claude_projects_dir
+            .lock_safe()
+            .clone()
+            .or_else(crate::usage::default_claude_projects_root);
+        let codex_root = crate::sessions::codex_sessions_root();
+
+        candidates
+            .into_iter()
+            .filter_map(|(id, sid, group, cli)| match cli.as_str() {
+                "pi" => {
+                    let session = PathSegment::parse(&sid).ok()?;
+                    let signal = crate::modelstate::pi_compaction_signal_in(
+                        &self.pi_sessions_dir(&group),
+                        &session,
+                        None,
+                        &|model| crate::modelstate::probe_window("pi", model),
+                    )?;
+                    Some((id, signal))
+                }
+                "codex" => {
+                    let root = codex_root.as_ref()?;
+                    let session = PathSegment::parse(&sid).ok()?;
+                    let path = loomux_engine::sessions::find_codex_session_file(root, &session)?;
+                    Some((id, crate::modelstate::codex_compaction_signal_at(&path)?))
+                }
+                "opencode" => Some((
+                    id,
+                    crate::modelstate::opencode_compaction_signal_in(&self.opencode_db_path(&group), &sid)?,
+                )),
+                "claude" => {
+                    let root = claude_root.as_ref()?;
+                    let signal = crate::usage::compaction_signal_in(root, &sid)?;
+                    Some((id, signal))
+                }
+                _ => None,
+            })
+            .collect()
     }
 }

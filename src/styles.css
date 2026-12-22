@@ -826,19 +826,6 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-attn[data-reason="stranded"] {
   color: var(--state-danger); background: color-mix(in srgb, var(--state-danger) 16%, transparent); border-color: color-mix(in srgb, var(--state-danger) 40%, transparent);
 }
-/* The explicit dismiss beside a latched `stranded` chip (#825 M1). Tinted to
-   match that chip and sized to sit against it, so the pair reads as one
-   control with an X on the end — the gesture has to be obvious and one click,
-   which is the whole complaint it answers. It does NOT pulse: the alert is what
-   asks for attention; the way to get rid of it should not also be flashing. */
-.pane-attn-dismiss {
-  flex: none; cursor: pointer;
-  font-size: 9px; font-weight: 700; line-height: 1;
-  border: 1px solid color-mix(in srgb, var(--state-danger) 40%, transparent); border-radius: 4px;
-  padding: 2.5px 5px; margin-left: -3px;
-  color: var(--state-danger); background: color-mix(in srgb, var(--state-danger) 16%, transparent);
-}
-.pane-attn-dismiss:hover { background: color-mix(in srgb, var(--state-danger) 30%, transparent); }
 .pane.needs-attention .pane-header {
   box-shadow: inset 3px 0 0 var(--accent), inset 0 -2px 0 var(--state-attention);
 }
@@ -1166,8 +1153,8 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    `.pane-title` and `.pane-meta` already shrink exactly like this, so they need
    no exemption and no mention. `text-overflow: ellipsis` is on this rule rather
    than on each chip because a shrunk chip with `overflow: hidden` alone clips
-   mid-glyph, and three of the header's chips (`.pane-attn`,
-   `.pane-attn-dismiss`, `.pane-channel`) are interactive but carry no
+   mid-glyph, and two of the header's chips (`.pane-attn`,
+   `.pane-channel`) are interactive but carry no
    `text-overflow` of their own (finding 3). */
 .pane-header > *:not(.pane-btn):not(.pane-overflow-menu):not(.chip-yields) {
   flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
@@ -1186,9 +1173,8 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    EVERYTHING BUT THE ⋯ LEAVES THE ROW, not just the name. `flex-shrink` cannot
    touch a chip's border, its padding or the row's 6px `gap`, so a shrunk chip
    still costs ~20px it cannot give up — and two lit chips were enough to push
-   the ⋯ off an 80px pane (`MIN_PANE_PX`), which is #2335 unfixed. A stranded
-   pane wears two by construction (`.pane-attn` + `.pane-attn-dismiss`), so this
-   was not a corner.
+   the ⋯ off an 80px pane (`MIN_PANE_PX`), which is #2335 unfixed. A pane wearing
+   several chips at once is not a corner.
 
    `position: absolute` + `visibility: hidden`, never `display: none`, and that
    is the same argument as the overflow menu's own: a `display: none` child

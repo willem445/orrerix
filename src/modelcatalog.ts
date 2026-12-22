@@ -26,7 +26,7 @@
 //
 // This module states no vendor fact of its own. Which models a CLI can be given
 // is the CLI's to report and `curatedmodels.ts`' to suggest; whether a knob applies to
-// the selected model is `selectorknobs.ts`' (narrowed by the backend's `CLI_CAPS`).
+// the selected model is the backend's (`CLI_CAPS`, read through `agentCliKnobs`).
 // Adding a model table here would be a third copy of the thing #329 says not to
 // keep one of.
 
@@ -37,8 +37,8 @@ import { INHERIT_MODEL, CURATED_CLIS } from "./curatedmodels.ts";
 
 /** Result of probing an agent CLI on this machine — the wire shape of the
  *  backend's `probe_agent_cli` (`src-tauri/src/cliprobe.rs`), owned here rather
- *  than in `pty.ts` for the reason `CliKnobs` is owned by `selectorknobs.ts`:
- *  the pure module that reasons about the reply is the one a test can import. */
+ *  than in `pty.ts` for the reason `CliKnobs` lives in `pty.ts`:
+ *  both are plain wire shapes. */
 export interface CliProbe {
   available: boolean;
   /** Model ids the CLI reported (may be empty — a parse miss is not an error). */

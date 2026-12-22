@@ -210,6 +210,30 @@ export type RestoreAction =
  *  the alternative would be a Tauri call from here (#194 BUG-1). */
 export type SessionResumable = (sessionId: string) => boolean;
 
+/** Which of a tab's docked (minimized) records are worth reopening.
+ *
+ *  A legacy orchestration or workflow record has no pane to bring back: in the layout it
+ *  keeps its slot as the welcome form, but a welcome pane parked in the dock is just an
+ *  empty chip, and a tab whose workers were docked would come back with a row of them.
+ *  So those records are skipped. `sawLegacy` tells the caller one of them was an
+ *  orchestration pane, so the once-per-restore toast still fires. */
+export function dockedRecordsToRestore(
+  docked: readonly PersistedPane[],
+  resumable?: SessionResumable
+): { keep: PersistedPane[]; sawLegacyOrch: boolean } {
+  const keep: PersistedPane[] = [];
+  let sawLegacyOrch = false;
+  for (const record of docked) {
+    const action = planPaneRestore(record, resumable);
+    if (action.type === "welcome-legacy") {
+      if (action.legacy === "orch") sawLegacyOrch = true;
+      continue;
+    }
+    keep.push(record);
+  }
+  return { keep, sawLegacyOrch };
+}
+
 /** Map ONE persisted pane to its restore action, per the adopted hybrid.
  *
  *  @param resumable optional predicate: does this session id still have a

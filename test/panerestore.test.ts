@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  dockedRecordsToRestore,
   planPaneRestore,
   planLayoutRestore,
   agentResumeCommand,
@@ -202,6 +203,24 @@ test("a legacy kind is welcome whatever else the record carries — the rule is 
     () => true
   );
   assert.equal(action.type, "welcome-legacy");
+});
+
+test("docked legacy records are skipped, the live ones kept, and the toast still fires", () => {
+  const docked = [
+    pane({ paneKind: "orch", name: "w1", cwd: "/wt" }),
+    pane({ paneKind: "agent", name: "mine", cwd: "/repo", command: "claude" }),
+    pane({ paneKind: "workflow", name: "workflow.yml", cwd: "/repo" }),
+    pane({ paneKind: "orch", name: "w2", cwd: "/wt" }),
+  ];
+  const r = dockedRecordsToRestore(docked);
+  assert.deepEqual(r.keep.map((p) => p.name), ["mine"], "no empty welcome chip for a legacy record");
+  assert.equal(r.sawLegacyOrch, true);
+  // The workflow editor alone says nothing: only an orchestration pane raises the toast.
+  assert.equal(dockedRecordsToRestore([docked[2]]).sawLegacyOrch, false);
+  assert.deepEqual(dockedRecordsToRestore([docked[2]]).keep, []);
+  // Control: with nothing legacy in the dock, every record is kept in order.
+  const live = [docked[1], pane({ paneKind: "terminal", name: "sh", cwd: "/repo" })];
+  assert.deepEqual(dockedRecordsToRestore(live), { keep: live, sawLegacyOrch: false });
 });
 
 test("a layout holding a legacy pane beside live ones plans every leaf", () => {
@@ -953,23 +972,15 @@ test("stripSoloMcpFlags removes the lead's --disallowedTools Agent beside the so
   );
 });
 
-test("a persisted lead line round-trips through strip + re-append without duplicating flags", () => {
+test("a persisted lead line is stripped of its MCP block and its Agent disallow", () => {
+  // A lead pane's command line carries loomux's own identity flags. The restore sheds them and
+  // re-mints a solo identity; nothing re-appends a lead's Agent disallow any more.
   const persisted =
     'claude --mcp-config "C:/Users/w/AppData/Roaming/loomux/orchestration/lead-groups/configs/orrerix-1.json" --strict-mcp-config --allowedTools mcp__orrerix --disallowedTools Agent';
   const { cli, command } = stripSoloMcpFlags(persisted, null, true);
   assert.equal(cli, "claude");
-  assert.ok(command, "a stripped line leaves a command to re-append to");
-  // The shape the C2 restore path builds: strip → leadPrepare → append fresh
-  // mcp_args (the same string the lead launch path — #2519 slice B, #2677 —
-  // hands a first launch).
-  const relaunch = appendSoloMcpArgs(
-    command,
-    undefined,
-    '--mcp-config "C:/Users/w/AppData/Roaming/loomux/orchestration/lead-groups/configs/orrerix-2.json" --strict-mcp-config --allowedTools mcp__orrerix --disallowedTools Agent'
-  ).command!;
-  assert.equal(relaunch.split("--disallowedTools Agent").length - 1, 1, "exactly one Agent disallow");
-  assert.equal(relaunch.split("--strict-mcp-config").length - 1, 1, "exactly one strict-mcp-config");
-  assert.equal(relaunch.split("--allowedTools mcp__orrerix").length - 1, 1, "exactly one allow-list");
+  assert.equal(command, "claude", "every flag of the lead's identity block is gone");
+  assert.doesNotMatch(command ?? "", /disallowedTools|strict-mcp-config|allowedTools|mcp-config/);
 });
 
 test("a human's own --disallowedTools Edit survives the lead excision — bare and comma-list", () => {

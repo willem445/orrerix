@@ -983,8 +983,8 @@ const FILE_BUDGETS = [
   },
   {
     path: "src/main.ts",
-    ceiling: 2915,
-    blob: "32e8d781af58e5e114733328226a31b8dd6af19a"
+    ceiling: 2920,
+    blob: "0ecec9336e87427cc2b83065e4a5c45f91e8b03c"
   },
   {
     path: "src/pane.ts",

@@ -28,10 +28,8 @@ the Sessions tab; the *agents* button opens the other one. Switching between the
 does not resize your panes — only opening and closing the panel does, exactly as
 it always has.
 
-The list shows the sessions you started yourself: every pane you launched by
-hand. Sessions that an earlier Orrerix version's orchestration minted stay on
-disk but are not listed. The test is whether orrerix recorded an orchestration
-role for the session, so a role name no build has seen is hidden too.
+The list shows every session orrerix found, including the ones an earlier
+Orrerix version's orchestration minted.
 
 ### Sessions
 

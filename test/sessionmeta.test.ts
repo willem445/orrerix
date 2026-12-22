@@ -3,22 +3,40 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  isOwnSession,
+  sessionMatchesQuery,
   notesChipLabel,
   paneNameLine,
   refocusAfterRender,
   restoredPaneName,
   sessionBadgeLabel,
 } from "../src/sessionmeta.ts";
-test("a row with no recorded role is the human's own session", () => {
-  assert.equal(isOwnSession({}), true);
-  assert.equal(isOwnSession({ orch_role: null }), true);
-  assert.equal(isOwnSession({ orch_role: "" }), true);
+const row = (over: Partial<{ title: string; cwd: string; source: string; orch_role: string | null; orch_group: string | null }> = {}) => ({
+  title: "fix the login bug",
+  cwd: "C:/work/app",
+  source: "claude",
+  orch_role: null,
+  orch_group: null,
+  ...over,
 });
 
-test("any recorded role keeps a row out of the list, whatever the role is called", () => {
-  assert.equal(isOwnSession({ orch_role: "worker" }), false);
-  assert.equal(isOwnSession({ orch_role: "a-role-no-build-has-seen" }), false);
+test("a session carrying orch_role is listed — the backend stamps it on any [orrerix] line", () => {
+  // The backend sets `orch_role = "orchestrator"` on a transcript with a user turn that starts
+  // `[orrerix] `. It types such lines into solo panes too (channel messages, decision
+  // answers), so the role alone says nothing about who owns the session.
+  const solo = row({ orch_role: "orchestrator", orch_group: null });
+  assert.equal(sessionMatchesQuery(solo, ""), true);
+  assert.equal(sessionMatchesQuery(solo, "login"), true);
+  for (const orch_role of ["worker", "reviewer", "a-role-no-build-has-seen"]) {
+    assert.equal(sessionMatchesQuery(row({ orch_role }), ""), true, orch_role);
+  }
+});
+
+test("the search box matches title, folder and source, and nothing else", () => {
+  const s = row();
+  assert.equal(sessionMatchesQuery(s, "login"), true);
+  assert.equal(sessionMatchesQuery(s, "c:/work"), true);
+  assert.equal(sessionMatchesQuery(s, "claude"), true);
+  assert.equal(sessionMatchesQuery(s, "copilot"), false, "control: a miss is a miss");
 });
 
 // ---------- #722: the restored pane's name ----------

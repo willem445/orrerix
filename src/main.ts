@@ -85,6 +85,7 @@ import {
   hasForkSession,
   shouldWatchCopilotOnRestore,
   sessionCliFromCommand,
+  dockedRecordsToRestore,
   type RestoreAction,
   type SessionResumable,
 } from "./panerestore";
@@ -926,13 +927,17 @@ async function rebuildLayout(
  *  then park it back in the dock (#194 P4 MED-6) — otherwise a docked agent
  *  session would be silently lost. Its minimized-ness is preserved; if a docked
  *  pane happens to be the tab's only pane it can't re-minimize (grid never empties
- *  the dock's parent), so it stays visible rather than being dropped. */
+ *  the dock's parent), so it stays visible rather than being dropped. Legacy
+ *  orchestration and workflow records are not reopened at all. */
 async function restoreDocked(
   ws: Workspace,
   docked: PersistedPane[],
   resumable?: SessionResumable
 ): Promise<void> {
-  for (const record of docked) {
+  const { keep, sawLegacyOrch } = dockedRecordsToRestore(docked, resumable);
+  // A legacy record is skipped, not reopened as an empty welcome chip; the toast still says so.
+  if (sawLegacyOrch) legacyOrchSeen = true;
+  for (const record of keep) {
     const pane = await openActionPane(ws, planPaneRestore(record, resumable));
     // #3319 AC3, and the docked path needs its own line for the same reason it
     // needs its own `reapIfExited`: it does not go through `planLayoutRestore`,

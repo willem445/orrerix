@@ -9,25 +9,6 @@
 
 use super::*;
 
-/// The two checks every group-minting path runs against the repository path it
-/// was handed, before anything is created.
-///
-/// Extracted from `create_orchestration_group` (#2519) rather than restated in
-/// `lead_prepare`: the quote guard in particular is not obvious, and a second
-/// copy that forgot it would be a pane whose command line the path escapes.
-pub(in crate::orchestration) fn validate_group_repo(repo: &str) -> Result<(), String> {
-    // Paths are interpolated into a quoted shell line; a quote inside one
-    // would escape it. (Windows filesystems forbid `"` in names; this
-    // guards the Unix builds and hand-typed paths.)
-    if repo.contains('"') {
-        return Err("repository path must not contain a quote character".into());
-    }
-    if !Path::new(repo).is_dir() {
-        return Err(format!("repository path does not exist: {repo}"));
-    }
-    Ok(())
-}
-
 /// **The single place a group-scoped path is assembled** (#904) — the
 /// `group_dir(root, &GroupId)` the issue asked for, as a free function so that
 /// the callers holding a bare `root` (`append_audit` and
@@ -85,12 +66,6 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     }
     h
 }
-
-/// Every id [`solo_group_for_cwd`] mints starts with this. No other minter's id
-/// can: [`group_id_for_repo`] ends in `-` and exactly eight hex digits, and
-/// this one ends in `-` and sixteen, so the two families never name one
-/// directory.
-pub const SOLO_REPO_GROUP_PREFIX: &str = "solo-";
 
 /// The path as a plain string, without the `\\?\` prefix that
 /// `fs::canonicalize` adds on Windows. For a label a human reads and for the

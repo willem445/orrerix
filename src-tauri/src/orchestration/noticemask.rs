@@ -970,12 +970,6 @@ const R_TOP_MIN_ANCHOR_CHARS: usize = 24;
 /// the direction everything here fails.
 pub const DELIVERED_NOTICE_CHARS: usize = 512;
 
-/// Lines remembered per pane. The mask can only ever use a line that is still
-/// RENDERED, and `prompt_wait_detected` honours its structured signals across
-/// the last twelve non-empty lines, so a notice that twenty-three later notices
-/// have already pushed past is long out of every reading that consults this.
-/// Drop-oldest, the `PendingIntake`/`OrchNoticeInbox::park` shape.
-pub const DELIVERED_NOTICES_PER_PANE: usize = 24;
 /// #903: how many characters of one delivered PROMPT line the session record
 /// below keeps.
 ///
@@ -1010,15 +1004,6 @@ pub const DELIVERED_PROMPT_LINES_PER_SESSION: usize = 16;
 /// some of them, so this is generous for the live fleet while bounding a map
 /// that would otherwise grow with every session id a run ever saw.
 pub const DELIVERED_PROMPT_SESSIONS: usize = 32;
-
-/// Panes tracked at once, evicting the least-recently-written. A group is a
-/// handful of panes and a long session respawns some, so this is generous for
-/// the live fleet while bounding the map that would otherwise grow with every
-/// pty id a session ever used (`last_delivery`'s map does the same and is never
-/// pruned, but its entries are three fields — these are up to
-/// 24 × 512 chars, so the ceiling has to be stated: 64 panes ≈ 786 KiB worst
-/// case).
-pub const DELIVERED_NOTICE_PANES: usize = 64;
 
 /// What loomux knows it wrote into one pane (#576): a bounded, drop-oldest
 /// record of the marker-led lines it has pasted there.
@@ -1059,22 +1044,6 @@ struct RecordedLine {
 }
 
 impl DeliveredNotices {
-    /// Phase 1: a producer promises this text's spans are safe to claim in this
-    /// pane. Nothing is claimable yet — the line is parked until a write
-    /// delivers it.
-    pub(in crate::orchestration) fn note_pending(&mut self, text: &str, seq: u64) {
-        self.seq = seq;
-        for text in loomux_authored_lines(text) {
-            if self.lines.iter().any(|l| l.text == text) {
-                continue;
-            }
-            self.lines.push_back(RecordedLine { text, written: false });
-            while self.lines.len() > DELIVERED_NOTICES_PER_PANE {
-                self.lines.pop_front();
-            }
-        }
-    }
-
     /// Phase 2: these bytes just went to the pane. A line that was marked
     /// becomes claimable; a line that was NOT marked is ignored — deliberately
     /// silently, since most deliveries carry unmarked loomux framing and that

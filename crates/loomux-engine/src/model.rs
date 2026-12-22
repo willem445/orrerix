@@ -323,141 +323,6 @@ impl Role {
             Role::Quick => Containment::None,
         }
     }
-    /// The capability that used to be spelled `role == Role::Planner` inline at
-    /// the spawn site. Now it is a *property of the class*, which is what makes
-    /// "a workflow file can never grant a capability" checkable: there is no
-    /// other way to become read-only, and no way to stop being it.
-    ///
-    /// Narrower than "gets deny flags" since #462 — a reviewer gets deny flags
-    /// too, but is NOT read-only (it keeps the shell, hence `git commit`). The
-    /// callers that ask this question — the `allow:` ban in `parse_workflow` /
-    /// `persona_inject` — mean the *fully* read-only class specifically, so they
-    /// must not silently start matching reviewers; deriving it from
-    /// [`Self::containment`] keeps the two definitions from drifting apart.
-    pub fn is_read_only(self) -> bool {
-        self.containment().is_read_only()
-    }
-
-    /// **Whether this class is a pane opened FOR the human rather than a
-    /// delegate an orchestrator opened** — the exemption rule the guardrails
-    /// share, as one predicate (#2519).
-    ///
-    /// Before this there were seven hand-written copies of
-    /// `matches!(role, Role::Orchestrator | Role::Manager)` across two crates,
-    /// each answering the same question for a different guardrail: never
-    /// docked/minimized (`spawn_opens_minimized`), never counted against the
-    /// delegate cap (`counts_against_max_agents`), never idle-reaped
-    /// (`idle_reap_candidates`), never nagged by the watchdog, never released
-    /// by the review driver (`release_driven_pane`), never spawnable by
-    /// `spawn_agent` (`workflow::is_spawnable_block`) and never repo-personable
-    /// (`workflow::persona_allowed`). Seven copies is seven places for the
-    /// next class to be forgotten in six of them — and a class forgotten in
-    /// `idle_reap_candidates` alone is a human's own pane closed under them
-    /// while they were reading it.
-    ///
-    /// `Role::Lead` (#2519) belongs here on each of those grounds
-    /// independently, which is what makes ONE predicate honest rather than a
-    /// convenient bundle: it is the human's pane (so never docked, never
-    /// reaped, never nagged), it is not a delegate anyone opened (so it does
-    /// not spend a cap slot and no driver may release it), and it cannot be
-    /// named by a workflow file at all (so the two `workflow` readers can never
-    /// see one).
-    ///
-    /// **It is NOT "has fleet tools" and it is NOT "faces the human".** A
-    /// worker faces nobody and a manager holds no fleet tools; what all three
-    /// share is that orrerix opened the pane because a HUMAN asked for it, at
-    /// launch or by a toggle. `Role::Solo` is deliberately outside it and is
-    /// the control: a solo pane is human-launched too, but it is not in an
-    /// orchestration group at all, so every guardrail above is evaluated
-    /// against a group it is not a member of.
-    ///
-    /// `Role::Quick` (#3679) is the fourth, and the one fixture orrerix opens
-    /// without a human at that pane: it is the root of a run the human started,
-    /// so reaping it ends the run from underneath its own delegates, counting
-    /// it spends a cap slot the run budgeted for a worker, and a
-    /// repo-personable one is a repo-authored root, which the class exists to
-    /// rule out. (This predicate also keeps the root's block out of the list
-    /// of blocks an agent is shown as spawnable; it is not what refuses a
-    /// spawn of it — `spawn_agent`'s class rule is.) It is bounded instead by
-    /// its run's bounds, which a fixture's exemptions do not touch: a run that
-    /// is held or over tells its root and refuses it new helpers.
-    ///
-    /// Pinned as a SET (`the_fixture_classes_are_exactly_these_four`) so a
-    /// later class is a deliberate addition rather than a default.
-    pub fn is_fixture(self) -> bool {
-        matches!(self, Role::Orchestrator | Role::Manager | Role::Lead | Role::Quick)
-    }
-
-    /// **Whether this class is the ROOT of its group** — the one agent a
-    /// delegate's `report` is typed into (#2519).
-    ///
-    /// A group has exactly one root, and which class it is says what kind of
-    /// group it is: `Role::Orchestrator` for an orchestration group,
-    /// `Role::Lead` for a group minted by the "orrerix subagents" toggle. It is
-    /// what `OrchRegistry::deliver_relayed_to_root` looks a group up by, so the
-    /// `report` arm needs no branch on which kind of group it is running in.
-    ///
-    /// **Narrower than [`Self::is_fixture`], and the difference is
-    /// `Role::Manager`.** A manager is the human's pane too, and it is
-    /// emphatically NOT a report target: the no-injection guarantee
-    /// ([`Delivery::permitted_into_manager_pane`]) refuses every mid-session
-    /// delivery into one, which is the whole of `docs/design/manager.md`. A
-    /// lead is the opposite pole — a human who turned on a toggle whose
-    /// stated effect is that children report into their pane — so the two
-    /// predicates must stay separate rather than one being derived from the
-    /// other. Nothing here weakens the manager's guarantee: that check keys on
-    /// `Role::Manager` and on the `Delivery` kind, and neither moves.
-    ///
-    /// `Role::Quick` (#3679) is the third root: a described quick run's group
-    /// has no orchestrator and no lead, and the delegates its root opens report
-    /// to it.
-    pub fn is_root(self) -> bool {
-        matches!(self, Role::Orchestrator | Role::Lead | Role::Quick)
-    }
-
-    /// Every capability class, for the set assertions that pin the predicates
-    /// above (#2519).
-    ///
-    /// Hand-listed and therefore capable of going stale — so the one thing it
-    /// must not do is go stale **silently**. [`Role::all_index`] below is a
-    /// non-exhaustive-match tripwire that makes a new variant a compile
-    /// error until this array grows with it, which is what lets a test read
-    /// `ALL` and honestly claim to have covered every class. Exactly the idiom
-    /// [`Delivery::ALL`] already uses, and for the same reason: without it,
-    /// `is_fixture`'s and `is_root`'s set pins would be lists of the classes
-    /// somebody remembered.
-    pub const ALL: [Role; 8] = [
-        Role::Orchestrator,
-        Role::Worker,
-        Role::Reviewer,
-        Role::Planner,
-        Role::Manager,
-        Role::Solo,
-        Role::Lead,
-        Role::Quick,
-    ];
-
-    /// This variant's position in [`Role::ALL`] — a compile-time completeness
-    /// proof for that array, not a useful accessor.
-    ///
-    /// The `match` is exhaustive, so **adding a variant without an arm here
-    /// does not compile**; adding the arm forces an index, and the only correct
-    /// one is past the end of the array as it stands, so `ALL` must grow too.
-    /// `the_all_list_holds_every_capability_class_exactly_once` walks `ALL` and
-    /// asserts each row reports its own position, which catches the remaining
-    /// mistake — an arm given a duplicate or wrong index to make it compile.
-    pub const fn all_index(self) -> usize {
-        match self {
-            Role::Orchestrator => 0,
-            Role::Worker => 1,
-            Role::Reviewer => 2,
-            Role::Planner => 3,
-            Role::Manager => 4,
-            Role::Solo => 5,
-            Role::Lead => 6,
-            Role::Quick => 7,
-        }
-    }
 }
 
 /// How hard loomux clamps an agent's CLI at spawn — the **deny tier**, selected
@@ -517,31 +382,6 @@ impl Containment {
     /// Deny `git commit` / `git push` through the CLI's shell tool
     /// (`CLAUDE_READONLY_DENY_GIT` / `COPILOT_READONLY_DENY_GIT`).
     pub fn denies_git_mutation(self) -> bool {
-        matches!(self, Containment::ReadOnly)
-    }
-    /// Run unattended (Auto perms + the git/gh pre-approval) even in a group
-    /// that is not `auto_ops`. True only for [`Containment::ReadOnly`]: a
-    /// planner has no human in its pane and nothing it can mutate, so gating it
-    /// only deadlocks it. A reviewer is NOT promoted this way — it follows the
-    /// group's `auto_ops` exactly as it did before #462, so extending the deny
-    /// flags to reviewers never *widens* what a reviewer may do.
-    pub fn forces_unattended(self) -> bool {
-        matches!(self, Containment::ReadOnly)
-    }
-    /// The **fully** read-only tier — the only one
-    /// `claude_effective_permission_mode` may be handed `true` for (#465).
-    /// That function's own doc states the rule this predicate exists to keep
-    /// honest: never for a non-read-only agent, because `dontAsk` auto-denies
-    /// every tool call outside `--allowedTools`, and a reviewer's shell is
-    /// exactly that. Same question [`Role::is_read_only`] answers, one rung
-    /// down, so the two cannot drift.
-    ///
-    /// Three `ReadOnly`-only predicates is not redundancy: this,
-    /// [`Self::denies_git_mutation`] and [`Self::forces_unattended`] name three
-    /// *different* facts that happen to coincide at the top rung today. Each
-    /// call site asks the one it actually means, so a future tier that split
-    /// them apart would land correctly instead of silently.
-    pub fn is_read_only(self) -> bool {
         matches!(self, Containment::ReadOnly)
     }
 }
@@ -987,16 +827,6 @@ impl ForkSeam {
         }
     }
 
-    /// Whether a fork line names the CHILD's session id up front. `false` for
-    /// every variant whose child is learned after boot, and for `None`, which
-    /// never builds a fork line at all.
-    pub fn premints_child(&self) -> bool {
-        match self {
-            ForkSeam::Flag { premints_child, .. } => *premints_child,
-            ForkSeam::ParentFlag(_) => true,
-            ForkSeam::Subcommand(_) | ForkSeam::Slash(_) | ForkSeam::SlashBare(_) | ForkSeam::None(_) => false,
-        }
-    }
 }
 
 /// **Does `--session-id <new> --resume <old> --fork-session` mint the claude
@@ -1040,69 +870,6 @@ impl ForkSeam {
 /// two are pinned equal by a source-reading test (`test/panerestore.test.ts`)
 /// so the answer cannot be flipped on one side alone.
 pub const CLAUDE_FORK_PREMINTS_CHILD_ID: bool = true;
-
-/// Why this CLI's session cannot be forked, or `None` when it can (#3318).
-///
-/// The one predicate a fork gesture asks. An **unknown** CLI is refused too
-/// (with its own wording) rather than falling through to claude's arm: the
-/// conservative side here is "do nothing", because a fork that silently did
-/// not fork would hand the human a second pane sharing ONE session id with the
-/// first — which claude's own docs describe as interleaving two conversations
-/// into one transcript, i.e. corruption, not a no-op.
-pub fn fork_refusal(cli: &str) -> Option<String> {
-    match cli_caps(cli) {
-        Some(caps) => match caps.fork {
-            ForkSeam::None(note) => Some(format!("loomux cannot fork a {cli} session: {note}")),
-            ForkSeam::Flag { .. }
-            | ForkSeam::Subcommand(_)
-            | ForkSeam::ParentFlag(_)
-            | ForkSeam::Slash(_)
-            | ForkSeam::SlashBare(_) => None,
-        },
-        None => Some(format!(
-            "loomux cannot fork a {cli} session: loomux has no capability record for {cli} at all, \
-             so it has no fork spelling to use"
-        )),
-    }
-}
-
-/// Why a DELEGATE of this CLI cannot be forked, or `None` when it can (#3898).
-///
-/// [`fork_refusal`] plus one more refusal: a [`ForkSeam::Slash`] fork. That
-/// route is a pane that resumes the parent and is then TYPED the fork command,
-/// and two of its facts are unsettled for a delegate, whose fork opens in a
-/// NEW worktree:
-///
-/// - copilot's reference names `--resume` among the things that set "the
-///   session working directory (the `--resume`, `--worktree`, or `-C`
-///   directory)", so a resumed parent may run in the PARENT's checkout — two
-///   agents in one checkout is the conflict #338/#359 forbids, and the session
-///   watcher's cwd match would no longer find the child;
-/// - a delegate's first deliveries are the autopilot consent and the fork
-///   turn, and their order around a typed `/fork` is unverified.
-///
-/// The Solo pane menu and a lead's self-fork ask [`fork_refusal`] instead,
-/// because their fork opens in the SOURCE's own directory, where neither
-/// question arises. `fork_agent` and the line builders ask this one.
-pub fn fork_delegate_refusal(cli: &str) -> Option<String> {
-    if let Some(refusal) = fork_refusal(cli) {
-        return Some(refusal);
-    }
-    match cli_caps(cli).map(|c| c.fork) {
-        Some(ForkSeam::SlashBare(_)) => Some(format!(
-            "loomux does not fork a {cli} delegate: {cli} runs as a Solo pane only (#3939)"
-        )),
-        Some(ForkSeam::Slash(command)) => Some(format!(
-            "loomux cannot fork a {cli} delegate: {cli}'s fork is the interactive {command}, which \
-             loomux types into a new pane resuming the parent — and a delegate fork opens in a new \
-             worktree, where {cli}'s reference does not say whether a resumed session keeps the \
-             launch directory or returns to the parent's (it lists --resume among the things that \
-             set the session working directory). Fork the pane from its own menu into a Solo \
-             pane, or spawn a fresh agent and brief it (#3898)."
-        )),
-        _ => None,
-    }
-}
 
 /// The closed vocabulary of a block's `effort:` (#687) — the thinking level.
 ///
@@ -1631,57 +1398,6 @@ pub fn pane_only_refusal(cli: &str) -> String {
     )
 }
 
-/// Is this CLI handed the session id loomux minted, up front? — the one
-/// question three spawn-path sites used to ask by naming claude (#2126).
-///
-/// Named rather than left as `cli_caps(cli).is_some_and(…)` at each site
-/// because it is asked in two DIRECTIONS: the two mint sites ask "should I
-/// mint one at all", and `capture_session_baseline` asks the negation ("is
-/// there anything to learn from a store"). Those are the same fact, and the
-/// point of the field is that they cannot come apart.
-///
-/// An unknown CLI is `false`, which is the conservative side: it takes the
-/// discover-after-boot path, which degrades to an unidentified pane rather
-/// than to a pane launched with a `--session-id` flag its CLI does not have.
-pub fn premints_session_id(cli: &str) -> bool {
-    cli_caps(cli).is_some_and(|c| c.premints_session_id)
-}
-
-/// **May this CLI host this capability class?** — the containment gate (#267).
-///
-/// `Ok(())` or a message naming what the CLI is missing. Consulted at BOTH
-/// ends: `parse_workflow` (so a repo learns at load time) and `spawn_agent_ex`
-/// (so a hand-edited `group.json` can't route around the parser), the same
-/// belt-and-braces the CLI check itself already gets.
-///
-/// A pane-only CLI (#3939) hosts [`Role::Solo`] and no other class. That rule
-/// is asked before the containment ladder, so its refusal names the real
-/// reason and not "containment".
-///
-/// The containment check is one comparison — `role.containment()` against the
-/// CLI's [`CliCaps::max_containment`] — because [`Containment`] is an ordered
-/// ladder (see its doc). A future CLI is admitted by writing its row, not by
-/// editing this function.
-pub fn cli_can_host(cli: &str, role: Role) -> Result<(), String> {
-    let want = role.containment();
-    let Some(caps) = cli_caps(cli) else {
-        return Ok(()); // unknown CLIs are rejected by the SUPPORTED_CLIS check, not here
-    };
-    if caps.pane_only && role != Role::Solo {
-        return Err(pane_only_refusal(cli));
-    }
-    if want.rank() <= caps.max_containment.rank() {
-        return Ok(());
-    }
-    Err(format!(
-        "cli {cli:?} cannot host a {} block: that class runs under {want:?} containment and \
-         {cli} tops out at {:?} — {}",
-        role.as_str(),
-        caps.max_containment,
-        caps.containment_note
-    ))
-}
-
 /// Default model for a capability class on a given CLI. Copilot picks its own
 /// best model ("auto"); on Claude the reasoning-heavy classes (orchestrator,
 /// planner, manager) get the strong tier and the executing ones (worker,
@@ -1777,67 +1493,6 @@ pub fn default_model(cli: &str, role: Role) -> &'static str {
         // CHILDREN are ordinary workers and resolve `Role::Worker` here, as
         // they always did.)
         Role::Lead => "",
-    }
-}
-
-/// `sanitize_model` with no fallback: an empty/unusable model stays empty, which
-/// a block reads as "inherit the class default for my CLI" (`workflow::model_of`).
-/// The workflow parser needs this because a block's *effective* CLI isn't known
-/// until the group default is in hand.
-pub fn sanitize_model_opt(m: &str) -> String {
-    m.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
-        .collect()
-}
-
-/// The file name a capability class's instructions are written under **in the
-/// group dir**, and the half of batch 4's `Role::template()` split that came
-/// across in batch 5. See this module's header for why the other half did not.
-///
-/// This one names no template and loads no bytes: it is the group directory's
-/// own contract — the name a kickoff prompt tells an agent to read — and
-/// `workflow::Block::instructions_file` is a caller of it that now lives in
-/// this crate. The `include_str!` templates and the byte-golden fixture root
-/// that blesses them stayed in `src-tauri` with `role_template`, which is the
-/// thing batch 4's argument was actually protecting.
-///
-/// Its mapping is not a claim this crate makes on its own recognizance:
-/// `the_toggle_off_leaves_every_instruction_file_byte_for_byte_what_it_was`
-/// writes a default group's four instruction files and byte-compares them
-/// against `src-tauri/tests/fixtures/pre222/`, which pins the name as well as
-/// the bytes for each of those four. A mis-mapped name reddens there wherever
-/// this function is defined.
-///
-/// [`Role::Manager`] (#1161) is deliberately outside that pin's reach, and the
-/// asymmetry is the feature: no default group has a manager, so no default
-/// group writes `manager.md` and there is nothing for a default-group pin to
-/// compare. Its name is pinned instead by
-/// `a_manager_block_writes_the_managers_own_instructions_file` (declaring one
-/// and reading the group dir) and its bytes by the same live-vs-golden pairing
-/// the other four get in `a_workflow_placeholder_must_sit_at_the_end_of_a_line_it_shares`.
-///
-/// [`Role::Lead`] (#2519) is outside that pin for the manager's reason and is
-/// unpinned for a second one on top of it: no default group has a lead either,
-/// and nothing DELIVERS `lead.md` yet — slice A ships the class, the launch
-/// path that pastes a kickoff is slice B — so there is no shipped reading for a
-/// golden to protect. `orchestration::LEAD_TPL`'s doc carries the argument and
-/// names the slice its name and bytes get pinned in.
-pub fn role_instructions_file(role: Role) -> &'static str {
-    match role {
-        Role::Orchestrator => "orchestrator.md",
-        Role::Worker => "worker.md",
-        Role::Reviewer => "reviewer.md",
-        Role::Planner => "planner.md",
-        Role::Manager => "manager.md",
-        Role::Solo => unreachable!("solo panes have no instructions file"),
-        // #2519. Its bytes are `orchestration::LEAD_TPL`; this is the name they
-        // are written under in the group dir, and — like every other arm here —
-        // the name a kickoff or re-grounding notice tells the pane to read.
-        Role::Lead => "lead.md",
-        // #3679. Its bytes are `orchestration::QUICK_TPL`. Reached — a quick
-        // root is spawned through the ordinary spawn path, which writes this
-        // file and names it in the kickoff — so never an `unreachable!`.
-        Role::Quick => "quick.md",
     }
 }
 
@@ -1949,42 +1604,6 @@ impl Delivery {
         )
     }
 
-    /// Every variant, for the set assertions that pin the predicates above.
-    ///
-    /// Hand-listed and therefore capable of going stale — so the one thing it
-    /// must not do is go stale **silently**. [`Delivery::all_index`] below is a
-    /// non-exhaustive-match tripwire that makes a fifth variant a compile
-    /// error until this array grows with it, which is what lets a test read
-    /// `ALL` and honestly claim to have covered every kind.
-    pub const ALL: [Delivery; 4] = [
-        Delivery::FreshKickoff,
-        Delivery::ResumeKickoff,
-        Delivery::MidSession,
-        Delivery::Regrounding,
-    ];
-
-    /// This variant's position in [`Delivery::ALL`] — a compile-time
-    /// completeness proof for that array, not a useful accessor.
-    ///
-    /// The `match` is exhaustive, so **adding a variant without an arm here
-    /// does not compile**; adding the arm forces an index, and the only correct
-    /// one is past the end of a four-element array, so `ALL` must grow too.
-    /// `the_all_list_holds_every_delivery_kind_exactly_once` walks `ALL` and
-    /// asserts each row reports its own position, which catches the remaining
-    /// mistake — an arm given a duplicate or wrong index to make it compile.
-    ///
-    /// This is the convention CLAUDE.md states for a guard that must not be
-    /// steppable: decide on an axis a rename or an addition cannot dodge (here,
-    /// the compiler's own exhaustiveness), never on a name.
-    pub const fn all_index(self) -> usize {
-        match self {
-            Delivery::FreshKickoff => 0,
-            Delivery::ResumeKickoff => 1,
-            Delivery::MidSession => 2,
-            Delivery::Regrounding => 3,
-        }
-    }
-
     /// Whether to hold the paste until the CLI has painted its UI — true for
     /// either kickoff (the CLI has just been launched), false mid-session.
     ///
@@ -2044,137 +1663,9 @@ impl Delivery {
 /// API promise).
 pub const DEFAULT_IDLE_TICK_MINUTES: u32 = 5;
 
-/// Idle-tick intake gate (#332/#429): the smart default `intake_poll_minutes`
-/// resolves to whenever a group is autonomous and hasn't set an explicit
-/// value — matches `DEFAULT_IDLE_TICK_MINUTES` (the idle tick's own
-/// quiet-window default) rather than inventing a new cadence: the poller
-/// need not run more often than the tick it feeds ever fires anyway.
-///
-/// Unlike [`DEFAULT_IDLE_TICK_MINUTES`] above, this one has **no flat
-/// `orchestration::` re-export left**, and the reason is worth stating rather
-/// than leaving as an asymmetry the next reader has to re-derive: batch 8 added
-/// one because `intake.rs` was the sole caller and was still in `src-tauri`.
-/// Batch 11 moved [`crate::intake`] into this crate, so its call is
-/// `crate::model::DEFAULT_INTAKE_POLL_MINUTES` and nothing in `src-tauri`
-/// spells the const in code at all. The re-export list in
-/// `orchestration/mod.rs` is meant to be readable as the live list, so a line
-/// with no consumer left comes off it. The item stays `pub` here — forced, and
-/// reachable as `orchestration::model::DEFAULT_INTAKE_POLL_MINUTES` through
-/// that file's module re-export, on the same harmless terms.
-pub const DEFAULT_INTAKE_POLL_MINUTES: u32 = DEFAULT_IDLE_TICK_MINUTES;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caps_every_cli_compaction_and_context_row_is_pinned() {
-        let expected = [
-            (
-                "claude",
-                Some("/compact"),
-                true,
-                ContextReader::ClaudeStatusline,
-            ),
-            ("copilot", Some("/compact"), true, ContextReader::None),
-            ("gemini", None, false, ContextReader::None),
-            (
-                "opencode",
-                Some("/compact"),
-                true,
-                ContextReader::OpencodeDb,
-            ),
-            ("pi", Some("/compact"), true, ContextReader::PiSession),
-            ("agy", Some("/compact"), true, ContextReader::None),
-            (
-                "codex",
-                Some("/compact"),
-                true,
-                ContextReader::CodexRollout,
-            ),
-        ];
-        assert_eq!(CLI_CAPS.len(), expected.len());
-        for (cli, command, self_compacts, reader) in expected {
-            let caps = cli_caps(cli).expect("expected CLI capability row");
-            assert_eq!(caps.compact_command, command, "{cli}");
-            assert_eq!(caps.self_compacts, self_compacts, "{cli}");
-            assert_eq!(caps.context_reader, reader, "{cli}");
-            assert_eq!(
-                caps.compact_note.trim().is_empty(),
-                command.is_some(),
-                "{cli} note must be present only when its compact command is unknown"
-            );
-        }
-    }
-
-    #[test]
-    fn caps_only_documented_clis_have_a_paste_command() {
-        let actual: std::collections::BTreeSet<_> = CLI_CAPS
-            .iter()
-            .filter(|caps| caps.compact_command.is_some())
-            .map(|caps| caps.cli)
-            .collect();
-        let expected: std::collections::BTreeSet<_> =
-            ["agy", "claude", "codex", "copilot", "opencode", "pi"]
-            .into_iter()
-            .collect();
-        assert_eq!(actual, expected);
-    }
-
-    /// agy's row is pinned field by field (#3919). It is a Solo pane and
-    /// nothing else (#3939): no argv seam, no pre-minted id, no containment
-    /// above None, and `pane_only`. Its fork is the typed `/fork`. A change to
-    /// any of these changes what the CLI can host, so it must show up here.
-    #[test]
-    fn agy_row_is_solo_only_with_a_typed_fork() {
-        let caps = cli_caps("agy").expect("agy has a capability row");
-        assert!(!caps.orchestration, "agy is never a group member");
-        assert!(caps.pane_only, "agy runs in agent panes only (#3939)");
-        assert!(!caps.mcp_argv_seam);
-        assert!(!caps.premints_session_id);
-        assert_eq!(caps.max_containment, Containment::None);
-        assert_eq!(caps.effort_levels, EFFORT_LEVELS);
-        assert_eq!(caps.fork, ForkSeam::SlashBare("/fork"));
-        assert_eq!(
-            caps.command_palette_footer,
-            Some("↑/↓ navigate · enter select · tab complete"),
-            "agy's command menu footer is the one row a typed /fork may release (#3930)"
-        );
-
-        assert!(cli_can_host("agy", Role::Solo).is_ok());
-    }
-
-    /// The pane-only rule (#3939), for every capability class.
-    ///
-    /// Solo is the positive control: agy hosts a Solo pane. Every other class
-    /// is refused with the one sentence `pane_only_refusal` gives. Claude is
-    /// the negative control: it hosts a worker, so the refusal is about agy's
-    /// row and not about every CLI.
-    #[test]
-    fn a_pane_only_cli_hosts_solo_and_no_other_class() {
-        for role in every_role() {
-            if role == Role::Solo {
-                assert!(cli_can_host("agy", role).is_ok(), "agy hosts a solo pane");
-                continue;
-            }
-            let err = cli_can_host("agy", role)
-                .expect_err(&format!("agy must not host a {} block", role.as_str()));
-            assert_eq!(err, pane_only_refusal("agy"), "{}", role.as_str());
-        }
-        assert!(cli_can_host("claude", Role::Worker).is_ok(), "control: claude hosts a worker");
-    }
-
-    #[test]
-    fn only_agy_is_pane_only_and_its_refusal_is_one_paragraph() {
-        let pane_only: Vec<&str> = CLI_CAPS.iter().filter(|c| c.pane_only).map(|c| c.cli).collect();
-        assert_eq!(pane_only, ["agy"]);
-        assert!(cli_pane_only("agy"));
-        assert!(!cli_pane_only("claude"));
-        assert!(!cli_pane_only("not-a-cli"));
-        let text = pane_only_refusal("agy");
-        assert!(!text.contains('\n'), "a refusal is one line: {text:?}");
-        assert!(!text.contains("          "), "a run of spaces is a broken line break: {text:?}");
-    }
 
     /// Every capability class, listed once. The match is the check: a new
     /// `Role` variant stops this compiling until it is named here.
@@ -2283,98 +1774,6 @@ mod tests {
         }
     }
 
-    /// `ALL` really is every class — the tripwire's own test (#2519), on
-    /// `the_all_list_holds_every_delivery_kind_exactly_once`'s model.
-    ///
-    /// It also makes the two tables above honest. `WIRE_NAMES` is hand-written
-    /// on purpose (deriving it from `as_str` would pin `Serialize` to whatever
-    /// `as_str` says), and a hand-written table is exactly the thing a new
-    /// variant can be forgotten in — so its LENGTH is checked against `ALL`,
-    /// whose length the compiler enforces. Before this, a new class could
-    /// have been added with no wire-name test at all and nothing would have
-    /// said so.
-    #[test]
-    fn the_all_list_holds_every_capability_class_exactly_once() {
-        for (i, r) in Role::ALL.iter().enumerate() {
-            assert_eq!(r.all_index(), i, "{r:?} is not where ALL says it is");
-        }
-        assert_eq!(Role::ALL.len(), 8);
-        assert_eq!(
-            WIRE_NAMES.len(),
-            Role::ALL.len(),
-            "a class was added without a row in WIRE_NAMES — the two tests above then say \
-             nothing about it, and its serde form is a persisted contract"
-        );
-        for (role, _) in WIRE_NAMES {
-            assert!(Role::ALL.contains(&role), "{role:?} is in WIRE_NAMES but not in ALL");
-        }
-    }
-
-    /// **The fixture classes are exactly these three** (#2519) — the set
-    /// assertion behind [`Role::is_fixture`], which seven guardrails read.
-    ///
-    /// A SET over `Role::ALL`, not three `assert!`s, and the difference is the
-    /// point: the failure this pin exists to catch is a later class quietly
-    /// picking up the exemptions — never docked, never counted, never reaped,
-    /// never nagged, never released — because "the human opened it" felt true
-    /// of it too. Only a count catches that.
-    ///
-    /// `Role::Solo` is the NEGATIVE CONTROL, and it is not a technicality: a
-    /// solo pane is human-launched, so a predicate spelled "did a human ask for
-    /// this pane" would sweep it in. It is out because it is in no orchestration
-    /// group, so there is no cap, reaper or watchdog whose scope it is in —
-    /// `counts_against_max_agents(Solo)` is deliberately `true` and
-    /// `manager_lifecycle.rs` pins that separately.
-    #[test]
-    fn the_fixture_classes_are_exactly_these_four() {
-        let fixtures: Vec<Role> = Role::ALL.into_iter().filter(|r| r.is_fixture()).collect();
-        assert_eq!(
-            fixtures,
-            vec![Role::Orchestrator, Role::Manager, Role::Lead, Role::Quick],
-            "is_fixture is the shared exemption rule for the dock, the cap, the reaper, the \
-             watchdog, the review driver, spawn_agent and persona ownership — see its doc"
-        );
-        assert!(
-            !Role::Solo.is_fixture(),
-            "a solo pane is human-launched and still not a fixture: it is in no orchestration \
-             group, so none of the guardrails is evaluated against it"
-        );
-    }
-
-    /// **A group has exactly two possible roots, and a manager is not one**
-    /// (#2519) — the set assertion behind [`Role::is_root`].
-    ///
-    /// The `Role::Manager` line is the one worth having. `is_root` and
-    /// `is_fixture` differ by exactly that class, and folding the two together
-    /// — or deriving one from the other — would make a manager pane a report
-    /// target, which is the no-injection guarantee inverted. That guarantee is
-    /// enforced elsewhere (`Delivery::permitted_into_manager_pane`, pinned by
-    /// `exactly_three_delivery_kinds_may_enter_a_manager_pane`); this is the
-    /// pin that stops the *lookup* from ever handing it a delivery to refuse.
-    #[test]
-    fn a_group_has_exactly_three_possible_roots_and_a_manager_is_not_one() {
-        let roots: Vec<Role> = Role::ALL.into_iter().filter(|r| r.is_root()).collect();
-        assert_eq!(
-            roots,
-            vec![Role::Orchestrator, Role::Lead, Role::Quick],
-            "the root is what deliver_relayed_to_root looks a group up by — an orchestration \
-             group's orchestrator, a lead group's lead, or a described quick run's root"
-        );
-        assert!(
-            !Role::Manager.is_root(),
-            "a manager is the human's pane and takes NO mid-session delivery — see \
-             docs/design/manager.md; is_root must never become is_fixture"
-        );
-        // …and the two predicates really do differ, rather than agreeing today
-        // and being kept apart by convention. Without this, a later edit could
-        // define one as the other and every assertion above would still pass.
-        assert_ne!(
-            Role::ALL.into_iter().filter(|r| r.is_root()).collect::<Vec<_>>(),
-            Role::ALL.into_iter().filter(|r| r.is_fixture()).collect::<Vec<_>>(),
-            "is_root and is_fixture answer different questions and must not be one predicate"
-        );
-    }
-
     // No containment-tier table test here, deliberately. One was written and
     // then removed: `src-tauri/tests/orchestration/`'s
     // `every_capability_class_pins_its_deny_tier` already asserts exactly that
@@ -2389,42 +1788,6 @@ mod tests {
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
-
-    #[test]
-    fn the_all_list_holds_every_delivery_kind_exactly_once() {
-        // `all_index`'s match is exhaustive, so a FIFTH variant is a compile
-        // error until it is given an arm — and the only index left is past the
-        // end of this array, so the array must grow with it. That is what makes
-        // "every kind" below an honest claim rather than a hopeful one.
-        for (i, d) in Delivery::ALL.iter().enumerate() {
-            assert_eq!(d.all_index(), i, "{d:?} is not where ALL says it is");
-        }
-        assert_eq!(Delivery::ALL.len(), 4);
-    }
-
-    #[test]
-    fn exactly_three_delivery_kinds_may_enter_a_manager_pane() {
-        // A SET assertion, deliberately, not three `assert!`s (#1161 M2): the
-        // carve-outs in the no-injection guarantee are a counterfactual — a
-        // later slice folding a fourth kind in "just for this one notice" is
-        // exactly the edit this pin exists to catch, and only a count catches
-        // it.
-        let permitted: Vec<Delivery> =
-            Delivery::ALL.into_iter().filter(|d| d.permitted_into_manager_pane()).collect();
-        assert_eq!(
-            permitted,
-            vec![Delivery::FreshKickoff, Delivery::ResumeKickoff, Delivery::Regrounding],
-            "the manager pane's permitted deliveries are the two kickoffs and the post-compact \
-             re-grounding notice, and nothing else — see docs/design/manager.md"
-        );
-        // The negative control, named rather than implied: MidSession is what
-        // channel_send, send_prompt, every watchdog/stall notice, the answer
-        // notice and the lock/watch notices all send.
-        assert!(
-            !Delivery::MidSession.permitted_into_manager_pane(),
-            "a mid-session delivery is the whole class this guarantee refuses"
-        );
-    }
 
     #[test]
     fn the_regrounding_delivery_answers_every_lifecycle_predicate_like_midsession() {

@@ -89,12 +89,6 @@ pub async fn orch_channel_disconnect(
     run_blocking(move || reg.disconnect_agent(&group, &agent)).await
 }
 
-/// Every live channel, for the frontend's cross-tab indicators.
-#[tauri::command]
-pub fn orch_channel_list(reg: tauri::State<Arc<OrchRegistry>>) -> Value {
-    OrchRegistry::read_command("orch_channel_list", || json!([]), || reg.channel_list())
-}
-
 /// The channel one pane belongs to, or `null` — for a single pane's header
 /// chip on tab switch / reconnect.
 #[tauri::command]

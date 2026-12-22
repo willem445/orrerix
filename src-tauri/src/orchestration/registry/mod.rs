@@ -1353,11 +1353,6 @@ impl OrchRegistry {
         self.shutting_down.store(true, Ordering::SeqCst);
     }
 
-    /// Whether [`note_shutdown`](Self::note_shutdown) has been called.
-    pub(in crate::orchestration) fn is_shutting_down(&self) -> bool {
-        self.shutting_down.load(Ordering::SeqCst)
-    }
-
     pub fn new(root: PathBuf) -> Self {
         let _ = fs::create_dir_all(&root);
         Self {

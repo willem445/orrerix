@@ -104,7 +104,7 @@ const ROOT_ALLOWLIST: ReadonlyArray<{ entry: string; reason: string }> = [
   { entry: ".gitignore", reason: "git reads a repository's ignore rules from `<repo>/.gitignore`; a nested one only narrows." },
 
   // Source roots — one per language surface, mapped in `docs/design/architecture.md`.
-  { entry: "crates", reason: "the Tauri-free workspace members (`loomux-engine`, `loomux-server`) — see `docs/design/engine-extraction.md`." },
+  { entry: "crates", reason: "the Tauri-free workspace member (`loomux-engine`) — see `docs/design/engine-extraction.md`." },
   { entry: "src", reason: "the frontend (vanilla TypeScript); `index.html` below is its entry document." },
   { entry: "src-tauri", reason: "the desktop app crate — the one workspace member that links Tauri." },
   { entry: "test", reason: "the frontend unit suite; `package.json`'s test script globs `test/**/*.test.ts`, a sibling of `src/`." },

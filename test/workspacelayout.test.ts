@@ -43,11 +43,10 @@ test("the workspace root manifest declares every member and resolver 2", () => {
   // That is the ground the getrandom audit in src-tauri/Cargo.toml stands on.
   assert.match(root, /^resolver = "2"$/m, "the workspace must state resolver 2 explicitly");
 
-  // `crates/loomux-server` joined in #888 slice C1a. A member that is declared
-  // but absent, or present but undeclared, fails the same silent way the three
-  // hazards at the top of this file do: `cargo check --workspace` simply never
-  // compiles a directory nobody listed.
-  for (const member of ["src-tauri", "crates/loomux-engine", "crates/loomux-server"]) {
+  // A member that is declared but absent, or present but undeclared, fails the
+  // same silent way the three hazards at the top of this file do: `cargo check
+  // --workspace` simply never compiles a directory nobody listed.
+  for (const member of ["src-tauri", "crates/loomux-engine"]) {
     assert.ok(
       new RegExp(`"${member}"`).test(root),
       `the workspace members must include ${member}`
@@ -140,7 +139,7 @@ test("the lockfile's app entry is not shadowed by its sibling members", () => {
   // relax the claim to fit today's names, the prefix case moves to its own test
   // below, on a fixture that still has it (#689: relocate the property onto a
   // witness that still distinguishes).
-  for (const sibling of ["loomux-engine", "loomux-server"]) {
+  for (const sibling of ["loomux-engine"]) {
     assert.equal(
       lockVersionOf(lock, sibling),
       "0.0.0",
@@ -203,42 +202,20 @@ test("check-versions.js reads the workspace-root lockfile", () => {
 });
 
 test("the non-desktop crates are publish=false and declare no tauri dependency", () => {
-  // The rule is the same for both and the reason is the same for both: a core —
-  // or a daemon — that needs webkit2gtk in order to build is not a deployment
-  // shape. The arrow runs `loomux-server -> loomux-engine -> (no tauri)`, and
-  // `src-tauri -> loomux-engine`; it never points back.
+  // A core that needs webkit2gtk in order to build is not a deployment shape.
+  // The arrow runs `src-tauri -> loomux-engine -> (no tauri)`; it never points
+  // back.
   //
   // The manifest-level half of the rule. Plan-463 slice A4 adds the CI step
   // that denies tauri from the resolved `cargo tree`; this catches the
   // straightforward way it would get there in the meantime, and costs nothing.
-  for (const crate of ["loomux-engine", "loomux-server"]) {
+  for (const crate of ["loomux-engine"]) {
     const manifest = repoFile(`crates/${crate}/Cargo.toml`);
     assert.match(manifest, /^publish = false$/m, `${crate} is an internal boundary, not a published artifact`);
     assert.doesNotMatch(
       manifest,
       /^\s*tauri[\w-]*\s*=/m,
       `${crate} must never depend on tauri — that dependency is what the whole extraction exists to avoid`
-    );
-  }
-});
-
-test("the daemon crate depends on the engine, and nothing depends on the daemon", () => {
-  const server = repoFile("crates/loomux-server/Cargo.toml");
-  assert.match(
-    server,
-    /^loomux-engine = \{ path = "\.\.\/loomux-engine"/m,
-    "loomux-server hosts the engine — the dependency IS the crate's reason to exist, and it is what pins the arrow's direction"
-  );
-
-  // The daemon is a leaf. If the desktop app ever grew a dependency on it, the
-  // Windows binary would start linking a Linux-target daemon's dependency tree
-  // — including, eventually, its WebSocket stack — straight through the
-  // getrandom audit boundary CLAUDE.md constraint 2 draws around that binary.
-  for (const crate of ["src-tauri", "crates/loomux-engine"]) {
-    assert.doesNotMatch(
-      repoFile(`${crate}/Cargo.toml`),
-      /^\s*loomux-server\s*=/m,
-      `${crate} must not depend on loomux-server: the daemon is a leaf, and its dependency tree is deliberately not audited for the shipped Windows binary`
     );
   }
 });

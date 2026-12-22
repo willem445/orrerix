@@ -22,7 +22,6 @@ mod agentfiles;
 mod agentlaunch;
 mod agents;
 mod audit;
-mod autonomy;
 mod deliveryqueue;
 mod idle;
 mod persist;

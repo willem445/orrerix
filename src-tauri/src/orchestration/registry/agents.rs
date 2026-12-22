@@ -20,9 +20,7 @@ impl OrchRegistry {
         // Dropped the `agents` lock before taking `groups` — resolving the
         // spawning block's role_hint needs both, and locking them together
         // would pin a lock order no other call site promises to respect.
-        let role_hint = self.group(&a.group)
-            .and_then(|g| g.guardrails.block(&a.block).and_then(|b| b.role_hint.clone()));
-        Some(Caller { agent_id: a.id, group: a.group, role: a.role, role_hint })
+        Some(Caller { agent_id: a.id, group: a.group, role: a.role })
     }
 
     pub fn agent(&self, id: &str) -> Option<AgentEntry> {
@@ -43,9 +41,7 @@ impl OrchRegistry {
         if let Some(cli) = &a.solo_cli {
             return cli.clone();
         }
-        self.group(&a.group)
-            .map(|g| g.guardrails.cli_for_block(&a.block, a.role).to_string())
-            .unwrap_or_else(|| "claude".to_string())
+        "claude".to_string()
     }
 
     #[doc(hidden)] // pub for integration tests
@@ -57,7 +53,6 @@ impl OrchRegistry {
         // without a list of call sites to keep in step. `end_group` is the one
         // caller that goes around it, because the human's own
         // "clean up worktrees" choice governs a teardown.
-        self.reclaim_reviewer_scratch(&snapshot);
         Some(snapshot)
     }
 
@@ -86,7 +81,6 @@ impl OrchRegistry {
         // Notification backend (#243): a dead agent's watches are garbage —
         // the pane they'd fire into is gone — covering idle-kill, kill_agent,
         // a crash, and planner auto-close identically (they all funnel here).
-        self.cleanup_agent_watches(agent_id, &snapshot.group);
         // Cross-workspace channels (#271): a dead agent's channel membership
         // is garbage the same way — the pane a peer's `channel_send` would
         // land in is gone. Tears the channel down (and notifies the
@@ -97,7 +91,6 @@ impl OrchRegistry {
         // here rather than left to the 30s sweep so the next worker in line
         // gets it immediately; the sweep stays as the backstop for a holder
         // that dies without this path running at all.
-        self.cleanup_agent_locks(agent_id, &snapshot.group);
         // #925: this is a `remove_file`, so the id reaching the file name is
         // validated like every other member of the family. Fail-closed into the
         // existing best-effort degrade — an id that could not name this file is
@@ -138,119 +131,27 @@ impl OrchRegistry {
         Some(snapshot)
     }
 
-    /// Called from the pty waiter thread when any pty exits. No-op for ptys
-    /// that aren't orchestration agents.
-    /// `tail` is the pty's captured output at the moment it exited (ANSI
-    /// stripped), `total_bytes` the monotonic byte count it ever produced —
-    /// both read off the *removed* pty handle in `pty.rs`, since the live
-    /// ring is gone the instant this runs. `total_bytes == 0` is the #281
-    /// signature: a resumed CLI that exited before printing a single byte,
-    /// which a bare exit code can't be told apart from "it did real work and
-    /// then failed" — the orchestrator's notice below says which happened.
-    /// `expected` is true when loomux itself initiated this exit (kill_agent,
-    /// idle-kill, pane close) — see `PtyManager::kill`, which removes the pty
-    /// handle from the live map BEFORE this ever runs, so `tail`/`total_bytes`
-    /// are always empty/zero on an expected exit regardless of how much real
-    /// output the agent produced. Without this flag, a productive delegate
-    /// that the orchestrator deliberately stopped would get the exact same
-    /// "produced no output before exiting" misdiagnosis as a genuine silent
-    /// death — the diagnostic is only meaningful for an exit loomux did NOT
-    /// cause, so an expected one skips it entirely.
+    /// A pane's process ended: mark its agent dead and keep the last output tail.
+    /// `expected` and `total_bytes` are kept in the signature for the pty exit
+    /// path; a standalone pane has no orchestrator to notify.
     pub fn on_pty_exit(
         &self,
         pty_id: u32,
         exit_code: Option<u32>,
         tail: &str,
-        total_bytes: u64,
-        expected: bool,
+        _total_bytes: u64,
+        _expected: bool,
     ) {
         let agent_id = match self.by_pty.lock_safe().get(&pty_id).cloned() {
             Some(id) => id,
             None => return,
         };
-        let started_ms = self.agent(&agent_id).map(|a| a.started_ms).unwrap_or(0);
         if !tail.is_empty() {
             if let Some(a) = self.agents.lock_safe().get_mut(&agent_id) {
                 a.last_exit_tail = Some(tail.to_string());
             }
         }
-        if let Some(a) = self.mark_dead(&agent_id, exit_code) {
-            // #2519: a lead that dies takes its helpers with it, so a crash
-            // costs what the human’s own deliberate pane close costs. This is the
-            // whole of the orphan guard: it runs on the pty-exit path, which every
-            // ending funnels through — a close, a kill, or the CLI simply dying.
-            //
-            // ITS OWN ARM rather than a statement inside the branch below, because
-            // the exit NOTICE that branch sends has no recipient here:
-            // `deliver_to_orchestrator` resolves the group’s root, and the root is
-            // the pane that just died. Sending it anyway would be a delivery
-            // attempt whose only possible outcome is a dropped notice.
-            // #3679: a quick root is the same case. Its helpers report to it
-            // and to nothing else, so helpers left running after it has gone
-            // would work towards a report with no recipient. They end with it;
-            // the run itself parks on `root-gone` when the quick drive next
-            // looks, and Resume re-opens the root's session.
-            if a.role == Role::Lead || a.role == Role::Quick {
-                self.end_lead_children(&a);
-                // #3723: a quick root with NO task in progress. Closed by
-                // the human or by orrerix, its run ends outright — there is
-                // nothing to park, and a record left idle would need a Stop
-                // for no reason. Gone by ITSELF — a CLI that died at boot —
-                // the run parks instead, so a failed launch is not a pane
-                // that vanished without a word. `expected` is which — except
-                // at app shutdown, whose kills all arrive unasked-for and
-                // move nothing (`note_shutdown`).
-                if a.role == Role::Quick {
-                    self.qd_root_exited(&a.group, &a.id, expected);
-                }
-            } else if a.role != Role::Orchestrator {
-                let elapsed_ms = now_ms().saturating_sub(started_ms);
-                let cause = exit_cause(expected, tail, total_bytes);
-                let notice = format!(
-                    "[orrerix] agent {} ({}) exited (code {exit_code:?}) {elapsed_ms}ms after \
-                     spawn — {cause}. Update your plan and state accordingly.",
-                    a.name, a.id,
-                );
-                // #533-B: routed on the RECORDED initiator, never on
-                // `expected` (which only says loomux closed the pane, not
-                // who decided to — a human pane close looks identical to
-                // `kill_agent` there). An orchestrator that asked for this
-                // exit, or an idle reaper that took a task-less agent,
-                // costs it nothing to learn from the roster on demand; an
-                // exit nobody in this process asked for still interrupts.
-                match exit_notice_route(a.killed_by) {
-                    ExitNoticeRoute::Prompt => {
-                        let _ = self.deliver_to_orchestrator(&a.group, &notice, brand::AUDIT_ACTOR);
-                    }
-                    ExitNoticeRoute::AuditOnly => self.audit_demoted_exit_notice(
-                        &a.group,
-                        &a.id,
-                        a.killed_by,
-                        &notice,
-                    ),
-                }
-            }
-        }
-    }
-
-    /// Write an exit notice the orchestrator is NOT prompted with to the
-    /// audit log instead (#533-B), full text included, so "read it on
-    /// demand" is a real path and not a euphemism for "it was dropped".
-    /// `list_agents` already carries the liveness half; this carries the
-    /// wording, the initiator and the timestamp.
-    pub(in crate::orchestration) fn audit_demoted_exit_notice(
-        &self,
-        group: &GroupId,
-        agent_id: &str,
-        initiator: Option<ExitInitiator>,
-        notice: &str,
-    ) {
-        self.audit(group, brand::AUDIT_ACTOR, "agent-exit-notice", json!({
-            "agent": agent_id,
-            "routed": "audit-only",
-            "initiator": initiator.map(|i| i.as_str()),
-            "notice": notice,
-        }));
+        let _ = self.mark_dead(&agent_id, exit_code);
     }
 
 }

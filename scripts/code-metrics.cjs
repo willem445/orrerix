@@ -820,7 +820,6 @@ const DEFAULT_ROOTS = [
   { name: 'src-tauri/src', dir: 'src-tauri/src', exts: ['.rs'] },
   { name: 'src-tauri/tests', dir: 'src-tauri/tests', exts: ['.rs'] },
   { name: 'crates/loomux-engine/src', dir: 'crates/loomux-engine/src', exts: ['.rs'] },
-  { name: 'crates/loomux-server/src', dir: 'crates/loomux-server/src', exts: ['.rs'] },
 ];
 
 function rootTotals(repoRoot, roots) {

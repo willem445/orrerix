@@ -43,7 +43,6 @@ impl OrchRegistry {
         let info = GroupInfo {
             id: solo,
             repo: "(standalone)".to_string(),
-            guardrails: Guardrails::default().clamped(),
         };
         self.groups.lock_safe().insert(solo_group_id().clone(), info);
     }
@@ -65,7 +64,7 @@ impl OrchRegistry {
             return;
         }
         let _ = fs::create_dir_all(self.group_dir(id).join("configs"));
-        let info = GroupInfo { id: id.clone(), repo: repo.to_string(), guardrails: Guardrails::default().clamped() };
+ };
         self.groups.lock_safe().insert(id.clone(), info);
     }
 
@@ -400,7 +399,6 @@ impl OrchRegistry {
             group: solo_group_id().clone(),
             name: display,
             name_source: NameSource::Default,
-            block: "solo".to_string(),
             role: Role::Solo,
             token: String::new(), // delivery-only, by construction: never a channel_send caller
             status: AgentStatus::Running,
@@ -409,54 +407,14 @@ impl OrchRegistry {
             pane_kind: None,
             forked_from: None,
             task: String::new(),
-            task_id: None, // a solo pane has no board binding
+ // a solo pane has no board binding
             session_id: session_id.map(str::to_string),
             cwd: cwd.to_string(),
             branch: None, // solo panes aren't part of the multi-agent worktree/branch model
-            idle_since_ms: None,
             started_ms: now_ms(),
-            last_progress_ms: now_ms(),
             last_mcp_activity_ms: 0,
-            last_output_progress_ms: now_ms(), // solo panes are never idle-ticked (not Role::Orchestrator); inert
-            last_output_total: 0,
-            watchdog_notified: false,
-            watchdog_watch_suppressed: false,
-            watchdog_drive_suppressed: false,
-            idle_tick_notified: false,
-            compact_nudge_notified: false,
-            compact_nudge_last_output_total: 0,
-            compact_requested: false,
-            compact_pending: false,
-            compact_seen_busy: false,
-            compact_pending_baseline_tokens: None,
-            compact_pending_baseline_marker_count: None,
-            compact_pending_trusted: false,
-            compact_reinject_attempted_ms: None,
-            compact_reinject_attempts: 0,
-            compact_reinject_busy_deferred: false,
-            compact_pending_armed_ms: None,
-            compact_last_lost_reason: None,
-            compact_last_lost_ms: None,
-            compact_last_ack: None,
-            compact_last_ack_ms: None,
-            last_context_tokens: None,
-            last_context_model: None,
-            last_context_window: None,
-            last_context_window_rounded: false,
-            last_context_effort: None,
-            last_context_source: None,
-            compact_inference_guard_until_ms: 0,
-            compact_hook_precompact_seen_ms: None,
-            compact_hook_sessionstart_seen_ms: None,
-            compact_hook_postcompact_seen_ms: None,
-            compact_hook_postcompact_first_seen_ms: None,
-            compact_pending_evidence: None,
-            compact_hook_native_notice_delivered: false,
-            contract_carrier: ContractCarrier::default(), // unused — see solo_prepare's identical field
-            last_state_write_ms: 0,
-            compact_escalation_notified: false,
-            cache_idle_nudge_latched: false,
-            idle_tick_skip_rearm_ms: 0,
+ // solo panes are never idle-ticked (not Role::Orchestrator); inert
+ // unused — see solo_prepare's identical field
             solo_cli: cli.map(str::to_string), // as the launcher knows it; `cli_for_agent` reads it first
             last_exit_tail: None,
             killed_by: None,

@@ -249,44 +249,8 @@ impl OrchRegistry {
                 }
             }
         }
-        // Read the board policy BEFORE taking `tasks_lock`, the way `with_locks`
-        // reads `lock_resources` before taking the lock table (#1175): this is a
-        // `workflow.yml` open + YAML parse, and `tasks_lock` is a process-global
-        // mutex serializing every group's board write, so the read does not
-        // belong inside it.
-        //
-        // Skipped outright for a write that cannot move any count —
-        // `wip_may_change` is the predicate, and it is pure and pinned rather
-        // than inlined here, because "a note-only write does not read the
-        // workflow file" is a cost claim this PR makes out loud. That is the
-        // hot path (a note append, a `pr` ref), and it stays exactly as
-        // expensive as it was before this feature existed.
-        let board = if wip_may_change(id.is_none(), &patch) {
-            self.board_policy(group)
-        } else {
-            workflow::BoardPolicy::default()
-        };
-
         let guard = self.tasks_lock.lock_safe();
         let mut tasks = self.tasks(group);
-        // ---- WIP limits (#1175): the counts on the board this write STARTED
-        // from — taken here, above the `idx` resolution, because that is where a
-        // NEW row is pushed, and a row this write is adding is not part of the
-        // board it started from (rev-2 B4).
-        //
-        // Tallied below the push, `before` and `after` both counted the new row
-        // in its born status, so they agreed and `wip_breaches` skipped the
-        // status: a `queued:` cap could never fire on task creation, silently,
-        // in either posture. It is the same class as the B1 defect it came in
-        // with — one input from the pre-write board, another from a board
-        // already half-mutated — and the insertion IS part of the write.
-        //
-        // Nothing here needs `idx` or `this_id`, so the hoist keeps one rule
-        // rather than subtracting the new row back out in the caller's head,
-        // which is the shape `wip_occupants` dropped its `skip` parameter to
-        // avoid. The judgement itself still happens after the apply, against
-        // the post-write board — see `wip_breaches`.
-        let before_wip = wip_counts(&board, &tasks);
         let idx = match id {
             Some(id) => tasks
                 .iter()
@@ -661,17 +625,6 @@ impl OrchRegistry {
         // question is about the resulting board and not about the patch: a
         // `parent` write changes which rows are leaves, so no reading of the
         // patch alone can say what the counts become.
-        let breaches = wip_breaches(&board, &before_wip, &tasks, &this_id);
-        if !breaches.is_empty() && board.enforce && origin == WriteOrigin::Agent {
-            // Refuse only an AGENT's write, and only under an explicit
-            // `enforce: true`. Warn-and-land is the default posture, and the
-            // human's own board edit is never refused under either setting —
-            // see `upsert_task_by_human`. More than one cap can go over on a
-            // single write (a reparent that moves a row into one status and
-            // frees a container into another), so the refusal names them all
-            // rather than the first: the caller has to fix every one.
-            return Err(breaches.iter().map(|b| b.refusal(&this_id)).collect::<Vec<_>>().join(" "));
-        }
         self.write_tasks(group, &tasks)?;
         // A claim is audited under its own action so the durable record shows
         // WHY the assignee moved — a guarded grab, not an ordinary field write.
@@ -685,73 +638,8 @@ impl OrchRegistry {
         //
         // Still under `tasks_lock`, deliberately — see `needs_you_lock`'s doc.
         self.sync_demo_item(group, &snapshot, &prev_status);
-        // A crossing that was allowed to land is audited under its own action,
-        // so the durable record shows the board went over a declared cap and
-        // WHICH cap — a fact the `task-upsert` entry above cannot carry,
-        // because it records the row and not the board around it. Only ever
-        // written for a landed crossing: a refusal returned above, before any
-        // write, and an audit entry for a write that did not happen would be
-        // the log claiming something the board never did.
-        for b in &breaches {
-            self.audit(
-                group,
-                actor,
-                "task-wip-crossed",
-                json!({
-                    "task": this_id,
-                    "status": b.status,
-                    "limit": b.limit,
-                    "count": b.count,
-                    "enforce": board.enforce,
-                    "origin": match origin {
-                        WriteOrigin::Agent => "agent",
-                        WriteOrigin::Human => "human",
-                    },
-                }),
-            );
-        }
         drop(guard);
-        // Outside the tasks lock: notify is best-effort and can block on
-        // delivery, the rule every other board notice already follows.
-        for b in &breaches {
-            self.notify_wip_crossing(group, origin, &this_id, b);
-        }
         Ok(snapshot)
-    }
-
-    /// Tell the orchestrator its board just went over a declared WIP cap
-    /// (#1175). The warn half of the feature: the write has already landed, so
-    /// this is the only thing that makes the crossing visible to the agent
-    /// whose queue discipline it is.
-    ///
-    /// Says who crossed it, because the answer changes what the orchestrator
-    /// should do: its own crossing is its own to unwind, while the human's is a
-    /// board it should re-read rather than argue with.
-    fn notify_wip_crossing(
-        &self,
-        group: &GroupId,
-        origin: WriteOrigin,
-        task_id: &str,
-        b: &WipBreach,
-    ) {
-        // "after writing", not "moved in": since the guard judges the whole
-        // post-write board (rev-1 B1), the status that went over is not always
-        // the one this row moved into — a reparent frees a container into a
-        // status the written row never touched — and a notice that claimed
-        // otherwise would send the reader looking in the wrong place.
-        let who = match origin {
-            WriteOrigin::Agent => format!("after writing {task_id}"),
-            WriteOrigin::Human => format!("after the human's board edit to {task_id}"),
-        };
-        let _ = self.deliver_to_orchestrator(
-            group,
-            &format!(
-                "[orrerix] WIP limit crossed: {} now holds {} of a declared {} ({who}). Finish or \
-                 re-status one before starting more work. Call list_tasks to see the board.",
-                b.status, b.count, b.limit
-            ),
-            brand::AUDIT_ACTOR,
-        );
     }
 
     pub fn delete_task(&self, group: &GroupId, actor: &str, id: &str) -> Result<(), String> {
@@ -978,36 +866,6 @@ impl OrchRegistry {
             &format!("[orrerix] the human updated the task board: {summary}. Call list_tasks to sync."),
             "human",
         );
-    }
-
-    /// This group's `board:` policy — the per-status WIP caps and the enforce
-    /// posture as declared, or **no caps at all** when the block is absent, the
-    /// file will not parse, or the workflow is not in force for this group
-    /// (#1175).
-    ///
-    /// One reader for the whole block, the reason `merge_queue_policy` gives:
-    /// the write seam and the board's own count display must not come to
-    /// different conclusions about what this repo declared.
-    ///
-    /// **An unreadable or unparseable file resolves to no caps, and that is
-    /// deliberate.** It is fail-open, which is the wrong direction for a
-    /// security check and the right one here: a WIP limit paces work, it does
-    /// not guard anything (the human merge gate is not reachable from this
-    /// block at all — see `workflow::BoardPolicy`), and a file caught mid-save
-    /// already makes the whole workflow — gates included — unenforceable down
-    /// the loud `workflow-invalid` path. Wedging every board write behind a
-    /// half-written YAML file would be a far larger claim than a pacing
-    /// discipline earns. Same posture, same reasoning, as
-    /// [`Self::merge_queue_policy`].
-    fn board_policy(&self, group: &GroupId) -> workflow::BoardPolicy {
-        let Some(g) = self.group(group) else { return workflow::BoardPolicy::default() };
-        if !g.guardrails.advanced_orchestrator {
-            return workflow::BoardPolicy::default();
-        }
-        match load_active_workflow(&g.repo, &g.guardrails) {
-            Ok(Some(wf)) => wf.board,
-            _ => workflow::BoardPolicy::default(),
-        }
     }
 
 }

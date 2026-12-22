@@ -2228,16 +2228,6 @@ impl OrchRegistry {
         self.deliver_prompt_as(agent_id, text, from, delivery, queue::EnqueueReason::Arrival)
     }
 
-    /// `deliver_prompt` with the admission reason chosen by the caller (#569
-    /// rev-128). Every ordinary delivery is `Arrival` and goes through
-    /// `deliver_prompt` above; the ONE caller that needs anything else is
-    /// `announce_pause_suppression`, whose notice must be admitted past the cap
-    /// that destroyed the payloads it is reporting — see
-    /// `queue::EnqueueReason::PauseLossNotice`.
-    ///
-    /// Private on purpose. The cap exemption is bounded by being reachable from
-    /// exactly one call site, and a `pub` door with a reason parameter would
-    /// make that bound a convention rather than a fact.
     pub(in crate::orchestration) fn deliver_prompt_as(
         &self,
         agent_id: &str,
@@ -2246,77 +2236,8 @@ impl OrchRegistry {
         delivery: Delivery,
         reason: queue::EnqueueReason,
     ) -> Result<(), String> {
-        // #633: an unknown agent is the ONE refusal here that stays unaudited,
-        // and structurally rather than by choice — `audit` writes into a
-        // GROUP's log, `deliver_prompt` is keyed by agent id alone, and an
-        // agent that does not exist has no group to file the line under.
-        // Writing it anywhere else (a "no group" bucket, the caller's own
-        // group) would put a record where nothing reads and no derivation
-        // scopes. It is also the one refusal that loses nothing an operator
-        // could act on: there is no pane, no session and no payload owner to
-        // re-target to — only a caller that named an id that never existed,
-        // and that caller is told synchronously.
         let a = self.agent(agent_id).ok_or("unknown agent")?;
-        // THE NO-INJECTION GUARANTEE (#1161 M2, requirement 4). A manager pane
-        // is the human's own conversation, and no traffic from the fleet is ever
-        // typed into it. Stated as the predicate rather than as an absolute,
-        // because the absolute is false and the predicate is the contract:
-        // `permitted_into_manager_pane` admits exactly three deliveries — the
-        // two kickoffs, and `Regrounding`, the post-compact re-grounding notice
-        // decision D2 carved out. Everything a producer sends is `MidSession`,
-        // and `MidSession` is refused.
-        //
-        // It is enforced HERE, at the one door every producer already funnels
-        // through, rather than at each of them: `channel_send`, `send_prompt`,
-        // the watchdog and stall notices, `[loomux] answer to q-N`, the lock
-        // and watch notices, the compact nudge and every other `[loomux]` line
-        // all reach a pane by calling this function. One refusal covers them
-        // all, including the ones a future slice writes without knowing this
-        // rule exists — which is what a structural guarantee means and what N
-        // conventions at N call sites would not give.
-        //
-        // Several of those producers are ALSO unreachable for a manager by
-        // their own gates (it cannot join a channel, register a watch or take
-        // a lock, and `send_prompt` names it with a better error). That is
-        // belt-and-braces on purpose, and this is the braces: those gates are
-        // convenience and DX, this one is the guarantee. If one of them is
-        // ever relaxed, the property still holds.
-        //
-        // It is refused BEFORE the dead/no-terminal checks and before any
-        // admission, so a manager-targeted payload never enters a queue at
-        // all — which is what keeps `flush_paused_queues` (which replays
-        // persisted entries WITHOUT passing back through this function) from
-        // being a second, unguarded door.
-        //
-        // The permitted set is a property of `Delivery`, not a list here:
-        // `permitted_into_manager_pane` is the whole of it, and it is pinned
-        // as a set so a fourth carve-out cannot be added quietly. See
-        // `docs/design/manager.md`.
-        if a.role == Role::Manager && !delivery.permitted_into_manager_pane() {
-            self.audit_delivery_refused(
-                &a.group, agent_id, from, text, RefusalReason::ManagerPane,
-            );
-            return Err(format!(
-                "{agent_id} is this group's manager — the human's own pane, which takes no \
-                 delivery from any agent. Nothing was delivered. Put status in its mailbox with \
-                 message_manager, or put a decision to the human with ask_human."
-            ));
-        }
-        // The two PRE-admission refusals (#633). Both wrote nothing before —
-        // #615 turned the second from a silent `Ok` into a silent `Err`, which
-        // is a better contract for the sender and no record at all for anyone
-        // reading afterwards. A refusal with no audit line cannot be surfaced
-        // by `front_door_refusals`, by the orphan derivations, or by a human
-        // grepping `audit.jsonl`: it is the #579 class exactly.
-        //
-        // The line carries its own `text`, unlike the queue-full refusal
-        // further down, because the `prompt` line is written BELOW this point
-        // and deliberately stays there — see `front_door_refusals`'s doc for
-        // why `prompt` must keep meaning "offered to a pane".
         if a.status == AgentStatus::Dead {
-            self.audit_delivery_refused(
-                &a.group, agent_id, from, text, RefusalReason::AgentDead,
-            );
             return Err(format!("agent {agent_id} is dead"));
         }
         // #2850 S3b: the delivery KEY, which is a pty id for a PTY pane and a
@@ -2327,9 +2248,6 @@ impl OrchRegistry {
         // `or` and not `and`: exactly one of the pair is ever set, so this
         // cannot silently prefer the wrong one.
         let Some(pty_id) = a.pty_id.or(a.pane_id) else {
-            self.audit_delivery_refused(
-                &a.group, agent_id, from, text, RefusalReason::NoTerminal,
-            );
             return Err("agent has no terminal yet".into());
         };
         // Pause guardrail (#569, option 2 — the human's call): while a group
@@ -2391,70 +2309,7 @@ impl OrchRegistry {
         // spliced in here, so it is an ordinary delivery with an ordinary
         // `prompt` row — a framed summary of N notices IS a wake, and the
         // audit must be able to say so.
-        match self.triage_delivery(&a.group, agent_id, from, text, a.role, delivery) {
-            triagegate::Triaged::Deferred => return Ok(()),
-            triagegate::Triaged::Deliver { flush } => {
-                if let Some(notice) = flush {
-                    let _ = self.deliver_prompt(
-                        agent_id,
-                        &notice,
-                        brand::AUDIT_ACTOR,
-                        Delivery::MidSession,
-                    );
-                }
-            }
-        }
         self.audit(&a.group, from, "prompt", json!({ "to": agent_id, "text": text }));
-        if self.is_paused(&a.group) {
-            // #620: the entry carries what KIND of delivery this is, because
-            // this branch is exactly where that fact would otherwise be lost.
-            // Nothing here spawns a drainer (see above), so the treatment a
-            // kickoff needs — the boot wait, copilot's autopilot consent,
-            // #517's late-kickoff recovery — cannot be threaded on the stack
-            // the way the unpaused path below does it; `flush_paused_queues`
-            // reads it back off the entry at resume instead.
-            let admitted = self.enqueue_text_as(
-                &a.group, agent_id, from, text, pty_id, queue::EnqueueReason::GroupPaused,
-                delivery,
-            )?;
-            // #569 review B1: the pause flag is read ABOVE and the admission
-            // lands HERE, with no lock across the gap and real I/O inside it
-            // (`recover_persisted_queue` plus the durable snapshot). A resume
-            // that slips through that gap sees a still-empty queue, so
-            // `flush_paused_queues` starts nothing — and then this admission
-            // lands in an unpaused group with no drainer running and, because
-            // the pause branch is deliberately the one path that never calls
-            // `ensure_drainer`, nobody left to start one. Queued, audited,
-            // persisted, `Ok` returned to the sender, never delivered: #569's
-            // own defect, reproduced by its fix, and self-healing only if some
-            // later delivery happens to hit the same pane.
-            //
-            // Re-reading the flag AFTER the admission closes it without a lock,
-            // because the two sides are now ordered against each other rather
-            // than merely coexisting: resume-then-admit is caught here (we see
-            // `false` and nudge), admit-then-resume is caught by
-            // `flush_paused_queues` (it sees the entry). Both firing is
-            // harmless — `ensure_drainer` no-ops for a pane already draining,
-            // which is exactly why it can be spent freely. This is the same
-            // shape as the `!admitted.was_first` nudge below, and the same
-            // stranding class `commit_exit` fused a lock scope to close (#470
-            // B1); it needs no lock here only because a redundant nudge costs
-            // nothing while a missed one costs the payload.
-            if !self.is_paused(&a.group) {
-                // Audited because the alternative is an invisible race: this is
-                // the ONLY evidence that the interleaving happened at all, and
-                // a headless test cannot observe `ensure_drainer` (no
-                // `AppHandle`, so no thread is ever spawned) — see
-                // `a_resume_racing_an_admission_never_strands_it`.
-                self.audit(&a.group, brand::AUDIT_ACTOR, "pause-race-nudge", json!({
-                    "to": agent_id, "pty": pty_id, "id": admitted.id,
-                }));
-                if let (Some(app), Some(reg)) = (self.app.lock_safe().clone(), self.arc()) {
-                    reg.ensure_drainer(app, a.group.clone(), pty_id, None);
-                }
-            }
-            return Ok(());
-        }
 
         // #470: `Arrival` regardless of whether this lands alone or behind
         // an existing entry — accurate either way (this call site IS the
@@ -2492,10 +2347,7 @@ impl OrchRegistry {
         // an empty queue really means empty rather than silently stranding
         // a payload nothing will ever drain.
         let Some(app) = self.app.lock_safe().clone() else {
-            self.withdraw_unprocessable(
-                &a.group, agent_id, from, text, pty_id, admitted.id,
-                RefusalReason::NoAppHandle,
-            );
+            self.withdraw_unprocessable(&a.group, agent_id, from, text, pty_id, admitted.id);
             return Err("no app handle".into());
         };
         let Some(reg) = self.arc() else {
@@ -2503,10 +2355,7 @@ impl OrchRegistry {
             // `no-app-handle`, so the log named a cause that had not fired —
             // an app handle plainly existed, since this line is below the one
             // that unwrapped it.
-            self.withdraw_unprocessable(
-                &a.group, agent_id, from, text, pty_id, admitted.id,
-                RefusalReason::RegistryNotShared,
-            );
+            self.withdraw_unprocessable(&a.group, agent_id, from, text, pty_id, admitted.id);
             return Err("registry not shared".into());
         };
 
@@ -2517,16 +2366,7 @@ impl OrchRegistry {
         // restore the consent as previously assumed — while mid-session is long
         // past boot, and only an unattended copilot agent passes --autopilot —
         // so the confirm (and its fail-soft wait) is gated to exactly those cases.
-        let confirm_autopilot = {
-            let groups = self.groups.lock_safe();
-            groups.get(&a.group).is_some_and(|g| {
-                should_confirm_copilot_autopilot(
-                    g.guardrails.cli_for_block(&a.block, a.role),
-                    g.guardrails.auto_ops || a.role == Role::Planner,
-                    delivery.confirms_autopilot_dialog(),
-                )
-            })
-        };
+        let confirm_autopilot = false;
         let fresh_first = FreshFirstAttempt {
             id: admitted.id,
             wait_ready: delivery.wait_ready(),

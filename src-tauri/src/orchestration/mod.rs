@@ -36,12 +36,10 @@ pub use loomux_engine::notify;
 pub use loomux_engine::text::pr_number;
 pub(crate) use loomux_engine::text::tail_snippet;
 pub use loomux_engine::model::{
-    self, cli_can_host, cli_caps, cli_pane_only, fork_delegate_refusal, fork_refusal, pane_only_refusal,
-    premints_session_id, CliCaps,
-    Containment, ForkSeam, ReadyMarker, Role, CLAUDE_FORK_PREMINTS_CHILD_ID, CLI_CAPS, CONTEXT_VARIANTS,
-    EFFORT_LEVELS, SUPPORTED_CLIS,
+    self, cli_caps, cli_pane_only, pane_only_refusal, CliCaps, Containment, ForkSeam, ReadyMarker, Role,
+    CLAUDE_FORK_PREMINTS_CHILD_ID, CLI_CAPS, CONTEXT_VARIANTS, EFFORT_LEVELS, SUPPORTED_CLIS,
 };
-pub(crate) use loomux_engine::model::{default_model, sanitize_model_opt};
+pub(crate) use loomux_engine::model::default_model;
 pub use loomux_engine::model::Delivery;
 pub use loomux_engine::brand;
 pub use loomux_engine::brand::NOTICE_MARKER;

@@ -391,17 +391,6 @@ pub struct UsageSnapshot {
     /// CLI with a structured driver, so mapping it would read a per-CLI
     /// identity off the wrong axis and go false when claude gains one.
     pub source: String,
-    /// The workflow block this agent was spawned from (#2011 slice B, closing
-    /// the `block` half of t-664). `role` above is the capability CLASS — four
-    /// values — so it cannot tell `worker-std` from `worker-adv`, which is
-    /// exactly the split every cost question here is actually about.
-    ///
-    /// Additive: a `usage.json` row written before this field existed
-    /// deserializes to the empty string, which reads as "unknown block" rather
-    /// than being guessed from `role`. Empty is a real answer and is rendered
-    /// as one.
-    #[serde(default)]
-    pub block: String,
     /// The CLI that block runs (`claude`, `opencode`, `pi`, `codex`, …), as
     /// `Guardrails::cli_for_block` resolves it at the moment of the snapshot.
     ///

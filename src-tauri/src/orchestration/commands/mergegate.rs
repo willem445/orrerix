@@ -180,7 +180,6 @@ fn orch_open_ref_sync(
     let repo = reg
         .group(group_id)
         .map(|g| g.repo)
-        .or_else(|| reg.load_group_file(group_id).map(|(repo, _)| repo))
         .ok_or("unknown group")?;
     let base = git_remote_web_base(&repo);
     let url = resolve_ref_url(base.as_deref(), kind, value)

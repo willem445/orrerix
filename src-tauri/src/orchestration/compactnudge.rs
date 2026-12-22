@@ -109,30 +109,6 @@ pub enum ReinjectAck {
     LivenessOnly,
 }
 
-/// Canonicalize a compact-nudge role list (rev-24 review fix): drop
-/// unrecognized entries and normalize every survivor to `Role::as_str()`'s
-/// lowercase wire name. `workflow::kind_from_str` validates case-
-/// insensitively but does not normalize — keeping the as-typed string (e.g.
-/// `"Orchestrator"`) let it persist and pass validation, yet
-/// `compact_nudge_role_allowed`'s lowercase comparison would then never match
-/// it, silently disabling the role. Sorted + deduped for a stable
-/// persisted/reported shape; an all-unrecognized/empty result falls back to
-/// `["orchestrator"]` rather than disabling every role. Shared by
-/// `Guardrails::clamped`, the `resumed` re-normalization in
-/// `create_group_ex`, and `set_compact_nudge_roles` so the rule lives once.
-pub(in crate::orchestration) fn canonicalize_compact_nudge_roles(roles: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = roles
-        .into_iter()
-        .filter_map(|r| workflow::kind_from_str(&r).map(|k| k.as_str().to_string()))
-        .collect();
-    out.sort();
-    out.dedup();
-    if out.is_empty() {
-        out = vec![Role::Orchestrator.as_str().to_string()];
-    }
-    out
-}
-
 /// Compact-nudge (#287, #413 S4): the command loomux pastes to compact a `cli`
 /// pane — `None` when it has none it may drive. Read off the CLI's
 /// [`CliCaps::compact_command`](loomux_engine::model::CliCaps) row, the one

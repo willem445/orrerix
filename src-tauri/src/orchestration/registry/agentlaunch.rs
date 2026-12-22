@@ -53,8 +53,6 @@ impl OrchRegistry {
         // as the whole `ModelKnobs` rather than a bare `&str` so this parameter
         // means the same thing as the builders' does; `context` is unread,
         // because codex has no context-variant key (`CliCaps` says so).
-        knobs: workflow::ModelKnobs<'_>,
-        persona: &PersonaInject,
     ) -> Result<AgentCliConfig, String> {
         let port = self.port();
         if port == 0 {
@@ -85,10 +83,7 @@ impl OrchRegistry {
         // authoritative bytes. Both come from one call to one generator, so
         // they cannot disagree.
         if cli == "opencode" {
-            let agent = persona
-                .opencode_agent
-                .as_deref()
-                .zip(persona.opencode_prompt_file.as_deref());
+            let agent = None;
             let cfg = opencode_config_json(port, token, containment, unattended, agent);
             fs::write(&path, &cfg).map_err(|e| e.to_string())?;
             // SQLite creates the database file but not its parent directory,
@@ -145,15 +140,11 @@ impl OrchRegistry {
                 CodexMcpAuth::EnvVar(CODEX_TOKEN_ENV),
                 workdir,
                 unattended,
-                knobs.effort,
-                persona.codex_developer_instructions.as_deref(),
+                "",
+                None,
                 &git_access,
             )?;
-            let mut env = cli_extra_env(cli, &path, token);
-            // #3405: the human's `gh` credential, which codex's sandbox cannot
-            // reach on its own — see `codex_gh_token_env`. Pane environment
-            // only, never the profile: the file above names no GitHub token.
-            env.extend(self.codex_gh_token_env(group, agent_id, workdir));
+            let env = cli_extra_env(cli, &path, token);
             return Ok(AgentCliConfig { path, env });
         }
         // pi (#2126): the file written here IS the file named on
@@ -184,7 +175,7 @@ impl OrchRegistry {
             if let Some(exposure) = pi_repo_mcp_exposure(
                 workdir,
                 &pi_server_name(&agent_seg),
-                &crate::orchestration::mcp::every_tool_name(),
+                &crate::orchestration::mcp::all_listed_tool_names().into_iter().collect(),
             ) {
                 let mut row = exposure;
                 row["agent"] = json!(agent_id);

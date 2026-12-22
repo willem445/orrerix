@@ -130,10 +130,14 @@ next launch only. No second field can disagree with the command.
 
 ## Frontend
 
-`src/soloboard.ts` is the pure core: which group a pane's views open on
-(`boardFor`) and which board actions to draw (`boardAffordances`). A solo board
-does not draw **Start**, **Approve** (single and bulk) or **Proceed**, because
-each one tells an orchestrator to act.
+`src/soloboard.ts` is the pure core: `soloBoardGroup` names the group a pane's
+Tasks and Decisions views open on, from the pane's channel identity. The
+orchestration build is gone from the frontend, so the Tasks and Decisions views
+are solo-only. The controls that told an orchestrator to act — **Start**,
+**Approve** (single and bulk), **Proceed**, **Request changes**, the WIP chips
+and the merge-gate state — are deleted from the views, not hidden by a flag. The
+board's agent-activity state reads only the assignee, because no live-agent
+roster exists to ask.
 
 ## Residuals
 

@@ -29,7 +29,7 @@ Two things it is *not*, and both are load-bearing:
   a local `ssh.exe`; everything past that is between OpenSSH and the host you
   configured.
 - **An SSH pane is a solo pane.** It can display and drive a remote agent, but it
-  can never be a member of an orchestration group. See
+  never gets the Orrerix tools (task board, decision inbox, channels). See
   [What doesn't work over SSH](#what-doesnt-work-over-ssh-and-why) — that
   boundary is enforced in code, not just documented.
 
@@ -353,11 +353,11 @@ Pick a machine and the form changes:
 | **Remote folder** | Replaces **Repository**. It starts as the machine's default folder. Blank means wherever ssh lands. It suggests folders from the remote machine as you type: click one, or press **Tab** to take it. See [Remote reads](#remote-reads-folders-branch-and-session-ids). |
 | **Autopilot, Model, Thinking level** | Stay. The flags go on the remote command line, the same ones a local pane would get. |
 | **Panes** | Fixed at 1. |
-| **Worktree, Orrerix tools, orrerix subagents** | Hidden. They need this PC: worktrees are local git, and the channel and subagent tools reach a server on this PC. |
+| **Worktree, Orrerix tools** | Hidden. They need this PC: worktrees are local git, and the Orrerix tools reach a server on this PC. |
 
 The pane is an SSH pane. Everything under
 [What doesn't work over SSH](#what-doesnt-work-over-ssh-and-why) applies to it,
-including the [orchestration boundary](#the-orchestration-boundary).
+including the [Orrerix tools boundary](#the-orrerix-tools-boundary).
 
 A machine with [power commands](#start-and-stop-a-machine) is started first when it is
 stopped.
@@ -657,33 +657,29 @@ rather than left to produce a wrong answer:
 | **External git watching** | Never registered. A watch here would either resolve to nothing or report an unrelated *local* repo's changes as though they were the remote one's. |
 | **Session browser, usage meter, transcripts** | A remote session never appears. All three read stores on the machine the CLI ran on, and that machine isn't this one. Only Reconnect reads the far host's session files, for the one id it needs. |
 | **The tab's agent counter** | An SSH pane counts for nothing. The CLI on the far end may well be an agent — but not one this orrerix spawned, supervises, or can account for. |
-| **Orchestration membership** | Refused outright. See below. |
+| **Orrerix tools** | Refused outright. See below. |
 
 Typing *into* the pane works normally, including paste: it is a transparent byte
 stream.
 
-### The orchestration boundary
+### The Orrerix tools boundary
 
-**An SSH pane can never be an orchestration group member, and the group spawn
-surfaces never offer one.** This is a refusal, not a degradation, because none of
-the machinery degrades gracefully:
+**An SSH pane never gets the Orrerix tools, and the launcher never offers the
+box for one.** This is a refusal, not a degradation, because none of the
+machinery degrades gracefully:
 
 - **Worktrees** are local directories made by local `git`;
 - **the MCP server** is loopback-only, and its per-agent config reaches only
-  children orrerix spawns itself — so a remote agent could not report at all;
-- **the `gh` shim** — which is what *enforces* the merge gate — also reaches only
-  locally-spawned children, so a remote `gh` would face no gate. That is a
-  security regression, and it is the reason this line is drawn hard;
-- **briefs** written by a local orchestrator name local paths.
+  children orrerix spawns itself — so a remote agent could not use the task
+  board, the decision inbox or channels at all.
 
 The refusal is enforced in code at the pane, before any process starts, and
-restore has no field that could smuggle an orchestration identity back in: an
-`ssh` entry hand-edited into `tabs.json` claiming `role: "worker"` still restores
-as an ordinary dormant SSH card.
+restore has no field that could smuggle that identity back in: an `ssh` entry
+hand-edited into `tabs.json` still restores as an ordinary dormant SSH card.
 
 **So: in v1 an SSH pane is display-only** — a remote solo pane you drive yourself.
 Every "make *X* work remotely" follow-up (remote sessions in the browser, remote
-usage, remote orchestration members, a tunnelled MCP server) needs an orrerix
-process on the far end, which is the **remote engine** ([#888]), not this feature.
+usage, a tunnelled MCP server) needs an orrerix process on the far end, which is
+the **remote engine** ([#888]), not this feature.
 
 [#888]: https://github.com/willem445/orrerix/issues/888

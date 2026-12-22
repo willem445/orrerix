@@ -40,8 +40,7 @@ resized by changing tabs. `Ctrl+Shift+P` still opens the Sessions tab.
 ## A row
 
 Each row carries the agent CLI's mark, the pane's name, its state, and a quiet
-line naming whichever of these the pane has: the agent CLI it is running, its
-orchestration role or workflow block, and its group.
+line naming the agent CLI it is running.
 
 The mark is the same one the pane header wears, resolved from the same reading —
 GitHub's Copilot glyph where a vendor publishes a licensed one, a lettered badge
@@ -82,25 +81,11 @@ Inside a group the order is the same either way: most wants you first, then by
 name. Your choice is remembered on this machine, and changing it does not resize
 anything.
 
-### Helpers under their lead
-
-A pane launched with [orrerix subagents](orrerix-subagents.html) opens helpers of
-its own, and those are shown **indented under it**, with a ↳. The nesting is
-exact rather than approximate: a pane is shown under a lead only when it is in
-that lead's group *and* in the same tab, so two leads in two tabs never claim
-each other's helpers, and a worker belonging to an ordinary orchestration group
-that happens to share a tab with a lead is not indented under it.
-
-The indent is only an indent. It does not change the order (helpers sort with
-everything else, most wants you first), and it does not group or collapse them
-— a helper that wants your attention still rises to the top of its tab's block.
-
 ## Which panes are listed
 
 A pane is listed when orrerix has a reason to say it is running an agent. Any
 one of these is enough:
 
-- it belongs to an orchestration group — whatever it was started with;
 - orrerix already knows which agent CLI it runs, including a remote pane whose
   SSH profile declares the agent on the far end — **any** agent, not only the
   ones below: a profile may name a CLI orrerix does not know, and declaring one
@@ -115,8 +100,7 @@ button:
   list used to call a *working* agent: the state reading is honest about
   meaning "no evidence of a prompt", and asked about your shell it said exactly
   that, about a question it was never the right one to ask.
-- **content panes** — the file manager, the editor, the git view, the workflow
-  pane.
+- **content panes** — the file manager, the editor, the git view.
 - **a custom-command pane running something orrerix does not recognise.** If you
   typed your own command and it is not one of the CLIs above, orrerix has no
   basis for calling it an agent, so it is not listed. Its pane header still
@@ -144,11 +128,10 @@ number on the button are the same set of panes, never two answers.
 | --- | --- |
 | **needs you** | The pane is wedged and will not un-wedge itself — blocked, stranded on an unsubmitted prompt, held on a dialog, or stopped by its model provider's spend limit. |
 | **question** | The agent is asking you something: a question or a gate. |
-| **reported** | The agent has called in — its report is waiting on its orchestrator, not on you. The same word the pane header's chip uses. |
-| **held** | Orrerix is withholding a delivery to this pane because its input box looks occupied. It clears itself. |
+| **reported** | The agent has called in with a report. The same word the pane header's chip uses. |
 | **turn done** | The agent finished and is parked at its prompt. See the caveat below. |
 | **working** | No evidence of a prompt. This is the default reading, and it is honest about being one — see below. |
-| **idle** | For an orchestration pane, the roster holds no assignment for it; for any other pane, nobody has ever typed into it. Either way it is also quiet. |
+| **idle** | Nobody has ever typed into the pane, and it is quiet. |
 | **dormant** | A restore placeholder. Nothing is running yet — click the pane to bring it back. |
 | **exited** | The pane had a process and lost it. |
 
@@ -182,9 +165,6 @@ Two more things worth knowing about it:
   attention chip, and reading that as "the agent resumed" would flip a finished
   turn back to `working` the instant you looked at it. The state clears on
   evidence instead: you typing, or the pane painting something substantial.
-- **An orchestration agent being *idle* is not the same as it being at a
-  prompt.** The roster's idle reading means "this agent holds no assignment",
-  which is what feeds the **idle** state and nothing else.
 
 ## Filtering, and the count
 
@@ -201,8 +181,7 @@ something, and the rows under it still show what each agent is up to.
 The number on the **agents** button and on the tab is how many panes are in
 **needs you** or **question**: the two states where a person has to do
 something. It is visible with the panel closed, which is the point of counting
-it. `held` is orrerix's own doing and clears itself; a **reported** pane is
-waiting on its orchestrator, not on you; a finished turn is not blocking
+it. A **reported** pane has already called in; a finished turn is not blocking
 anyone; and nothing is waiting on a dormant or exited pane.
 
 ## The spinner

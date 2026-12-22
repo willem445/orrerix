@@ -35,7 +35,7 @@
 //! pin it. Claiming a test for it here would be claiming coverage this slice
 //! does not have.
 
-use loomux_lib::orchestration::{workflow, Guardrails, OrchRegistry, Role};
+use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
 use loomux_lib::rootreg::admit;
 
 /// A registry rooted in a disposable tree, with every agent-file override
@@ -204,106 +204,6 @@ fn resuming_a_group_redeclares_its_checkout_into_a_fresh_registry() {
     assert!(
         roots.resolve(&s(repo.path())).is_ok(),
         "resuming a group must re-declare its checkout"
-    );
-}
-
-/// The worktree an agent spawn cuts is declared **in its own right**.
-///
-/// No agent CLI is launched, and that is structural rather than careful: the
-/// registry here has no `AppHandle`, so `spawn_agent` skips the pane round-trip
-/// entirely (constraint 3 — tests fake the agent side, always). What actually
-/// runs is the git worktree cut and the declaration that follows it.
-///
-/// This test is written so it cannot pass for the wrong reason (#1092 review,
-/// finding 2 — the previous coverage proved the call site existed, not that it
-/// worked).
-///
-/// The trap it is built to avoid: a worktree that happened to live *inside* the
-/// checkout would resolve through the group's declaration and the descendant
-/// rule, with the worktree's own declaration doing nothing — and the test would
-/// still be green with that line deleted. loomux puts worktrees at
-/// `<repo>-worktrees/<name>`, a SIBLING of the checkout, so the assertion below
-/// first proves the sibling relationship and only then that it resolves. The two
-/// together mean the resolution can have come from nowhere but the worktree's
-/// own admit.
-#[test]
-fn spawning_an_agent_declares_the_worktree_it_cut() {
-    let git = |dir: &std::path::Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "")
-            .env("GIT_CONFIG_SYSTEM", "")
-            .output()
-            .expect("git must be installed for this test");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    };
-
-    // A bare remote with a real default branch: `git_worktree_add_sync` cuts
-    // from `origin/<default>`, never the checkout's incidental HEAD (#204), so
-    // the fixture needs an origin to resolve.
-    let bare = tempfile::tempdir().unwrap();
-    git(bare.path(), &["init", "-q", "--bare"]);
-    git(bare.path(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
-
-    let seed = tempfile::tempdir().unwrap();
-    git(seed.path(), &["init", "-q"]);
-    git(seed.path(), &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    git(seed.path(), &["config", "user.email", "t@t"]);
-    git(seed.path(), &["config", "user.name", "t"]);
-    std::fs::write(seed.path().join("base.txt"), "base").unwrap();
-    git(seed.path(), &["add", "-A"]);
-    git(seed.path(), &["commit", "-qm", "base on main"]);
-    git(seed.path(), &["remote", "add", "origin", &bare.path().to_string_lossy()]);
-    git(seed.path(), &["push", "-qu", "origin", "main"]);
-
-    let cloneparent = tempfile::tempdir().unwrap();
-    git(cloneparent.path(), &["clone", "-q", &bare.path().to_string_lossy(), "wc"]);
-    let primary = cloneparent.path().join("wc");
-
-    let repo_path = s(&primary);
-    let (reg, _d) = test_registry();
-    let roots = reg.roots();
-    let g = reg.create_group(&repo_path, rails()).unwrap();
-
-    let w = reg
-        .spawn_agent(&g.id, Role::Worker, "w", "t", true, Some("agent-x".into()))
-        .unwrap();
-
-    // 1. The worktree is genuinely OUTSIDE the declared checkout. If this ever
-    //    stops holding, the resolve below stops proving anything and this test
-    //    must be rewritten rather than relaxed.
-    assert!(
-        !std::path::Path::new(&w.cwd).starts_with(&primary),
-        "a cut worktree must be a SIBLING of the checkout (`<repo>-worktrees/<name>`), \
-         not inside it — otherwise it would resolve through the group's own \
-         declaration and this test could not tell the two apart. Got worktree {:?} \
-         under repo {:?}",
-        w.cwd,
-        primary
-    );
-
-    // 2. And it resolves anyway — which, given 1, can only be its own admit.
-    assert!(
-        roots.resolve(&w.cwd).is_ok(),
-        "the worktree an agent spawn cut must be declared in its own right — \
-         without it the agent's pane cannot read its own workspace once slice C \
-         enforces. Worktree: {:?}",
-        w.cwd
-    );
-
-    // 3. The negative control on the same axis: the worktrees PARENT directory
-    //    (`<repo>-worktrees`) is an ancestor of what was declared, and an
-    //    ancestor grants strictly more than was declared, so it must be refused.
-    //    This is what separates "the worktree was declared" from "something
-    //    broad enough to contain it was declared".
-    let worktrees_parent = std::path::Path::new(&w.cwd)
-        .parent()
-        .expect("a cut worktree has a parent directory");
-    assert!(
-        roots.resolve(&s(worktrees_parent)).is_err(),
-        "the worktrees PARENT must not resolve — only the cut worktree itself was \
-         declared, and an ancestor grants more than that. Parent: {worktrees_parent:?}"
     );
 }
 

@@ -125,17 +125,18 @@ const DEBT_OWNERS: &[(&str, &str)] = &[
     // refuses a row that names an owner nobody declared.
 ];
 
-/// The 21 synchronous `#[tauri::command]`s at this commit, seeded verbatim from
+/// The 18 synchronous `#[tauri::command]`s at this commit, seeded verbatim from
 /// #743's census (planning comments parts 1-2, reconciled against
 /// `APP_COMMANDS`) with #726's 16 git conversions, #752's 8 polled
 /// orchestration conversions, #762's 40 orchestration mutation and lifecycle
 /// conversions, #746's 25 gesture conversions, #1592's 1 and #1595's 5 already
-/// removed, and #1601's 1 added. This is today's truth, not the target state.
+/// removed, #1601's 1 added and #3970's 3 `cheap` orchestration commands removed
+/// (`orch_ack_attention`, `orch_channel_list`, `bind_agent`). This is today's truth, not the target state.
 ///
 /// Reconciliation against the census's own totals, so a reader can check this
 /// list rather than trust it: census A=20, T=4, C=20, B=91 of 135. Here
 /// 115 async = 20 A + #726's 16 + #752's 8 + #762's 40 + #746's 25 + #1592's 1
-/// + #1595's 5; 15 `cheap` = the 20 C − #1595's 5; 6 `exception` = the 4 T plus
+/// + #1595's 5; 12 `cheap` = the 20 C − #1595's 5 − #3970's 3; 6 `exception` = the 4 T plus
 /// `resize_pty` (census B, but §4 X1 argues it stays sync) plus `liveness_stamp`
 /// (#1601, born argued — §4 X7); 0 `debt` = 91 B
 /// − 16 (#726) − 8 (#752) − 40 (#762) − 25 (#746) − 1 (`resize_pty`) − 1 (#1592).
@@ -291,24 +292,10 @@ const SYNC_COMMANDS: &[Row] = &[
         issue: None,
     },
     Row {
-        name: "orch_ack_attention",
-        class: Class::Cheap,
-        reason: "Clears the attention flag for one agent in the in-memory registry. A gesture-rate \
-                 map mutation with no persistence and no audit append.",
-        issue: None,
-    },
-    Row {
         name: "orch_ack_attention_pty",
         class: Class::Cheap,
         reason: "The pane-keyed twin of orch_ack_attention: resolves a pty id to its agent and \
                  clears the same in-memory flag. No IO on either path.",
-        issue: None,
-    },
-    Row {
-        name: "orch_channel_list",
-        class: Class::Cheap,
-        reason: "Lists the in-memory channel connections for a group. The channel state lives in \
-                 the registry; only the mutating channel commands touch disk.",
         issue: None,
     },
     Row {
@@ -333,13 +320,6 @@ const SYNC_COMMANDS: &[Row] = &[
                  (mod.rs:23999 at this commit) — off the webview thread, but out of this scan's \
                  reach, which is the call-chain bound this file states up front. The census labels \
                  it C/T for exactly that reason.",
-        issue: None,
-    },
-    Row {
-        name: "bind_agent",
-        class: Class::Cheap,
-        reason: "Takes the registry lock to record the agent binding and sends one mpsc message. \
-                 The receiving side does the work; this command neither writes nor audits.",
         issue: None,
     },
     // ---------------------------------------------------------------------

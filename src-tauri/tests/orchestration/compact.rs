@@ -1131,8 +1131,3 @@ fn delivered_texts(reg: &OrchRegistry, group: &GroupId, agent: &str, from: usize
 pub(crate) const REINJECT_ACK_SETTLE_MS: u64 =
     3 * (2_000 + 1_500) + 500 + 45_000 + 600 + 2_500 + 4_500;
 
-fn summary_context(reg: &OrchRegistry, gid: &GroupId, agent: &str) -> Value {
-    let s = reg.group_summary(gid);
-    s["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent).unwrap()["context"].clone()
-}
-

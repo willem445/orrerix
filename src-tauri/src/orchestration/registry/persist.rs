@@ -277,7 +277,6 @@ impl OrchRegistry {
         let record = AgentRecord {
             id: entry.id.clone(),
             role: entry.role.as_str().into(),
-            block: entry.block.clone(),
             name: entry.name.clone(),
             name_source: entry.name_source,
             session: entry.session_id.clone(),

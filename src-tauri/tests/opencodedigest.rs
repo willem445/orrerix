@@ -16,8 +16,7 @@
 //! `v1.18.11`); the JSON in `message.data`/`part.data` is the shape
 //! `packages/schema/src/v1/session.ts` defines at that same pin.
 
-use loomux_lib::orchestration::digest::FrictionSignature;
-use loomux_lib::orchestration::{workflow, DigestLookup, Guardrails, OrchRegistry, Role};
+use loomux_lib::orchestration::{workflow, OrchRegistry, Role};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -215,35 +214,4 @@ fn a_drifted_schema_degrades_rather_than_reading_the_wrong_columns() {
 // ---------------------------------------------------------------------------
 // The wiring: an opencode agent's session_digest
 // ---------------------------------------------------------------------------
-
-fn rails(cli: &str) -> Guardrails {
-    Guardrails {
-        max_agents: 4,
-        agent_cli: cli.into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", ""),
-            (Role::Worker, "", ""),
-            (Role::Reviewer, "", ""),
-            (Role::Planner, "", ""),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
-fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = OrchRegistry::new(dir.path().to_path_buf());
-    reg.set_port(45998);
-    // Nothing here may read the real `~/.claude` / `~/.copilot` trees.
-    reg.set_claude_projects_dir(dir.path().join("claude-projects"));
-    reg.set_claude_agents_dir_override(dir.path().join("claude-agents"));
-    reg.set_copilot_agents_dir_override(dir.path().join("copilot-agents"));
-    reg.set_compact_hook_dir_override(dir.path().join("compacthook"));
-    reg.set_copilot_hooks_dir_override(dir.path().join("copilot-hooks"));
-    (reg, dir)
-}
 

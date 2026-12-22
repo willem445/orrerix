@@ -480,20 +480,6 @@ fn the_id_seed_accounts_for_an_archived_id_on_a_line_it_cannot_interpret() {
 // tests/workflow/goldens.rs (`every_playbook_section_has_a_resident_stub_naming_it`).
 // ---------------------------------------------------------------------------
 
-/// The resident core's byte budget (#1683) — ONE definition, quoted by both the
-/// assertion and the message it prints.
-///
-/// The literal used to appear three times: in the comparison, in the failure
-/// message's prose, and in the surrounding comment. A change to one of them
-/// leaves the message asserting a budget that is not the one enforced, and a
-/// message is exactly the surface nobody re-derives (review round 2, N1).
-///
-/// 35,000 since #1683 slice 2b (#3367 item 4), down from the 45,000 slice 2a
-/// set: slice 2a moved whole sections, 2b moved the long form of the tool
-/// list and the task-board procedure into the playbook's `tool-reference` and
-/// `task-board` sections, leaving every rule resident in a shortened bullet.
-const RESIDENT_CORE_BUDGET: usize = 35_000;
-
 // ---------------------------------------------------------------------------
 // #579 — deliveries REFUSED at the front door.
 //

@@ -235,15 +235,6 @@ pub(crate) fn fixture_claude_session(root: &std::path::Path, id: &str, cwd: &str
     .unwrap();
 }
 
-/// Fixture a copilot session-state entry: `<root>/<anything>/workspace.yaml`
-/// carrying `id:`/`cwd:` fields — matched by the PARSED id, never the
-/// directory name (#412, mirroring `find_session_cwd`'s copilot half).
-pub(crate) fn fixture_copilot_session(root: &std::path::Path, id: &str, cwd: &str) {
-    let dir = root.join("some-session-dir");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("workspace.yaml"), format!("id: {id}\nname: fixture\ncwd: {cwd}\n")).unwrap();
-}
-
 /// The `session` DDL an opencode store is built from in this file, verbatim
 /// from the one `opencodedb`'s module docs quote — read off
 /// `anomalyco/opencode@f67e80c2` (tag `v1.18.11`), recorded in full on #722.
@@ -308,16 +299,6 @@ pub(crate) fn insert_opencode_session(conn: &rusqlite::Connection, id: &str, dir
         ],
     )
     .unwrap();
-}
-
-/// A group's opencode store at `db` holding one root session per
-/// `(id, directory)`, closed cleanly — the ordinary case.
-pub(crate) fn fixture_opencode_store(db: &Path, rows: &[(&str, &str)]) {
-    let conn = open_opencode_store(db);
-    conn.execute_batch(OPENCODE_SESSION_DDL).unwrap();
-    for (id, directory) in rows {
-        insert_opencode_session(&conn, id, directory);
-    }
 }
 
 /// `db` with a SQLite sidecar suffix appended (`-wal`, `-shm`) — appended to

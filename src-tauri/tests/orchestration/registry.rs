@@ -22,46 +22,6 @@ fn kickoff_readiness_waits_for_painted_and_quiet_cli() {
 }
 
 
-/// `rails()` with the advanced orchestrator ON — the toggle that puts a repo's
-/// `.loomux/workflow.yml` in force at all. Plain `rails()` leaves it off, which
-/// is the default and is exactly the third case the queue test exercises.
-pub(crate) fn advanced_rails() -> Guardrails {
-    Guardrails { advanced_orchestrator: true, ..rails() }
-}
-
-/// Write a repo dir whose `.loomux/workflow.yml` declares a merge queue.
-pub(crate) fn repo_with_merge_queue(tag: &str, enabled: bool) -> std::path::PathBuf {
-    let repo = scratch_dir(tag);
-    fs::create_dir_all(repo.join(".loomux")).unwrap();
-    // `version:` is REQUIRED (no serde default) and must equal
-    // `workflow::SCHEMA_VERSION` — a file without it fails the parse, which is
-    // how the first cut of this test ended up asserting presence against a
-    // workflow that never loaded.
-    fs::write(
-        repo.join(".loomux").join("workflow.yml"),
-        // A workflow needs at least one block to be valid, so the file carries a
-        // minimal roster it does not otherwise use. The queue's own gating is on
-        // `merge_queue.enabled`, not on the roster's shape.
-        format!(
-            "version: {}\n\
-             blocks:\n  - id: w\n    name: Worker\n    kind: worker\n    cli: claude\n    model: sonnet\n\
-             merge_queue:\n  enabled: {enabled}\n  max_batch: 3\n",
-            workflow::SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    // The fixture asserts its OWN validity. Without this, a malformed fixture
-    // fails the caller's `contains(...)` assertion instead — which reads as "the
-    // feature is broken" when the truth is "this file never loaded", and that is
-    // exactly how the first cut of this test misdiagnosed a missing `version:`.
-    let loaded = workflow::load_workflow(repo.to_str().unwrap());
-    assert!(
-        matches!(&loaded, Ok(Some(wf)) if wf.merge_queue.enabled == enabled),
-        "fixture must parse with merge_queue.enabled={enabled}, got {loaded:?}"
-    );
-    repo
-}
-
 // ---------- registry: guardrails, isolation, persistence, audit ----------
 
 // ---------- #106: timed-out spawns must not resurrect as zombie panes -------

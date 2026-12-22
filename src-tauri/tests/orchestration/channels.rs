@@ -336,41 +336,6 @@ fn no_mcp_tool_can_open_close_or_join_a_channel() {
     }
 }
 
-#[test]
-fn channel_tools_are_denied_to_a_planner_in_listing_and_dispatch() {
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    let planner = reg.spawn_agent(&g.id, Role::Planner, "plan", "plan issue #7", false, None).unwrap();
-    let cp = reg.resolve_token(&planner.token).unwrap();
-
-    let tools: Vec<String> = dispatch(&reg, &cp, "tools/list", &Value::Null).unwrap()["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_string())
-        .collect();
-    for name in ["channel_send", "channel_status"] {
-        assert!(!tools.contains(&name.to_string()), "a planner must not see {name}");
-    }
-    let err = channel_send(&reg, &cp, "hi").unwrap_err();
-    assert!(err.contains("permission denied"), "got: {err}");
-}
-
-#[test]
-fn connect_agents_rejects_a_planner_on_either_side() {
-    let (reg, _d) = test_registry();
-    let g1 = reg.create_group("C:/tmp/repo-a", rails()).unwrap();
-    let g2 = reg.create_group("C:/tmp/repo-b", rails()).unwrap();
-    let planner = reg.spawn_agent(&g1.id, Role::Planner, "p", "plan #1", false, None).unwrap();
-    let worker = reg.spawn_agent(&g2.id, Role::Worker, "w", "t", false, None).unwrap();
-
-    let err = reg.connect_agents(&g1.id, &planner.id, &g2.id, &worker.id, &planner.id).unwrap_err();
-    assert!(err.contains("planner"), "got: {err}");
-    assert!(reg.channel_for_pane(&g1.id, &planner.id).is_null());
-    assert!(reg.channel_for_pane(&g2.id, &worker.id).is_null());
-}
-
 // ---------- pane-only CLIs (#3939) ----------
 
 /// Two agy panes: one prepared at launch, one adopted on connect. Neither

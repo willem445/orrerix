@@ -1805,7 +1805,7 @@ mod tests {
         // Empty add+remove is a success no-op (must not spawn an interactive
         // editor), regardless of repo validity.
         assert!(
-            gh_issue_set_labels_sync("C:/nonexistent".to_string(), None, 1, vec![], vec![])
+            gh_issue_set_labels_sync("C:/nonexistent".to_string(), 1, vec![], vec![])
                 .is_ok()
         );
     }

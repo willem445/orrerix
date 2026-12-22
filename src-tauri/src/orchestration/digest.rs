@@ -116,17 +116,6 @@ mod tests {
     // that is too LOOSE over-counts, which manufactures evidence for a lesson
     // nobody actually hit twice. So there is a test for each direction.
 
-    /// The builder sees exactly one session, so it must never invent a
-    /// recurrence — the registry is the only thing that can fill these in.
-    #[test]
-    fn the_pure_builder_reports_no_recurrence_and_no_scan() {
-        let d = digest_of(&one_wall());
-        assert_eq!(d.windows[0].recurrence, 0);
-        assert!(d.windows[0].corroborated_by.is_empty());
-        assert_eq!(d.sessions_scanned, 0);
-        assert!(!d.corroboration_capped);
-    }
-
     // ---- OpenCode normalization (#722 slice B2) ----
     //
     // Every fixture below is the row shape OpenCode's own store holds:

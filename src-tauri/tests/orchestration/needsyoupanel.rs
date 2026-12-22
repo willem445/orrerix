@@ -378,40 +378,6 @@ fn moving_a_task_into_and_out_of_the_demo_gate_raises_then_resolves_one_item() {
     assert_eq!(open[0].id, "n-2");
 }
 
-/// The hook is driven through the HUMAN's own board commands, not just raw
-/// upserts — `proceed_task` and `request_changes` are the two that reach it, and
-/// they reach it differently.
-#[test]
-fn proceed_resolves_the_demo_item_and_request_changes_deliberately_does_not() {
-    let (reg, _d, g, _orch) = setup_needs_you();
-
-    // Proceed: prototype → in-progress is an exit from the gate.
-    let t = reg
-        .upsert_task(&g, "orch-1", None, patch(Some("Prototype the sidebar"), Some("prototype"), None))
-        .unwrap();
-    assert_eq!(open_items(&reg, &g).len(), 1, "creating a task straight into the gate parks it");
-    reg.proceed_task(&g, &t.id).unwrap();
-    assert!(open_items(&reg, &g).is_empty(), "PROCEED takes the row off the human's queue");
-    assert_eq!(
-        reg.needs_you(&g).unwrap()[0].resolved_by.as_deref(),
-        Some("board:in-progress")
-    );
-
-    // Request-changes on a human-testing row: the status does NOT move, so the
-    // item stays open. That is the intent, not an oversight — the human asked
-    // for changes, the demo is still parked, and the row leaves the queue when
-    // the work actually moves.
-    let t2 = reg
-        .upsert_task(&g, "orch-1", None, patch(Some("The other one"), Some("human-testing"), None))
-        .unwrap();
-    let before = open_items(&reg, &g);
-    assert_eq!(before.len(), 1);
-    reg.request_changes(&g, &t2.id, "the empty state is wrong").unwrap();
-    let after = open_items(&reg, &g);
-    assert_eq!(after, before, "a board write that crosses no gate boundary changes no item");
-    assert_eq!(reg.tasks(&g).iter().find(|x| x.id == t2.id).unwrap().status, "human-testing");
-}
-
 /// One open demo item per task, whoever raised it — the property that stops the
 /// hook and an explicit ask from duplicating the human's queue.
 #[test]

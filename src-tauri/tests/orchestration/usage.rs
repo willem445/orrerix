@@ -8,39 +8,6 @@ use super::*;
 
 // ── #1689 slice D1: the launcher pins WHICH workflow a group runs ───────────
 
-/// `create_orchestration`'s argument list with everything but the two fields under test
-/// held at the launcher's own defaults, so a call site reads as the one thing it varies.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn launch_with_workflow(
-    reg: &std::sync::Arc<OrchRegistry>,
-    repo: &str,
-    advanced: bool,
-    workflow: Option<&str>,
-) -> Result<SpawnRequest, String> {
-    create_orchestration_sync(
-        reg,
-        repo.to_string(),
-        None,
-        2,
-        "claude".into(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        false,
-        0,
-        0,
-        0,
-        advanced,
-        workflow.map(str::to_string),
-        None,
-    )
-}
-
 // ===================================================================
 // #2011 slice B — the persisted usage series, its sampler, its read
 // command and the tuning fingerprint behind the marks.

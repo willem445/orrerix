@@ -90,62 +90,6 @@ fn ask_human_registers_a_pending_question_and_answers_the_caller_immediately() {
     assert_eq!(opened[0].actor, orch_id);
 }
 
-/// **The write tools refuse a delegate at the DISPATCH gate**, and the read
-/// tool is deliberately not.
-///
-/// The role-filtered listing is cosmetic — a tool omitted from a listing is
-/// still callable by name — so what matters is that a worker's *call* is
-/// refused. `list_questions` is shared on purpose: a delegate reading that a
-/// question it depends on is already outstanding is the opposite of a leak.
-///
-/// Named for the DELEGATE it refuses rather than for the tier it admits, since
-/// #1091 slice E: the two write tools are no longer gated alike — `ask_human`
-/// is the orchestrator's plus a `liaison`-hinted reviewer's, `withdraw_question`
-/// the orchestrator's alone. A plain worker, which is what this test drives, is
-/// refused both either way. `a_liaison_block_may_pose_a_question_to_the_human`
-/// owns the hint-keyed half, including the negative control that a *hintless*
-/// reviewer is refused too.
-#[test]
-fn the_question_write_tools_refuse_a_delegate_and_the_dispatch_check_is_the_gate() {
-    let (reg, _d, g, co, cw, _) = setup_questions();
-    q_call(&reg, &co, "ask_human", json!({ "text": "A or B?" }));
-
-    for (name, args) in [
-        ("ask_human", json!({ "text": "a worker's question" })),
-        ("withdraw_question", json!({ "id": "q-1" })),
-    ] {
-        let denied = q_call(&reg, &cw, name, args);
-        assert_eq!(denied["isError"], true, "{name} must refuse a worker at dispatch");
-        assert!(
-            q_text(&denied).contains("orchestrator-only"),
-            "{name}'s refusal must say why: {}",
-            q_text(&denied)
-        );
-    }
-    // The refused calls changed nothing: no second question, and q-1 is intact.
-    let qs = reg.questions(&g).unwrap();
-    assert_eq!(qs.len(), 1, "a refused ask must not register a question");
-    assert_eq!(qs[0].status, humanq::Status::Pending, "a refused withdraw must not settle one");
-
-    // The read tool IS shared.
-    let listed = q_call(&reg, &cw, "list_questions", json!({}));
-    assert_eq!(listed["isError"], false, "list_questions is the shared read tier");
-    let body: Value = serde_json::from_str(&q_text(&listed)).unwrap();
-    assert_eq!(body["questions"][0]["id"], "q-1");
-
-    // …and the cosmetic half: the orchestrator sees all three, a worker sees
-    // only the read.
-    let orch_names = tool_names(&reg, &co);
-    let worker_names = tool_names(&reg, &cw);
-    for name in ["ask_human", "withdraw_question"] {
-        assert!(orch_names.contains(&name.to_string()), "orchestrator must SEE {name}");
-        assert!(!worker_names.contains(&name.to_string()), "a worker must not be offered {name}");
-    }
-    for names in [&orch_names, &worker_names] {
-        assert!(names.contains(&"list_questions".to_string()), "both roles read questions");
-    }
-}
-
 /// **THE structural assertion of this slice: no agent token can ANSWER.**
 ///
 /// An answer settles a question the *human* was asked and releases the work

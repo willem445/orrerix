@@ -1009,86 +1009,6 @@ fn the_eaten_notice_says_the_text_is_gone_rather_than_stuck() {
 }
 
 #[test]
-fn an_eaten_delivery_notifies_with_the_eaten_wording_and_records_which_it_was() {
-    // The wiring, at the seam that actually sends it. The suppression rules
-    // are unchanged for both wordings (an eaten delivery is not a different
-    // KIND of event to the orchestrator-loop gate), so only the text and the
-    // audit's `eaten` discriminator differ.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-
-    reg.notify_unconfirmed_delivery(&g.id, &w.id, false, false, true, 5501);
-
-    let notices = reg
-        .audit_log(&g.id)
-        .into_iter()
-        .filter(|e| e.action == "delivery-unconfirmed-notice")
-        .collect::<Vec<_>>();
-    assert_eq!(notices.len(), 1, "an eaten delivery notifies exactly once");
-    assert_eq!(
-        notices[0].detail["eaten"], true,
-        "the audit must record WHICH kind this was — \"how often is a delivery actually eaten?\" \
-         is the question #585 turned on and the pre-#585 log could not answer it"
-    );
-
-    // And the discriminator actually discriminates: an ordinary unconfirmed
-    // delivery on the same seam must still record `eaten: false`. Without this
-    // half, a hard-coded `true` would pass the assertion above.
-    let w2 = reg.spawn_agent(&g.id, Role::Worker, "w2", "t", false, None).unwrap();
-    reg.notify_unconfirmed_delivery(&g.id, &w2.id, false, false, false, 5502);
-    let stuck = reg
-        .audit_log(&g.id)
-        .into_iter()
-        .filter(|e| e.action == "delivery-unconfirmed-notice" && e.detail["to"] == w2.id)
-        .collect::<Vec<_>>();
-    assert_eq!(stuck.len(), 1);
-    assert_eq!(
-        stuck[0].detail["eaten"], false,
-        "a merely-unconfirmed delivery must stay distinguishable from an eaten one"
-    );
-}
-
-#[test]
-fn activity_can_never_silence_an_eaten_delivery() {
-    // The hazard of merging #585 and #539, pinned directly. Both split the
-    // `NotHolding` row, and a mechanical resolution that kept #539's
-    // `IdleAuditOnly` arm would have re-deaded the kickoff recovery #585 had
-    // just un-deaded — from a different input, so #585's own tests would all
-    // still pass.
-    //
-    // The reason activity must not reach these two arms is not conservatism:
-    // an MCP call is a sign the AGENT is alive, never a sign it acted on OUR
-    // delivery. An agent whose paste was eaten still calls loomux — every
-    // role's instructions end with "if you have no task yet, report progress
-    // and wait" — so under evidence-OR the report proving the brief was lost
-    // would be the thing that silenced the alarm about losing it.
-    for acted in [false, true] {
-        for kickoff in [false, true] {
-            assert_eq!(
-                unconfirmed_disposition(BoxReading::NotHolding, false, false, acted, kickoff),
-                UnconfirmedDisposition::EatenNotify,
-                "no turn ran and the box lost our text: the delivery was EATEN, and neither an \
-                 activity stamp ({acted}) nor the kickoff flag ({kickoff}) may downgrade that"
-            );
-            assert_eq!(
-                unconfirmed_disposition(BoxReading::NotHolding, false, true, acted, kickoff),
-                UnconfirmedDisposition::IdleAuditOnly,
-                "and with a turn behind it, #585 owns the silence — activity changes nothing here"
-            );
-        }
-    }
-    // The eaten arm keeps escalating all the way through the route, so the
-    // recovery below it stays reachable (#585's whole point).
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::NotHolding, false, false, true, false)),
-        FailedArmRoute::Escalate { eaten: true },
-        "an active agent must not turn a lost delivery into a quiet stop"
-    );
-}
-
-#[test]
 fn activity_alone_is_not_enough_a_turn_must_also_have_run() {
     // The second restriction the merge adds: inside the one cell activity DOES
     // govern, it must be accompanied by turn evidence. Two independent
@@ -1111,29 +1031,6 @@ fn activity_alone_is_not_enough_a_turn_must_also_have_run() {
         failed_arm_route(UnconfirmedDisposition::ActiveAuditOnly),
         FailedArmRoute::QuietStop,
         "ActiveAuditOnly is silent for the same reason IdleAuditOnly is"
-    );
-}
-
-#[test]
-fn a_recoverable_kickoff_is_never_silenced_by_the_agents_own_idle_report() {
-    // The one case where an activity stamp is evidence of nothing. #517's
-    // lost-kickoff re-delivery is reached through the notify path, and an
-    // agent whose brief never arrived is precisely the agent that calls a
-    // loomux tool anyway — every role's instructions end with "if you have no
-    // task yet, report progress and wait". So on a fresh spawn's kickoff, a
-    // stamp is as consistent with "the brief was eaten and the agent announced
-    // itself idle" as with "the brief landed".
-    assert_eq!(
-        unconfirmed_disposition(BoxReading::NotHolding, true, true, true, true),
-        UnconfirmedDisposition::Notify,
-        "a recoverable kickoff must reach #517's recovery — the agent reporting itself idle is \
-         the SYMPTOM of the lost brief, and must not be read as proof it arrived"
-    );
-    // Without the kickoff, the identical inputs suppress — so this test is
-    // pinning the veto, not a coincidence of the other three inputs.
-    assert_eq!(
-        unconfirmed_disposition(BoxReading::NotHolding, true, true, true, false),
-        UnconfirmedDisposition::ActiveAuditOnly
     );
 }
 

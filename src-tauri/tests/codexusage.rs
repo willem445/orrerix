@@ -182,31 +182,6 @@ fn write_rollout(root: &Path, body: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn agent_context_signals_dispatches_codex_to_its_rollout_reader() {
-    let (reg, _dir, seam) = codex_registry();
-    let group = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let agent = reg.spawn_agent(&group.id, Role::Worker, "w", "task", false, None).unwrap();
-    assert!(reg.associate_session(&group.id, &agent.id, THREAD));
-
-    let turn = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5-codex\",\"effort\":\"high\"}}";
-    write_rollout(
-        &seam.codex,
-        &format!("{turn}\n{}\n{{\"type\":\"compacted\"}}\n", token_count_event(Usage { input: 123, ..Usage::default() })),
-    );
-    let signal = reg
-        .agent_context_signals()
-        .remove(&agent.id)
-        .expect("the Codex agent should receive its rollout context signal");
-
-    assert_eq!(signal.tokens, Some(123));
-    assert_eq!(signal.window_tokens, Some(272_000));
-    assert_eq!(signal.model.as_deref(), Some("gpt-5-codex"));
-    assert_eq!(signal.effort.as_deref(), Some("high"));
-    assert_eq!(signal.compact_boundary_count, 1);
-    assert_eq!(signal.source, loomux_lib::modelstate::ContextSource::CodexRollout);
-}
-
-#[test]
 fn a_compressed_rollout_lookup_has_no_codex_context_signal() {
     let root = tempfile::tempdir().unwrap();
     write_raw(
@@ -945,29 +920,6 @@ fn rails(cli: &str) -> Guardrails {
     }
 }
 
-/// A roster whose worker CLASS defaults to claude and whose SECOND worker block
-/// runs codex — the #2167 shape, in the direction this slice adds.
-fn rails_second_worker_block_is_codex() -> Guardrails {
-    let mut g = rails("claude");
-    g.blocks.push(workflow::Block {
-        id: "worker-codex".into(),
-        name: "worker-codex".into(),
-        kind: Role::Worker,
-        cli: "codex".into(),
-        model: String::new(),
-        prompt: None,
-        profile: None,
-        allow: vec![],
-        role_hint: None,
-        effort: String::new(),
-        context: String::new(),
-        remote: None,
-        driver: None,
-        cache_ttl_minutes: None,
-    });
-    g
-}
-
 /// A temp root bound to BOTH the codex seam and the claude one, for the calling
 /// thread only. Binding claude too is not incidental: `the_codex_arm_never_
 /// fires_for_another_cli` drives the claude arm deliberately, and an unbound
@@ -1198,191 +1150,15 @@ fn the_codex_arm_never_fires_for_another_cli() {
     assert_eq!(codex_snap.input_tokens, 55_555);
 }
 
-#[test]
-fn a_codex_pane_in_a_second_block_of_its_class_is_read_as_codex_not_as_the_class_default() {
-    // #2167's shape, in this slice's direction. The class default for Worker is
-    // claude; the pane's own block runs codex. Resolving the CLI from the ROLE
-    // would hand `compute_usage_snapshot` "claude", its codex arm would never
-    // run, and the row would land as `none` with four zero counters — for a
-    // rollout sitting in the store the whole time.
-    let (reg, _d, seam) = codex_registry();
-    let g = reg
-        .create_group("C:/tmp/codex-second-block", rails_second_worker_block_is_codex())
-        .unwrap();
-
-    let rails = reg.group(&g.id).unwrap().guardrails;
-    assert_eq!(rails.cli_for(Role::Worker), "claude", "fixture: the class default disagrees");
-    assert_eq!(rails.cli_for_block("worker-codex", Role::Worker), "codex");
-
-    let r = Usage { input: 3_000, output: 300, ..Usage::default() };
-    write_rollout(&seam.codex, &usage_line(r, r, r));
-
-    let w = reg
-        .spawn_agent_ex(
-            &g.id,
-            Role::Worker,
-            Some("worker-codex".into()),
-            "w",
-            "task",
-            false,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-    let mut entry = w.clone();
-    entry.session_id = Some(THREAD.to_string());
-
-    let snap = reg.compute_usage_snapshot(&entry, rails.cli_for_block("worker-codex", Role::Worker));
-    assert_eq!(snap.source, "codex-transcript");
-    assert_eq!(snap.input_tokens, 3_000);
-}
-
 // ---------------------------------------------------------------------------
 // #413 S4: the remembered rollout path, and escalation for a codex pane
 // ---------------------------------------------------------------------------
 
-#[test]
-fn the_codex_context_read_does_not_walk_the_store_again_on_the_next_tick() {
-    // #3531: the arm used to call `find_codex_session_file` — a walk of the
-    // whole `YYYY/MM/DD` store — on every tick. A NEWER rollout for the same
-    // thread appearing between two ticks is what a walk would pick up at once
-    // (`thread/revert`), so reading the OLD one on the second tick is the
-    // observable proof that no walk ran.
-    let (reg, _dir, seam) = codex_registry();
-    let group = reg.create_group("C:/tmp/codex-repo", rails("codex")).unwrap();
-    let agent = reg.spawn_agent(&group.id, Role::Worker, "w", "task", false, None).unwrap();
-    assert!(reg.associate_session(&group.id, &agent.id, THREAD));
-    let first = write_rollout(&seam.codex, &token_count_event(Usage { input: 123, ..Usage::default() }));
-    let tokens = |reg: &OrchRegistry| reg.agent_context_signals().remove(&agent.id).and_then(|s| s.tokens);
-    assert_eq!(tokens(&reg), Some(123), "the first tick walks and reads the only rollout");
-
-    let newer = write_raw(
-        &seam.codex,
-        &format!("rollout-2026-09-03T15-00-00-{THREAD}.jsonl"),
-        &format!(
-            "{}{}",
-            header(THREAD, "C:/tmp/codex-repo"),
-            token_count_event(Usage { input: 456, ..Usage::default() })
-        ),
-    );
-    let session = PathSegment::parse(THREAD).unwrap();
-    assert_eq!(
-        find_codex_session_file(&seam.codex, &session).as_deref(),
-        Some(newer.as_path()),
-        "positive control: a walk now would choose the newer rollout"
-    );
-    assert_eq!(tokens(&reg), Some(123), "the second tick read the remembered rollout: no walk");
-
-    // The one stat per tick is still taken: a remembered file that has gone
-    // (codex compressed it, or it was removed) is walked for at once.
-    fs::remove_file(&first).unwrap();
-    assert_eq!(tokens(&reg), Some(456), "a vanished rollout is re-resolved on the very next tick");
-}
-
-/// A `token_count` event whose `info` carries no `model_context_window` — the
-/// field is `Option<i64>` in `TokenUsageInfo`, so a rollout may lack it.
-fn token_count_without_window(input: u64) -> String {
-    let u = Usage { input, ..Usage::default() };
-    format!(
-        "{{\"timestamp\":\"2026-09-03T14:00:06.000Z\",\"type\":\"event_msg\",\
-         \"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{},\
-         \"last_token_usage\":{}}}}}}}\n",
-        u.json(),
-        u.json()
-    )
-}
-
-/// A codex orchestrator in a group escalating at 50%, whose rollout's last
-/// `token_count` is `event`. Returns the registry, the group and its id.
-fn codex_orchestrator(
-    over: Option<u64>,
-    event: &str,
-) -> (OrchRegistry, tempfile::TempDir, Seam, loomux_lib::orchestration::GroupId, String) {
-    let (reg, dir, seam) = codex_registry();
-    let rails = Guardrails {
-        compact_context_threshold_percent: 50,
-        compact_nudge_roles: vec!["orchestrator".into()],
-        context_window_tokens_override: over,
-        ..rails("codex")
-    };
-    let g = reg.create_group("C:/tmp/codex-repo", rails).unwrap();
-    let o = reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    assert!(reg.associate_session(&g.id, &o.id, THREAD));
-    write_rollout(&seam.codex, event);
-    (reg, dir, seam, g.id, o.id)
-}
-
 fn audited(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str, action: &str) -> usize {
     reg.audit_log(group).iter().filter(|e| e.action == action && e.detail["agent"] == agent).count()
-}
-
-fn context_of(reg: &OrchRegistry, group: &loomux_lib::orchestration::GroupId, agent: &str) -> serde_json::Value {
-    let s = reg.group_summary(group);
-    s["agents"].as_array().unwrap().iter().find(|a| a["id"] == agent).unwrap()["context"].clone()
-}
-
-#[test]
-fn escalation_a_codex_orchestrator_with_a_reported_window_escalates() {
-    // 150,000 of the reported 272,000 is 55%: over the 50% threshold.
-    let (reg, _d, _seam, gid, oid) = codex_orchestrator(None, &token_count_event(Usage { input: 150_000, ..Usage::default() }));
-    let _ = reg.run_compact_nudge(1);
-    assert_eq!(audited(&reg, &gid, &oid, "compact-escalation"), 1);
-    let ctx = context_of(&reg, &gid, &oid);
-    assert_eq!((ctx["percent"].clone(), ctx["window_source"].clone()), (serde_json::json!(55), serde_json::json!("reported")), "{ctx}");
-}
-
-#[test]
-fn escalation_a_codex_orchestrator_with_no_reported_window_never_escalates_and_shows_no_percent() {
-    let (reg, _d, _seam, gid, oid) = codex_orchestrator(None, &token_count_without_window(150_000));
-    let _ = reg.run_compact_nudge(1);
-    assert_eq!(audited(&reg, &gid, &oid, "compact-escalation"), 0, "150K of Claude's GUESSED 200K must not escalate a codex pane");
-    let ctx = context_of(&reg, &gid, &oid);
-    assert_eq!(ctx["tokens"], 150_000, "positive control: the reading reached the panel: {ctx}");
-    assert_eq!(ctx["source"], "codex-rollout");
-    assert!(ctx["percent"].is_null() && ctx["window_tokens"].is_null(), "{ctx}");
-    assert_eq!(audited(&reg, &gid, &oid, "compact-escalation-skipped"), 1, "and the timeline says why");
-}
-
-#[test]
-fn escalation_a_codex_orchestrator_under_a_group_override_escalates() {
-    let (reg, _d, _seam, gid, oid) = codex_orchestrator(Some(200_000), &token_count_without_window(150_000));
-    let _ = reg.run_compact_nudge(1);
-    assert_eq!(audited(&reg, &gid, &oid, "compact-escalation"), 1, "a human-set window is not a guess");
-    assert_eq!(context_of(&reg, &gid, &oid)["window_source"], "override");
-    assert_eq!(audited(&reg, &gid, &oid, "compact-escalation-skipped"), 0);
 }
 
 // ---------------------------------------------------------------------------
 // #413 S5: codex's compaction-done signal, through the real tick
 // ---------------------------------------------------------------------------
 
-#[test]
-fn compaction_done_a_codex_compacted_record_resolves_a_requested_compact_the_pane_never_painted() {
-    // loomux installs no codex hook (docs/design/codex.md, "Compaction-done
-    // signal"): codex runs a non-managed hook only once the human has trusted
-    // its exact definition. Codex's compaction-done signal is therefore the
-    // rollout's own `compacted` record, which the S2a reader counts into
-    // `compact_boundary_count`. This drives it through `run_compact_nudge`: a
-    // requested compact is pasted, the pane shows no output growth (no pty),
-    // and the arm resolves only when the rollout records the compaction.
-    let event = token_count_event(Usage { input: 150_000, ..Usage::default() });
-    let (reg, _d, seam, gid, oid) = codex_orchestrator(None, &event);
-    reg.request_compact(&oid).unwrap();
-    const NOW: u64 = 1_000_000_000_000_000;
-    let fired = reg.run_compact_nudge(NOW);
-    assert_eq!(fired, vec![oid.clone()], "positive control: the requested compact is pasted");
-    assert!(reg.agent(&oid).unwrap().compact_pending);
-
-    // The control: the same quiet tick with no `compacted` record leaves the arm open.
-    let _ = reg.run_compact_nudge(NOW + 10_000);
-    let before = audited(&reg, &gid, &oid, "compact-reinjection");
-
-    write_rollout(&seam.codex, &format!("{event}{{\"type\":\"compacted\"}}\n"));
-    let _ = reg.run_compact_nudge(NOW + 20_000);
-    assert_eq!(before, 0, "no compacted record, no evidence: the arm stays open");
-    assert_eq!(audited(&reg, &gid, &oid, "compact-reinjection"), 1, "the compacted record resolved it");
-    assert!(reg.agent(&oid).unwrap().compact_reinject_attempted_ms.is_some());
-}

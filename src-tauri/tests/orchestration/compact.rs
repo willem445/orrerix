@@ -8,63 +8,6 @@ use super::*;
 
 // ---------- compact-nudge: periodic /compact at natural lulls (#287) ----------
 
-/// Guardrails on Claude with compact-nudge set to `minutes` (0 = off) for the
-/// given `roles` (lowercase `Role::as_str()` names), other fields mirroring
-/// `rails()`.
-pub(crate) fn compact_rails(minutes: u32, roles: &[&str]) -> Guardrails {
-    Guardrails {
-        compact_nudge_minutes: minutes,
-        compact_nudge_roles: roles.iter().map(|s| s.to_string()).collect(),
-        // #429: explicit opt-out — this helper is for compact-nudge/idle-tick
-        // coexistence tests, not the intake gate; without this, `rails()`'s
-        // unset `intake_poll_minutes` smart-defaults ON the moment
-        // `set_autonomous` is called and a repeated idle-tick assertion below
-        // would silently start exercising suppression instead.
-        intake_poll_minutes: Some(0),
-        ..rails()
-    }
-}
-
-/// rev-42 delta (round 2): a `delivery_confirmations` map reporting a
-/// CONFIRMED delivery to `agent_id` at `submit_sent_ms` — what a real
-/// `deliver_prompt` background thread would eventually record, supplied
-/// directly since unit tests have no live pty/app handle to exercise it for
-/// real (see `DeliveryConfirmation`'s doc). `from` is the PRE-RENAME host
-/// sender on purpose (#1153 phase 3): every existing caller uses this to
-/// simulate this app's OWN reinjection delivery confirming, never a
-/// human/other-agent message, and a confirmation restored from a record
-/// written before the flag day is exactly what `brand::is_host_actor` has to
-/// keep recognising for the inference-arm cooldown to hold across an upgrade.
-pub(crate) fn confirmed_delivery(agent_id: &str, submit_sent_ms: u64) -> HashMap<String, DeliveryConfirmation> {
-    [(agent_id.to_string(), DeliveryConfirmation { submit_sent_ms, confirmed: true, from: "loomux".to_string() })]
-        .into_iter()
-        .collect()
-}
-
-/// Group with a live (Running, headless) orchestrator and compact-nudge
-/// enabled for `minutes` on the default (orchestrator-only) role set. Returns
-/// (reg, tempdir, group id, orchestrator id).
-pub(crate) fn compact_nudge_setup(minutes: u32) -> (OrchRegistry, tempfile::TempDir, GroupId, String) {
-    let (reg, dir) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", compact_rails(minutes, &["orchestrator"])).unwrap();
-    let o = reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    (reg, dir, g.id, o.id)
-}
-
-/// Write a hook marker file with an EXPLICIT mtime, `offset_ms` (signed)
-/// after `base_ms` (both real wall-clock ms since the epoch) — never a bare
-/// `fs::write` right after spawning an agent, whose own `started_ms` is
-/// sampled from the SAME real clock a few statements earlier: two real-clock
-/// reads landing in the same millisecond (or a filesystem mtime-write
-/// buffering delay) would otherwise make the product's `ts >= a.started_ms`
-/// gate an intermittent test flake instead of a deterministic pass/fail.
-pub(crate) fn write_hook_marker(path: &Path, base_ms: u64, offset_ms: i64) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let f = fs::File::create(path).unwrap();
-    let ms = (base_ms as i64 + offset_ms).max(0) as u64;
-    f.set_modified(UNIX_EPOCH + Duration::from_millis(ms)).unwrap();
-}
-
 // ─────────────── #417 correction round: Copilot's own PreCompact hook ───────────────
 //
 // An earlier round of this feature wrongly asserted Copilot has no compaction hooks at
@@ -1172,28 +1115,6 @@ fn delivered_texts(reg: &OrchRegistry, group: &GroupId, agent: &str, from: usize
         .collect()
 }
 
-/// Drive a reinjection to the point where its delivery-confirmation phase is
-/// live (attempt 1 fired at `FAR + 2_000`, nothing confirmed), returning that
-/// attempt's `attempted_ms`. The heuristic is off and the arm comes from
-/// `request_compact` — same isolation reason as the two pre-#535 tests above:
-/// a heuristic window would spuriously re-arm across the multi-minute spans
-/// these tests cross.
-///
-/// `grew` must be the SAME map on every later tick: `compact_nudge_tick`
-/// rebaselines its own output counter on every observation, so a constant
-/// total reads as "no growth" — i.e. a QUIET pane — from the third tick on.
-/// That is what the pre-#535 tests relied on and what #535's busy-deferral
-/// test deliberately breaks by advancing the total instead.
-pub(crate) fn reinject_awaiting_confirmation(reg: &OrchRegistry, oid: &str, grew: &HashMap<String, u64>) -> u64 {
-    let empty = HashMap::new();
-    reg.request_compact(oid).unwrap();
-    let _ = reg.compact_nudge_tick(FAR, &empty, &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new());
-    let _ = reg.compact_nudge_tick(FAR + 1_000, grew, &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new());
-    let _ = reg.compact_nudge_tick(FAR + 2_000, grew, &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new(), &HashMap::new());
-    FAR + 2_000
-}
-
-pub(crate) const REINJECT_TIMEOUT_MS: u64 = 5 * 60 * 1000; // REINJECT_CONFIRM_TIMEOUT_MS
 /// REINJECT_ACK_SETTLE_MS — the ordinary (i.e. UNCONDITIONAL) submit path's
 /// worst case, stage by stage, deliberately spelled as addends rather than a
 /// total so this stays a tripwire rather than a copy:

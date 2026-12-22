@@ -64,7 +64,7 @@ impl OrchRegistry {
             return;
         }
         let _ = fs::create_dir_all(self.group_dir(id).join("configs"));
- };
+        let info = GroupInfo { id: id.clone(), repo: repo.to_string() };
         self.groups.lock_safe().insert(id.clone(), info);
     }
 

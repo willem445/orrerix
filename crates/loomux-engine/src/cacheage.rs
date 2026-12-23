@@ -35,8 +35,8 @@
 //! # The TTL table
 //!
 //! Per-CLI defaults live on [`crate::model::CliCaps::cache_ttl_minutes`] —
-//! a fact about the vendor, written down once — and a workflow block may
-//! override it (`cache_ttl_minutes:`), which is how an account on a longer TTL
+//! a fact about the vendor, written down once — and a caller-supplied
+//! override (`cache_ttl_minutes`) may replace it, which is how an account on a longer TTL
 //! than the conservative default says so. Between the two sits what the
 //! session's own records show (#3831): the lifetime of its last cache write,
 //! where the CLI records one. [`resolve_ttl`] is the one resolver, for every
@@ -44,7 +44,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Ceiling on a block's `cache_ttl_minutes:` (24 h). OpenAI's extended
+/// Ceiling on a declared `cache_ttl_minutes` override (24 h). OpenAI's extended
 /// retention is the longest documented TTL today at 24 hours; nothing longer
 /// is a cache any provider describes, so a larger value is a typo and is
 /// refused rather than clamped.
@@ -66,7 +66,7 @@ pub const MIN_COOLING_BAND_MS: u64 = 2 * 60_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TtlSource {
-    /// The workflow block's `cache_ttl_minutes:`.
+    /// The declared `cache_ttl_minutes` override.
     Block,
     /// Read off the session's own records: the lifetime of its last cache
     /// write (`detected`, below).
@@ -79,14 +79,13 @@ pub enum TtlSource {
 /// Resolve the TTL (minutes) in force for one agent, and say which rung
 /// answered. Three rungs, first that decides wins:
 ///
-/// 1. **The block's `cache_ttl_minutes:`** — what the human declared. `0` is
+/// 1. **The declared override** (`block_override`) — what the human declared. `0` is
 ///    "do not infer a cache state for me" and answers `None` outright: it is a
 ///    decision, so a detected value below it does not get a turn.
 /// 2. **`detected`** — the lifetime the session's own records show its last
 ///    cache write was made with (#3831). Evidence about THIS session, so it
 ///    outranks an assumption about its CLI. This is the rung that covers a pane
-///    with no workflow block at all (a solo or lead pane), which has nowhere to
-///    declare a TTL. Where the host reads it, and the mixed-lifetime rule, is
+///    with no override at all, which has nowhere to declare a TTL. Where the host reads it, and the mixed-lifetime rule, is
 ///    `docs/design/cache-age.md`, "Detecting the TTL".
 /// 3. **The CLI's [`crate::model::CliCaps::cache_ttl_minutes`]** — the
 ///    conservative default.
@@ -94,7 +93,7 @@ pub enum TtlSource {
 /// A `detected` value of `0`, or one above [`CACHE_TTL_MINUTES_MAX`], is not a
 /// lifetime any provider describes and is ignored rather than trusted: the
 /// field is persisted with the usage row, and a hand-edited row gets the same
-/// treatment a hand-edited block does.
+/// treatment a hand-edited override does.
 ///
 /// `None` means **unknown**, and it is an answer, not a failure: a CLI whose
 /// provider is not fixed (copilot, opencode, pi route to several) has no
@@ -102,7 +101,7 @@ pub enum TtlSource {
 /// state for `None`.
 ///
 /// **This is the one resolver.** The usage row (the chip, and the next-prompt
-/// estimate that reads the chip's TTL) and the orchestrator's idle-compact
+/// estimate that reads the chip's TTL) and the idle-compact
 /// backstop both call it with the same three inputs, so a pane cannot read
 /// `hot` on one TTL while it is nudged on another.
 pub fn resolve_ttl(
@@ -135,7 +134,7 @@ pub fn effective_ttl_minutes(block_override: Option<u32>, detected: Option<u32>,
 ///
 /// A fifth reproduces the issue's own example (`cooling 48m/60m`). The floor is
 /// there for the five-minute TTL, where a fifth is one minute: that is the
-/// same width as the compact-nudge loop's tick, so the orchestrator backstop
+/// same width as the compact-nudge loop's tick, so the idle-compact backstop
 /// (which fires inside this band) could miss it entirely on one late tick, and
 /// it is narrower than the response-duration error the module header states.
 /// Two minutes gives the backstop two ticks and the chip a real warning.
@@ -314,20 +313,19 @@ pub fn fold_activity(prev: &Activity, prev_reading: Reading<'_>, next: Reading<'
     Activity { last_active_ms: Some(now_ms), last_wake, baseline: Some(next_base) }
 }
 
-/// Everything the orchestrator's idle-compact backstop decides on (#3407
+/// Everything the idle-compact backstop decides on (#3407
 /// acceptance criterion 3), gathered by the host so the decision is pure.
 #[derive(Clone, Copy, Debug)]
 pub struct IdleCompactInputs {
     /// How long the pane has been output-quiet — the SAME quiet clock the
-    /// compact-nudge and idle ticks read (`AgentEntry::last_progress_ms`), so
+    /// compact-nudge and idle ticks read, so
     /// "never mid-decision" is the existing quiet-window rule, not a new one.
     pub idle_ms: u64,
     /// [`effective_ttl_minutes`] for this agent. `None` never fires: with no
     /// TTL there is no "before it goes cold" to aim at.
     pub ttl_minutes: Option<u32>,
-    /// Anything that will wake this orchestrator on its own: a live delegate,
-    /// a live review/plan drive, a pending `notify_when` watch, a queued
-    /// delivery. Computed by the host; `true` when it could not look.
+    /// Anything that will wake this pane on its own, such as a pending watch or
+    /// a queued delivery. Computed by the host; `true` when it could not look.
     pub in_flight: bool,
     /// Context used, percent, off the transcript. `None` never fires.
     pub context_percent: Option<u32>,
@@ -344,7 +342,7 @@ pub struct IdleCompactInputs {
 ///
 /// It fires only INSIDE the cooling band — idle at least
 /// [`cooling_after_ms`] and still under the TTL. Below the band the
-/// orchestrator may yet act on its own; at or past the TTL the cache is
+/// agent may yet act on its own; at or past the TTL the cache is
 /// already (inferred) cold, and a nudge then would pay the cold re-read to
 /// compact rather than save it — the whole point is to compact while the
 /// compaction request itself still reads a warm cache.
@@ -365,7 +363,7 @@ pub fn idle_compact_should_fire(i: &IdleCompactInputs) -> bool {
     i.idle_ms >= cooling_after_ms(ttl) && i.idle_ms < ttl_ms
 }
 
-/// The line the backstop types into the orchestrator's pane. Leads with the
+/// The line the backstop types into the pane. Leads with the
 /// literal the issue names so a human scanning the pane recognises it.
 pub fn idle_compact_notice(context_percent: u32, ttl_minutes: u32) -> String {
     format!(
@@ -465,7 +463,7 @@ mod tests {
         assert_eq!(resolve_ttl(Some(30), Some(60), "claude"), Some((30, TtlSource::Block)));
         assert_eq!(resolve_ttl(None, Some(60), "claude"), Some((60, TtlSource::Session)));
         assert_eq!(resolve_ttl(None, None, "claude"), Some((5, TtlSource::Cli)));
-        // A block's `0` is a decision ("infer nothing"), so the detected value
+        // An override's `0` is a decision ("infer nothing"), so the detected value
         // below it does not get a turn.
         assert_eq!(resolve_ttl(Some(0), Some(60), "claude"), None);
         // Detection covers a CLI with no default of its own.

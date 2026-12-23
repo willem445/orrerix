@@ -1,19 +1,16 @@
 //! The delivery subsystem's two mutable maps, behind doors that cannot be
 //! opened without paying what opening them costs (#562, #497).
 //!
-//! **Why this module exists at all, given the maps used to be two plain
+//! **Why this module exists at all, given the maps could be two plain
 //! fields on `OrchRegistry`.** Rust's privacy is per-MODULE, and
-//! `orchestration/mod.rs` is one 31k-line module: a field declared private
+//! `orchestration/registry/mod.rs` is a large module: a field declared private
 //! there is still reachable from every line of it, so "the only way to
-//! mutate `queues` is through the sanctioned path" was not a claim the
-//! compiler could check — it was a claim `docs/design/orchestration.md`'s
-//! #470/#523 mutation-site table made on the compiler's behalf, and that
-//! table was wrong in both possible directions on the same day (stale for
-//! #533's two new mutators, and mis-transcribed for a row its own grep DID
-//! return). Moving the two maps into a module of their own is what turns
-//! the rule into something `rustc` rejects rather than something a reader
-//! has to notice. The *file boundary* is the mechanism; everything below is
-//! just the API it makes unavoidable.
+//! mutate `queues` is through the sanctioned path" is not a claim the
+//! compiler can check. A mutation-site table in a design note is a claim a
+//! reader has to keep true by hand. Moving the two maps into a module of their
+//! own turns the rule into something `rustc` rejects rather than something a
+//! reader has to notice. The *file boundary* is the mechanism; everything
+//! below is just the API it makes unavoidable.
 //!
 //! Two invariants live here, one per map:
 //!
@@ -28,7 +25,7 @@
 //!   must produce*, not a call it can omit.
 //!
 //! - **`DrainerRegistry` (#497) — "every removal from `queue_draining` is
-//!   generation-checked" (#470 B1 round 2).** The map exposes exactly one
+//!   generation-checked" (#470).** The map exposes exactly one
 //!   removal, [`DrainerRegistry::release`], and it takes the generation.
 //!   An ungenerationed removal is not a thing a future call site can write
 //!   incorrectly; it is a thing it cannot write.
@@ -39,8 +36,8 @@
 //! one is still wrong — what changed is that it is now an explicit,
 //! greppable, reviewable assertion at the mutation site instead of the
 //! silent absence of a call. That is the whole delta, and it is the one
-//! that mattered for #533's two sites: both would have had to state a false
-//! claim in the diff rather than say nothing at all.
+//! that matters: a new mutation site has to state its claim in the diff rather
+//! than say nothing at all.
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
@@ -269,22 +266,15 @@ impl Default for DrainerRegistry {
 
 /// **Why these exist, and why they are here rather than in the model.**
 ///
-/// The experiment #497 asked for (PR #606, scratch commit `0ed4dfe`, CI run
-/// 30690784043) put a raw ungenerationed `queue_draining` removal into REAL
-/// code at two sites and the whole suite stayed green — including at the
-/// *existing* guard site, which the issue's triage had recorded as covered
-/// by `queue.rs`'s `unconditional_guard_removal_reproduces_the_round_2_
-/// double_drain`. It is not: `drainer_lifecycle` is a pure simulator with
-/// its own re-implementation of the algorithm and a
-/// `guard_checks_generation` knob, and no test reads the real guard in `drainer.rs`.
-/// `DrainerGuard` cannot even execute in the suite — it is built only by
-/// `run_queue_drainer`, which needs an `AppHandle`.
+/// The drainer model in `queue.rs` is a pure simulator with its own
+/// re-implementation of the algorithm and a `guard_checks_generation` knob.
+/// It proves the algorithm, but no test reads the real guard in `drainer.rs`:
+/// `DrainerGuard` cannot execute in the suite, because only
+/// `run_queue_drainer` builds it and that needs an `AppHandle`.
 ///
-/// So the model proved the algorithm and nothing pinned the code to it.
-/// The newtype closes that by making the wrong construction impossible,
-/// and these tests close the other half: they exercise the REAL removal,
-/// headlessly, because moving it into a type is exactly what made it
-/// reachable without a live drainer thread.
+/// The newtype makes the wrong construction impossible, and these tests close
+/// the other half: they exercise the REAL removal, headlessly, because moving
+/// it into a type is what made it reachable without a live drainer thread.
 #[cfg(test)]
 mod tests {
     use super::*;

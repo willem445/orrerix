@@ -4,7 +4,7 @@
 //! is testable inline without linking the app (constraint 4 applies to tests
 //! that link the lib; these link nothing but `serde_json`). The impure halves
 //! (finding the files, reading them, caching the result on `AgentEntry`) live
-//! in `orchestration/registry/compact.rs` beside the compact-nudge tick that consumes them.
+//! in `orchestration/registry/usage.rs`, which calls these parsers.
 //!
 //! **Read the fact out of the CLI's artifact, never guess it** (the
 //! `agent-cli-reference` rule). S1 adds the Claude Code status-line payload as
@@ -65,8 +65,8 @@ pub fn parse_statusline_snapshot(text: &str) -> Option<StatuslineSnapshot> {
         model_id: s(v.get("model").and_then(|m| m.get("id"))),
         model_name: s(v.get("model").and_then(|m| m.get("display_name"))),
         effort: s(v.get("effort").and_then(|e| e.get("level"))),
-        // A zero window is not a window: `context_percent_used` would divide
-        // by it (it guards, but reports 0%, which reads as "empty").
+        // A zero window is not a window: a percent computed against it would
+        // divide by zero or report 0%, which reads as "empty".
         window_tokens: cw.and_then(|c| c.get("context_window_size")).and_then(Value::as_u64).filter(|&w| w > 0),
         input_tokens: if usage_live {
             cw.and_then(|c| c.get("total_input_tokens")).and_then(Value::as_u64)
@@ -88,8 +88,7 @@ pub fn parse_statusline_snapshot(text: &str) -> Option<StatuslineSnapshot> {
 /// assistant message, while the transcript also grows on every tool result
 /// and user line, so mid-turn the transcript is nearly always the newer file
 /// and the window would alternate between the reported figure and the table
-/// guess tick by tick — and the escalation percent with it. So instead
-/// (a departure approved through the orchestrator, recorded on #993):
+/// guess tick by tick — and the escalation percent with it. So instead:
 ///
 /// - **model, effort, window** come from the snapshot whenever the session
 ///   matches. They are session facts: they change on `/model` or `/effort`,
@@ -156,9 +155,9 @@ impl ContextSource {
 
     /// Whether a window this source did NOT report may be filled from the
     /// ladder's model-name table (rung 3) — and so from the clamp over it. One
-    /// rule for both readers of a window (#993 S3, #413 S4): what
-    /// `group_summary` publishes as a percent, and whether
-    /// `compact_nudge_tick` may escalate on it.
+    /// rule for both readers of a window (#993 S3, #413 S4): what the usage
+    /// view publishes as a percent, and whether a compact request may escalate
+    /// on it.
     ///
     /// Only Claude's own readers. The table is Claude's
     /// (`usage::claude_context_window_tokens`: a model-name match over Claude
@@ -168,7 +167,7 @@ impl ContextSource {
     /// A codex, pi or opencode reading with no reported window therefore shows
     /// tokens without a percent and never escalates, until the CLI reports a
     /// window (codex's `model_context_window`, pi's `--list-models` column) or
-    /// a human sets the group override. Exhaustive on purpose: a new reader
+    /// a human sets an override. Exhaustive on purpose: a new reader
     /// has to decide this rather than inherit the table.
     pub fn table_rung_applies(self) -> bool {
         match self {
@@ -181,7 +180,7 @@ impl ContextSource {
 /// Which rung of the window ladder decided a context window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowSource {
-    /// The group's `context_window_tokens_override` guardrail — a human said so.
+    /// A window a human set outright — a human said so.
     Override,
     /// The CLI reported it (Claude's status-line `context_window_size`).
     Reported,
@@ -214,7 +213,7 @@ impl WindowSource {
 /// The context-window size a percent is computed against, and the rung that
 /// decided it (#993, the plan's four-rung ladder):
 ///
-/// 1. the group **override** wins outright — the escape hatch for a report that
+/// 1. a human-set **override** wins outright — the escape hatch for a report that
 ///    is wrong for a deployment, and the only rung a human sets;
 /// 2. a window the CLI **reported** beats any name-based guess;
 /// 3. the existing conservative **table** (`claude_context_window_tokens`),
@@ -228,7 +227,7 @@ impl WindowSource {
 /// The clamp never applies to an override. A human who set 200K on a pane that
 /// reads 250K has a deployment the override exists to describe, and silently
 /// overruling them would make the escape hatch conditional; the percent still
-/// saturates at 100 (`context_percent_used` clamps), which escalates — the
+/// saturates at 100, which pushes toward compacting — the
 /// direction that override chose.
 pub fn context_window_ladder(
     override_tokens: Option<u64>,
@@ -261,11 +260,11 @@ pub fn label_rounded_report((window, source): (u64, WindowSource), reported_roun
 }
 
 /// The window a percent may be computed against for one reading (#993 S3,
-/// #413 S4) — the one answer `group_summary` publishes AND
-/// `agent_context_percents` escalates on: the ladder's answer, unless nothing
+/// #413 S4) — the one answer the context panel publishes AND the compact
+/// nudge acts on: the ladder's answer, unless nothing
 /// but a guess decided it for a `source` whose table rung does not apply
 /// ([`ContextSource::table_rung_applies`]) — then `None`, the panel shows
-/// tokens without a percent, and the reading never escalates. A guess is the `table` rung,
+/// tokens without a percent, and the reading never triggers a nudge. A guess is the `table` rung,
 /// or a `clamped` one with no report under it (the clamp then widened the
 /// table's answer, not the CLI's). An override still stands: a human set it.
 /// An unknown source (no reading cached yet) keeps the ladder's answer, which
@@ -426,7 +425,7 @@ pub fn codex_compaction_signal_in(
 }
 
 /// [`codex_compaction_signal_in`] for a rollout already resolved — the half
-/// `OrchRegistry::agent_context_signals` calls with a REMEMBERED path, so a
+/// the registry's context-signal read calls with a REMEMBERED path, so a
 /// tick does not walk the whole store to find a file it found last tick
 /// (#3531, #413 S4; see [`reuse_remembered_rollout`]).
 pub fn codex_compaction_signal_at(path: &std::path::Path) -> Option<crate::usage::CompactionSignal> {
@@ -450,7 +449,7 @@ pub fn codex_compaction_signal_at(path: &std::path::Path) -> Option<crate::usage
 /// `find_codex_session_file` visits every rollout under the `YYYY/MM/DD` tree —
 /// it must, for "newest" to mean anything — and codex compresses old rollouts
 /// but never deletes them, so on a years-old store that walk ran once per codex
-/// pane per compact-nudge tick. The memo keeps one stat per tick instead.
+/// pane per poll. The memo keeps one stat per poll instead.
 ///
 /// The stat alone cannot tell "the file still exists" from "this is still the
 /// session's file": `thread/revert` keeps the thread id, starts a NEW rollout
@@ -605,13 +604,12 @@ pub fn probe_window(program: &str, model: &str) -> Option<ReportedWindow> {
     crate::cliprobe::cached_context_window(program, model).map(|(tokens, rounded)| ReportedWindow { tokens, rounded })
 }
 
-/// Resolve and read one pi session's bounded tail from the group's own pi
-/// store `dir` (`OrchRegistry::pi_sessions_dir`, the `--session-dir` every
-/// group pi pane is launched with), then map it to the shared compaction
-/// signal.
+/// Resolve and read one pi session's bounded tail from the pi sessions
+/// directory `dir` (the `--session-dir` a pi pane is launched with), then map
+/// it to the shared compaction signal.
 ///
 /// - **effort** falls back to `launch_effort` — the `--thinking` value loomux
-///   passed, i.e. the block's clamped effort knob — only when the tail holds
+///   passed, i.e. the launch effort knob — only when the tail holds
 ///   no `thinking_level_change`. At `v0.84.4` pi writes one for every new
 ///   session (`src/core/sdk.ts`, `appendThinkingLevelChange(thinkingLevel)`),
 ///   so the fallback covers a long session whose entry has left the tail. The
@@ -645,13 +643,12 @@ pub fn pi_compaction_signal_in(
     })
 }
 
-/// Read one opencode session's context signal from the group store `db`
-/// (`OrchRegistry::opencode_db_path`, where every group opencode pane's
-/// `OPENCODE_DB` points) on ONE read-only connection (#993 S2c).
+/// Read one opencode session's context signal from the store `db` (where a
+/// pane's `OPENCODE_DB` points) on ONE read-only connection (#993 S2c).
 ///
 /// - **model** and **effort** — the session row's `model` column, decoded by
 ///   `opencodedb::parse_model_column`: `providerID/id`, and the `variant`
-///   as effort. No fallback to the block's effort knob: loomux's launch line
+///   as effort. No fallback to the launch effort knob: loomux's launch line
 ///   passes no variant, so there is no requested level to fall back to.
 /// - **tokens** — `opencodedb::latest_assistant_context_on`, the newest
 ///   counted assistant message's `input + cache.read + cache.write`. `None`

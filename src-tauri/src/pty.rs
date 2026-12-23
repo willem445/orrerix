@@ -15,7 +15,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::obs::LockExt;
 
-/// Cap on the per-pty output ring used by orchestration's `get_output` —
+/// Cap on the per-pty output ring that the attention and delivery scans read —
 /// enough for a few screens of TUI history without unbounded growth.
 ///
 /// `pub(crate)` for orchestration's Tier 1 scan (#685): a read that widens
@@ -33,8 +33,8 @@ pub(crate) const OUTPUT_RING_CAP: usize = 256 * 1024;
 /// still in it — the pane's whole descendant tree.
 ///
 /// `PtyHandle` owns exactly one of these, so dropping the handle (pane kill,
-/// `end_group`, `kill_all`, or a natural exit that removes it from the map)
-/// closes the job and reaps the subtree. Intentionally-surviving spawns —
+/// `kill_all`, or a natural exit that removes it from the map) closes the job
+/// and reaps the subtree. Intentionally-surviving spawns —
 /// notably open-in-editor, which uses its own DETACHED `std::process` spawn and
 /// never goes through the pty — hold no job handle and are unaffected.
 #[cfg(target_os = "windows")]
@@ -205,7 +205,7 @@ pub struct PtyHandle {
     /// the case the issue is about (a busy agent). Doing that while holding
     /// the global `ptys` map lock converted "one agent is busy" into "every
     /// pty command in the app is queued": the map lock is what `write_pty`,
-    /// `resize_pty`, `get_output`, the attention scan and pane teardown all
+    /// `resize_pty`, the attention scan and pane teardown all
     /// contend on. Cloning the `Arc` out under the map lock and writing under
     /// this per-pane lock keeps the blocking exactly where it belongs — on
     /// the one pane whose pipe is full.
@@ -528,8 +528,8 @@ impl PtyManager {
     /// an acquisition is bounded by the LONGEST hold anywhere, and the longest
     /// in this file is `output_tail`, which clones the whole ring
     /// (`OUTPUT_RING_CAP`, 256 KiB) byte-by-byte out of a `VecDeque` with the
-    /// map guard alive across it — reachable from an agent through MCP's
-    /// `agent_output_tail` at whatever rate that agent calls it. So the bound
+    /// map guard alive across it — reachable from orchestration's polls of a
+    /// pane's tail at whatever rate they run. So the bound
     /// is "one whole-ring clone", sub-millisecond to about a millisecond, not
     /// "nothing". That is nowhere near the class of stall this epic is about,
     /// which is why it was taken; it is written down because a residual the
@@ -598,7 +598,7 @@ impl PtyManager {
     /// **Ordering: the human-input signal is recorded BEFORE the bytes go
     /// out, and that is the load-bearing direction.** `note_user_input`'s
     /// stamp and box-occupancy counter are what the question gate, the
-    /// stranded-text flush and the autonomous idle tick read to answer "is a
+    /// stranded-text flush and the delivery drainer read to answer "is a
     /// human mid-typing in this pane right now?" (#111, #171, #496, #518).
     /// Recording first means the answer is "yes" for the whole window in
     /// which the keystroke is in flight — including the pathological window
@@ -647,13 +647,12 @@ impl PtyManager {
     /// churn). Those replies classify `Neutral` with a zero delta — nothing
     /// typed, nothing removed — so gating the stamp on keystroke evidence
     /// means an auto-reply no longer refreshes `user_input_ms`. That one
-    /// unconditional stamp was one root cause behind four symptoms: it
-    /// deferred the autonomous idle tick's quiet clock forever, suppressed
-    /// the stranded-text flush and submit retries, and withheld Tier-1 box
-    /// confirmation — all four read this same timestamp.
+    /// unconditional stamp was one root cause behind three symptoms: it
+    /// suppressed the stranded-text flush and submit retries, and withheld
+    /// Tier-1 box confirmation — all read this same timestamp.
     ///
     /// Tradeoff, taken deliberately: pure-`Neutral`-with-zero-delta human
-    /// input no longer defers the tick or the flush either — and that class
+    /// input no longer defers the flush either — and that class
     /// is broader than "arrow keys, menu navigation" (#496 N2 review): Tab,
     /// Home/End/F-keys, Ctrl-A/E/W/K, and mouse-tracking/wheel CSI reports
     /// (if a TUI enables mouse tracking) all classify `Neutral` with a zero
@@ -662,8 +661,7 @@ impl PtyManager {
     /// protection for "human mid-menu" already lives in the STATE-based
     /// interactive-question guard (#420 rev-19 R1), which deliberately
     /// dropped keystroke-recency from its own release decision for this
-    /// exact reason — the tick is a notice, not an action, and that guard is
-    /// untouched by this change.
+    /// exact reason, and that guard is untouched by this change.
     ///
     /// Assumption this relies on (#496 N3 review): the classifier is
     /// stateless PER WRITE, so a query reply fragmented across two `write_pty`
@@ -683,7 +681,7 @@ impl PtyManager {
     /// other well-formed CSI/OSC/DCS, but #496's own plan §7 closed with
     /// "which copilot emission recurs mid-session" still unanswered — that is
     /// why `record_phantom_gate`'s breadcrumb exists. #518 is the residue of
-    /// that open set firing in production: a copilot orchestrator's prompt
+    /// that open set firing in production: a copilot pane's prompt
     /// sat unsubmitted for want of a keystroke nobody made.
     ///
     /// The frontend already solved this exact problem once, for its own
@@ -876,8 +874,7 @@ impl PtyManager {
     }
 
     /// Ids of every live pty. Lets the attention scan (#40) cover *all* panes —
-    /// including plain shells the human opened by hand, which have no
-    /// orchestration identity — not just registered agents.
+    /// including plain shells the human opened by hand — not just agent panes.
     pub fn live_ids(&self) -> Vec<u32> {
         self.ptys.lock_safe().keys().copied().collect()
     }
@@ -1363,13 +1360,11 @@ impl PtyWriteGate {
 /// breadcrumb exists to capture (plan §7) out of the 2 MB `breadcrumbs.log`
 /// before anyone goes looking, since it shares that log with every other
 /// pane's lifecycle events. Restricting emission to panes with an
-/// orchestration identity was the preferred alternative (per review), but
-/// that needs `note_user_input` (a `pty.rs`-owned, per-write hot path) to
-/// reach into orchestration's agent registry — real coupling into a
-/// different module's state, not just calling its already-shared pure
-/// classifier — so this throttle was chosen instead: it stays inside
-/// `pty.rs`, needs no new command wiring, and still bounds the log growth
-/// this finding is about. One line per pane per interval, carrying how many
+/// agent identity would need `note_user_input` (a per-write hot path in this
+/// file) to reach into the agent registry — real coupling into a different
+/// module's state, not just calling its already-shared pure classifier — so
+/// this throttle stays inside `pty.rs`, needs no new command wiring, and still
+/// bounds the log growth. One line per pane per interval, carrying how many
 /// gated writes landed since the last line, keeps the *rate* visible without
 /// the flood.
 const PHANTOM_GATE_BREADCRUMB_MIN_INTERVAL_MS: u64 = 5_000;
@@ -1839,8 +1834,8 @@ fn apply_pane_env(mut cmd: CommandBuilder, cwd: Option<&str>) -> CommandBuilder 
 }
 
 /// Apply per-pane extra environment on top of the shared pane env (#83). Set
-/// LAST so an agent pane's injected `PATH` (gh-shim prefix + fresh PATH) and
-/// `LOOMUX_GROUP_DIR` win over the defaults from `apply_pane_env`. Empty for a
+/// LAST so an agent pane's injected variables win over the defaults from
+/// `apply_pane_env`. Empty for a
 /// plain human shell, so those panes are byte-for-byte unchanged.
 fn apply_extra_env(mut cmd: CommandBuilder, env: &[(String, String)]) -> CommandBuilder {
     for (k, v) in env {
@@ -1969,7 +1964,7 @@ pub fn spawn_pane_child(
 /// are no longer necessarily in the order the two calls arrived, because the
 /// counter is read after the openpty rather than before. Nothing depends on it.
 /// An id is an opaque handle returned to its own caller through its own promise
-/// — `src/pty.ts` pairs them that way, orchestration binds an agent to whatever
+/// — `src/pty.ts` pairs them that way, the Orrerix-tools bind takes whatever
 /// id its own spawn returned, and no code anywhere compares two ids for order.
 /// A restore that wants panes in a fixed order gets it from the layout it is
 /// replaying, not from the counter.
@@ -1984,9 +1979,9 @@ pub async fn spawn_pty(
     // program resolves to a native executable, the pane spawns it directly as
     // the ConPTY child instead of wrapping `command` in a shell (issue #78).
     argv: Option<Vec<String>>,
-    // Extra per-pane env, set on top of the shared pane env (#83). Agent panes
-    // pass the gh-shim PATH prefix + LOOMUX_GROUP_DIR here to enforce the merge
-    // gate; a plain human shell passes nothing and is unchanged.
+    // Extra per-pane env, set on top of the shared pane env (#83). An agent
+    // pane passes its per-CLI launch environment here; a plain human shell
+    // passes nothing and is unchanged.
     env: Option<Vec<(String, String)>>,
     // Which interactive shell a Terminal pane wants: "powershell" | "cmd" |
     // "gitbash" (#194 P2). Only consulted for a plain interactive shell (no
@@ -2121,7 +2116,7 @@ fn spawn_pty_blocking(
     // Reader thread: stream output on a single shared channel keyed by id.
     // The frontend router buffers payloads for panes that haven't attached
     // their handler yet, so no output can be lost at startup. A rolling tail
-    // is teed into the ring for orchestration's `get_output`.
+    // is teed into the ring that the attention and delivery scans read.
     //
     // #712: the reader hands chunks to a per-pane COALESCING pump rather than
     // emitting each one. Every `pty-output` event costs a one-shot script
@@ -2131,7 +2126,7 @@ fn spawn_pty_blocking(
     // sluggishness in #712. Only the EVENT rate changes: the bytes, their
     // order, and the ring tee below are exactly as before, and the ring is
     // still updated the instant bytes arrive so orchestration's view of a pane
-    // (attention scan, question detection, `get_output`) does not move at all.
+    // (attention scan, question detection) does not move at all.
     let out_app = app.clone();
     let (out_tx, out_rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
@@ -2166,8 +2161,8 @@ fn spawn_pty_blocking(
         // inside the window — a child's last bytes before exit must still land.
     });
 
-    // Waiter thread: reap the child, then tear down and notify. Orchestration
-    // learns about agent deaths here (authoritative, even if the frontend
+    // Waiter thread: reap the child, then tear down and notify. The registry
+    // learns about pane exits here (authoritative, even if the frontend
     // never noticed the pane). Its three handles were cloned out above.
     std::thread::spawn(move || {
         let status = child.wait();

@@ -72,7 +72,7 @@
 //! # Clearing is not deleting
 //!
 //! "Clear completed" is a per-group **watermark** (the `needs-you-cleared`
-//! marker file, the `set_notify` marker precedent), not a row mutation and not a
+//! marker file), not a row mutation and not a
 //! delete: the panel hides settled rows stamped at or before it, and the rows on
 //! disk are untouched. That is literally "clears the UI, persists on disk", it
 //! survives a restart, and it can never touch an OPEN row.
@@ -562,13 +562,13 @@ pub fn validate_dismiss_reason(reason: Option<&str>) -> Result<Option<String>, S
     Ok(Some(reason.to_string()))
 }
 
-/// The notice delivered into the orchestrator's pane when the human DISMISSES
-/// an item (#2137).
+/// The notice delivered into the raising agent's pane when the human
+/// DISMISSES an item (#2137).
 ///
 /// **Delivered even with no reason**, which is where this differs from
 /// [`resolve_notice`] and the difference is the point: a note-less resolve is
 /// the human tidying a queue after looking, and one delivery per tidy is
-/// noise the orchestrator pays for — but a dismissal says the ask itself was
+/// noise the agent pays for — but a dismissal says the ask itself was
 /// not worth the human's time, which is news to the agent that raised it and
 /// the only signal it will ever get.
 ///
@@ -679,7 +679,7 @@ pub fn next_id(existing: &[Item]) -> String {
     format!("n-{}", max + 1)
 }
 
-/// The notice delivered into the orchestrator's pane when a human resolves an
+/// The notice delivered into the raising agent's pane when a human resolves an
 /// item **with a note**. A note-less resolve delivers nothing: it is the human
 /// tidying their own queue, and a pane notice per tidy is noise.
 ///
@@ -739,7 +739,7 @@ pub fn prune(items: &mut Vec<Item>, keep: usize) {
 /// **What is shown, and why.** Everything an agent needs to decide what to do
 /// next: the id to quote, what was asked, which row it is about, how loud it is,
 /// and — once settled — *how* it was settled. `resolved_by` is included
-/// deliberately: an orchestrator must be able to tell "the human looked" from
+/// deliberately: an agent must be able to tell "the human looked" from
 /// "the human said it no longer matters" from "the board moved on" from "I
 /// withdrew this myself", which is the whole reason those four tags stay
 /// distinguishable.
@@ -747,10 +747,10 @@ pub fn prune(items: &mut Vec<Item>, keep: usize) {
 /// **What is withheld, and why.** `resolution` — the human's verbatim words
 /// about the close: a close-out note when they resolved, a reason when they
 /// dismissed (#2137). It is *not* a secret: `resolve_notice` delivers it, sanitized, into the
-/// orchestrator's own pane, which is the surface it was written for. But
-/// [`project_list`] feeds a **shared** read that every delegate may call, and a
-/// note the human typed to their orchestrator is not thereby addressed to every
-/// worker in the fleet. The narrower answer is the one that can be widened later
+/// raiser's own pane, which is the surface it was written for. But
+/// [`project_list`] feeds a **shared** read that every agent may call, and a
+/// note the human typed to the raiser is not thereby addressed to every
+/// other agent. The narrower answer is the one that can be widened later
 /// without a migration; the wider one cannot be narrowed without breaking a
 /// contract. `had_resolution` carries the one bit an agent actually needs — that
 /// a note exists at all, so it can ask rather than invent.

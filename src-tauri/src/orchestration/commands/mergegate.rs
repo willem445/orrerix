@@ -1,14 +1,12 @@
-//! The merge gate from the human side: link resolution for a gate item's
-//! refs, then the approve/grant/request-changes/start/proceed actions.
-//! Moved from `orchestration/mod.rs` by #3498 P2 (two banners, in their
-//! original order); see `commands/mod.rs`.
+//! Issue and PR reference links from the human side: resolving a stored
+//! reference to a web URL, and opening it in the default browser.
 
 use super::*;
 
-// ---------- merge-gate link resolution ----------
-// The board stores issue/PR references as the orchestrator typed them
-// (`#12`, a bare number, or a full URL). To make the chips clickable we
-// resolve those to a web URL against the repo's `origin` remote.
+// ---------- reference link resolution ----------
+// The board stores issue/PR references as the author typed them (`#12`, a
+// bare number, or a full URL). To make the chips clickable we resolve those
+// to a web URL against the repo's `origin` remote.
 
 /// Normalize a git remote URL (`git@`, `ssh://`, `https://`, with or without
 /// a trailing `.git`) into its browsable web base, e.g.
@@ -135,10 +133,7 @@ fn open_external_url(url: &str) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("could not open browser: {e}"))
 }
 
-// ---------- merge-gate actions (human side) ----------
-// The human's gatekeeping touchpoints on `pr` / `human-testing` items. Each
-// records on the board (audited, actor "human") and delivers a purpose-built
-// typed notice into the orchestrator's CLI so it can act on the decision.
+// ---------- open a reference (human side) ----------
 
 /// Open a task's issue or PR reference in the default browser. `kind` is
 /// `"issue"` or `"pr"`; `value` is the stored reference (`#12`, `12`, or a

@@ -1,16 +1,14 @@
 //! Session-digest friction extraction (#250/#324 slice B).
 //!
-//! A worker's raw transcript (Claude `.jsonl`, Copilot `session-state`, or
+//! An agent's raw transcript (Claude `.jsonl`, Copilot `session-state`, or
 //! OpenCode's SQLite `message`/`part` rows) is too large and too noisy to feed
 //! an agent directly — full file contents, tool output, thinking blocks. This
 //! module normalizes every source shape — one normalizer per CLI, all of them
-//! producing [`TranscriptEvent`], and no parallel mechanism behind any of
+//! producing one event type, and no parallel mechanism behind any of
 //! them — into one small event stream, then reduces that stream, deterministically
 //! and without any LLM, into "friction windows": the wall, the attempts, the
 //! fix. Only those windows (plus three cheap anchors) are meant to reach an
-//! agent — see `session_digest` in `mcp.rs` / `OrchRegistry::session_digest`
-//! in `registry/persist.rs` for the registry-facing side that resolves a task/agent/pr
-//! into a transcript and calls into here.
+//! agent.
 //!
 //! Everything in this file is pure: it takes text/events in and returns data
 //! out, so it is fixture-tested without touching disk or a real agent CLI
@@ -70,18 +68,11 @@ fn truncate(s: &str, cap: usize) -> String {
 // Session digest — friction windows + cheap anchors
 // ---------------------------------------------------------------------------
 
-// `is_safe_session_id` used to live here (review finding NB4). #925 deleted it
-// rather than strengthening it in place, and the deletion is the point: it was
-// a *predicate*, so its guarantee lasted exactly as long as the one call that
-// invoked it, and its rule set — reject `/`, `\`, `.` and `..`, nothing else —
-// admitted `"C:"`, `"CON"`, a leading `-`, an unbounded length, NUL and every
-// non-ASCII byte straight through to `Path::join`.
-//
-// The replacement is `loomux_engine::pathseg::PathSegment`, parsed once in
-// `OrchRegistry::read_session_transcript_events` and threaded to both path arms,
-// so the property now travels with the value instead of being re-asserted (or
-// forgotten) per call site. There is deliberately no `is_safe_session_id`
-// shim left behind for a future caller to reach for.
+// A session id reaches `Path::join` only as a
+// `loomux_engine::pathseg::PathSegment` (#925), parsed once by
+// the caller and threaded to both path arms, so the property travels with the
+// value instead of being re-asserted per call site. There is deliberately no
+// boolean predicate for it: a predicate's guarantee lasts only as long as the one call that invokes it.
 
 #[cfg(test)]
 mod tests {

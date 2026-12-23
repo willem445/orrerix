@@ -1,24 +1,19 @@
-//! The per-CLI agent files on disk: the CLI home and agent-directory
-//! overrides, the Codex profile and the Copilot folder trust, the generated
-//! custom-agent files and their orphan sweep and per-group reclaim, and the
-//! persona a block resolves to and the launch flags it compiles into
-//! (`resolve_persona`, `persona_inject`), as an `impl OrchRegistry` block
-//! (#3498). The designs are `docs/design/orchestration.md` and
-//! `docs/design/harness-adapters.md`; personas are `docs/design/workflows.md`.
+//! The per-CLI agent files on disk: the codex home and profile file (resolve,
+//! write, remove) and the startup sweep of generated agent files a crash or an
+//! earlier version left behind, as an `impl OrchRegistry` block (#3498). The
+//! designs are `docs/design/orchestration.md` and
+//! `docs/design/harness-adapters.md`.
 
 use super::*;
 
 impl OrchRegistry {
-    /// #502 (rev-38 review, B1): the containment PREDICATE, in one place —
-    /// is this the registry that owns the user's live orchestration state?
+    /// #502: the containment PREDICATE, in one place — is this the registry
+    /// that owns the user's live orchestration state?
     ///
     /// Every path that would otherwise reach into the user's home asks this
-    /// one question: [`user_cli_dir`](Self::user_cli_dir) for the generated
-    /// agent dirs, and [`copilot_home_dir`](Self::copilot_home_dir) for
-    /// Copilot's hook config and its `trustedFolders` config. Factored out
-    /// because rev-38 found a third home-writing path that the first two had
-    /// each open-coded the rule for and this one had simply never been given
-    /// it — a rule copied per site is a rule the next site forgets.
+    /// one question: [`codex_home_dir`](Self::codex_home_dir) for the codex
+    /// profile and `generated_agent_dirs` for the sweep. A rule copied per site
+    /// is a rule the next site forgets.
     fn is_live_registry(&self) -> bool {
         self.root == Self::default_root()
     }
@@ -27,17 +22,16 @@ impl OrchRegistry {
     /// registry that is not the user's live one, a contained stand-in inside
     /// its own root (#2515 C1).
     ///
-    /// Same three rules as [`Self::copilot_home_dir`], and here for the same
-    /// #502 reason: this is the third directory in the user's home loomux
-    /// WRITES into, and a throwaway registry that reached the real one would
+    /// Same rules as every other home-reaching path, and here for the same
+    /// #502 reason: this is a directory in the user's home loomux WRITES
+    /// into, and a throwaway registry that reached the real one would
     /// leave profile files in a human's `~/.codex` that nothing ever sweeps.
     /// The test override is checked first so a test never depends on the
     /// developer's own environment; `CODEX_HOME` is checked only for the live
     /// registry, because that variable names the user's REAL codex home, which
     /// is precisely what a throwaway registry must not touch.
     ///
-    /// **`is_empty()`, not `trim()`, and that is a deliberate disagreement with
-    /// the neighbour above.** codex's own `find_codex_home` filters on
+    /// **`is_empty()`, not `trim()`.** codex's own `find_codex_home` filters on
     /// `!val.is_empty()`, so a `CODEX_HOME` of one space is a real (and
     /// hopeless) path to codex itself. Reading it as unset here would put the
     /// profile in `~/.codex` while the pane's codex looked in `" "` — the two
@@ -70,15 +64,14 @@ impl OrchRegistry {
     /// ([`Self::remove_codex_profile`]), and anything the removal misses is
     /// reclaimed at startup ([`Self::sweep_orphaned_agent_files`], which keys on
     /// the LIVE AGENT MAP — see the comment in its codex arm for why the durable
-    /// roster is the wrong oracle and made that claim false once already). A file
-    /// in a vendor's user directory that nothing cleans up is #502 by another
-    /// route.
+    /// roster is the wrong oracle). A file in a vendor's user directory that
+    /// nothing cleans up is #502 by another route.
     ///
     /// `Err` rather than best-effort, and for the same reason
     /// `write_gemini_policy` is: this file is not a convenience the pane can do
-    /// without. Without it the pane has no MCP server (no report channel), no
-    /// recorded trust (it boots into the trust dialog and eats its kickoff),
-    /// and no contract. A codex pane that cannot have its profile is not a
+    /// without. Without it the pane has no MCP server (no Orrerix tools), no
+    /// recorded trust (it boots into the trust dialog and eats its first
+    /// prompt), and no instructions. A codex pane that cannot have its profile is not a
     /// degraded agent, it is a pane sitting on a dialog.
     pub(in crate::orchestration) fn write_codex_profile(
         &self,
@@ -89,8 +82,8 @@ impl OrchRegistry {
         unattended: bool,
         effort: &str,
         developer_instructions: Option<&str>,
-        // #3456: `codex_worktree_git_access`'s answer for a group pane, empty
-        // for a solo one — see the solo caller for why.
+        // #3456: `codex_worktree_git_access`'s answer for a pane in a linked
+        // worktree, empty for a solo one — see the solo caller for why.
         git: &CodexGitAccess,
     ) -> Result<(PathBuf, String), String> {
         let home = self
@@ -145,7 +138,7 @@ impl OrchRegistry {
     }
 
 
-    /// The directories the removed group launcher wrote generated custom-agent
+    /// The directories an earlier group launcher wrote generated custom-agent
     /// files into: the user's `~/.claude/agents` and `~/.copilot/agents`. A
     /// registry that is not the app's live one keeps them under its own root, so
     /// a test never touches the real home directory.

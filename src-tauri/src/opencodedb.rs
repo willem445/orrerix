@@ -3,10 +3,10 @@
 //! OpenCode keeps sessions, messages and parts in **one SQLite database**, not
 //! the per-project JSON tree its troubleshooting page still describes — that
 //! layout survives only as migration code (`SOURCE`, `storage/storage.ts`).
-//! loomux points each group's panes at their own file through `OPENCODE_DB`
-//! (see `orchestration::OPENCODE_DB_ENV` and `docs/design/opencode.md`), so the
-//! store this module reads is one loomux created and one only that group's
-//! agents write.
+//! When `OPENCODE_DB` points a pane at its own file (see
+//! `orchestration::OPENCODE_DB_ENV` and `docs/design/opencode.md`), the store
+//! this module reads is one loomux created. Otherwise it is the human's own
+//! global store.
 //!
 //! # The schema this module depends on
 //!
@@ -78,7 +78,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 250;
 /// caller should surface as a failure — see the module docs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// No database file at all: the normal state of a group whose opencode
+    /// No database file at all: the normal state of a store whose opencode
     /// panes have never booted.
     Absent,
     /// The file exists but could not be opened read-only (nor immutably).
@@ -276,8 +276,7 @@ fn drift(e: rusqlite::Error) -> Unavailable {
 //
 // Which session a pane owns cannot be asked of this store by project: the
 // project id is `sha1("git-remote:" + host/path)` (`SOURCE`, `project.ts`), so
-// every worktree of one repo — which is every agent in a loomux group —
-// collides on a single project row. What separates them is the `directory`
+// every worktree of one repo collides on a single project row. What separates them is the `directory`
 // column, plus knowing which rows are NEW.
 //
 // So identification is the copilot pattern, one store down: snapshot the ids
@@ -294,8 +293,8 @@ fn drift(e: rusqlite::Error) -> Unavailable {
 /// means nothing.
 ///
 /// A store that does not exist yet is [`Unavailable::Absent`] and that is the
-/// *ordinary* case, not a failure: the first opencode pane in a group is
-/// spawned against a file opencode has not created yet. Callers treat it as an
+/// *ordinary* case, not a failure: the first opencode pane is spawned
+/// against a file opencode has not created yet. Callers treat it as an
 /// empty baseline.
 pub fn session_ids(db: &Path) -> Result<HashSet<String>, Unavailable> {
     session_ids_on(&open_readonly(db)?)
@@ -342,7 +341,7 @@ pub enum Identified {
 ///   pane's cwd arrives with backslashes, so a raw string compare would match
 ///   nothing on Windows.
 /// - **absent from `baseline`** — it appeared after this pane was spawned.
-/// - **absent from `claimed`** — no other pane in this group has taken it.
+/// - **absent from `claimed`** — no other pane has taken it.
 ///
 /// **The result does not depend on the order rows come back in**, which is why
 /// there is no `ORDER BY` here: with more than one candidate this refuses, so
@@ -353,10 +352,10 @@ pub enum Identified {
 /// **Two or more candidates refuse rather than pick**, which is where this
 /// departs from `newest_new_copilot_session`'s newest-wins. The difference is
 /// not taste, it is the store: copilot's is the machine's, and two panes racing
-/// in one directory is the exotic case; a group's opencode store is written by
-/// *every pane in that group*, and the orchestrator, the reviewer and any
-/// worker without its own worktree all sit in the repo root — so a contested
-/// match is the ordinary case here, not the corner. `docs/design/session-id-
+/// in one directory is the exotic case; an opencode store may be written by
+/// *every pane that shares it*, and panes without their own worktree all sit in
+/// the repo root — so a contested match is the ordinary case here, not the
+/// corner. `docs/design/session-id-
 /// learning.md`'s ambiguity policy already settled which way to fail: a refused
 /// match costs a pane that stays unidentified (degrading exactly as an
 /// opencode pane does today), while a wrong one silently reports one agent's
@@ -365,8 +364,8 @@ pub enum Identified {
 ///
 /// Refusal is usually self-healing rather than terminal: the caller keeps
 /// polling, and the moment the *other* pane's watcher claims its session, the
-/// count falls to one and this pane identifies normally. Panes in one group
-/// are spawned one at a time, seconds apart, so the ordinary case is that the
+/// count falls to one and this pane identifies normally. Panes that share a
+/// store are spawned one at a time, seconds apart, so the ordinary case is that the
 /// earlier pane's session is already in the later pane's baseline and no
 /// contest arises at all.
 ///
@@ -536,18 +535,14 @@ pub fn session_directory_on(
 // `data` is JSON on both: `message.data` is `Omit<SessionV1.Info, "id" |
 // "sessionID">` and `part.data` is `Omit<SessionV1.Part, "id" | "sessionID" |
 // "messageID">` (same file, `V1MessageData`/`V1PartData`). This module hands
-// those documents over verbatim — what they MEAN is
-// `digest::parse_opencode_transcript_events`'s job, so the two per-CLI
-// concerns stay where their claude/copilot counterparts already are: reading
-// bytes here, normalizing them there.
+// those documents over verbatim and does not interpret them: reading bytes
+// stays here, and what they MEAN is the consumer's job.
 
-/// One `part` row plus the message it hangs off — the unit
-/// [`digest::parse_opencode_transcript_events`](crate::orchestration::digest::parse_opencode_transcript_events)
-/// normalizes.
+/// One `part` row plus the message it hangs off.
 ///
 /// `message_json` repeats across every part of one message, which is why
-/// `message_id` rides along: the normalizer parses a message document once and
-/// reuses it until that id changes, rather than re-parsing it per part.
+/// `message_id` rides along: a consumer can parse a message document once and
+/// reuse it until that id changes, rather than re-parsing it per part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptRow {
     pub message_id: String,
@@ -802,9 +797,9 @@ pub fn latest_assistant_context_on(conn: &Connection, session_id: &str) -> Resul
 
 /// A cost is only worth reporting if it is finite and non-negative. SQLite
 /// stores whatever a writer put in a `real` column, and one NaN would not stay
-/// local: `group_usage` sums every agent's cost into a group total, and NaN
-/// poisons that sum for the whole group (and serializes to `null`, so the UI
-/// would read "no cost figure at all"). Clamped here, at the boundary.
+/// local: a usage total sums every agent's cost, and NaN poisons that sum for
+/// the whole total (and serializes to `null`, so the UI would read "no cost
+/// figure at all"). Clamped here, at the boundary.
 fn sane_cost(c: f64) -> f64 {
     if c.is_finite() && c > 0.0 {
         c

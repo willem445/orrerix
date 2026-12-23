@@ -8,8 +8,8 @@
 //! log carries no usage rows either (the only usage-touching action is
 //! `usage-corrupt`), and it rotates at 8 MB, so it is the wrong file to keep
 //! history in. Deriving a series from the CLIs' own transcripts at read time is
-//! the cost the scorecard already pays once per run (a long-lived orchestrator
-//! transcript reaches hundreds of MB), and opencode keeps no timestamped
+//! a full transcript scan on every poll (a long-lived transcript reaches
+//! hundreds of MB), and opencode keeps no timestamped
 //! per-message record loomux reads at all. So the app **samples** what it has
 //! already computed: `compute_group_usage` refreshes every live agent's
 //! snapshot on its own tick, and one compare per key turns that into a row.
@@ -18,23 +18,23 @@
 //!
 //! Every [`Sample`] carries the snapshot's counters **as of `ts_ms`**, not the
 //! delta since the previous row. That is the property that makes a torn or
-//! missing row harmless: a reader differences consecutive rows per key
-//! ([`diff_series`]), so a row that never landed costs resolution and never
+//! missing row harmless: a reader differences consecutive rows per key,
+//! so a row that never landed costs resolution and never
 //! double-counts, where a delta-encoded series would lose that spend forever.
 //! It is also what lets the file be append-only with **one writer at a time**
 //! and no rotation — see `append_series_line` in `src-tauri`, which is
 //! `append_ledger_line`'s single-`write_all` shape for that reason. That is
 //! mutual exclusion, **not** thread identity: the sampler runs on whichever
 //! caller won the group's usage memo cell, and `src-tauri`'s
-//! `OrchRegistry::series_sample` names the three and says what serializes them.
+//! registry documents what serializes the callers.
 //!
 //! # What this module is NOT
 //!
 //! It is not a rebuild path. The series is never reconstructed from
 //! `audit.jsonl` or from a transcript: history starts when the build that
 //! writes it was first run against a group, and the panel says so rather than
-//! drawing a line that pretends otherwise. [`diff_series`] enforces the honest
-//! half of that — the FIRST row for a key is a baseline and yields no delta,
+//! drawing a line that pretends otherwise. A reader's differencing enforces the
+//! honest half of that — the FIRST row for a key is a baseline and yields no delta,
 //! because its counters are lifetime-to-that-instant and charging them to one
 //! five-minute bucket would draw a spike that never happened.
 
@@ -52,7 +52,7 @@ pub const SERIES_BUCKET_MS: u64 = 5 * 60 * 1000;
 
 /// The tuning fingerprint: component name -> hash (or, for `version`, the
 /// literal version string). A map rather than a struct because this crate does
-/// not know which surfaces `src-tauri`'s `tuningfp` chooses to hash, and a row
+/// not know which surfaces `src-tauri` chooses to hash, and a row
 /// written by a later build that hashes one more surface must still parse.
 pub type Fp = BTreeMap<String, String>;
 
@@ -86,11 +86,12 @@ pub struct Sample {
     /// The agent occupying that key **at write time**. `usage.json` keeps the
     /// last occupant only; the series keeps every one, in order.
     pub agent: String,
-    /// The workflow block (`worker-std`, `rev-final`, …). Empty on a row
-    /// written before the field existed — never guessed.
+    /// The agent's block label. Empty on a row written before the field
+    /// existed — never guessed. Old rows may carry the name of a removed
+    /// workflow block.
     #[serde(default)]
     pub block: String,
-    /// The CLI that block runs (`claude`, `opencode`, `pi`, …). Empty on a
+    /// The CLI that agent runs (`claude`, `opencode`, `pi`, …). Empty on a
     /// pre-field row, and never derived from `source`: the two answer
     /// different questions, and `source` has `statusline`/`none` values off
     /// which no CLI can be read at all.

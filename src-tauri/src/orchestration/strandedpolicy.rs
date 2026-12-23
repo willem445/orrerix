@@ -2,11 +2,6 @@
 //! recovery, badge release and admission, the stranded marker, and flushing
 //! stranded text before a paste.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `PtyManager`,
-//! `crate::pty`, `lock_safe` (`crate::obs`). Sibling files it calls:
-//! `humaninput.rs`, `questionhold.rs`, `submit.rs`, `tier1.rs`.
 
 use super::*;
 
@@ -14,9 +9,9 @@ use super::*;
 //
 // #451 gave a delivery three honest states and #445/#470 made a held payload
 // queued-never-destroyed — but nothing ACTS on `Failed`. For an
-// orchestrator-target delivery both notices are suppressed by design (loop
-// avoidance — `should_notify_unconfirmed`/`should_notify_paste_held`), and in
-// an idle group there is no NEXT delivery whose own pre-paste flush would
+// delivery to a pane's own agent both notices are suppressed by design (loop
+// avoidance — `should_notify_unconfirmed`), and in
+// an idle pane there is no NEXT delivery whose own pre-paste flush would
 // eventually press the withheld Enter. The prompt then sits in the box until
 // a human notices and presses Enter by hand — the human being the recovery
 // mechanism, which is the defect #496 is about (observed on Claude panes as
@@ -90,10 +85,9 @@ pub enum StrandedBlocker {
     /// already been dropped, go look"; this one says "release the pane and
     /// nothing will be".
     ///
-    /// **Why a badge and not only a notice.** The in-band channel
-    /// (`notify_queue`) is suppressed whenever the target is the group's own
-    /// orchestrator, which is precisely the pane #563 was reported on. A badge
-    /// has no such suppression, so this is the channel that survives the case
+    /// **Why a badge and not only a notice.** An audit line has
+    /// no recipient pane. A
+    /// badge reaches the human, so this is the channel that survives the case
     /// that matters. Released on evidence — the depth falling back to
     /// `CapacityState::Normal` — never on a timer.
     QueueNearFull,
@@ -140,13 +134,12 @@ pub enum StrandedBlocker {
     /// staleness hypothesis to the human; it never converts into a write. See
     /// [`held_escalation`].
     ///
-    /// **Which human, and when (rev-12 NB4).** Be exact about the channel this
+    /// **Which human, and when.** Be exact about the channel this
     /// argument rests on, because it is narrower than "told". The telling is
     /// `mark_stranded` — the `attn_stranded` badge (a chip in the desktop
     /// window) plus an audit line, the established #496 PR-C channel. It is
-    /// **not** an in-band notice to any agent: `notify_queue` returns early
-    /// with `notice-suppressed` whenever `target_is_orchestrator`, which is
-    /// exactly the pane in #532's own incident. So on an attended session the
+    /// **not** an in-band notice to any agent: a dropped queue
+    /// leaves only an audit line. So on an attended session the
     /// human sees the chip; on an unattended overnight run **nobody is told
     /// until someone next looks at the window**, which is what happened. That
     /// does not change the release/badge decision — an unattended run is
@@ -162,25 +155,19 @@ pub enum StrandedBlocker {
     /// actually needs.
     QuestionStale,
     /// #569: deliveries aimed at this pane were DISCARDED while the group was
-    /// paused, and the resume-time notice that would have said so could not be
-    /// delivered to the group's orchestrator.
+    /// paused, and the resume-time notice that would have said so leaves only
+    /// an audit line.
     ///
-    /// **Two ways to earn it, and only one of them is history** (review B2).
-    /// Option 2 (enqueue-while-paused) removed the pause branch's discard, so
-    /// the LEGACY cause needs a group paused under an older loomux. But a pane
-    /// already at `queue::QUEUE_MAX_PER_PANE` still has admissions refused for
-    /// as long as a pause lasts, and that loses a payload on THIS build — see
-    /// `SuppressedCause` and `announce_pause_suppression`.
+    /// A pane already at `queue::QUEUE_MAX_PER_PANE` has admissions refused for
+    /// as long as a pause lasts, and that loses a payload.
     ///
     /// **Why this is a badge and not only the notice.** The notice
-    /// (`announce_pause_suppression`) is an in-band delivery to the
-    /// orchestrator, so it fails exactly when a paused group has been left long
-    /// enough for its orchestrator to idle out or be killed — which is the
-    /// longest, most damaging pause, not the mildest. A notice that goes
+    /// has no recipient pane and leaves only an audit line, so nobody reads it
+    /// unless they look. A notice that goes
     /// missing precisely in the worst case is the same silent-loss shape #569
-    /// exists to close, one level up. `mark_stranded` has no role suppression
-    /// and needs no orchestrator at all, so it is the channel that survives
-    /// (the #563 argument, applied to a different hold).
+    /// exists to close, one level up. `mark_stranded` raises a badge the human
+    /// sees, so it is the channel that survives (the #563 argument, applied to
+    /// a different hold).
     ///
     /// **It claims only what the audit record establishes**: that something
     /// addressed to this pane was thrown away, and that nothing is queued to
@@ -312,10 +299,8 @@ pub fn stranded_selfheal_action(
 // attaches well after its UI paints"), so nothing ever lands in the box.
 // `stranded_selfheal_action` correctly refuses that state — `NotHolding`,
 // "there is nothing identifiable to re-submit" — and today the story ends
-// there: a badge, a notice, and a worker sitting idle with no brief until a
-// human or the orchestrator re-sends by hand. That is #517: six instances in
-// one day, and the reason the agent's own recovery ("re-send with
-// send_prompt") is a person's job.
+// there: a badge, a notice, and an agent sitting idle with no brief until a
+// human re-sends by hand. That is #517: six instances in one day.
 //
 // The recovery for THIS shape is not an Enter, it is the brief again — and
 // it goes through `deliver_prompt`'s own front door (#470), not a write from
@@ -515,15 +500,11 @@ pub fn kickoff_recovery_action(
 /// (1.5s) on a pane that is already ready, which is nothing against a lost
 /// brief.
 ///
-/// The other two flags are deliberately NOT copied from the original:
-/// - `confirm_autopilot: false` — copilot's consent dialog is triggered by
-///   the FIRST submit and has either been answered already or will never
-///   appear; re-arming that watcher would put a stray Enter into a pane
-///   whose state we are trying to recover.
-/// - `fresh_kickoff: false` — this is what bounds the whole feature at ONE
-///   recovery. A re-delivery that is itself eaten degrades to the loud
-///   pre-#517 badge instead of triggering another recovery, so there is no
-///   re-send loop even if every budget check were removed.
+/// `fresh_kickoff` is deliberately NOT copied from the original: `false` is
+/// what bounds the whole feature at ONE recovery. A re-delivery that is itself
+/// eaten degrades to the loud pre-#517 badge instead of triggering another
+/// recovery, so there is no re-send loop even if every budget check were
+/// removed.
 ///
 /// `None` when the re-delivery did NOT land alone at the front of the queue:
 /// kickoff treatment belongs to whichever entry the drainer's first pass
@@ -533,27 +514,22 @@ pub fn kickoff_recovery_action(
 pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
     was_first.then_some(KickoffTreatment {
         wait_ready: true,
-        confirm_autopilot: false,
         fresh_kickoff: false,
     })
 }
 
-/// The three flags `redelivery_treatment` and `paused_flush_treatment` decide,
-/// named rather than a bare `(bool, bool, bool)`: they are the same type and
-/// mean opposite things, so a positional tuple is one transposed edit away
-/// from arming the autopilot watcher on a recovery, or making a re-delivery
-/// recoverable and unbounding the feature. The public mirror of the private
+/// The two flags `redelivery_treatment` decides,
+/// named rather than a bare `(bool, bool)`: they are the same type and mean
+/// opposite things, so a positional tuple is one transposed edit away from
+/// making a re-delivery recoverable and unbounding the feature. The public mirror of the private
 /// `FreshFirstAttempt` fields they populate.
 ///
-/// #620 renamed this from `RedeliveryTreatment`: it is no longer the shape of
-/// one producer's answer, and each producer's own doc — not this struct's —
+/// It is not the shape of one producer's answer, and each producer's own doc — not this struct's —
 /// is where the values it chooses are argued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KickoffTreatment {
     /// Hold the paste until the CLI has painted.
     pub wait_ready: bool,
-    /// Watch for copilot's autopilot-consent dialog (#101/#364).
-    pub confirm_autopilot: bool,
     /// Whether THIS delivery may itself be re-delivered by the late monitor
     /// if it turns out never to have landed (#517).
     pub fresh_kickoff: bool,
@@ -831,16 +807,14 @@ pub fn stranded_admission_gate(drainer_active: bool, front_is_marker: bool) -> O
 /// # Why this is not a hook on the drain edge
 ///
 /// plan-312's M3 put the retry at `note_queue_capacity`'s `Full` → not-`Full`
-/// transition, beside `announce_refusal_roster` (#658). That edge cannot admit
+/// transition. That edge cannot admit
 /// anything, and the reason is a runtime fact a read-only plan could not see:
 /// every production caller able to produce it — [`OrchRegistry::pop_front_dequeued`],
 /// [`OrchRegistry::pop_batch_dequeued`] and [`OrchRegistry::drop_superseded`] —
 /// runs on the drainer thread, which holds its `queue_draining` registration
 /// from `ensure_drainer` right through to `commit_exit`. So
 /// [`stranded_admission_gate`] would answer `Some("drainer-active")` at every
-/// real drain edge, every time, forever. (The one other caller,
-/// `OrchRegistry::drop_queue`, is destroying the pane's queue; re-admitting
-/// there would be queueing for a pane that is going away.)
+/// real drain edge, every time, forever. 
 ///
 /// It is also the wrong moment **on the merits**, which is what makes this a
 /// relocation rather than a workaround. `stranded_admission_gate`'s own doc
@@ -1394,7 +1368,7 @@ pub enum StrandedPasteGuard {
 /// and the paste is `wait_for_box_clear`, which reads
 /// `PtyManager::input_pending`, i.e. `input_box_len`. That counter is written by
 /// `note_user_input` and by nothing else, and `note_user_input` is reached from
-/// exactly one place — `write_from_frontend`. Orchestration's own typing goes
+/// exactly one place — `write_from_frontend`. Loomux's own typing goes
 /// out through `write_bytes`, which touches no counter at all. So
 /// `!input_pending` means "no HUMAN characters are outstanding", **never** "the
 /// box is empty", and our own pasted prompt is invisible to every guard on this
@@ -1497,14 +1471,13 @@ pub fn flush_stranded_text(
 /// being collapsed into a bool — the caller's audit text differs by WHY a
 /// retry didn't fire, same as every other checkpoint in this function.
 ///
-/// rev-19 N9: the human-typing check is NOT a variant here. It used to be
-/// (`SkipHumanTyping`), but the caller already checks it and `break`s BEFORE
-/// ever calling this function — meaning that arm could never actually be
-/// reached, and its match arm carried an `unreachable!()` in code that runs
-/// on a detached thread: a latent panic waiting for some future refactor to
-/// reorder the caller and make it reachable for real. Dropping the variant
-/// (and the parameter) removes the dead arm entirely instead of trusting
-/// nobody ever reaches it — this function's only job now is "given the
+/// rev-19 N9: the human-typing check is NOT a variant here. The caller already
+/// checks it and `break`s BEFORE ever calling this function, so such an arm
+/// could never be reached, and its match arm would need an `unreachable!()`
+/// in code that runs on a detached thread: a latent panic waiting for some
+/// future refactor to reorder the caller. Leaving the variant out removes the
+/// dead arm entirely instead of trusting nobody ever reaches it — this
+/// function's only job is "given the
 /// question hold's outcome, write or don't", which is also all it can be
 /// asked, since human-typing precedence is enforced by the caller's own
 /// control flow, not by anything this function could get wrong.

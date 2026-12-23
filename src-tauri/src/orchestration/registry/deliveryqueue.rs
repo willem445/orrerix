@@ -45,12 +45,10 @@ impl OrchRegistry {
         reason: queue::EnqueueReason,
     ) -> Result<AdmitOutcome, String> {
         // #620: every caller but the front door admits a payload that is a
-        // plain prompt by the time it gets here — a recovery re-admission
-        // (`readmit_recovered`, whose entry's original kind describes a pane
-        // that no longer exists), #517's own bounded re-delivery
-        // (`redeliver_lost_kickoff`, which must NOT re-arm the kickoff flags —
-        // see `redelivery_treatment`), and the integration tests that seed
-        // arbitrary queue states. Those callers say so by construction here
+        // plain prompt by the time it gets here — #517's own bounded
+        // re-delivery (`redeliver_lost_kickoff`, which must NOT re-arm the
+        // kickoff flags — see `redelivery_treatment`), and the integration
+        // tests that seed arbitrary queue states. Those callers say so by construction here
         // rather than each passing a kind they would all pass the same.
         self.enqueue_text_as(group, agent_id, from, text, pty_id, reason, Delivery::MidSession)
     }
@@ -59,11 +57,9 @@ impl OrchRegistry {
     /// recorded on the entry (#620) — `deliver_prompt`'s front door is the
     /// only caller, because it is the only one that knows.
     ///
-    /// The kind is stamped on BOTH of that function's admission paths, paused
-    /// and not, so the entry's record of what it is does not depend on which
-    /// branch happened to admit it. Only `flush_paused_queues` reads it back
-    /// (see `paused_flush_treatment`); an unpaused admission threads the same
-    /// facts to its drainer directly, on the stack, as it always has.
+    /// The kind is stamped on the entry so its record of what it is does not
+    /// depend on which branch admitted it. Nothing reads it back today; the
+    /// drainer is handed the same facts directly, on the stack.
     ///
     /// A COALESCE keeps the surviving (older) entry's kind rather than
     /// overwriting it: the treatment belongs to the entry that will actually
@@ -115,11 +111,10 @@ impl OrchRegistry {
                     (Admitted::Rejected { depth: q.len() }, queuestate::QueueDirty::nothing_persisted())
                 }
                 queue::AdmitDecision::Coalesce => {
-                    // #445 rev-35 NB4: `id`/`coalesced` were missing from
-                    // this audit line, contradicting `QueuedDelivery::id`'s
-                    // own doc ("carried in every audit line ... -coalesced
-                    // ... so one payload's whole history is
-                    // reconstructible"). `admit` already guarantees a match
+                    // The audit line carries `id`/`coalesced`, as
+                    // `QueuedDelivery::id`'s own doc says ("carried in every
+                    // audit line ... -coalesced ... so one payload's whole
+                    // history is reconstructible"). `admit` already guarantees a match
                     // exists (that's the definition of `Coalesce`), so
                     // `expect` here documents an invariant rather than
                     // masking a real failure with a fake default.
@@ -154,7 +149,6 @@ impl OrchRegistry {
                         payload: queue::QueuedPayload::Text(text.to_string()),
                         reason, enqueued_ms: now_ms(), coalesced: 0,
                         group: Some(group.clone()),
-                        to_orchestrator: target.is_orchestrator,
                         session_id: target.session_id,
                         delivery_kind: kind,
                     });
@@ -185,9 +179,8 @@ impl OrchRegistry {
                     "from": from, "enqueue_reason": reason.as_str(),
                     "bytes": text.len(), "preview": queue::dropped_payload_preview(text),
                 }));
-                // The pane IS at capacity, and on an orchestrator target the
-                // `Err` below is the ONLY other signal and goes to the
-                // calling agent, never to the human.
+                // The pane IS at capacity, and the `Err` below is the ONLY other
+                // signal and goes to the calling agent, never to the human.
                 self.note_queue_capacity(group, pty_id, Some(agent_id));
                 Err(queue::queue_full_error(agent_id, depth, reason.as_str()))
             }
@@ -213,7 +206,7 @@ impl OrchRegistry {
     /// and this never fires; it exists purely so a bare test registry keeps
     /// the exact "no app handle, nothing queued" contract the pre-#470
     /// direct path gave callers
-    /// (`deliver_prompt_front_door_is_a_noop_when_the_queue_is_empty`) even
+    /// even
     /// though #470's front door now admits BEFORE it knows whether anything
     /// can ever drain the entry. Pops `id` off the front IF it's still
     /// there (the only place it could be — nothing else has had a chance to
@@ -273,8 +266,7 @@ impl OrchRegistry {
             // queued entry had been resolved — turning a silent gap into a
             // false all-clear, which is worse. This action closes nothing, the
             // entry keeps being reported as an orphan by id (correctly: it is
-            // still there), and `front_door_refusals` skips it for that same
-            // reason — one loss, one row.
+            // still there) — one loss, one row.
             self.audit(group, brand::AUDIT_ACTOR, "delivery-withdraw-missed", json!({
                 "queued_id": id, "reason": reason, "to": agent_id, "from": from,
                 "pty": pty_id,
@@ -285,9 +277,8 @@ impl OrchRegistry {
         }
     }
 
-    /// #576: these bytes just went to `pty_id`. A line its producer marked
-    /// ([`OrchRegistry::mark_notice_maskable`]) becomes claimable by the
-    /// question gate's mask; anything else is ignored.
+    /// #576: these bytes just went to `pty_id`. A line loomux authored becomes
+    /// claimable by the question gate's mask; anything else is ignored.
     ///
     /// **Called after the write, never before it.** A record of text that never
     /// reached the pane would let the mask claim rows nobody wrote — the
@@ -442,8 +433,7 @@ impl OrchRegistry {
     /// whether something may be mid-`deliver_now` on this pane's queue front
     /// (#496 PR-C's admission gate; see `stranded_admission_gate`). Also the
     /// test seam for #445's bounded-lifecycle property (`ensure_drainer`
-    /// never double-spawns; a drainer removes itself on exit) — rev-47 NB3
-    /// folded the identical `queue_draining()` accessor into this one.
+    /// never double-spawns; a drainer removes itself on exit).
     ///
     /// NOTE for callers inside a `queues` critical section: `admit_stranded_
     /// selfheal` must NOT call this (it would be a second, non-atomic read);
@@ -582,9 +572,8 @@ impl OrchRegistry {
         })
     }
 
-    /// The audit+notify tail shared by `drop_queue` (a direct, standalone
-    /// drop — used by tests and any future caller that already holds a
-    /// batch of removed entries) and `commit_exit`'s force-exit callers in
+    /// The audit tail for any caller that already holds a batch of
+    /// removed entries, such as `commit_exit`'s force-exit callers in
     /// `run_queue_drainer`. Never touches `queues` or `queue_draining`
     /// itself — `entries` is always what a PRIOR removal already took out.
     pub(in crate::orchestration) fn announce_dropped(&self, group: &GroupId, entries: Vec<queue::QueuedDelivery>, reason: queue::DropReason) {
@@ -595,97 +584,19 @@ impl OrchRegistry {
             self.audit(group, brand::AUDIT_ACTOR, "delivery-dropped",
                 json!({ "to": e.agent_id, "id": e.id, "reason": reason.as_str() }));
         }
-        // In practice every entry in one pane's queue shares the same
-        // target — named from the last (most recent) entry.
-        if let Some(last) = entries.last() {
-            let target_is_orchestrator =
-                self.agent(&last.agent_id).map(|a| a.role == Role::Orchestrator).unwrap_or(false);
-            self.notify_queue(group, &last.agent_id, target_is_orchestrator,
-                &queue::dropped_notice(&last.agent_id, entries.len(), reason));
-        }
-    }
-
-    /// Best-effort notice for a queue event (#445) — same suppression
-    /// discipline as every other delivery notice: never to an
-    /// orchestrator-target pane (a notice about a delivery to the
-    /// orchestrator is itself a delivery to the orchestrator — a loop) or a
-    /// paused group, and every suppression leaves a `notice-suppressed`
-    /// audit line so it's discoverable after the fact instead of silently
-    /// vanishing (the routed #451 finding this issue also owns).
-    ///
-    /// **#578: suppressed as a delivery is no longer discarded as
-    /// information.** The orchestrator-target branch parks the notice in
-    /// [`OrchRegistry::orch_notice_inbox`] and the text goes into the audit
-    /// line, so the same fact reaches the orchestrator on its next MCP tool
-    /// result ([`HoldChannel::OrchestratorInbox`]) without anything ever
-    /// being typed into the blocked pane. The suppression itself is
-    /// unchanged — that is the point: the loop the early return prevents is
-    /// real, and the fix is a channel that is not a delivery, not a relaxed
-    /// gate.
-    #[doc(hidden)] // pub for integration tests
-    pub fn notify_queue(&self, group: &GroupId, agent_id: &str, target_is_orchestrator: bool, text: &str) {
-        if target_is_orchestrator {
-            self.orch_notice_inbox
-                .lock_safe()
-                .entry(group.clone())
-                .or_default()
-                .park(text);
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({
-                    "kind": "queue", "to": agent_id, "reason": "target-is-orchestrator",
-                    // #578: the two fields that make this line a RECORD of the
-                    // notice rather than a record that one existed — the relay
-                    // is in memory, so after a restart this is all there is.
-                    "parked": true,
-                    "text": text.chars().take(NOTICE_AUDIT_TEXT_CAP).collect::<String>(),
-                }));
-            return;
-        }
-        if self.is_paused(group) {
-            // **Reached only by a non-orchestrator target**, because the branch
-            // above returns first, and that order is deliberate (review NB2).
-            // An orchestrator-target notice raised while the group is paused —
-            // `note_queue_capacity` on the orchestrator's own pane is the live
-            // path — IS parked, and should be: a pause suppresses DELIVERIES,
-            // and the relay is not one. A paused orchestrator can still call
-            // tools, and its own pane's queue pressure is precisely what it
-            // should learn about while everything else is held.
-            //
-            // What follows is therefore about a WORKER target during a pause.
-            // Deliberately NOT parked (#578), and #615 sharpened the reason
-            // rather than weakening it. Since option 2 (enqueue-while-paused)
-            // a pause is a DELAY, not a discard: the deliveries behind it sit
-            // in the pane's durable queue and are flushed in arrival order at
-            // resume, with `flush_header_text` announcing them then. So a
-            // queue notice suppressed here describes an event whose payload is
-            // safe and which the resume flush reports IN TIME and accurately;
-            // relaying it minutes later, out of a parked buffer, would say
-            // "queued" about a delivery that has since landed.
-            //
-            // The one loss a pause on this build can still cause — a pane
-            // already at `queue::QUEUE_MAX_PER_PANE` refusing admissions for as
-            // long as the pause lasts — has its own channel in
-            // `announce_pause_suppression` (and its badge fallback), so parking
-            // here would be a second report of a fact that already has one.
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "queue", "to": agent_id, "reason": "group-paused" }));
-            return;
-        }
-        let _ = self.deliver_to_orchestrator(group, text, brand::AUDIT_ACTOR);
     }
 
     /// #563: re-read `pty_id`'s queue depth and, if its capacity state has
-    /// CHANGED since the last reading, say so — loudly, and through a channel
-    /// that survives an orchestrator target.
+    /// CHANGED since the last reading, say so — loudly, through an attention
+    /// badge as well as the audit log.
     ///
     /// **Why this exists.** Before #563 a queue filling up was observable at
     /// exactly one instant: the moment a payload was already being thrown away.
     /// There was no "approaching" state, so nothing could warn in advance; and
-    /// the drop itself was announced only through `notify_queue`, which is
-    /// suppressed whenever the target is the group's own orchestrator — the
-    /// pane the incident was reported on. So a queue could fill completely and
-    /// silently. Both halves are fixed here: a threshold below the cap, and an
-    /// attention badge (no role suppression) alongside the notice.
+    /// the drop itself was announced only through an audit line, which sends
+    /// no pane notice. So a queue could fill completely and silently. Both
+    /// halves are fixed here: a threshold below the cap, and an attention badge
+    /// alongside the audit line.
     ///
     /// **Edge-triggered, and released on evidence.** Only a *transition* acts,
     /// so a pane sitting at 7/8 for an hour produces one audit line and one
@@ -774,49 +685,18 @@ impl OrchRegistry {
                 self.clear_stranded(group, &agent_id, "queue-pressure-released");
             }
         } else {
-            let (blocker, text) = if state == queue::CapacityState::Full {
-                (
-                    // rev-10 finding 1: NOT `QueueFull` — that one's wording
-                    // asserts a refused re-send and stranded text in the box,
-                    // neither of which a depth reading establishes.
-                    StrandedBlocker::QueueAtCapacity,
-                    queue::at_capacity_notice(&agent_id, queue::QUEUE_MAX_PER_PANE),
-                )
+            let blocker = if state == queue::CapacityState::Full {
+                // NOT `QueueFull` — that one's wording asserts a refused
+                // re-send and stranded text in the box, neither of which a
+                // depth reading establishes.
+                StrandedBlocker::QueueAtCapacity
             } else {
-                (
-                    StrandedBlocker::QueueNearFull,
-                    queue::pressure_notice(&agent_id, depth, queue::QUEUE_MAX_PER_PANE),
-                )
+                StrandedBlocker::QueueNearFull
             };
             if existing.is_none() || ours {
                 self.mark_stranded(group, &agent_id, Some(blocker));
             }
-            let target_is_orchestrator =
-                self.agent(&agent_id).map(|a| a.role == Role::Orchestrator).unwrap_or(false);
-            // Suppressed on an orchestrator target (and audited as such) — which is
-            // exactly why the badge above is raised first and unconditionally.
-            // Terminates: the only notice this can generate is one delivery to the
-            // orchestrator's own pane, and a pressure reading on THAT pane
-            // suppresses here rather than sending a third.
-            self.notify_queue(group, &agent_id, target_is_orchestrator, &text);
         }
-        // #658: this ONE transition — the pane was at its cap and its depth has
-        // now come back down — is the first moment loomux can tell the pane
-        // what it refused while it was full. Everything else on that path
-        // already existed and is unchanged: the refusals were audited (#563 /
-        // #633), the senders were told synchronously, and #578's rider told the
-        // orchestrator its queue was FULL. What none of them did was name WHO
-        // was refused to the pane that refused them, which left a mid-session
-        // refusal reachable only by an orchestrator that happened to poll
-        // `queue_orphans` (#658's live instance).
-        //
-        // **Last in this function, deliberately.** The roster is delivered, so
-        // it re-enters here through the enqueue — and everything above has
-        // already committed this transition's pressure record, badge and
-        // notice, so the nested call sees the state THIS call settled on rather
-        // than racing it. The recursion terminates by construction: a delivery
-        // can only push depth UP, and the edge below is the one edge an
-        // increase cannot produce.
     }
 
     /// Pop `id` off the FRONT of `pty_id`'s queue if it's still there (the
@@ -922,7 +802,7 @@ impl OrchRegistry {
     /// (#533-A) — by id, anywhere in the queue, not just the front — and
     /// MOVE each one's coalesce count onto the entry that supersedes it.
     ///
-    /// **The transfer (rev-13 F4).** `admit`'s admission-time coalesce
+    /// **The transfer.** `admit`'s admission-time coalesce
     /// bumps the survivor's `coalesced` counter, which is what the flush
     /// header reports per constituent. A drain-time drop that only removed
     /// the duplicate would under-report for precisely the case this
@@ -931,13 +811,13 @@ impl OrchRegistry {
     /// total is conserved no matter which entry a repeat happened to land
     /// on.
     ///
-    /// **Audited, deliberately WITHOUT a `notify_queue` notice** — unlike
-    /// `announce_dropped` and the queue-full case in `AbortedPreEnter`,
-    /// which do both. Those two lose a payload: nobody receives that text.
+    /// **Audited, deliberately WITHOUT a notice** — unlike
+    /// `announce_dropped` and the queue-full case in `AbortedPreEnter`.
+    /// Those two lose a payload: nobody receives that text.
     /// This one does not — the identical payload still delivers, via the
     /// surviving earlier entry, in its original queue position. There is no
     /// loss to announce, and announcing one anyway would spend exactly the
-    /// orchestrator turn this whole PR exists to save. The `audit.jsonl`
+    /// agent turn this change exists to save. The `audit.jsonl`
     /// line is the record; `superseded_by` and `folded_coalesced` on it
     /// make the transfer reconstructible after the fact.
     #[doc(hidden)] // pub for integration tests
@@ -1010,15 +890,9 @@ impl OrchRegistry {
     /// holding the persist lock across read-then-write is what stops a
     /// stale snapshot landing after a fresh one.
     ///
-    /// **#562: "called after EVERY mutation" is no longer a sentence asking
-    /// to be believed.** This is what `QueueMap::mutate` runs, through the
-    /// `QueueSnapshotWriter` impl below, the moment it releases the queue
-    /// lock — so the only remaining direct callers are the ones with no
-    /// mutation of their own (`readmit_recovered`'s `put_back`, which makes
-    /// a `recovered_queue` change durable). The old arrangement — a table
-    /// in `docs/design/orchestration.md` listing who owed this call — is
-    /// what let #533's two new mutators merge clean while owing a write
-    /// nobody knew about.
+    /// **Called after EVERY mutation (#562).** `QueueMap::mutate` runs it,
+    /// through the `QueueSnapshotWriter` impl below, the moment it releases
+    /// the queue lock, so no mutator owes a separate write.
     ///
     /// Best-effort by construction: a failed write leaves the previous good
     /// snapshot (that is `atomic_write`'s whole contract) and is audited
@@ -1028,8 +902,8 @@ impl OrchRegistry {
     fn persist_queues(&self, group: &GroupId) {
         // **Never overwrite a snapshot nobody has read yet.** Recovery is
         // lazy (see `recover_persisted_queue`), and the first thing that
-        // touches a group after a restart is not guaranteed to be a bind or
-        // a `queue_orphans` call — it can be an admission, which would
+        // touches a group after a restart is not guaranteed to be a bind —
+        // it can be an admission, which would
         // rewrite the file with live state and destroy the previous
         // process's backlog before anything looked at it. Hanging the
         // read off the WRITE closes that by construction rather than by
@@ -1049,7 +923,7 @@ impl OrchRegistry {
         // the snapshot must carry, so this write pays for what is still
         // live-ish rather than for every orphan the install has accumulated.
         // Under `queue_persist`, which is what serializes it against the
-        // archive's other writer (`readmit_archived`'s rewrite).
+        // any other writer of the archive file.
         self.archive_staged_overflow(group);
         let entries = self.group_queue_entries(group);
         let body = queue::serialize_snapshot(now_ms(), entries);
@@ -1064,7 +938,7 @@ impl OrchRegistry {
     ///
     /// **Why the snapshot needed a bound at all.** `queue.json` is rewritten
     /// and fsynced on every admission, and it carries the staged set (#523).
-    /// Staging is never cleared, and worker panes do not survive a restart, so
+    /// Staging is never cleared, and panes do not survive a restart, so
     /// each restart permanently adds that restart's unbindable backlog: the
     /// per-delivery write cost grows with the age of the install. The bound is
     /// stated in `queue::ArchivePolicy` — age, then an entry backstop, then a
@@ -1074,17 +948,14 @@ impl OrchRegistry {
     /// design.** #547 rules out a cap and rules out an audited eviction: the
     /// staged set exists to report work nobody received, so dropping from it
     /// reintroduces one level down the silent loss #523 exists to eliminate.
-    /// Everything rolled here is still on disk, still surfaced by
-    /// `queue_orphans` (with `source: "archive"`), still re-admitted by
-    /// `readmit_archived` when its pane comes back, and named individually in
-    /// the audit. The only thing that changes is which file it is fsynced from.
+    /// Everything rolled here is still on disk and named individually in the
+    /// audit. The only thing that changes is which file it is fsynced from.
     ///
     /// **Ordering: append, then remove — never the reverse.** The archive
     /// append is fsynced first and staging is only edited once it returned
     /// `Ok`. A crash or a failed append therefore leaves the entry in BOTH
     /// stores (or in staging alone), never in neither; `queue::parse_archive`
-    /// dedupes an id that ended up twice, and `queue_orphans` skips an
-    /// archived id that is still staged. The opposite order buys nothing and
+    /// dedupes an id that ended up twice. The opposite order buys nothing and
     /// costs a lost payload in exactly the failure this file exists for.
     ///
     /// **Its audit lines are deliberately NOT terminal for the orphan scan**,
@@ -1191,20 +1062,17 @@ impl OrchRegistry {
     /// from the agents map — see `QueuedDelivery::group`.
     ///
     /// **Staged entries are included, and that is what makes recovery
-    /// survive a SECOND restart** (review round 1, finding 1). Writing live
+    /// survive a SECOND restart.** Writing live
     /// queues only meant the first admission after a restart rewrote the file
     /// without the backlog it had just staged into memory — so a process that
-    /// died before the orchestrator's session-start `queue_orphans` call took
-    /// the only remaining copy with it. Restarts cluster (a crash loop, or a
+    /// died before the staged entries were re-admitted took the only remaining
+    /// copy with it. Restarts cluster (a crash loop, or a
     /// fleet restart followed by another), and the exposed set was precisely
     /// the case this feature exists for: entries whose pane did not come
-    /// back. Re-admitted entries leave staging and reappear here as LIVE
-    /// under fresh ids, so nothing is written twice.
+    /// back. Staged entries are kept and archived (`archive_staged_overflow`),
+    /// never re-admitted.
     ///
-    /// Lock order is `queues` → `recovered_queue` → `recovered_markers`. The
-    /// only other site touching staging (`readmit_recovered`) takes and
-    /// releases `recovered_queue` before it ever calls into `queues`, so the
-    /// two never overlap in the opposite order.
+    /// Lock order is `queues` → `recovered_queue` → `recovered_markers`.
     fn group_queue_entries(&self, group: &GroupId) -> Vec<queue::PersistedEntry> {
         let mut out = Vec::new();
         {
@@ -1246,18 +1114,15 @@ impl OrchRegistry {
 
     /// The durable identity of a delivery target (#467), resolved at
     /// admission because that is the only moment the agent is guaranteed to
-    /// still exist. See `QueuedDelivery::to_orchestrator`/`session_id` for
+    /// still exist. See `QueuedDelivery::session_id` for
     /// why neither `pty_id` nor `agent_id` can serve. An unknown agent
     /// (integration tests seeding a queue for a pane with no roster entry)
     /// resolves to "no durable identity", which surfaces as an orphan —
     /// the safe direction.
     pub(in crate::orchestration) fn durable_target(&self, agent_id: &str) -> DurableTarget {
         match self.agent(agent_id) {
-            Some(a) => DurableTarget {
-                is_orchestrator: a.role == Role::Orchestrator,
-                session_id: a.session_id.clone(),
-            },
-            None => DurableTarget { is_orchestrator: false, session_id: None },
+            Some(a) => DurableTarget { session_id: a.session_id.clone() },
+            None => DurableTarget { session_id: None },
         }
     }
 
@@ -1265,42 +1130,37 @@ impl OrchRegistry {
     /// per process.
     ///
     /// **Lazy, not startup-wired, and that is deliberate.** There is no
-    /// single "a group was restored" callback in this registry — a group
-    /// comes back when its orchestrator pane rejoins, which is one of
-    /// several paths — so recovery hangs off first touch instead: a pane
-    /// binding (`readmit_recovered`), the orchestrator's session-start
-    /// `queue_orphans` call, or an admission (`persist_queues` runs it
+    /// single "a group was restored" callback in this registry, so recovery
+    /// hangs off first touch instead: an admission (`persist_queues` runs it
     /// before it can overwrite the file). `recovered_groups` makes it
-    /// idempotent: a second pass would re-stage entries the first already
-    /// re-admitted, and deliver them twice.
+    /// idempotent: a second pass would stage the same entries twice.
     ///
     /// **The `recovered_groups` guard is held across the whole critical
-    /// phase, not just the check (review round 1, finding 2).** It used to
+    /// phase, not just the check.** It used to
     /// be published in a temporary guard that was released before the file
     /// read, the `queue_seq` seed and the staging insert — so a SECOND
     /// thread arriving in that window saw "already recovered", returned, and
     /// minted an id the snapshot still held. That is not a theoretical race:
     /// MCP dispatch is thread-per-request, and the moment right after a
-    /// restart is exactly when every agent in a group reports at once (what
+    /// restart is exactly when every pane in a group calls in at once (what
     /// #524's fleet restart produced). Holding the guard makes a concurrent
     /// first touch WAIT for the seed instead of racing it, and closes the
-    /// same window for `readmit_recovered`, which would otherwise see empty
-    /// staging mid-recovery and deliver a kickoff ahead of the backlog.
+    /// same window for any reader of staging, which would otherwise see it
+    /// empty mid-recovery.
     ///
     /// **Hard invariant for anything added inside that critical section: it
     /// may not deliver, enqueue, or otherwise re-enter recovery.**
     /// `std::sync::Mutex` is not reentrant, so a re-entry on THIS thread
     /// deadlocks rather than looping. Auditing is fine (file I/O, no
-    /// callback); notices are not, which is why every notice is collected
-    /// and sent in phase 2, after the guard drops.
+    /// callback); a delivery is not.
     ///
     /// The snapshot file is NOT deleted here, and `persist_queues` writes
     /// staged entries back out alongside the live ones — so recovery is
-    /// re-runnable across any number of restarts (review round 1, finding 1).
+    /// re-runnable across any number of restarts.
     pub(in crate::orchestration) fn recover_persisted_queue(&self, group: &GroupId) {
-        // ---- phase 1: under the guard, everything another thread must not
-        // observe half-done (the seed, and staging itself) ----
-        let notices: Vec<String> = {
+        // Under the guard: everything another thread must not observe
+        // half-done (the seed, and staging itself).
+        {
             let mut recovered = self.recovered_groups.lock_safe();
             if !recovered.insert(group.clone()) {
                 return;
@@ -1324,7 +1184,7 @@ impl OrchRegistry {
             // counter is in-memory and restarts at zero, so without this a
             // fresh admission after a restart gets id 1 — the same id a
             // recovered entry already carries. Two live consequences, both
-            // silent: `queue_orphans`'s live-id filter would hide a real
+            // silent: the orphan report's live-id filter would hide a real
             // orphan behind an unrelated fresh delivery that happened to
             // reuse its number, and the audit scan would see the NEW id's
             // `delivery-dequeued` close out the OLD id's `delivery-queued`.
@@ -1367,9 +1227,8 @@ impl OrchRegistry {
                 (cur < high).then_some(high)
             });
             let split = queue::split_recovered(entries);
-            let mut notices = Vec::new();
             // **These audit lines are deliberately NOT terminal for the
-            // orphan scan** (review round 1, finding 1). The previous
+            // orphan scan.** The previous
             // version closed each recovered id at STAGE time — which made
             // the audit derivation, the one view that needs no snapshot,
             // blind to entries that were only staged. Combined with a
@@ -1393,67 +1252,47 @@ impl OrchRegistry {
                 }));
             }
             if !split.markers.is_empty() {
-                notices.push(queue::stranded_lost_notice(split.markers.len()));
                 self.recovered_markers.lock_safe().insert(group.clone(), split.markers);
             }
             if !split.replayable.is_empty() {
                 self.recovered_queue.lock_safe().insert(group.clone(), split.replayable);
             }
-            notices
-        };
-        // ---- phase 2: guard released. A notice is a delivery, a delivery
-        // enqueues, an enqueue persists, and persisting calls back into this
-        // function — which is exactly why it cannot happen above. ----
-        for n in notices {
-            let _ = self.deliver_to_orchestrator(group, &n, brand::AUDIT_ACTOR);
         }
     }
 
-    /// Close the delivery feedback loop (#103): when a delivery to a
-    /// non-orchestrator agent finishes with its submit unconfirmed, tell the
-    /// group's orchestrator once so it can `get_output` the pane and re-send if
-    /// the prompt is stranded unsubmitted. No-op for orchestrator-target or
-    /// confirmed deliveries (`should_notify_unconfirmed`), and — like the
-    /// watchdog nudge — a paused group is skipped entirely: delivery is
-    /// suppressed there anyway, so we must not spend the notice budget while
-    /// paused. Best-effort (a dead orchestrator just drops it) and audited. The
-    /// notice is itself a delivery TO the orchestrator, so it can never trigger a
-    /// notice of its own — no loops.
+    /// Close the delivery feedback loop (#103): when a delivery finishes with
+    /// its submit unconfirmed, buffer one alarm for it. No-op for confirmed
+    /// deliveries (`should_notify_unconfirmed`), and a paused group is skipped
+    /// entirely: delivery is suppressed there anyway, so we must not spend the
+    /// notice budget while paused. The coalesced alarm has no recipient today:
+    /// `flush_unconfirmed_notices` leaves an audit line only.
     #[doc(hidden)] // pub for integration tests
     /// `eaten` (#585) selects the wording only — every suppression rule above
     /// it is identical for both. An eaten delivery is not a different KIND of
-    /// unconfirmed delivery to the orchestrator-loop or paused-group gates; it
-    /// is the same event described accurately (see `delivery_eaten_notice`).
+    /// unconfirmed delivery to the paused-group gate; it is the same event
+    /// described accurately (see `delivery_eaten_notice`).
     pub fn notify_unconfirmed_delivery(
         &self,
         group: &GroupId,
         agent_id: &str,
-        target_is_orchestrator: bool,
         confirmed: bool,
         eaten: bool,
         delivery_id: u64,
     ) {
-        if !should_notify_unconfirmed(target_is_orchestrator, confirmed) {
+        if !should_notify_unconfirmed(confirmed) {
             // #445: every suppression path leaves a trace — a suppressed
             // notification must be discoverable after the fact, never just
             // vanish (the routed #451 finding this issue also owns).
             self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
                 "kind": "unconfirmed-delivery", "to": agent_id, "delivery_id": delivery_id,
                 "eaten": eaten,
-                "reason": if target_is_orchestrator { "target-is-orchestrator" } else { "already-confirmed" },
-            }));
-            return;
-        }
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
-                "kind": "unconfirmed-delivery", "to": agent_id, "delivery_id": delivery_id,
-                "eaten": eaten, "reason": "group-paused",
+                "reason": "already-confirmed",
             }));
             return;
         }
         // #539: buffer, don't send. The alarm is emitted by
         // `flush_unconfirmed_notices` at the end of a short window so that N
-        // alarms on one pane cost the orchestrator one turn instead of N.
+        // alarms on one pane cost one audit line instead of N.
         if !self.buffer_unconfirmed_delivery(group, agent_id, eaten, delivery_id) {
             return; // an armed window already owns this bucket
         }
@@ -1506,8 +1345,8 @@ impl OrchRegistry {
         opened
     }
 
-    /// Withdraw ONE delivery's buffered alarm before the window closes (#539,
-    /// rev-13 finding A) — the delivery turned out to have landed after all.
+    /// Withdraw ONE delivery's buffered alarm before the window closes (#539)
+    /// — the delivery turned out to have landed after all.
     ///
     /// **The defect this closes is one the coalescing delay itself created.**
     /// `late_monitor_tick` checks `hook_match` before `already_failed`, so a
@@ -1515,10 +1354,10 @@ impl OrchRegistry {
     /// first-class outcome (`Confirm { correction: true }` exists for exactly
     /// it) — and the monitor keeps polling every `LATE_MONITOR_POLL` (5s), so
     /// two or three of those ticks land inside a 15s window. Pre-#539 the
-    /// alarm had already gone out before any correction could exist, so the
-    /// orchestrator could only ever see "unconfirmed" then "correction, it
+    /// alarm had already gone out before any correction could exist, so a
+    /// reader could only ever see "unconfirmed" then "correction, it
     /// landed". With a buffer in between, the correction can overtake the
-    /// alarm and the orchestrator gets them backwards: "it landed" at t+5s,
+    /// alarm and a reader gets them backwards: "it landed" at t+5s,
     /// then "unconfirmed … id N …" at t+15s — a `get_output` probe plus the
     /// tempting re-send that #451/#510 exist to prevent. A change whose whole
     /// purpose is removing false unconfirmed notices must not manufacture one.
@@ -1544,7 +1383,7 @@ impl OrchRegistry {
     ///
     /// **The invariant this rests on:** a flush REMOVES the whole bucket, so
     /// an id still in it has provably not been announced yet. "Withdrawn" and
-    /// "the orchestrator never heard about it" are therefore the same fact —
+    /// "never announced" are therefore the same fact —
     /// which is what lets the caller skip the correction notice for a
     /// withdrawn id (a correction refers to an alarm the reader has already
     /// seen; for one that never went out it would be a turn spent describing
@@ -1608,66 +1447,26 @@ impl OrchRegistry {
         if ids.is_empty() {
             return;
         }
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
-                "kind": "unconfirmed-delivery", "to": agent_id, "delivery_ids": ids,
-                "eaten": eaten, "reason": "group-paused",
-            }));
-            return;
-        }
-        // rev-13 N4: the record follows the attempt, and says whether it
-        // landed. Auditing first and discarding the result asserts a notice
-        // that a dead/unbound orchestrator never received — and coalescing
-        // makes that one false record stand for every id in the batch at once.
-        // `deliver_to_orchestrator`'s "no live orchestrator" branch audits
-        // nothing of its own, so this is the only place it can be recorded.
-        // Same shape as #569's `pause-suppression-notice`.
-        // #585: the wording follows the bucket, so "was LOST, re-send it" can
-        // only ever be said about ids actually read as eaten. The audit keeps
-        // `eaten` too, so "how often is a delivery actually eaten?" stays
-        // greppable apart from "how often is one merely unconfirmed?".
-        let text = if eaten {
-            delivery_eaten_notice(agent_id, &ids)
-        } else {
-            unconfirmed_delivery_notice(agent_id, &ids)
-        };
-        let outcome = self.deliver_to_orchestrator(group, &text, brand::AUDIT_ACTOR);
+        // The notice has no recipient. The audit line stays, so the alarm is still
+        // discoverable. It keeps `eaten`, so "how often is a delivery actually
+        // eaten?" stays greppable apart from "how often is one merely
+        // unconfirmed?".
         self.audit(group, brand::AUDIT_ACTOR, "delivery-unconfirmed-notice", json!({
             "to": agent_id, "delivery_ids": ids, "coalesced": ids.len(), "eaten": eaten,
-            "delivered": outcome.is_ok(), "error": outcome.as_ref().err(),
+            "delivered": false, "error": "no recipient",
         }));
     }
 
     /// #112 round 2 — additive to the #445 seam (a NEW notice path;
     /// `should_notify_unconfirmed` and every `PasteGate::Abort` path are
-    /// untouched by this function's existence). Tells the orchestrator a
-    /// delivery it was already told was unconfirmed has since been proven
-    /// to have landed — see `delivery_confirmed_late_notice`'s doc for why
-    /// this is framed as a correction. Same suppression posture as
-    /// `notify_unconfirmed_delivery`: never sent for an orchestrator-target
-    /// delivery (a notice about a delivery to the orchestrator is itself a
-    /// delivery to the orchestrator — the same loop that function's doc
-    /// already names) and never sent to a paused group — both suppressions
-    /// audited (#445), matching the routed #451 finding this issue owns:
-    /// review found this correction notice left NO audit trace when
-    /// suppressed, structurally the same silent-suppression class as this
-    /// issue's core defect. Best-effort and audited; called at most once
-    /// per delivery, from the late-confirmation monitor, only when a
-    /// `failed` alarm had actually fired for this exact delivery.
+    /// untouched by this function's existence). Records that a delivery
+    /// reported as unconfirmed has since been proven to have landed — see
+    /// `delivery_confirmed_late_notice`'s doc for why this is framed as a
+    /// correction. No pane receives it; the audit line is the record. Called at most once per delivery, from the late-confirmation monitor,
+    /// only when a `failed` alarm had actually fired for this exact delivery.
     #[doc(hidden)] // pub for integration tests
-    pub fn notify_delivery_confirmed_late(&self, group: &GroupId, agent_id: &str, target_is_orchestrator: bool) {
-        if target_is_orchestrator {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "delivery-confirmed-late", "to": agent_id, "reason": "target-is-orchestrator" }));
-            return;
-        }
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "delivery-confirmed-late", "to": agent_id, "reason": "group-paused" }));
-            return;
-        }
+    pub fn notify_delivery_confirmed_late(&self, group: &GroupId, agent_id: &str) {
         self.audit(group, brand::AUDIT_ACTOR, "delivery-confirmed-late-notice", json!({ "to": agent_id }));
-        let _ = self.deliver_to_orchestrator(group, &delivery_confirmed_late_notice(agent_id), brand::AUDIT_ACTOR);
     }
 }
 

@@ -9,13 +9,12 @@ use super::*;
 impl OrchRegistry {
     // ---------- cross-workspace channels (#271): human-connected agent-pane sessions ----------
     //
-    // A "workspace" is a project tab, and each tab owns at most one
-    // orchestration group — so "cross-workspace" is cross-group inside this
-    // one process, one registry (`docs/design/cross-workspace-channel.md`).
-    // A channel is shared in-memory state, mirroring `watches`; a message is
-    // delivered through the SAME `deliver_prompt` visible-prompt path every
-    // other agent-to-pane delivery uses (`report`, `send_prompt`, a fired
-    // watch notice) — no new transport, no polling.
+    // A "workspace" is a project tab, and each tab owns at most one group — so
+    // "cross-workspace" is cross-group inside this one process, one registry
+    // (`docs/design/cross-workspace-channel.md`). A channel is shared
+    // in-memory state; a message is delivered through the SAME
+    // `deliver_prompt` visible-prompt path every other agent-to-pane delivery
+    // uses — no new transport, no polling.
     //
     // The trust boundary: connect/disconnect are human-only, reached ONLY
     // from Tauri commands (CLAUDE.md constraint 5) — no MCP tool ever
@@ -41,7 +40,7 @@ impl OrchRegistry {
     /// so it can never be forged by a peer. Sanitized with the same
     /// `sanitize_gh_text` `text` gets: `m.name` is capped but not
     /// bracket-neutralized at the source (`sanitize_agent_name` keeps
-    /// `[`/`]`), and an orchestrator-set name is not `channel_send`-callable
+    /// `[`/`]`), and a pane name is not `channel_send`-callable
     /// text — low risk, not a forgery — but this keeps the design note's
     /// "can never be forged" literally true of the whole delivered line, not
     /// just the caller-supplied part of it.
@@ -120,9 +119,7 @@ impl OrchRegistry {
     ///   shared pane — exactly the uncontrolled cross-talk this feature
     ///   exists to bound (the one-channel-per-pane invariant, see the design
     ///   note's Membership section).
-    /// Rejects planners (a planner's pane closes the instant it reports done,
-    /// #203 — a member that can vanish mid-session is a liability), managers,
-    /// pane-only CLIs (#3939) and dead/unknown/stale agent references.
+    /// Rejects pane-only CLIs (#3939) and dead/unknown/stale agent references.
     ///
     /// `sender_agent` (#271 W3 addendum, part B) means something different
     /// depending on whether this is a MINT or a JOIN — review round 2's B1
@@ -163,28 +160,6 @@ impl OrchRegistry {
         }
         if a.status == AgentStatus::Dead || b.status == AgentStatus::Dead {
             return Err("cannot connect a dead pane".into());
-        }
-        if a.role == Role::Planner || b.role == Role::Planner {
-            return Err("a planner's pane closes the instant it reports done (#203) — \
-                         planners can never join a channel"
-                .into());
-        }
-        // #1161 M2: a manager can never join a channel either, and for a
-        // different reason worth stating rather than folding into the arm
-        // above. A planner is excluded because its pane will not be there;
-        // a manager's pane will be there and is exactly the problem —
-        // `channel_send` DELIVERS, and delivery into the human's own
-        // conversation is the one thing this feature forbids.
-        //
-        // `deliver_prompt` would refuse the send anyway, so this is not what
-        // makes the guarantee hold. It is what makes the refusal legible: a
-        // human connecting two panes learns now, at the gesture, instead of
-        // watching every later message vanish into an audit line.
-        if a.role == Role::Manager || b.role == Role::Manager {
-            return Err("a manager's pane is the human's own conversation, and it takes no \
-                         delivery from any agent (#1161) — a manager can never join a channel. The \
-                         orchestrator reaches it with message_manager instead."
-                .into());
         }
         // #3939: an agy pane is an agent pane and nothing else. It joins no
         // channel, as sender or receiver, whichever side the gesture names. The
@@ -357,7 +332,7 @@ impl OrchRegistry {
         let _ = self.deliver_prompt(&a.id, &direction_note(ch.sender == a.id, &b_label), brand::AUDIT_ACTOR, Delivery::MidSession);
         let _ = self.deliver_prompt(&b.id, &direction_note(ch.sender == b.id, &a_label), brand::AUDIT_ACTOR, Delivery::MidSession);
 
-        // Same shape as `channel_list`/`channel_for_pane` (`id`, `created_ms`,
+        // Same shape as `channel_for_pane` (`id`, `created_ms`,
         // `members`) — the frozen `OrchChannel` contract the UI slice builds
         // against. This is the command's RETURN VALUE, distinct from the
         // `channel-connect` audit record and the `orch-channel` event above,
@@ -446,8 +421,8 @@ impl OrchRegistry {
         Ok(json!({ "channel_id": chan_id, "closed": closed, "remaining": remaining.len() }))
     }
 
-    /// Drop `agent_id` from its channel on death (`mark_dead` covers
-    /// idle-kill, `kill_agent`, a crash, and planner auto-close identically)
+    /// Drop `agent_id` from its channel on death (`mark_dead` covers a kill, a
+    /// crash and a pane close identically)
     /// — the pane a channel message would land in is gone. Reuses
     /// `disconnect_agent`'s teardown-below-2 logic so a channel down to one
     /// live member closes exactly as it would from a human disconnect.
@@ -457,9 +432,8 @@ impl OrchRegistry {
         }
     }
 
-    /// Agent-facing (`channel_send` MCP tool, denied to planners —
-    /// `require_not_planner` in mcp.rs): directional per #271 W3 addendum
-    /// part B. The channel's **sender** may call this any time; it
+    /// Agent-facing (`channel_send` MCP tool): directional per #271 W3
+    /// addendum part B. The channel's **sender** may call this any time; it
     /// broadcasts to every OTHER member and grants each of them one reply
     /// credit (`may_reply = true`). Every other member (a **receiver**) may
     /// call this only when it currently holds that credit — delivering
@@ -549,7 +523,7 @@ impl OrchRegistry {
         })
     }
 
-    /// Agent-facing (`channel_status` MCP tool, denied to planners): who the
+    /// Agent-facing (`channel_status` MCP tool): who the
     /// caller is connected to, the channel's sender, and — per peer — its
     /// `direction`/`can_send` (#271 W3 addendum A4: "a full peer sees
     /// exactly who can talk back"). Also reports the CALLER's own current

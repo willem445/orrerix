@@ -211,7 +211,7 @@ impl DeclaredRoot {
 #[derive(Debug, Default)]
 pub struct RootRegistry {
     /// Canonicalized keys. `BTreeSet` rather than `HashSet` so the eventual
-    /// `roots_list` (deferred to the daemon work) enumerates deterministically.
+    /// roots listing (deferred to the daemon work) enumerates deterministically.
     ///
     /// `self.roots` contains `self.root` as a substring, which is the needle
     /// `tests/groupid.rs`'s one-join scan uses for the *orchestration* root. It

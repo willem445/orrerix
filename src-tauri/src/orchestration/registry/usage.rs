@@ -1,6 +1,5 @@
 //! Usage accounting: the per-agent usage snapshot and its merge, the usage
-//! time series (`usage_series`, `series_sample`), the group's usage and token
-//! totals, and the cost basis, as an `impl OrchRegistry` block (#3498). The
+//! time series, the group's usage and token totals, and the cost basis, as an `impl OrchRegistry` block (#3498). The
 //! designs are `docs/design/group-cost-tracking.md`,
 //! `docs/design/usage-store.md` (where the rows live and when the disk is
 //! written) and `docs/design/token-charts.md`.
@@ -8,12 +7,11 @@
 use super::*;
 
 impl OrchRegistry {
-    /// [`Self::group_token_total`], sharing the polled usage memo when
-    /// `max_age` allows (#743 S4b). The panel read passes
-    /// [`USAGE_POLL_MAX_AGE`] so `orch_autonomy` stops re-running the whole
-    /// usage chain a second time inside the same 2 s tick the group view
-    /// already ran it in; the anchor and the budget enforcer pass
-    /// `Duration::ZERO` and keep an exact, live figure.
+    /// The group's token total, sharing the polled usage memo when
+    /// `max_age` allows (#743 S4b). A polled read passes
+    /// [`USAGE_POLL_MAX_AGE`] so it does not re-run the whole usage chain
+    /// inside the same tick another reader already ran it in; a caller that
+    /// needs an exact, live figure passes `Duration::ZERO`.
     pub(in crate::orchestration) fn group_token_total_within(&self, group: &GroupId, max_age: Duration) -> u64 {
         self.group_usage_within(group, max_age)
             .get("lifetime_tokens")
@@ -23,8 +21,7 @@ impl OrchRegistry {
 
     /// The key an agent's usage row is stored under: its CLI session id, else
     /// `agent:<id>` (see [`UsageSnapshot::key`]). One spelling, because the
-    /// snapshot writes a row by it and [`Self::stored_detected_cache_ttl`]
-    /// finds that row again by it.
+    /// snapshot writes a row by it and a later read finds that row again by it.
     pub(in crate::orchestration) fn usage_key(entry: &AgentEntry) -> String {
         entry.session_id.clone().unwrap_or_else(|| format!("agent:{}", entry.id))
     }
@@ -136,7 +133,7 @@ impl OrchRegistry {
         // silent either: `note_opencode_db_degrade` writes ONE audit line per
         // episode, so a drifted schema and a never-booted pane stop looking
         // identical to whoever is debugging, without this polled path becoming
-        // an audit entry every UI tick (rev-298 F2).
+        // an audit entry every UI tick.
         if cli == "opencode" {
             // Until an opencode pane's session is identified, there is no id
             // to key on and this arm simply does not fire.
@@ -172,17 +169,12 @@ impl OrchRegistry {
         // worth stating where the arm is, because they are what this arm is
         // cheap and reliable BECAUSE of:
         //
-        // - **#2167 cannot happen here.** That defect was a claude session
-        //   whose transcript existed and whose row read zero, because the
-        //   collector resolved the pane's CLI from its class's DEFAULT block
-        //   rather than its own. The CLI resolution is fixed and shared — this
-        //   arm is reached with the `cli` its two callers took from
-        //   `Guardrails::cli_for_block` (`compute_group_usage`) and
-        //   `cli_for_agent` (`mark_dead`), so a pi pane in a roster's SECOND
-        //   pi block is read as pi like any other. What is additionally true
-        //   for pi is that the file's LOCATION involves no cwd slug at all: the
-        //   store is the group dir and the id is loomux's own, so the
-        //   slug-shaped half of #2167's suspicion has no surface here.
+        // - **A wrong CLI cannot send the read to the wrong store.** The CLI
+        //   resolution is shared — this arm is reached with the `cli` its two
+        //   callers took from `cli_for_agent` (`compute_group_usage` and
+        //   `mark_dead`). What is additionally true for pi is that the file's
+        //   LOCATION involves no cwd slug at all: the store is the group dir
+        //   and the id is loomux's own (#2167).
         // - **The id is present from spawn.** pi premints
         //   (`CliCaps::premints_session_id`), so unlike opencode this arm does
         //   not sit idle waiting for the pane to announce a session.
@@ -295,7 +287,7 @@ impl OrchRegistry {
     }
 
     /// Record — at most once per episode — that a group's opencode store could
-    /// not be read, and why (#722, rev-298 F2).
+    /// not be read, and why (#722).
     ///
     /// The problem this solves: `compute_usage_snapshot` treats every
     /// [`crate::opencodedb::Unavailable`] the same way, because there is
@@ -310,12 +302,7 @@ impl OrchRegistry {
     /// `views::VIEW_PUBLISH_INTERVAL` for every live and strip-leased group. So
     /// an unlatched line would be an audit entry per group per second for as
     /// long as the condition lasted — the log flooded worst precisely when
-    /// something is wrong with it. (Before #1608 this said "the group view
-    /// polls `group_usage` every couple of seconds". That reading is now false
-    /// twice over: the polled path reaches `group_usage_live_within`, never
-    /// `group_usage`, whose only production caller is the MCP `group_usage`
-    /// tool — and the real cadence is faster, not slower, so the latch matters
-    /// MORE than the old sentence claimed.) Keyed
+    /// something is wrong with it. Keyed
     /// by KIND rather than message so a varying error string cannot defeat the
     /// latch, and dropped on the first successful read so a recurrence after a
     /// real recovery is diagnosed again instead of being silenced for the
@@ -706,8 +693,8 @@ impl OrchRegistry {
         }
         // Held across the computation on purpose: a second caller arriving mid
         // computation waits and then finds the fresh value, which is what makes
-        // a groupview + tabbar + orch_autonomy stampede ONE computation rather
-        // than three shorter ones.
+        // a stampede of pollers ONE computation rather than several shorter
+        // ones.
         let fresh = self.compute_group_usage(group);
         let live = live_usage_view(&fresh);
         let picked = match view {
@@ -727,11 +714,8 @@ impl OrchRegistry {
             .filter(|a| a.group == group && a.status != AgentStatus::Dead)
             .cloned()
             .collect();
-        // Each agent's CLI is its BLOCK's (#222, corrected from per-ROLE by
-        // #2167), so resolve it per agent below. The group-level `cli` in the
-        // summary is the group default; two blocks of the same kind may each
-        // run a different one, which is exactly the case a per-role resolution
-        // got wrong.
+        // Each agent's CLI is resolved per agent below (`cli_for_agent`): two
+        // panes in one group may run different CLIs (#2167).
 
         // Refresh each live agent's durable snapshot from its current usage.
         // The transcript reads happen OUTSIDE the usage lock — only the merge
@@ -739,9 +723,7 @@ impl OrchRegistry {
         let mut live_keys: HashSet<String> = HashSet::new();
         let mut fresh: Vec<UsageSnapshot> = Vec::with_capacity(live_agents.len());
         for a in &live_agents {
-            // `cli_for_agent`, not the block: a solo pane's block (`solo`) is in no
-            // roster, so its CLI is its own (#3831). Every other agent resolves
-            // through its block exactly as before (#2167).
+            // `cli_for_agent`: a pane carries its own CLI (#3831).
             let cli = self.cli_for_agent(a);
             let snap = self.compute_usage_snapshot(a, &cli);
             live_keys.insert(snap.key.clone());
@@ -772,9 +754,8 @@ impl OrchRegistry {
         let mut rows: Vec<Value> = Vec::new();
 
         for s in &snaps {
-            // One resolver, three rungs: the block's declared TTL, then what the
-            // session's own cache writes show, then the CLI's default (#3831).
-            // `cache_idle_decide` calls it with the same three inputs.
+            // One resolver: no declared TTL (`None`), then what the session's
+            // own cache writes show, then the CLI's default (#3831).
             let ttl = loomux_engine::cacheage::resolve_ttl(
                 None,
                 s.detected_cache_ttl_minutes,
@@ -826,8 +807,8 @@ impl OrchRegistry {
                 "id": s.agent_id,
                 "name": s.name,
                 "role": s.role,
-                // #2011 slice B: the block/CLI split the four capability
-                // classes cannot express. Empty on a pre-field row.
+                // #2011 slice B: the CLI the row was read from. Empty on a
+                // pre-field row.
                 "cli": s.cli,
                 "live": live,
                 "source": s.source,
@@ -835,13 +816,13 @@ impl OrchRegistry {
                 "cost_usd": s.cost_usd,
                 "estimated": s.estimated,
                 // #3407: the cache-age chip's inputs. `cache_ttl_minutes` is
-                // RESOLVED here (block override, else the session's detected
-                // lifetime, else the CLI's CliCaps row) so
+                // RESOLVED here (the session's detected lifetime, else the
+                // CLI's CliCaps row) so
                 // the frontend keeps no TTL table of its own; `null` = unknown.
                 "last_active_ms": s.activity.last_active_ms,
                 "last_wake": s.activity.last_wake,
                 "cache_ttl_minutes": ttl,
-                // Which rung answered: `block`, `session` or `cli`. Shown
+                // Which rung answered: `session` or `cli`. Shown
                 // beside the TTL so a reading is never mistaken for a setting.
                 "cache_ttl_source": ttl_source,
                 "cache_cooling_after_ms": ttl.map(loomux_engine::cacheage::cooling_after_ms),
@@ -852,10 +833,9 @@ impl OrchRegistry {
                 //
                 // ONE nested object, and only on a LIVE row. The estimate is
                 // about a pane's next prompt, and a row whose agent is gone
-                // has none — and this row is also what the MCP `group_usage`
-                // tool hands an agent ten at a time (`summarize_group_usage`),
-                // mostly historical ones, so eight flat keys on every row
-                // would be context every such call pays for and nothing reads.
+                // has none — and most rows are historical ones, so eight flat
+                // keys on every row would be bytes every read pays for and
+                // nothing reads.
                 //
                 // `context_tokens` is the context the newest turn was sent —
                 // the reading this tick already made for the usage series.
@@ -897,11 +877,9 @@ impl OrchRegistry {
 
     /// How to label a dollar total: all token-estimated, all CLI-reported, or
     /// a mix; `None` when there is no cost figure at all. Shared — not just
-    /// similar — between this method's own `*_cost_basis` fields and the MCP
-    /// `group_usage` tool's `rest.cost_basis` (`mcp::summarize_group_usage`),
-    /// so the two can never independently drift on what "mixed" means inside
-    /// the same JSON object (#866 review finding 2: an earlier version
-    /// duplicated this as a local closure in `mcp.rs`).
+    /// similar — between this method's own `*_cost_basis` fields and every other
+    /// cost-basis label, so the two can never independently drift on what
+    /// "mixed" means.
     pub(crate) fn usage_cost_basis(estimated: bool, reported: bool) -> Option<&'static str> {
         match (estimated, reported) {
             (true, true) => Some("mixed"),

@@ -1,6 +1,6 @@
-//! Questions for the human: the `ask_human` questions an orchestrator poses
-//! and the human answers or dismisses (#946), and the needs-you items a group
-//! raises for the human's attention (#1151), including the demo items that
+//! Questions for the human: the `ask_human` questions an agent poses and the
+//! human answers or dismisses (#946), and the needs-you items a group raises
+//! for the human's attention (#1151), including the demo items that
 //! migrate into them, as an `impl OrchRegistry` block (#3498). The designs
 //! are `docs/design/human-questions.md` and `docs/design/needs-you-items.md`.
 
@@ -21,8 +21,7 @@ impl OrchRegistry {
     /// a read that answered "no questions" for a file it merely failed to parse
     /// would let the very next `ask_human` overwrite it — silently destroying
     /// pending questions a human has not answered yet, which is the one loss
-    /// this registry exists to prevent. `mqloop::load_state` takes the same
-    /// posture for the same reason.
+    /// this registry exists to prevent.
     pub fn questions(&self, group: &GroupId) -> Result<Vec<humanq::Question>, String> {
         let text = match fs::read_to_string(self.questions_path(group)) {
             Ok(t) => t,
@@ -59,34 +58,30 @@ impl OrchRegistry {
 
     /// Tell the pane that asked a question how the human settled it.
     ///
-    /// An orchestration group has one asker that matters, its orchestrator, and
-    /// the notice goes there. A standalone pane's group (#3968) has none: the
-    /// asker is a live `Role::Solo` pane in this very group, so the notice goes
-    /// to IT. That asker is looked up by the id the question recorded, in this
-    /// group, never by role alone — another repository's pane cannot be reached
-    /// through a question it did not ask. A dead or unknown asker falls through
-    /// to the orchestrator lookup, which fails the same quiet way it always did:
-    /// the question is settled durably and `list_questions` has the answer.
-    fn deliver_question_notice(&self, group: &GroupId, asker: &str, text: &str) -> Result<(), String> {
+    /// The asker is a live solo pane in this very group (#3968). It is looked
+    /// up by the id the question recorded, in this group — another
+    /// repository's pane cannot be reached through a question it did not ask. A dead or unknown asker gets no notice: the question is
+    /// settled durably and `list_questions` has the answer. A failed delivery
+    /// is dropped for the same reason.
+    fn deliver_question_notice(&self, group: &GroupId, asker: &str, text: &str) {
         let solo = self
             .agents
             .lock_safe()
             .get(asker)
-            .filter(|a| a.role == Role::Solo && &a.group == group && a.status != AgentStatus::Dead)
+            .filter(|a| &a.group == group && a.status != AgentStatus::Dead)
             .map(|a| a.id.clone());
-        match solo {
-            Some(id) => self.deliver_prompt(&id, text, "human", Delivery::MidSession),
-            None => self.deliver_to_orchestrator(group, text, "human"),
+        if let Some(id) = solo {
+            let _ = self.deliver_prompt(&id, text, "human", Delivery::MidSession);
         }
     }
 
     /// Register a question for the human and return it **immediately** (#946).
     ///
     /// Nothing here blocks or waits: this is a file write and an audit line.
-    /// The asker gets an id back and goes on orchestrating; the answer arrives
-    /// later as an `[orrerix]` notice through the ordinary delivery path. See
+    /// The asker gets an id back and goes on working; the answer arrives later
+    /// as an `[orrerix]` notice through the ordinary delivery path. See
     /// [`humanq`]'s module doc for why the pending record lives in the engine
-    /// rather than in a liaison agent's session.
+    /// rather than in an agent's session.
     pub fn ask_human(
         &self,
         group: &GroupId,
@@ -99,17 +94,12 @@ impl OrchRegistry {
             let mut questions = self.questions(group)?;
             let pending = questions.iter().filter(|q| !q.status.is_settled()).count();
             if pending >= humanq::PENDING_MAX {
-                // Actionable for BOTH callers that can reach this (#1091 slice
-                // E, rev-820 NB1): `withdraw_question` is the orchestrator's
-                // alone, so telling a liaison to withdraw would name a tool it
-                // has not got — the same defect the success reply above was
-                // corrected for. The advice is written once, for whoever reads
-                // it, rather than threading a role into the registry.
+                // Names the one tool a pane has for clearing its own rows.
                 return Err(format!(
                     "{pending} questions are already pending for this group (max {}) — no human is \
                      working through a backlog that size. Clear the ones overtaken by events \
-                     before asking another: withdraw_question if you hold it, otherwise name them \
-                     to the orchestrator, which does",
+                     before asking another: withdraw_question if you asked it; otherwise tell the human \
+                     which ones are stale",
                     humanq::PENDING_MAX
                 ));
             }
@@ -190,7 +180,7 @@ impl OrchRegistry {
     }
 
     /// Settle a pending question with the human's decision, and tell the
-    /// orchestrator (#946).
+    /// asker (#946).
     ///
     /// # TRUSTED CALLERS ONLY — this is the feature's security core
     ///
@@ -201,13 +191,11 @@ impl OrchRegistry {
     ///
     /// That is structural, not a convention: `mcp.rs`'s `call_tool` is a closed
     /// match on tool names and no arm of it reaches here, so there is no name an
-    /// agent can call. Two tests hold that shut —
-    /// `no_agent_token_can_answer_a_question_through_the_mcp_surface` (every
-    /// tool the surface offers, dispatched, question still carrying no answer —
-    /// not "still pending", since `withdraw_question` is on that surface and
-    /// legitimately settles one as `withdrawn`) and
-    /// `the_mcp_surface_has_no_path_to_the_answer_entry_point` (a source scan,
-    /// so a future slice cannot wire one in quietly).
+    /// agent can call. A source scan holds that shut:
+    /// `the_mcp_surface_has_no_path_to_the_answer_entry_point`, so a future
+    /// slice cannot wire one in quietly. `withdraw_question` is on that surface
+    /// and legitimately settles a question as `withdrawn`; that is not the same
+    /// power.
     ///
     /// `source` is a **closed enum supplied by the entry point**, never a
     /// caller-supplied string: `orch_question_answer` hard-codes
@@ -269,12 +257,12 @@ impl OrchRegistry {
             "id": question.id, "source": tag, "answer": answer,
             "task": question.task, "asker": question.asker,
         }));
-        // A delivery failure — no live orchestrator, a full pane queue, a
-        // restart mid-answer — never fails the answer. The question is settled
-        // durably either way and a cold orchestrator finds it through
+        // A delivery failure — no live asker, a full pane queue, a restart
+        // mid-answer — never fails the answer. The question is settled
+        // durably either way and a cold asker finds it through
         // `list_questions`. That the registry is the record and the notice is
         // only a notification is the entire point of this design.
-        let _ = self.deliver_question_notice(
+        self.deliver_question_notice(
             group,
             &question.asker,
             &humanq::answer_notice(&question.id, &tag, &answer),
@@ -283,22 +271,20 @@ impl OrchRegistry {
     }
 
     /// The human settles a pending question by saying it no longer matters,
-    /// and tells the orchestrator (#2137).
+    /// and tells the asker (#2137).
     ///
     /// # TRUSTED CALLERS ONLY — the same boundary [`Self::answer_question`] holds
     ///
     /// **No agent may reach this method.** `mcp.rs`'s `call_tool` is a closed
     /// match on tool names and no arm of it reaches here, so there is no name
-    /// an agent can call; `no_agent_token_can_dismiss_a_question_through_the_mcp_surface`
-    /// dispatches every tool the surface offers and asserts the question is
-    /// still not dismissed afterwards, and
+    /// an agent can call.
     /// `the_mcp_surface_has_no_path_to_the_dismiss_entry_point` scans the
     /// source so a future slice cannot wire one in quietly.
     ///
     /// An agent that no longer needs its own question answered already has
     /// [`Self::withdraw_question`], which settles the row visibly as
     /// `withdrawn`. Dismissal is the HUMAN's verb, and letting an agent spell
-    /// it would let the fleet clear the human's queue on the human's behalf.
+    /// it would let agents clear the human's queue on the human's behalf.
     ///
     /// `source` is a **closed enum supplied by the entry point** —
     /// `orch_question_dismiss` hard-codes [`humanq::DismissSource::Webview`],
@@ -308,11 +294,11 @@ impl OrchRegistry {
     ///
     /// **This is not an answer, and nothing downstream may read it as one.**
     /// `answer` stays `None`, the status is its own value, and the pane notice
-    /// says so in words ([`humanq::dismiss_notice`]). What the orchestrator is
+    /// says so in words ([`humanq::dismiss_notice`]). What the asker is
     /// expected to do with it is release the hold — un-block the cited task —
     /// and NOT to infer a decision. Nothing here touches the board: which task
     /// moves, and whether the question is worth re-asking, stay the
-    /// orchestrator's calls.
+    /// asker's calls.
     pub fn dismiss_question(
         &self,
         group: &GroupId,
@@ -376,12 +362,12 @@ impl OrchRegistry {
         }));
         // ALWAYS delivered, reason or no reason — unlike a note-less needs-you
         // resolve, which deliberately delivers nothing. A pending question is
-        // HOLDING work: the orchestrator marked a task blocked citing `q-N`
-        // and is waiting for the row to settle, so a silent dismissal would
+        // HOLDING work: the asker may have marked a task blocked citing `q-N`
+        // and be waiting for the row to settle, so a silent dismissal would
         // leave that task blocked on a question that no longer exists.
         // Delivery failure never fails the dismissal — the row is settled
-        // durably and a cold orchestrator finds it through `list_questions`.
-        let _ = self.deliver_question_notice(
+        // durably and a cold asker finds it through `list_questions`.
+        self.deliver_question_notice(
             group,
             &question.asker,
             &humanq::dismiss_notice(&question.id, &tag, question.reason.as_deref()),
@@ -451,7 +437,7 @@ impl OrchRegistry {
     /// and there is nothing here that could touch an unsettled one even if it
     /// did not.
     ///
-    /// Under [`Self::marker_io`], `set_notify`'s shape: two clears racing must
+    /// Under [`Self::marker_io`]: two clears racing must
     /// not land their file writes in the opposite order to the stamps they
     /// minted, or the earlier watermark would survive the later one and rows the
     /// human just cleared would come back.
@@ -468,11 +454,10 @@ impl OrchRegistry {
 
     /// The webview's read: every item plus the watermark, in one round trip.
     ///
-    /// **A pure read — it writes nothing.** It used to run the upgrade migration
-    /// inline, which was wrong twice over (rev-lead round 1): it re-raised rows
-    /// the human had just resolved, and it made a `viewer`-tier command write a
-    /// file, emit an event and grow the audit log on a poll. The migration is now
-    /// a once-ever step at group load — see [`Self::migrate_demo_items`].
+    /// **A pure read — it writes nothing.** Work that writes never runs inline
+    /// here: on a poll it would re-raise rows the human had just resolved, and
+    /// would make a `viewer`-tier command write a file, emit an event and grow
+    /// the audit log.
     pub fn needs_you_view(&self, group: &GroupId) -> Result<needsyou::View, String> {
         Ok(needsyou::View {
             items: self.needs_you(group)?,
@@ -621,7 +606,7 @@ impl OrchRegistry {
         Ok(item)
     }
 
-    /// The human closes out an item, and (with a note) tells the orchestrator.
+    /// The human closes out an item, with an optional note.
     ///
     /// # TRUSTED CALLERS ONLY
     ///
@@ -638,8 +623,7 @@ impl OrchRegistry {
     /// never a parameter, and never an MCP tool.
     ///
     /// **Resolving does NOT move the linked task.** It clears the attention row;
-    /// the board keeps whatever status it had, and Proceed / Request-changes stay
-    /// the board actions they always were.
+    /// the board keeps whatever status it had.
     pub fn resolve_needs_you(
         &self,
         group: &GroupId,
@@ -719,19 +703,7 @@ impl OrchRegistry {
             "id": item.id, "source": tag, "kind": item.kind.label(),
             "task": item.task, "raiser": item.raiser, "resolution": item.resolution,
         }));
-        // A note is the only thing worth a pane notice: a note-less resolve is
-        // the human tidying their own queue, and one delivery per tidy is noise
-        // the orchestrator pays for. A delivery failure — no live orchestrator, a
-        // full queue, a restart mid-click — never fails the resolve; the item is
-        // settled durably either way and a cold orchestrator finds it through
-        // the list. The registry is the record, the notice only a notification.
-        if let Some(note) = item.resolution.as_deref() {
-            let _ = self.deliver_to_orchestrator(
-                group,
-                &needsyou::resolve_notice(&item.id, item.task.as_deref(), note),
-                "human",
-            );
-        }
+        // No pane is told. The item is settled durably and the list shows it.
         Ok(item)
     }
 
@@ -749,16 +721,11 @@ impl OrchRegistry {
     ///
     /// # Why this is a separate method and not a flag on `resolve_needs_you`
     ///
-    /// Three things differ, and each of the three is a decision rather than a
-    /// parameter: the tag written to `resolved_by` (`dismissed:webview`, which
-    /// is what makes the fact readable a week later), the audit action
-    /// (`needs-you-dismiss`), and — the one that actually matters —
-    /// **whether a pane notice is delivered at all**. A note-less resolve
-    /// deliberately delivers nothing, because it is a human tidying a queue
-    /// after looking and one delivery per tidy is noise. A dismissal is always
-    /// delivered, with or without a reason, because it says the ask was not
-    /// worth opening: that is news to the agent that raised it, and the only
-    /// signal it will ever get.
+    /// Two things differ, and each is a decision rather than a parameter: the
+    /// tag written to `resolved_by` (`dismissed:webview`, which is what makes
+    /// the fact readable a week later — a dismissal says the ask was not worth
+    /// opening, a resolve says the human looked), and the audit action
+    /// (`needs-you-dismiss`). Neither delivers a pane notice.
     ///
     /// **Like resolving, it does NOT move the linked task.** The row leaves
     /// the panel; the board keeps whatever status it had.
@@ -835,13 +802,7 @@ impl OrchRegistry {
             "id": item.id, "source": tag, "kind": item.kind.label(),
             "task": item.task, "raiser": item.raiser, "reason": item.resolution,
         }));
-        // ALWAYS delivered — see this method's doc for why this differs from a
-        // note-less resolve. A delivery failure never fails the dismissal.
-        let _ = self.deliver_to_orchestrator(
-            group,
-            &needsyou::dismiss_notice(&item.id, item.task.as_deref(), item.resolution.as_deref()),
-            "human",
-        );
+        // No pane is told. The item is settled durably and the list shows it.
         Ok(item)
     }
 
@@ -851,7 +812,7 @@ impl OrchRegistry {
     /// [`Self::needs_you_lock`]'s doc for why the nesting is deliberate rather
     /// than an oversight.
     ///
-    /// Keyed on the TRANSITION, not on the write: a `request_changes` note or an
+    /// Keyed on the TRANSITION, not on the write: a note or an
     /// assignee edit on a task that is already parked crosses no boundary and
     /// therefore changes nothing here, which is the behaviour that keeps one
     /// human-visible row per parking rather than one per board edit.

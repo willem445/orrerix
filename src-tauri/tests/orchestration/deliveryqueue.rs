@@ -1,8 +1,7 @@
-//! The delivery queue: coalesced flush, kill-exit notices, restart survival, the staged-orphan archive, read_playbook, and front-door refusals with their roster.
+//! The delivery queue: coalesced flush, restart survival, the staged-orphan archive and front-door refusals.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

@@ -6,10 +6,8 @@
 //!
 //! The registry's methods are split by concern across this directory as
 //! `impl OrchRegistry` blocks — a child module sees its ancestors' private
-//! items, so each file is a plain move (#3498, `docs/design/module-layout.md`).
-//! A field is `pub(super)` when code outside `registry/` reads it: that is
-//! exactly the visibility a private field had while the struct sat in
-//! `orchestration/mod.rs`.
+//! items (#3498, `docs/design/module-layout.md`). A field is `pub(super)`
+//! when code outside `registry/` reads it.
 
 use super::*;
 
@@ -35,9 +33,8 @@ pub struct OrchRegistry {
     /// The process's declared-root registry (#1042 slice B).
     ///
     /// Owned here rather than injected because this registry is one of its two
-    /// populators — a group's checkout is declared as the group is created or
-    /// resumed, and an agent's worktree as it is cut — and a populator wired by
-    /// a `set_*` call is a populator that can be forgotten. Constructing it in
+    /// populators, and a populator wired by a `set_*` call is a populator that
+    /// can be forgotten. Constructing it in
     /// [`OrchRegistry::new`] means there is no `Option` to be `None` in a
     /// shipped build and every integration test that builds a registry has a
     /// live one. `lib.rs` `manage`s the same `Arc` (via [`OrchRegistry::roots`])
@@ -69,15 +66,15 @@ pub struct OrchRegistry {
     /// file to re-read.
     pub(super) stream_usage: TrackedMutex<HashMap<String, structured::StreamUsage>>,
     pub(super) port: AtomicU16,
-    /// Agent-id counter: `w-3`, `rev-8`, `solo-2`, `orch-1` all mint their
-    /// numeric suffix here. **Registry-global, not per-group** — one counter
+    /// Agent-id counter: every agent id (`solo-2`) mints its numeric suffix
+    /// here. **Registry-global, not per-group** — one counter
     /// serves every group and the solo pseudo-group, which is why its durable
     /// high-water mark lives at the orchestration ROOT and not in a group dir
     /// (see `agent_seq_path`).
     ///
     /// Never read or bumped directly: `mint_agent_seq` is the only way to take
     /// a value from it, because a mint that is not persisted is the #524
-    /// defect. Seeded lazily from disk on the first mint (`seed_agent_seq`),
+    /// defect. Seeded lazily from disk on the first mint (`seed_agent_seq_locked`),
     /// so `new()` stays I/O-free for the many registries the test suite builds
     /// and never uses.
     pub(super) seq: AtomicU32,
@@ -141,7 +138,7 @@ pub struct OrchRegistry {
     /// path, and `plain_pane_attention` — `by_pty` then `agents` are taken and
     /// released as statement temporaries first, so the order is still `agents`
     /// before this one and nothing nests. Same order
-    /// [`OrchRegistry::mark_notice_maskable`] already uses.
+    /// the delivery path already uses.
     pub(super) delivered_prompts: Arc<TrackedMutex<HashMap<String, DeliveredPrompts>>>,
     /// Per-pane FIFO delivery queue (#445): a hold-cap expiry in
     /// `deliver_now` enqueues here instead of destroying the payload. `Arc`
@@ -218,29 +215,22 @@ pub struct OrchRegistry {
     /// A staging area, deliberately NOT the live `queues` map: every entry
     /// here was queued for a `pty_id` that no longer exists, and re-admitting
     /// one under its old key would target whatever unrelated pane inherits
-    /// that number. Entries leave here exactly two ways — `readmit_recovered`
-    /// moves one into the live queue when its pane comes back with a matching
-    /// durable identity (`queue::rebinds_to`), or it stays and is reported by
-    /// `queue_orphans` for the orchestrator to re-derive. Nothing expires
-    /// them: an entry silently vanishing from here is the exact failure #445
-    /// exists to prevent.
+    /// that number. An entry leaves here only when `archive_staged_overflow`
+    /// rolls it to the archive file. Nothing else expires them: an entry silently vanishing from here
+    /// is the exact failure #445 exists to prevent.
     pub(super) recovered_queue: Arc<TrackedMutex<HashMap<GroupId, Vec<queue::PersistedEntry>>>>,
     /// `StrandedSubmit` markers a restart made unreplayable (#467), kept
-    /// separately from `recovered_queue` and never offered to
-    /// `readmit_recovered`.
+    /// separately from `recovered_queue` and never replayed.
     ///
-    /// They are here so the loss is reported through `queue_orphans` — a
-    /// DURABLE channel the orchestrator's session-start re-sync reads —
-    /// rather than only through the best-effort `[orrerix]` notice recovery
-    /// also fires. That notice can genuinely fail to land: recovery can be
+    /// They are here so the loss stays on record in the audit log
+    /// (`queue-stranded-unreplayable`) and the staged snapshot rather than
+    /// resting on a delivery that is allowed to not happen: recovery can be
     /// triggered by an admission (see `persist_queues`) at a moment when no
-    /// orchestrator pane is bound yet, and `deliver_to_orchestrator` is
-    /// best-effort by design. "Never silently dropped" cannot rest on a
-    /// delivery that is allowed to not happen.
+    /// pane is bound yet. "Never silently dropped" needs a durable record.
     pub(super) recovered_markers: Arc<TrackedMutex<HashMap<GroupId, Vec<queue::PersistedEntry>>>>,
     /// Groups whose `queue.json` has already been read back this process
-    /// (#467) — recovery is lazy (first touch by a bind or a
-    /// `queue_orphans` call) and must happen exactly once, or a second pass
+    /// (#467) — recovery is lazy (first touch by a bind or an admission)
+    /// and must happen exactly once, or a second pass
     /// would re-stage entries a first pass already re-admitted and deliver
     /// them twice.
     pub(super) recovered_groups: Arc<TrackedMutex<HashSet<GroupId>>>,
@@ -269,7 +259,7 @@ pub struct OrchRegistry {
     /// a `HashSet` of "already warned" panes would latch, and a pane that
     /// drained, recovered and backed up again would be silent the second time
     /// — which is exactly the failure mode
-    /// [`OrchRegistry::hold_episodes`]'s `question_stale_notified` predecessor
+    /// [`OrchRegistry::hold_episodes`]'s one-shot-flag predecessor
     /// had to fix by clearing itself (#560 replaced that flag with the episode
     /// record, but the failure mode it names is unchanged).
     /// Storing the state instead makes both directions fall
@@ -318,10 +308,10 @@ pub struct OrchRegistry {
     /// notices instead of one, still bounded and still far below the
     /// per-delivery cost this feature replaced.
     ///
-    /// The cost this exists to stop is the orchestrator's, not loomux's:
-    /// every one of these notices is an agent turn plus the `get_output`
+    /// The cost this exists to stop is the reader's, not loomux's:
+    /// every one of these alarms is a line to read plus the `get_output`
     /// probe it prompts, so N alarms landing on one pane inside a window
-    /// cost N turns to answer a single question ("is anything actually stuck
+    /// cost N reads to answer a single question ("is anything actually stuck
     /// on that pane?"). Two deliveries to the same pane can each declare
     /// failure within one `LATE_MONITOR_POLL` of the other — supersession
     /// only retires the older monitor at its NEXT tick — and an in-window
@@ -333,20 +323,6 @@ pub struct OrchRegistry {
     /// this map is empty in the ordinary case and cannot grow without a
     /// pending timer that will drain it.
     pub(super) unconfirmed_pending: Arc<TrackedMutex<HashMap<(String, String, bool), Vec<u64>>>>,
-    /// #578: queue notices `notify_queue` could not deliver because the
-    /// TARGET was the group's own orchestrator, parked per group until that
-    /// orchestrator's next MCP tool call carries them back
-    /// ([`OrchRegistry::take_orchestrator_notices`]).
-    ///
-    /// **Keyed by group, not by agent**, because the notice's reader is
-    /// whoever `deliver_to_orchestrator` would have delivered it to — the
-    /// group's live orchestrator — and that is a role, not a fixed id.
-    ///
-    /// In memory only, and deliberately so: this is a relay for the *next
-    /// turn*, not a durable record. The durable record is the
-    /// `notice-suppressed` audit line, which since #578 carries the notice
-    /// text — so a loomux restart loses the relay and not the information.
-    pub(super) orch_notice_inbox: Arc<TrackedMutex<HashMap<GroupId, OrchNoticeInbox>>>,
 
     /// Serializes task-board read-modify-write cycles (MCP threads and the
     /// human UI mutate the same tasks.json).
@@ -435,13 +411,12 @@ pub struct OrchRegistry {
     /// **Why it exists.** `group_usage_live_within` is the heaviest thing on a
     /// cadence in this app (per-live-agent transcript reads plus a merge into
     /// the usage store). Three callers used to ask for it inside the same ~2 s
-    /// tick — the group view, the tab bar, and `orch_autonomy`'s budget meter —
-    /// and the memo made that one computation instead of three.
+    /// tick — the group view and the tab bar among them — and the memo made
+    /// that one computation instead of several.
     ///
     /// Since #1608 the frontend asks for none of them: the snapshot publisher
-    /// computes `usage` and `autonomy` in one pass, so the memo's remaining
-    /// callers are that pass and the `group_usage` MCP tool. It is not redundant
-    /// yet for exactly that reason — see `docs/design/polled-views.md`.
+    /// computes `usage` in one pass, so the memo's remaining caller is that
+    /// pass — see `docs/design/polled-views.md`.
     ///
     /// **`Arc<Mutex<..>>` per group, not one map lock.** The outer map lock is
     /// held only long enough to clone the per-group cell out (pty.rs's
@@ -464,8 +439,8 @@ pub struct OrchRegistry {
     /// statement about what is running. Invalidate where being late is wrong,
     /// not everywhere something changed.
     ///
-    /// **Bounded by LIVE groups**: `end_group` drops the entry, so the map does
-    /// not accumulate one per group this process ever opened.
+    /// **Bounded by groups**: one cell per group this process has read, and
+    /// `invalidate_usage_memo` drops an entry when a fresh snapshot lands.
     ///
     /// **Two values per cell, one computation** (#1317): the full whole-roster
     /// value and [`live_usage_view`] of it, derived together and stamped with
@@ -488,8 +463,8 @@ pub struct OrchRegistry {
     /// **Bound, stated exactly, because the easy comparison is wrong** (#2941
     /// review round 2). One entry per group this process has sampled, holding
     /// one [`usageseries::Sample`] (~300 B) per usage key ever sampled for that
-    /// group. Nothing prunes it — there is no `invalidate_series_state` the way
-    /// [`Self::usage_memo`] has `invalidate_usage_memo`, so this is NOT "the
+    /// group. Nothing prunes it, unlike [`Self::usage_memo`], which sheds entries
+    /// through `invalidate_usage_memo`, so this is NOT "the
     /// same population and lifetime" as that map: the memo sheds entries and
     /// this does not. A long-lived group that recycles agents therefore grows
     /// this map by one key per recycled session, for the process's life.
@@ -507,7 +482,7 @@ pub struct OrchRegistry {
     /// Mirrors `claude_projects_dir`.
     pub(super) series_bucket_override: TrackedMutex<Option<u64>>,
     /// Test-only override of every poll-path read ceiling
-    /// ([`AUDIT_READ_LIMIT_BYTES`], [`SERIES_READ_LIMIT_BYTES`]) (#3469), so
+    /// ([`AUDIT_READ_LIMIT_BYTES`] and its siblings) (#3469), so
     /// the refusal path is driven through the reader's own limit rather than
     /// by exhausting memory. `None` in production.
     pub(super) poll_read_limit_override: TrackedMutex<Option<u64>>,
@@ -515,72 +490,27 @@ pub struct OrchRegistry {
     /// already been reported (#3469; see `note_poll_read`). Bounded by groups
     /// × the two readers, and an entry is removed by the next success.
     pub(super) poll_read_failed: TrackedMutex<HashSet<(GroupId, &'static str)>>,
-    /// Serializes a durable per-group **marker toggle** — the set mutation and
-    /// the marker file write/remove that makes it survive a restart — as one
-    /// unit (#743 S7 rev-231 N1). `set_notify` / `set_spawn_expanded`, and since
-    /// #762 the four **consent** toggles: `set_autonomous_as`, `set_auto_merge`,
-    /// `set_auto_release`, `set_dangerous_mode`.
+    /// Serializes a durable per-group **marker write** — the file write that
+    /// makes a per-group setting survive a restart (#743 S7). Today its one
+    /// user is `clear_needs_you`, which stamps the clear-completed watermark.
     ///
-    /// **Why a second lock rather than just holding the set's.** The marker
-    /// file is load-time truth: it is what rebuilds the set at startup, so a
-    /// set mutation and its file write that can interleave do not merely race
-    /// for an instant — they can leave the file saying ON while memory says
-    /// OFF, and that divergence PERSISTS across the next restart, which then
-    /// reads the file. Holding the set's own lock across the write would fix
-    /// that and reintroduce exactly what INV-5 forbids: file IO under a lock a
-    /// poll path takes (`notify_enabled` / `spawn_expanded` are read by the
-    /// group view). So the *ordering* moves to a lock that no poll path ever
-    /// takes, and the set lock goes back to being a leaf held for one insert.
+    /// **Why a second lock rather than just holding a set's.** The marker file
+    /// is load-time truth, so two writes that can interleave do not merely race
+    /// for an instant: the file can end on the EARLIER stamp, and that
+    /// divergence PERSISTS across the next restart, which reads the file.
+    /// Holding a set's own lock across the write would reintroduce exactly what
+    /// INV-5 forbids: file IO under a lock a poll path takes. So the *ordering*
+    /// moves to a lock that no poll path ever takes.
     ///
-    /// This is deliberately structural rather than an appeal to dispatch.
-    /// Both toggles are sync commands today, so the one webview thread already
-    /// serialises them and the interleave cannot occur — but that is a fact
-    /// about the *callers*, invalidated silently by the first background or
-    /// MCP caller, and #743's own slices are converting sync commands to
-    /// off-thread ones. `GitWatcher::watch`'s released window in this same
-    /// change is safe by construction (its re-check), and this is held to the
-    /// same standard rather than a weaker one.
-    ///
-    /// **#762 is the caller that paragraph predicted, and the consent toggles
-    /// joined for the reason it gives.** They have the identical shape — reserve
-    /// in a set, then write or remove a marker — and their divergence is worse
-    /// than a stale badge: a disable racing an enable removes a marker that has
-    /// not been written yet (`remove_marker` maps NotFound to Ok), clears the
-    /// set, and lets the enable recreate the file afterwards. Memory then says
-    /// OFF while disk says ON, and the next restart's re-seed reads DISK —
-    /// restoring merge, release or autonomous authority the human explicitly
-    /// withdrew, audited as a benign `*-resumed`. Found in review of #762
-    /// (rev-260 B1) against a paragraph that had claimed it was impossible.
-    ///
-    /// The enable arm of `set_autonomous_as` computes its budget anchor
-    /// (`group_token_total`, a usage aggregation over every pane) inside this
-    /// window, deliberately: it is the widest part of the reserve-to-write gap,
-    /// so excluding it would protect the narrow half and ship the wide one. The
-    /// cost is that another toggle can wait behind it — a human click behind a
-    /// human click's work, never a poll or a paint, and never a pty write, since
-    /// every delivery is outside the guard (§2 P6).
-    ///
-    /// **`suspend_autonomous` deliberately does NOT take this lock**, so the
-    /// idle-tick budget money-stop can never wait on a human's toggle. The
-    /// enable-vs-suspend interleave it leaves is the one variant that IS
-    /// reconciled at restart: a suspension co-writes `autonomy_suspended`, and
-    /// `create_group`'s re-seed checks that marker first and forces the group
-    /// back OFF regardless of a surviving `autonomous` marker.
+    /// This is deliberately structural rather than an appeal to dispatch: that
+    /// the webview thread serialises two commands is a fact about the
+    /// *callers*, invalidated silently by the first background or MCP caller.
     ///
     /// Lock order: `marker_io` is taken FIRST and outermost — the set locks
     /// and `AUDIT_LOCK` are taken under it, never the reverse. One lock for
-    /// both toggles, not one per group: these fire on a human's click.
-    ///
-    /// `pause_group`/`resume_group` have the same shape and the same latent
-    /// divergence, and are NOT folded in here — they predate this slice
-    /// (indeed the census cites `pause_group` as the pattern this drifted
-    /// from), and `resume_group` does far more than marker IO, so bringing it
-    /// under one lock is its own argument, not this change's. That still holds
-    /// after #762: a pause marker that disagrees with memory costs a suppressed
-    /// or duplicated delivery, not a restored authority, which is why the
-    /// consent toggles were worth the widening and these two are still not.
+    /// all groups, not one per group: these fire on a human's click.
     pub(super) marker_io: TrackedMutex<()>,
-    /// Test seam (#791): when set, `gh_capture` runs THIS program on THIS
+    /// Test seam (#791): when set, the `gh` capture runs THIS program on THIS
     /// deadline instead of the resolved `gh` on `GH_CAPTURE_TIMEOUT`.
     ///
     /// The property it exists for — the `gh` reads on the MCP request path are
@@ -594,25 +524,14 @@ pub struct OrchRegistry {
     /// production bound is 20 seconds and a suite that spends 20 seconds per
     /// timeout assertion is a suite people stop running. `None` in the app.
     pub(super) gh_exec_override: TrackedMutex<Option<(PathBuf, Duration)>>,
-    /// Groups the human has paused: loomux stops delivering prompts/kickoffs
-    /// to them so their agents idle out (see `deliver_prompt`). Mirrored to a
-    /// `paused` marker file per group so it survives restarts.
-    ///
-    /// Read on TWO delivery paths since #569, and both are load-bearing: the
-    /// front door holds an arriving payload in the pane's queue rather than
-    /// pasting it, and `run_queue_drainer` refuses to paste what is already
-    /// queued. Neither alone is sufficient — see `deliver_prompt`'s pause
-    /// branch for the restart case that reaches the drainer without passing
-    /// the front door.
-    pub(super) paused: TrackedMutex<HashSet<GroupId>>,
     /// Weak handle to our own `Arc`, set once at startup (`set_self_arc`), so
     /// `&self` methods can hand an owned registry to background threads (e.g.
     /// the copilot session watcher). `Weak` avoids a self-referential `Arc`
     /// cycle that would leak the registry.
     pub(super) self_arc: TrackedMutex<Weak<OrchRegistry>>,
-    /// Attention routing (#6): latched worker reports awaiting the human's
-    /// eyes — agent id → "done" | "blocked". Set by the report tool, cleared on
-    /// ack (the human focused the pane) or reassignment.
+    /// Attention routing (#6): latched agent reports awaiting the human's
+    /// eyes — agent id → "done" | "blocked". Pruned when the agent dies
+    /// (`mark_dead`).
     pub(super) attn_reports: TrackedMutex<HashMap<String, &'static str>>,
     /// Attention routing: per-agent output-quiet tracking, agent id → (last pty
     /// output total, Unix-ms that total last changed). Kept separate from the
@@ -638,35 +557,6 @@ pub struct OrchRegistry {
     /// prompt. Cleared by `clear_stranded` when the ledger says the delivery
     /// resolved, and pruned in `attention_tick` when the agent stops running.
     pub(super) attn_stranded: TrackedMutex<HashMap<String, StrandedNote>>,
-    /// Attention routing (#946 Q4 / #1091 slice H, the latched-attention
-    /// belt): agent ids currently holding delivery on `HeldReason::
-    /// InteractiveQuestion` (#420) for their OWN pane. Written only for the
-    /// ORCHESTRATOR — narrower than the Q4 CLI deny, which also covers the
-    /// liaison — because `deliver_now` gates on `target_is_orchestrator`
-    /// alone; see `deliver_now`'s `emit_held`/`emit_held_cleared` closures,
-    /// which are the sole writers. Latched, not RE-DERIVED each scan the way
-    /// `waiting` is, because there is nothing for `attention_tick` to
-    /// re-derive it from: the hold lives on `deliver_now`'s own call stack
-    /// (blocked inside `hold_for_human_input`, capped at `QUESTION_HOLD_MAX`
-    /// — 120s), not in any pty state a periodic scan could read the way
-    /// `waiting` reads a prompt-shaped tail. So the hold has to be mirrored
-    /// into this shared map at the moment it starts, or `attention_tick`
-    /// would have no way to know it is happening at all. Cleared the instant
-    /// the hold itself clears (`emit_held_cleared` fires unconditionally when
-    /// a hold that was entered ends, whatever the outcome — including at the
-    /// `QUESTION_HOLD_MAX` cap, even if the dialog is still on screen; see
-    /// `wait_for_question_clear`), and pruned in `attention_tick` when the
-    /// agent stops running, mirroring `attn_stranded`.
-    ///
-    /// **Disjoint from #1091 slice D's `question` reason by construction.**
-    /// D's reason is DERIVED from the engine's `ask_human` registry (a
-    /// question the orchestrator posed and is waiting to be answered — #946
-    /// Q1 state, no pane involved). This map is about the delivery PIPE
-    /// itself being held on a live interactive dialog on screen — a
-    /// different signal, populated by a different subsystem. The two sit
-    /// beside each other in `attention_tick`'s `reason` match, never merged
-    /// into one.
-    pub(super) attn_question_held: TrackedMutex<HashSet<String>>,
     /// Which opencode-store degrade (#722) has already been audited for a
     /// group, so a persistent one costs one line instead of one per poll.
     ///
@@ -698,13 +588,13 @@ pub struct OrchRegistry {
     /// dedupe set, which is ids only.
     pub(super) usage_cursors: crate::usage::TranscriptCursors,
     /// Test-only override of the Claude transcript root (`~/.claude/projects`).
-    /// `None` in production. Set via `set_claude_projects_dir` so the usage
+    /// `None` in production. Tests set it so the usage
     /// reader can be pointed at a fixture tree without touching global env —
     /// safe under parallel test execution.
     pub(super) claude_projects_dir: TrackedMutex<Option<PathBuf>>,
     /// Test-only override of codex's own home (`$CODEX_HOME`, else
     /// `~/.codex`) — the generated per-agent profile file (#2515 C1) writes
-    /// here. `None` in production. Mirrors `copilot_agents_dir_override`.
+    /// here. `None` in production. Mirrors `claude_projects_dir`.
     ///
     /// A whole HOME rather than a subdirectory, unlike its two neighbours,
     /// because that is the shape codex's own knob has: the profile file sits
@@ -714,20 +604,15 @@ pub struct OrchRegistry {
     /// measuring the developer's real config for exposure.
     pub(super) codex_home_override: TrackedMutex<Option<PathBuf>>,
     /// Per-group count of unreadable audit lines already breadcrumbed (#240).
-    /// The viewer re-polls `audit_log` in follow mode, so a log that already
+    /// The viewer re-polls the audit log in follow mode, so a log that already
     /// carries torn lines — every log written before the append fix — would
     /// otherwise emit a breadcrumb per poll and flood out the crash-forensics
     /// history it shares the file with. Report only when the count *changes*.
     pub(super) audit_skips_notified: TrackedMutex<HashMap<GroupId, usize>>,
-    /// Notification backend (#243): registered self-addressed CI/run watches,
-    /// keyed by watch id. Same lifetime class as the `attn_*` maps —
-    /// per-live-agent, in-memory only (see `notify.rs`'s module doc and the
-    /// design note's persistence rationale).
-    pub(super) watches: TrackedMutex<HashMap<String, notify::Watch>>,
     /// Cross-workspace channels (#271): human-connected sets of two-or-more
-    /// agent panes that may span different groups, keyed by channel id. Same
-    /// lifetime class as `watches` — in-memory only, no persistence across a
-    /// restart (see the design note's persistence rationale). One OS
+    /// agent panes that may span different groups, keyed by channel id.
+    /// In-memory only, no persistence across a restart (see the design note's
+    /// persistence rationale). One OS
     /// process / one registry means "cross-workspace" is just shared state
     /// here, not a second transport.
     pub(super) channels: TrackedMutex<HashMap<String, Channel>>,
@@ -811,7 +696,6 @@ impl OrchRegistry {
             queue_pressure: Arc::new(TrackedMutex::new("queue_pressure", HashMap::new())),
             queue_depth_emitted: Arc::new(TrackedMutex::new("queue_depth_emitted", (Vec::new(), 0))),
             unconfirmed_pending: Arc::new(TrackedMutex::new("unconfirmed_pending", HashMap::new())),
-            orch_notice_inbox: Arc::new(TrackedMutex::new("orch_notice_inbox", HashMap::new())),
             tasks_lock: TrackedMutex::new_ranked("tasks_lock", lockorder::TASKS, ()),
             questions_lock: TrackedMutex::new_ranked("questions_lock", lockorder::QUESTIONS, ()),
             needs_you_lock: TrackedMutex::new_ranked("needs_you_lock", lockorder::NEEDS_YOU, ()),
@@ -823,20 +707,17 @@ impl OrchRegistry {
             poll_read_failed: TrackedMutex::new("poll_read_failed", HashSet::new()),
             marker_io: TrackedMutex::new_ranked("marker_io", lockorder::MARKER_IO, ()),
             gh_exec_override: TrackedMutex::new("gh_exec_override", None),
-            paused: TrackedMutex::new("paused", HashSet::new()),
             self_arc: TrackedMutex::new("self_arc", Weak::new()),
             attn_reports: TrackedMutex::new("attn_reports", HashMap::new()),
             attn_quiet: TrackedMutex::new("attn_quiet", HashMap::new()),
             attn_waiting_ack: TrackedMutex::new("attn_waiting_ack", HashSet::new()),
             attn_emitted: TrackedMutex::new("attn_emitted", HashMap::new()),
             attn_stranded: TrackedMutex::new("attn_stranded", HashMap::new()),
-            attn_question_held: TrackedMutex::new("attn_question_held", HashSet::new()),
             opencode_db_degraded: TrackedMutex::new("opencode_db_degraded", HashMap::new()),
             usage_cursors: Default::default(),
             claude_projects_dir: TrackedMutex::new("claude_projects_dir", None),
             codex_home_override: TrackedMutex::new("codex_home_override", None),
             audit_skips_notified: TrackedMutex::new("audit_skips_notified", HashMap::new()),
-            watches: TrackedMutex::new("watches", HashMap::new()),
             channels: TrackedMutex::new("channels", HashMap::new()),
             agent_channel: TrackedMutex::new("agent_channel", HashMap::new()),
             channel_seq: AtomicU32::new(0),
@@ -844,9 +725,6 @@ impl OrchRegistry {
         }
     }
 
-    /// Kill every idle worker/reviewer past its group's timeout, notifying
-    /// each group's orchestrator so it can respawn on demand. Returns the
-    /// killed agent ids. Called on a timer by `start_idle_reaper`.
     /// Run a human one-shot READ command under [`budget::COMMAND_READ_BUDGET`]
     /// (#1609, plan §3 Phase 2.1 item 4).
     ///

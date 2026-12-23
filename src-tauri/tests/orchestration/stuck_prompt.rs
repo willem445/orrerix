@@ -1,8 +1,7 @@
-//! The stuck-prompt chip: dismiss, the badge janitor, QueueFull retries, the polled usage view and per-block CLIs.
+//! The stuck-prompt chip: the janitor that clears it, the QueueFull re-admit gate, the prompt-wait detector and the attention tail read.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

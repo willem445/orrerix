@@ -1,16 +1,11 @@
-//! Standalone and lead panes' free pieces: the solo group id, the lead marker,
-//! the human pane entry and the lead's MCP arguments.
-//! Design note: `docs/design/lead-pane.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
-//! calls: `agentmodel.rs`, `clis/mod.rs`, `persona.rs`.
+//! Standalone panes' free pieces: the shared solo group id and the human pane
+//! entry.
+//! Design note: `docs/design/solo-tools.md`.
 
 use super::*;
 
-/// Reserved, backend-minted pseudo-group id for standalone (non-orchestration)
-/// panes given a channel-scoped MCP identity (#271 W3 addendum, part A).
+/// Reserved, backend-minted pseudo-group id for standalone panes without a
+/// usable folder, given a channel-scoped MCP identity (#271 W3 addendum, part A).
 /// Never produced by `group_id_for_repo` (which always emits `{slug}-{8hex}`)
 /// — a fixed constant, so its path-segment safety held by provenance even
 /// before #904; it now parses like every other id (`solo_group_id`). Registered
@@ -38,29 +33,21 @@ pub fn solo_group_id() -> &'static GroupId {
     SOLO.get_or_init(|| GroupId::parse(SOLO_GROUP).expect("SOLO_GROUP must be a valid group id"))
 }
 
-/// The `AgentEntry` for a pane the HUMAN's own launcher opens — a solo pane or
-/// a lead — where orrerix mints the identity but never builds the command line.
+/// The `AgentEntry` for a pane the HUMAN's own launcher opens, where orrerix
+/// mints the identity but never builds the command line.
 ///
-/// Extracted rather than copied (#2519): this struct has around sixty fields
-/// and four construction sites, and the two that share every one of these
-/// defaults are exactly the two human-launched ones. A fifth hand-written copy
-/// is how a field added next month gets the wrong value in one site and nothing
-/// goes red to say so.
+/// Extracted rather than copied (#2519): this struct has around sixty fields,
+/// and a hand-written copy is how a field added next month gets the
+/// wrong value in one site and nothing goes red to say so.
 ///
-/// Every field below is the value BOTH sites already had, unchanged. What the
-/// two genuinely differ on is the argument list: a solo pane carries its CLI
-/// directly (`solo_cli`, because `__solo__` is one pseudo-group across panes
-/// running different CLIs), while a lead's comes from its block like any other
-/// group member's — see `AgentEntry::solo_cli`.
+/// A solo pane carries its CLI directly (`solo_cli`, because `__solo__` is one
+/// pseudo-group across panes running different CLIs) — see
+/// `AgentEntry::solo_cli`.
 ///
-/// `spawn_agent_ex`'s and `register_orchestrator_pane`'s literals are
-/// deliberately NOT folded in here: those two carry a session id, a task, a
-/// branch, a board binding and a resolved contract carrier, so they would each
-/// need a post-construction fixup for most of what they set. `solo_adopt`'s is
-/// the one remaining near-twin, and it differs on the two fields this shape
-/// makes load-bearing (`status`/`pty_id`: it adopts an already-running pane);
-/// folding it in would mean a builder rather than a function, which is more
-/// machinery than three call sites earn.
+/// `solo_adopt`'s literal is deliberately NOT folded in here: it differs on
+/// the two fields this shape makes load-bearing (`status`/`pty_id`: it adopts
+/// an already-running pane), and folding it in would mean a builder rather
+/// than a function, which is more machinery than it earns.
 #[allow(clippy::too_many_arguments)] // the fields the two sites genuinely differ on
 pub(in crate::orchestration) fn human_pane_entry(
     id: &str,
@@ -88,7 +75,7 @@ pub(in crate::orchestration) fn human_pane_entry(
  // a human-launched pane has no board binding
         session_id: None,
         cwd: cwd.to_string(),
-        branch: None, // neither class is part of the multi-agent worktree/branch model
+        branch: None, // a human-launched pane has no recorded branch
         started_ms: now_ms(),
         last_mcp_activity_ms: 0,
         solo_cli,

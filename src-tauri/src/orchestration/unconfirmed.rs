@@ -1,18 +1,12 @@
 //! Unconfirmed deliveries: the disposition of one, the late monitor, and the
 //! unconfirmed, eaten and confirmed-late notices.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
-//! calls: `refusals.rs`, `submit.rs`, `tier1.rs`.
 
 use super::*;
-/// #539 (rev-13 N3): how many delivery ids the coalesced notice names before
-/// it summarizes the rest. Deliberately the SAME number as
-/// `PAUSE_SUPPRESSION_LIST_MAX`, whose doc makes the argument this borrows: a
-/// notice is itself a delivery pasted into a pane, so a list it cannot bound
-/// is a paste it cannot bound. The audit log holds every id either way
+/// #539: how many delivery ids the coalesced notice names before it
+/// summarizes the rest. A notice is itself text written to the audit log and
+/// shaped like a delivery, so a list it cannot bound is a line it cannot
+/// bound. The audit log holds every id either way
 /// (`delivery-unconfirmed-notice` records the full `delivery_ids` array), so
 /// nothing is lost by capping the pasted copy.
 pub const UNCONFIRMED_NOTICE_IDS_MAX: usize = 8;
@@ -22,8 +16,8 @@ pub const UNCONFIRMED_NOTICE_IDS_MAX: usize = 8;
 pub enum UnconfirmedDisposition {
     /// The pane is structurally idle — nothing of ours is sitting in the box,
     /// nothing of the human's is either, AND the pane produced a turn's worth
-    /// of output since our Enter (#585). Record it and stop; do NOT tell the
-    /// orchestrator to go re-send something that is not stuck.
+    /// of output since our Enter (#585). Record it and stop; do NOT raise an
+    /// alarm to re-send something that is not stuck.
     IdleAuditOnly,
     /// #585: the same empty, quiet box — but with NO turn evidence behind it.
     /// The pane never ran a turn on our text and our text is not there to run,
@@ -58,7 +52,7 @@ pub enum UnconfirmedDisposition {
 /// arm stopped the monitor ~90 lines above the test gating #517's kickoff
 /// recovery, so the recovery never ran — and the entire test suite was green
 /// throughout, because the ordering existed only as control flow inside a
-/// function no test can execute (`late_monitor` needs a live `AppHandle` and
+/// function no test can execute (`run_late_confirmation_monitor` needs a live `AppHandle` and
 /// a real `PtyManager`).
 ///
 /// #517's own wiring test shows the failure mode exactly: it hand-composes
@@ -69,8 +63,9 @@ pub enum UnconfirmedDisposition {
 /// "unpinnable wiring nobody could assert a property against" hazard this file
 /// names elsewhere, and it cost this project two releases of a dead feature.
 ///
-/// Making the precedence a value does not make `late_monitor` executable in a
-/// test, and this is deliberately not claimed to: the arm could still be
+/// Making the precedence a value does not make
+/// `run_late_confirmation_monitor` executable in a test, and this is
+/// deliberately not claimed to: the arm could still be
 /// mis-wired to ignore the route it computes. What it does buy is that the
 /// ORDERING — "an eaten paste reaches the recovery; an idle pane does not" —
 /// is now a property a test reads off a pure function instead of a property a
@@ -109,12 +104,12 @@ pub fn failed_arm_route(disposition: UnconfirmedDisposition) -> FailedArmRoute {
 /// Should a late-confirmation failure raise the actionable "the prompt may be
 /// sitting unsubmitted in its pane; get_output it and re-send" notice? (#522)
 ///
-/// The notice was firing on panes that were simply DONE: a worker finished its
+/// The notice was firing on panes that were simply DONE: an agent finished its
 /// turn, went idle at the CLI's rest prompt, and the monitor — which only
-/// knows that no `PromptSubmit` hook record ever showed up — announced a
+/// knows that no prompt-submit hook record ever showed up — announced a
 /// strand that did not exist. Copilot has no such hook at all, and a claude
 /// pane can miss one, so "no hook record" is a weak signal on its own. The
-/// cost is not merely noise: every one of these tells the orchestrator to
+/// cost is not merely noise: every one of these tells the reader to
 /// `get_output` the pane (the #520 token flood on an animated pane) and tempts
 /// a duplicate re-send — the double-delivery loop #451/#510 exist to prevent.
 ///
@@ -174,7 +169,7 @@ pub fn failed_arm_route(disposition: UnconfirmedDisposition) -> FailedArmRoute {
 /// it: it is the same bar, newly applied to the path that was bypassing it.
 ///
 /// **What this does NOT re-open.** #522's flood stays suppressed where #522
-/// aimed it: a worker that finished a turn and went idle has turn evidence by
+/// aimed it: an agent that finished a turn and went idle has turn evidence by
 /// construction, so it still takes `IdleAuditOnly` and still says nothing. The
 /// only deliveries that newly speak up are ones where the pane produced less
 /// than a turn's output since our Enter AND the box no longer holds our
@@ -402,7 +397,7 @@ pub fn final_window_outcome(
 ///   monitor's tick would be writing a confirmation for the WRONG delivery.
 /// - `Confirm` — a `promptsubmit` match arrived. `correction: true` when
 ///   `already_failed` (this is upgrading an alarm that already fired, so
-///   the orchestrator needs the correction notice, not a second success
+///   the reader needs the correction notice, not a second success
 ///   notice); checked before `Expired` so a match on the very last tick
 ///   before the cap still resolves the delivery rather than timing out.
 /// - `Expired` — the lifetime cap was hit with nothing resolved.
@@ -449,25 +444,21 @@ pub fn late_monitor_tick(
     MonitorAction::KeepWaiting
 }
 
-/// Whether an unconfirmed delivery should raise a one-shot notice to the group's
-/// orchestrator so it can close the loop (#103). Fires only for a delivery to a
-/// NON-orchestrator agent whose submit went unconfirmed: the prompt may be
-/// sitting unsubmitted in the pane while the orchestrator, believing it landed,
-/// is none the wiser. Suppressed when the target IS the orchestrator — a notice
-/// about a delivery to the orchestrator would itself be a delivery to the
-/// orchestrator, an endless loop; those rely on #99's stranded-text flush on the
-/// next delivery instead. Suppressed when confirmed: the prompt landed, nothing
+/// Whether an unconfirmed delivery should raise a one-shot notice (#103). Fires
+/// only for a delivery whose submit went unconfirmed: the prompt may be sitting
+/// unsubmitted in the pane. Suppressed when confirmed: the prompt landed, nothing
 /// to chase. Pure so the gate is testable; emission (exactly once per delivery,
 /// past the submit retries) lives in `deliver_prompt`'s delivery thread.
-pub fn should_notify_unconfirmed(target_is_orchestrator: bool, confirmed: bool) -> bool {
-    !target_is_orchestrator && !confirmed
+pub fn should_notify_unconfirmed(confirmed: bool) -> bool {
+    !confirmed
 }
 
-/// The notice delivered to the orchestrator for the unconfirmed deliveries to
-/// `agent_id` buffered by one coalescing window (#103, coalesced in #539).
+/// The notice for the unconfirmed deliveries to `agent_id` buffered by one
+/// coalescing window (#103, coalesced in #539). It has no recipient pane and
+/// reaches the audit log only.
 ///
-/// **Why it names ids.** Pre-#539 this was one notice per delivery and the
-/// orchestrator could tell them apart only by arrival order. Coalescing makes
+/// **Why it names ids.** Before #539 this was one notice per delivery and a
+/// reader could tell them apart only by arrival order. Coalescing makes
 /// that impossible — several alarms arrive as one line — so each constituent
 /// is named. `delivery_ids` are `submit_sent_ms` stamps: the identity the
 /// delivery ledger and `late_monitor_tick`'s supersession check already key on
@@ -483,13 +474,11 @@ pub fn should_notify_unconfirmed(target_is_orchestrator: bool, confirmed: bool) 
 /// several deliveries in play the recovery is ONE `get_output`, not one per
 /// id, which is the whole point of coalescing.
 ///
-/// **The id list is capped** (rev-13 N3) at `UNCONFIRMED_NOTICE_IDS_MAX`, with
-/// the remainder pointed at the audit log — which holds every id, since
-/// `delivery-unconfirmed-notice` records the whole `delivery_ids` array. This
-/// notice is itself a delivery pasted into a pane, and an uncapped list is the
-/// shape `PAUSE_SUPPRESSION_LIST_MAX` and `dropped_payload_preview` were both
-/// written for. Realistic batches are far below the cap; the cap exists so the
-/// worst case is bounded rather than because the common case needs it.
+/// **The id list is capped** at `UNCONFIRMED_NOTICE_IDS_MAX`, with the
+/// remainder pointed at the audit log — which holds every id, since
+/// `delivery-unconfirmed-notice` records the whole `delivery_ids` array.
+/// Realistic batches are far below the cap; the cap exists so the worst case
+/// is bounded rather than because the common case needs it.
 ///
 /// An empty slice cannot reach here (`flush_unconfirmed_notices` returns
 /// early on an empty bucket); it degrades to the plural wording with no ids
@@ -529,16 +518,15 @@ fn notice_id_list(delivery_ids: &[u64]) -> String {
 /// observed to hold neither our paste nor anything of the human's, and the
 /// pane produced no turn's worth of output since our Enter.
 ///
-/// Deliberately worded apart from `unconfirmed_delivery_notice`, which tells
-/// the orchestrator the prompt "may be sitting unsubmitted in its pane". Here
-/// it demonstrably is not: we looked, and it is gone. Telling an orchestrator
-/// to go find text that no longer exists sends it to `get_output`, where it
-/// sees an idle pane and — reasonably — concludes nothing is wrong. That is
-/// not hypothetical: it is exactly how #585's two live losses were misread,
-/// and the pre-emptive re-sends it invites are the #455 duplicate-kickoff
-/// class. `.loomux/lessons.md`, "a claim is a deliverable": the notice states
-/// what was observed, and names the idle pane the orchestrator is about to see
-/// so an idle pane is not mistaken for a refutation.
+/// Deliberately worded apart from `unconfirmed_delivery_notice`, which says
+/// the prompt "may be sitting unsubmitted in its pane". Here it demonstrably
+/// is not: we looked, and it is gone. Telling a reader to go find text that no
+/// longer exists sends them to `get_output`, where they see an idle pane and —
+/// reasonably — conclude nothing is wrong. That is not hypothetical: it is
+/// exactly how #585's two live losses were misread, and the pre-emptive
+/// re-sends it invites are the #455 duplicate-kickoff class. The notice states
+/// what was observed, and names the idle pane the reader is about to see so an
+/// idle pane is not mistaken for a refutation.
 ///
 /// #539 coalesces these per pane like the unconfirmed ones, so it names every
 /// id it stands for and agrees with its own count. The parenthetical is kept
@@ -570,7 +558,7 @@ pub fn delivery_eaten_notice(agent_id: &str, delivery_ids: &[u64]) -> String {
 /// residual named in the design note — or via the idle-without-evidence
 /// trigger, which by construction can never rule out a coverage gap in the
 /// hook itself). Named as a correction, not a re-confirmation, so the
-/// orchestrator reads it as "stand down, the earlier alarm was wrong" rather
+/// reader sees it as "stand down, the earlier alarm was wrong" rather
 /// than a second, redundant success notice.
 pub fn delivery_confirmed_late_notice(agent_id: &str) -> String {
     format!(

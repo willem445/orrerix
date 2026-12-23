@@ -1,18 +1,11 @@
 //! The board, inbox, needs-you and to-do tool definitions, written ONCE (#3968).
 //!
-//! Two tiers list these tools: the orchestrator's (and the delegates, manager
-//! and lead filtered from the same list) and a standalone pane's
-//! (`solotools`). Each used to read the other's: the solo listing was a filter
-//! over the orchestrator tier, so deleting that tier would have deleted the
-//! solo one. Now both read their definitions from here. The input schema is one
-//! thing and cannot drift between the tiers; the only thing a tier chooses is
-//! the PROSE ([`Prose`]), because the orchestrator's descriptions talk to an
-//! orchestrator ("your workers", "mark the task blocked") and a solo pane
-//! reads its own wording from `solotools::describe`.
+//! The solo tier lists these tools (`solotools`). The input schemas live here;
+//! each description is the solo wording from `solotools::describe`, so a tool
+//! has one definition and one description.
 //!
-//! The to-do tools are the human's own list and read the same to every role,
-//! so they take no prose choice and are worded without "group" or
-//! "orchestrator".
+//! The to-do tools are the human's own list, so they are worded without
+//! "group".
 
 use serde_json::{json, Value};
 
@@ -20,27 +13,17 @@ use super::solotools;
 use super::tool;
 use loomux_engine::todo;
 
-/// Whose wording a tool's description carries.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Prose {
-    /// The orchestration tiers' long descriptions, kept verbatim.
-    Orchestrator,
-    /// A standalone pane's: `solotools::describe`, else the same text.
-    Solo,
+/// The solo description for `name`. Every tool defined here has a row in
+/// `solotools::describe`; `the_listing_describes_every_tool` pins that, so the
+/// empty fallback is never served.
+fn described(name: &str) -> &'static str {
+    solotools::describe(name).unwrap_or_default()
 }
 
-/// The description for `name` in `p`'s wording, given the orchestrator's text.
-fn pick(p: Prose, name: &str, orchestrator: &'static str) -> &'static str {
-    match p {
-        Prose::Orchestrator => orchestrator,
-        Prose::Solo => solotools::describe(name).unwrap_or(orchestrator),
-    }
-}
-
-/// `list_tasks`'s definition in `p`'s wording.
-pub(super) fn list_tasks(p: Prose) -> Value {
+/// `list_tasks`'s definition.
+pub(super) fn list_tasks() -> Value {
     tool("list_tasks",
-            pick(p, "list_tasks", "Read the group's task board as `{ tasks: [...], omitted_done: N, current_sprint: N|null }` — `tasks` is COMPACT rows (order = priority): id, title, status, issue, pr, pr_base, assignee, session, updated_ms, note_count, plus `sprint` and `links` where the row carries them — NO note text. The human sees and edits the full board (with notes) beside your pane. Use note_count to tell whether a task has history worth pulling, then call get_task(id) for that task's full notes. Rows also carry the task's links and a derived `ready`: `deps` (ids this task is BLOCKED ON — ids only) and `related` (non-blocking see-also), plus `ready: true` when the task is `queued`, every one of its deps is `done`, AND every container above it (`parent`, and its parent, up to the top) has all of ITS deps `done` too — you cannot start a slice whose feature is itself still waiting on something. An ancestor's STATUS is never read, only its deps. `ready` is what makes this call the answer to \"what is startable right now\" — top-of-board first among the ready rows — instead of re-deriving the order from prose after a compact. Both link arrays are omitted from a row that has none. Every row also carries `link_etag` — a fingerprint of its `deps`/`related`/`links` as of THIS read (#1349). Hold on to it and pass it back as `upsert_task`'s `expect_link_etag` when you replace any of those three, and a concurrent edit refuses your write instead of being silently overwritten by it. Nothing here auto-flips a status: a queued task with unmet deps simply reads `ready: false`, and because every row's own status, deps and parent are in the same response, WHICH dep is holding it — its own, or one on a container above it — is directly readable, no second call needed. `done` rows are capped at the newest 20 (by updated_ms) by default so a long-lived board's hot read stays proportional to active work, not its whole history — `omitted_done` is always present and names how many `done` rows were left off (0 when nothing was), so a filtered board is never mistaken for the whole one. `current_sprint` is the board's CURRENT numbered batch (#1272) — DERIVED on every read as the lowest `sprint` on any row that is not `done`, and `null` when no open row carries one. It is not stored anywhere and there is no tool that advances it: a sprint completes exactly when its last open row leaves it, so a `blocked` row HOLDS the sprint open until you resolve it or move it on. Work the current sprint to completion before starting later ones — current-sprint rows outrank everything, then later sprints ascending, then the backlog, with the human's board order breaking ties inside a bucket. The rows are NOT re-sorted by any of that; it is a hint you read, exactly like `ready`. Rolling unfinished work into the next sprint is your own per-row `upsert_task(sprint: N+1)` calls, announced in your pane — never silent, never bulk. A row's `links` are its GROUNDING ARTIFACTS (#1273): read them before starting the work, not after. A dropped `done` row is not deleted: get_task(id) and the audit log still have it. Pass `include_all: true` for the full, uncapped board (e.g. reconciling history or auditing). The reply also carries `wip`: the board WIP limits this repo declares in its workflow file, as `[{status, limit, count, enforce}]` — EMPTY for a repo that declares none, which is most of them. Where a cap exists, `count` is how many LEAF rows sit in that status right now (a container is not counted; the work under it is), so `count >= limit` means that status is full and the discipline is to finish or re-status something there before putting more in. Under `enforce: true` it is not a discipline but a refusal: your upsert into that status is rejected. Read `wip` in the SAME call you read the rows — it is what turns `ready` (what CAN be started) into what SHOULD be started next. Rows also carry `parent`/`kind` (the enforced Agile level — see upsert_task) and `children`/`children_done`. An id's prefix says which level it was CREATED at — `e-` epic, `f-` feature, `us-` story, `t-` task or plain row — but `kind` is the authority: a row re-levelled later keeps the id it was minted with, since everything referencing it points at that string. Pass `hot_only: true` for the per-wake re-sync (#1684): it drops every done row from the response — the cap of 20 does not apply and `omitted_done` still names how many were left off — while the default false is unchanged; `hot_only` together with `include_all` is refused."),
+            described("list_tasks"),
             json!({
                 "include_all": { "type": "boolean", "description": "true = return every row, bypassing the done-row cap (default false)." },
                 "hot_only": { "type": "boolean", "description": "true = NO done rows are returned at all — the cap of 20 does not apply and `omitted_done` still reports how many were left off (default false). Refused together with include_all." },
@@ -48,32 +31,32 @@ pub(super) fn list_tasks(p: Prose) -> Value {
             &[])
 }
 
-/// `get_task`'s definition in `p`'s wording.
-pub(super) fn get_task(p: Prose) -> Value {
+/// `get_task`'s definition.
+pub(super) fn get_task() -> Value {
     tool("get_task",
-            pick(p, "get_task", "Read ONE task's full record, including its note history (capped: only the newest notes are kept verbatim, older ones collapse into one placeholder — the full text of every note is always in this group's audit log regardless). Use this after list_tasks's compact row shows a note_count worth reading. The record carries `link_etag` too (#1349) — the fingerprint of this row's deps/related/links to pass back as upsert_task's `expect_link_etag` if you are about to replace one of those arrays."),
+            described("get_task"),
             json!({ "id": { "type": "string", "description": "Task id, e.g. t-3" } }),
             &["id"])
 }
 
-/// `list_questions`'s definition in `p`'s wording.
-pub(super) fn list_questions(p: Prose) -> Value {
+/// `list_questions`'s definition.
+pub(super) fn list_questions() -> Value {
     tool("list_questions",
-            pick(p, "list_questions", "Read the questions this group has put to the human: `{ questions: [...], omitted_settled: N }`. Every PENDING question is always listed, oldest first — that is the order they should be answered in — followed by the newest settled ones, with `omitted_settled` naming how many older settled rows were left off (0 when none were). Each row carries id, asker, text, options, task, urgency, status, created_ms, and — once settled — answer, settled_by, settled_ms and (on a dismissal) reason. READ `status` RATHER THAN JUST \"is it settled\": `answered` means the human DECIDED and you act on the answer; `withdrawn` means YOU took it back; `dismissed` means the HUMAN said it no longer matters (#2137) — nothing was decided, so release the hold, un-block the task that cited it, and re-ask only if you still need the decision. A dismissed row carries NO `answer`, ever, and its optional `reason` is the human's note about why it stopped mattering, never a decision to act on. THIS IS YOUR DURABLE MEMORY OF WHAT YOU ARE WAITING ON: read it on session start and after a /compact instead of trying to recall which questions are outstanding, and re-surface a still-pending one in your status updates rather than stalling on it. Read-only."),
+            described("list_questions"),
             json!({}), &[])
 }
 
-/// `list_needs_you`'s definition in `p`'s wording.
-pub(super) fn list_needs_you(p: Prose) -> Value {
+/// `list_needs_you`'s definition.
+pub(super) fn list_needs_you() -> Value {
     tool("list_needs_you",
-            pick(p, "list_needs_you", "Read what this group has put in front of the human to LOOK at: `{ items: [...], omitted_resolved: N }`. These are NEEDS-YOU items — a demo parked for the human to go run, or a request for their feedback — and they are a DIFFERENT registry from `list_questions`: a question wants a DECISION that releases held work, an item wants the human's EYES and releases nothing. The human's panel shows both together, so read both when you work out what is outstanding. Every OPEN item is always listed, oldest-raised first, followed by the newest resolved ones, with `omitted_resolved` naming how many older resolved rows were left off (0 when none were). Each row carries id, kind (`demo` or `feedback`), raiser, text, task, urgency, status, created_ms, and — once resolved — resolved_ms, resolved_by and `had_resolution`. READ `resolved_by` RATHER THAN JUST `status`: `webview` means the human actually looked and cleared it, `dismissed:webview` means the human said the ask no longer matters and did NOT look (#2137), `board:<new-status>` means the linked task moved on and the ask went moot, and `withdrawn:<agent>` means the raiser took it back — four quite different facts about whether the human ever saw the thing, and only the first is an acknowledgement. A dismissal is a signal about the ASK: do not raise the same one again unless something changed. `had_resolution: true` says the human left words with the close — a close-out note on a `webview` resolve, a reason on a `dismissed:webview` one; either way the text itself is delivered into the ORCHESTRATOR's pane rather than carried here, so ask for it rather than inventing one. THIS IS YOUR DURABLE MEMORY OF WHAT YOU HAVE PARKED: it survives a /compact and a restart, so read it on session start instead of trying to recall which demos are still waiting on the human. Read-only — nothing on this surface can resolve an item."),
+            described("list_needs_you"),
             json!({}), &[])
 }
 
-/// `upsert_task`'s definition in `p`'s wording.
-pub(super) fn upsert_task(p: Prose) -> Value {
+/// `upsert_task`'s definition.
+pub(super) fn upsert_task() -> Value {
     tool("upsert_task",
-                pick(p, "upsert_task", "Create (omit id, title required) or update a task on the shared board. status: queued | in-progress | review | pr | prototype | human-testing | done | blocked. Use `prototype` for a demo-gated draft the human will decide whether to promote — the board shows them a Proceed button, and clicking it prompts you to run the full production build. Record `demo_path` (the worktree path the demo runs from) in the SAME call whenever you park a task at `prototype` or `human-testing` — it retires the ad-hoc \"prepped a worktree, pinged the pane\" pattern by telling the human exactly where to go run it. Keep the board current — it is the human's window into your queue. Record `pr_base` (the branch the PR targets) in the SAME call you record `pr`: the board reads it to tell a merge into the default branch from a sub-PR into an integration branch, and without it the human is shown the conservative default-branch warning either way. note appends a timestamped note. `deps`/`related` record ORDERING STRUCTURE that would otherwise live only in your context and your set_state prose: set `deps` whenever a plan implies one task must finish before another, and read it back as `ready` on list_tasks instead of re-deriving the queue after a compact. Both arrays REPLACE (they are not appends): omit one to leave it untouched, pass [] to clear it. Every id must name a live task on this board — an unknown id, a self-link, or a dep edge that would close a CYCLE is rejected outright (the error names the cycle path), and deleting a task strips its id from every other task's links in the same write. Only `done` satisfies a dep; `related` never blocks anything. `claim: true` (id required) is how you assign work: it refuses unless the task is still `queued`, is unassigned or already assigned to this same agent, and has every dep `done` — then sets assignee + status:in-progress in ONE guarded write, so a re-read after a compact can never hand the same task to a second worker. Re-claiming a task the same agent already holds is an idempotent no-op, so \"did my claim land before the compact?\" is safe to just ask again. A refused claim is the board telling you the task is taken or blocked; read the error, don't retry it as a plain assignee write. `parent`/`kind` give the board HIERARCHY, which is containment where `deps` is ordering — orthogonal (a dep may cross subtrees; nesting is never itself an edge) but not independent, since readiness reads both, and you will normally want both. THE AGILE LADDER IS ENFORCED, not advisory: an `epic` is top-level only, a `feature` must sit inside an epic, a `story` inside a feature, a `task` inside a story (the task level is optional — a story with no tasks under it is complete work, not a gap). A write that breaks the ladder is REFUSED, in both directions — re-levelling a row is refused if it would invalidate its own container OR anything inside it — and the error names both ways out (nest it under the right level, or clear the level). A row with NO `kind` is exempt from all of that and may sit anywhere: that is the flat board, it keeps working exactly as it always did, and it is the right shape when the work has no hierarchy worth describing. So the pattern is top-down: create the epic first (`kind: \"epic\"`, no parent), then each feature with `kind: \"feature\", parent: \"<the epic>\"`, then each concrete slice as a `story` inside its feature with per-slice `deps` for the order they must land in. That way one list_tasks answers both \"what is this work made of\" and \"what is startable right now\" — `ready` at slice granularity, instead of you re-deriving the queue from prose after a compact. Rows carry `children`/`children_done` counts so you can see a container's progress without walking the board yourself. A NEW row's id carries its level (`e-3` epic, `f-4` feature, `us-5` story, `t-6` task or plain row) — one shared counter, so the number is unique across all four and a wrong prefix names nothing rather than someone else's row. That prefix is fixed at creation: re-levelling a row never rewrites its id (every dep, container, audit line and session note pointing at it would break), so on a row whose level changed later the `kind` field is the truth and the prefix is only where it started. A container is ordinary claimable work. Hierarchy is read as a HINT — a slice under a container with unmet deps reads `ready: false` — and never as a gate: no permission, no merge decision, and not even `claim` reads it (a claim is judged on the row's OWN deps). BOARD WIP LIMITS (#1175): a repo may cap how many items may sit in a status at once (`board.wip` in this repo's workflow file — `list_tasks` reports the caps and the live counts as `wip`). Most repos declare none, and then nothing here changes. Where a cap exists, a write that MOVES a task INTO that status past its cap either warns (the default — the write lands and orrerix tells you the board is over) or, under `enforce: true`, is REFUSED with an error naming the cap, the count and the rows already there. A refusal is not a retry: finish or re-status one of the named rows, or leave this task where it is. A write is judged on the board it PRODUCES: a cap fires when a status ends up over its limit AND this write is what raised it. So editing a task already in a full status lands, every move OUT lands, and `claim: true` raises `in-progress`, which is the point (it is what stops a queue of started work growing while review debt piles up). Because only LEAF rows count, `parent` moves counts too: nesting a row under another in the same write stops that other row being counted, and un-nesting the last child out of a container makes the container countable again — which can put a status over its cap with nothing having changed status at all. `done` can never be capped. SPRINTS (#1272): `sprint` groups rows into numbered batches — Sprint 1, 2, 3 — which are deliberately NOT time-boxed: the number replaces the calendar, so there is no start date, end date or duration anywhere. Pass an integer >= 1 to assign, `0` to clear a row back to the backlog (0 is the numeric counterpart of the empty string on `pr`/`kind`; a negative or fractional value is refused rather than rounded). Numbers need not be contiguous and need not start at 1. `list_tasks` reports the derived `current_sprint` — the LOWEST sprint carried by any row that is not `done` — and that derivation is the whole mechanism: there is no stored marker to advance and no `advance_sprint` tool, so a sprint completes exactly when its last open row leaves it. A `blocked` row HOLDS its sprint current; rolling work forward is your own per-row `upsert_task(sprint: N+1)` calls, one per row, each individually audited, announced in your pane. Never move a row's sprint silently. SPRINT GATES NOTHING — not `ready`, not `claim`, not WIP, not any permission. It is a SELECTION hint: current-sprint rows rank above everything else, later sprints ascending, backlog last, with board order breaking ties WITHIN a bucket. Neither `list_tasks` row order nor the stored array is re-sorted by it; you read the hint, exactly as you read `ready`. GROUNDING LINKS (#1273): `links` records the ARTIFACTS THAT GOVERN a task — the requirement it must satisfy, the spec, the design note constraining the approach, a test case pinning the behaviour, a doc it must keep true. Each entry is `{type, target, label?}` with type one of requirement | spec | design-note | test-case | doc | link, `target` an issue/PR ref, repo path or URL, and `label` an optional one-line gloss. Set them when you create the task, so the grounding is on the row before anyone picks it up — an agent that has to rediscover what governs a task from scratch is how a relevant requirement gets missed. Replaces the whole array; omit = untouched, [] = clear. At most 32 per task, target <= 512 chars, label <= 120. These are EXTERNAL artifacts and are never existence-checked (a target is shape-validated only, so the board stays editable offline) — a target naming a live task on THIS board is refused, because that is `deps` (blocking) or `related` (see-also), not grounding. Links never affect readiness or ordering: they are context, not structure. WHOLE-ARRAY REPLACES AND THE STALE-SNAPSHOT GUARD (#1349): `deps`, `related` and `links` all REPLACE, which means a replace composed from a list you read EARLIER silently discards anything written to those arrays in between — the human clicking ✕ on a link the board painted before you added yours, or your own pre-compact read. Every row you read carries a `link_etag` fingerprinting exactly those three arrays; pass it back as `expect_link_etag` and the write is REFUSED (nothing written, the error names both tokens) if any of the three moved since. Omitting it keeps the old last-writer-wins behaviour, so nothing you already do breaks — but pass it whenever the read and the write are separated by more than a couple of lines. On a refusal: re-read the row and re-apply your intent to the CURRENT array, never resend the array you had."),
+                described("upsert_task"),
                 json!({
                     "id": { "type": "string", "description": "Existing task id; omit to create" },
                     "title": { "type": "string" },
@@ -116,33 +99,33 @@ pub(super) fn upsert_task(p: Prose) -> Value {
                 &[])
 }
 
-/// `remove_task`'s definition in `p`'s wording.
-pub(super) fn remove_task(p: Prose) -> Value {
-    tool("remove_task", pick(p, "remove_task", "Delete a task from the shared board. It never cascades: any task whose `parent` was this one is PROMOTED to the nearest surviving ancestor (top level if the whole chain went) in the same write, so deleting a container removes the grouping and never the work items inside it — with their PR and session refs intact. Its id is likewise stripped from every other task's deps/related in that same write."),
+/// `remove_task`'s definition.
+pub(super) fn remove_task() -> Value {
+    tool("remove_task", described("remove_task"),
                 json!({ "id": { "type": "string" } }), &["id"])
 }
 
-/// `withdraw_question`'s definition in `p`'s wording.
-pub(super) fn withdraw_question(p: Prose) -> Value {
+/// `withdraw_question`'s definition.
+pub(super) fn withdraw_question() -> Value {
     tool("withdraw_question",
-                pick(p, "withdraw_question", "Take back a pending question that has been overtaken by events — the decision made itself, the work was dropped, or you found the answer elsewhere. The question is marked withdrawn rather than deleted, so a human who was part-way through answering can see what became of it. Refuses a question that is already answered or already withdrawn (you are told which). Withdraw generously: a stale question in the human's inbox costs their attention and teaches them the inbox is noise."),
+                described("withdraw_question"),
                 json!({
                     "id": { "type": "string", "description": "Question id, e.g. q-3 — from ask_human's reply or list_questions." },
                 }),
                 &["id"])
 }
 
-/// `withdraw_attention`'s definition in `p`'s wording.
-pub(super) fn withdraw_attention(p: Prose) -> Value {
+/// `withdraw_attention`'s definition.
+pub(super) fn withdraw_attention() -> Value {
     tool("withdraw_attention",
-                pick(p, "withdraw_attention", "Take back a needs-you item the human no longer needs to look at — the demo was scrapped, the feedback arrived another way, the ask was overtaken by events. The item is settled as `withdrawn:<your agent id>` rather than deleted, so a human part-way through looking can still see what became of it, and so it is never mistaken for their own acknowledgement. Refuses an item that is already resolved (you are told which), and refuses an id this group does not have. Withdraw generously: a stale row in the human's queue costs their attention and teaches them the queue is noise. This is NOT resolving — nothing on this surface can do that. Withdrawing takes back YOUR OWN group's ask; resolving is the human saying they looked."),
+                described("withdraw_attention"),
                 json!({
                     "id": { "type": "string", "description": "Item id, e.g. n-3 — from request_attention's reply or list_needs_you." },
                 }),
                 &["id"])
 }
 
-/// The seven `todo_*` tools, in the order every tier lists them.
+/// The seven `todo_*` tools, in the order the listing shows them.
 pub(super) fn todo_tool_defs() -> [Value; 7] {
     [
         tool("todo_list",
@@ -221,25 +204,11 @@ pub(super) fn todo_tool_defs() -> [Value; 7] {
     ]
 }
 
-/// `ask_human`'s definition, written once because TWO tiers list it: the
-/// orchestrator's, and the liaison's second hint-keyed widening (#1091 slice
-/// E). Shared for the reason `group_usage_tool` is — two copies of a
-/// description this long drift, and the two panes that can pose a question
-/// reading different accounts of what makes a good one is exactly the
-/// authoring-standard split the single funnel exists to prevent.
-///
-/// The description is written for the orchestrator and then says, in its own
-/// paragraph, which of its sentences a liaison must read differently: a liaison
-/// writes no board row, cannot withdraw, and — because `answer_question`
-/// delivers through `deliver_to_orchestrator` — is not the pane the answer
-/// notice arrives in. Naming those three in the tool text rather than only in
-/// `docs/design/liaison.md` is deliberate: the description is what the pane
-/// actually reads.
-pub(super) fn ask_human_tool_for(p: Prose) -> Value {
+/// `ask_human`'s definition. The description is the solo wording; the input
+/// schema is written once here.
+pub(super) fn ask_human_tool() -> Value {
     tool("ask_human",
-        pick(p, "ask_human", "Put a question to the human WITHOUT BLOCKING, and keep orchestrating. This returns a question id IMMEDIATELY — it does not wait for an answer and never can. USE THIS INSTEAD OF YOUR CLI'S OWN INTERACTIVE QUESTION DIALOG, always: while such a dialog is on your screen this pane cannot take ANY delivery, so every worker report, review verdict and merge request queues behind it — one question asked while the human is away has already stalled a whole fleet overnight, and that incident is why this tool exists. After calling it: mark the affected board task `blocked` citing the returned id, then GO DO OTHER WORK — review, dispatch, merge, everything not gated on this answer. The answer arrives later as an `[orrerix] answer to q-N (via <source>): …` notice typed into this pane, at which point you un-block ONLY the task that was waiting on it. If nothing arrives, the question simply stays pending: read `list_questions` (it survives a /compact and an app restart, so it is your memory of what is outstanding, not your context), re-surface it in your next status update, and keep working. WHAT MAKES A GOOD QUESTION: self-contained — the human may read it away from the machine, with no pane in front of them. State the decision you need and what turns on it; cite the issue or PR by number for the detail rather than pasting diffs, file contents or logs; never include secrets. Give `options` when the decision really is a choice between named alternatives — it is what lets an answering surface offer buttons instead of prose — and give each one a `description` when the label alone does not carry the trade-off. THE HUMAN CAN ALWAYS TYPE THEIR OWN ANSWER INSTEAD: your options are the alternatives you thought of, and the one that matters is often the one you did not list, so leave `allow_free_text` at its default unless the options are genuinely exhaustive. Use `select: \"multi\"` only when the ask really is \"which of these\" rather than \"which one\". Give `task` so the answer can be tied back to the board row it releases. You cannot answer your own question, and neither can any other agent: answers only ever enter through surfaces the human controls. \
-         \
-         IF YOU ARE THE LIAISON, three of the sentences above are the orchestrator's and not yours, and this is the whole of the difference. (1) You write no board row — say what is outstanding in your own pane instead, and never ask the orchestrator to mark one on your behalf. (2) The answer notice is delivered to the ORCHESTRATOR's pane, not yours, because un-blocking the work is what an answer is for; `list_questions` is how you see what became of a question you asked, and it is durable across your own compact and a restart. (3) You cannot `withdraw_question` — that settles a row, and a row you no longer need is one you tell the orchestrator about. Everything else is yours exactly as written, and this tool is the reason a decision the human should make LATER, away from this pane, does not have to be a line of scrollback they never scroll back to."),
+        described("ask_human"),
         json!({
             "text": { "type": "string", "description": "The question, self-contained and standing on its own away from this machine. Max 2000 characters — this is a decision to ask, not a briefing to paste; cite issue/PR numbers for the context." },
             "options": {
@@ -265,36 +234,11 @@ pub(super) fn ask_human_tool_for(p: Prose) -> Value {
         &["text"])
 }
 
-/// [`ask_human_tool_for`] in the orchestration tiers' wording — what every call site outside
-/// `solotools` wants.
-pub(super) fn ask_human_tool() -> Value {
-    ask_human_tool_for(Prose::Orchestrator)
-}
-
-/// `request_attention`'s definition, written once because TWO tiers list it:
-/// the orchestrator's, and the manager's enumerated surface (#1161 M2).
-/// Shared for the reason [`ask_human_tool`] and [`group_usage_tool`] are — two
-/// copies of a description this long drift, and the two panes that can raise an
-/// item reading different accounts of what makes a good one is exactly the
-/// authoring-standard split a single funnel exists to prevent.
-///
-/// **Why the manager gets this at all.** `docs/design/liaison.md` states the
-/// trip-wire that fired here and names its own answer: the human-facing pane's
-/// raise belongs to `Role::Manager`'s enumerated surface, not to a third row on
-/// the liaison's table. `mcp.rs`'s own `request_attention` arm says the same. So
-/// this grant is not a widening this slice chose — it is the promise two shipped
-/// surfaces already made, and M2 is the slice that owns the surface they named.
-///
-/// The manager is the pane that most needs it and least has an alternative: it
-/// takes no delivery, so nothing can poke it, and it acts only when its human
-/// speaks to it. When that human is away, a durable NEEDS-YOU row is the only
-/// surface it has. `withdraw_attention` is NOT granted with it, on
-/// `withdraw_question`'s precedent — withdrawing settles ANY open row, not only
-/// your own, and a raise the manager no longer needs is one it names to the
-/// orchestrator.
-pub(super) fn request_attention_tool_for(p: Prose) -> Value {
+/// `request_attention`'s definition. The description is the solo wording; the
+/// input schema is written once here.
+pub(super) fn request_attention_tool() -> Value {
     tool("request_attention",
-        pick(p, "request_attention", "Put something in front of the human to LOOK at, WITHOUT BLOCKING, and keep orchestrating. Returns an item id (`n-N`) immediately and never waits. THIS IS NOT `ask_human`, and the difference decides which one you want: a question wants a DECISION and the answer RELEASES the work that was waiting on it; an item wants the human's EYES and releases nothing. 'Which of these two shapes should this take?' is a question. 'The demo is parked in this worktree, go run it' and 'tell me whether this feels right' are items. Asking the wrong one is not fatal — both reach the same panel — but a question the human answers un-blocks a task, and an item they clear does not. kind `demo`: something is BUILT and parked for them to run. It REQUIRES `task`, because the panel opens that board row to show what to run and from where — and the row is what carries `demo_path`, so record that on the task before you raise. kind `feedback`: you want an opinion — on a direction, a shape, a trade-off. `task` is optional there, since an opinion can be wanted before any row exists; give it whenever there is one. YOU USUALLY DO NOT NEED TO RAISE A DEMO AT ALL. Moving a task INTO `prototype` or `human-testing` raises its demo item for you, and moving it out resolves that item — so park the row and the item follows. Raising `demo` for a task that already has one open therefore returns THE EXISTING ITEM'S id and KEEPS ITS TEXT, discarding yours; the reply says so plainly when that happens. If your ask is genuinely different from 'this is parked, go look', it is `feedback`, not a second demo. WHAT MAKES A GOOD ITEM: self-contained, like a good question — the human may read it away from the machine. Say what to look at and what you want back; cite the issue or PR by number rather than pasting diffs, files or logs; never include secrets. Max 2000 characters, and an over-long body is REFUSED rather than cut, so the point cannot be silently lost. AFTER CALLING IT: go do other work. Nothing is gated on this. `list_needs_you` is your durable memory of what is still parked — it survives a /compact and a restart — and if the ask is overtaken by events, `withdraw_attention` takes it back rather than leaving it in the human's queue. YOU CANNOT RESOLVE AN ITEM, and neither can any other agent: clearing it is the human saying they have looked, and it only ever enters through surfaces they control."),
+        described("request_attention"),
         json!({
             "kind": { "type": "string", "enum": ["demo", "feedback"], "description": "`demo` = something built and parked for the human to RUN (requires `task`). `feedback` = you want their opinion on a direction or a shape (`task` optional). An unrecognized value is rejected, never defaulted — filing a demo as feedback silently changes what the human is being asked to do." },
             "text": { "type": "string", "description": "What to look at and what you want back, standing on its own away from this machine. Max 2000 characters — REFUSED rather than truncated if you go over; cite the issue or PR for the detail." },
@@ -302,10 +246,4 @@ pub(super) fn request_attention_tool_for(p: Prose) -> Value {
             "urgency": { "type": "string", "enum": ["normal", "high"], "description": "How loudly this should reach the human. Default \"normal\"; the panel pins `high` above the rest. An unrecognized value is rejected, never treated as normal." },
         }),
         &["kind", "text"])
-}
-
-/// [`request_attention_tool_for`] in the orchestration tiers' wording — what every call site outside
-/// `solotools` wants.
-pub(super) fn request_attention_tool() -> Value {
-    request_attention_tool_for(Prose::Orchestrator)
 }

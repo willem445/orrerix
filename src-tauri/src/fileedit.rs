@@ -28,8 +28,8 @@
 //! walker — dependency-free, getrandom-safe, and bounded so a huge repo can't
 //! wedge the UI.
 //!
-//! Search runs off the UI thread and streams (issue #207). `ft_search` was a
-//! *synchronous* command: Tauri runs sync commands on the main (webview) thread,
+//! Search runs off the UI thread and streams (issue #207). A search that is a
+//! *synchronous* command would run on the main (webview) thread,
 //! so a full-tree walk that reads tens of thousands of files froze the whole UI
 //! for its duration — and the debounced auto-search relaunched that walk on every
 //! keystroke. `ft_search_start` instead spawns a worker thread that walks, emits
@@ -1153,7 +1153,7 @@ pub async fn ft_write_file(
     // **Reentrancy.** This is the command that needed a guard building rather
     // than naming: sync dispatch was what made `expected_hash`'s
     // check-then-write one unit, so the conversion moves that job to
-    // [`WRITE_GATE`]. See its doc — and `concurrent_saves_with_the_same_hash`
+    // [`WRITE_GATE`]. See its doc — and `concurrent_saves_with_the_same_expected_hash_leave_exactly_one_winner`
     // in `tests/fileedit.rs`, which pins "exactly one of N racing saves wins".
     crate::blocking::run_blocking(move || write_file(&root, &rel, &content, expected_hash)).await
 }

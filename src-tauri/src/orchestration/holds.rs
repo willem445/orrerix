@@ -2,12 +2,6 @@
 //! undeliverable cause and notice, the parked-notice inbox, and the
 //! delivery-held events.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
-//! calls: `humaninput.rs`, `noticemask.rs`, `questionhold.rs`,
-//! `strandedpolicy.rs`.
 
 use super::*;
 
@@ -173,8 +167,7 @@ pub fn held_escalation(
 /// one-shot already assumed it meant.
 ///
 /// **In memory, and what a restart does.** This is not queue state and owes no
-/// `persist_queues` call (#468) — the same argument its `question_stale_notified`
-/// predecessor made. A restart therefore forgets any mid-flight episode: the
+/// `persist_queues` call (#468) — the same argument its predecessor made. A restart therefore forgets any mid-flight episode: the
 /// process that would have badged is gone, `queue.json` recovery re-admits the
 /// payloads (#467), and the fresh drainer opens a new episode on its first
 /// failed observation, so the ten-minute clock restarts from the restart. That
@@ -182,7 +175,7 @@ pub fn held_escalation(
 /// on boot for a hold a human may well have resolved while loomux was down,
 /// which is a false claim on the badge whose whole job is to be trustworthy —
 /// and the loss is bounded by the restart already announcing itself through
-/// recovery notices and `queue_orphans`.
+/// the `queue-recovered` audit lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::orchestration) struct HoldEpisode {
     /// When this pane's current hold episode began — the drainer's first
@@ -357,14 +350,13 @@ impl HeldReason {
 /// #590 L2: what a held pane's own readings say about WHO is holding it, at
 /// the moment loomux concludes that its own notice cannot be delivered there.
 ///
-/// **Why the diagnosis is worth a type.** The channel this feeds is read by
-/// the orchestrator *agent*, and the two hold reasons the drainer can report
-/// (`box-occupied`, `question`) do not distinguish the cases that need
-/// opposite responses: a human's half-written line (wait — a person is right
-/// there) from a CLI's own turn state (do not wait — the pane will not clear
-/// until the agent's turn ends, and the notice sitting undelivered may be the
-/// very thing that would end it). #590's incident is the second one and read
-/// on the wire exactly like the first.
+/// **Why the diagnosis is worth a type.** The two hold reasons the drainer
+/// can report (`box-occupied`, `question`) do not distinguish the cases that
+/// need opposite responses: a human's half-written line (wait — a person is
+/// right there) from a CLI's own turn state (do not wait — the pane will not
+/// clear until the agent's turn ends, and the notice sitting undelivered may
+/// be the very thing that would end it). #590's incident is the second one and
+/// read on the wire exactly like the first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndeliverableCause {
     /// The box is occupied and **no human keystroke has landed in this pane
@@ -384,8 +376,8 @@ pub enum UndeliverableCause {
     PaneMidTurn,
     /// The box is occupied and a human HAS typed in this pane since the episode
     /// opened. #510's absolute is doing exactly what it exists to do; the badge
-    /// and the chip are the right channels and the orchestrator should not
-    /// treat this as a stall.
+    /// and the chip are the right channels and nobody should treat this as a
+    /// stall.
     HumanTyping,
     /// #420: a question/permission dialog owns the pane's Enter key. Checked
     /// BEFORE the keystroke evidence because it is a direct observation of the
@@ -468,17 +460,17 @@ pub fn undeliverable_cause(
     }
 }
 
-/// #590 L2: the orchestrator-facing notice for a pane that has been holding
-/// loomux's own notice past the escalation bound.
+/// #590 L2: the notice for a pane that has been holding loomux's own notice
+/// past the escalation bound. No pane receives it; the `notice-undeliverable`
+/// audit line is the record.
 ///
-/// **One line, marker-led**, like every other text that can reach
-/// [`OrchNoticeInbox::park`] — see that method's `debug_assert`, and #621 for
-/// why a row loomux writes must be one `mask_loomux_notices` can claim.
+/// **One line, marker-led**, like every row loomux writes: #621 requires that
+/// `mask_loomux_notices` can claim it.
 ///
 /// **What it says that `queue::still_queued_notice` does not**, which is the
 /// whole reason it exists as a second notice rather than a reworded first one:
-/// that the stuck payload is loomux's OWN notice (so an agent is waiting on
-/// something it will never be told), and a cause for the hold. The still-queued
+/// that the stuck payload is loomux's OWN notice (so something is waiting on
+/// a message it will never get), and a cause for the hold. The still-queued
 /// notice fires at 30 minutes and reports depth and elapsed time; #590's live
 /// incident was diagnosed and cleared by a human at ~20, so that notice never
 /// fired at all, and had it fired it would have said "nothing lost, delivers
@@ -501,71 +493,6 @@ pub fn undeliverable_notice(
          accepted nothing since — {}",
         cause.phrase()
     )
-}
-
-/// #578: how many parked notices one group's orchestrator inbox holds before
-/// the oldest start being elided.
-///
-/// Sized for a burst, not a backlog. The inbox drains on the orchestrator's
-/// very next MCP tool call, so a group that is past this number has an
-/// orchestrator that has not called a tool in a long time — at which point the
-/// twentieth "your queue is backed up" tells a reader nothing the first one
-/// did, and every one of them is in `audit.jsonl` verbatim regardless. Bounded
-/// because this map is written by loomux's own delivery paths and read by an
-/// agent whose context is the scarce resource: an unbounded relay would be a
-/// memory leak at one end and a context bomb at the other.
-pub const ORCH_NOTICE_INBOX_MAX: usize = 20;
-
-/// #578: how much of a suppressed notice's text the `notice-suppressed` audit
-/// line carries. Matches the `tool-result` line's own cap — the notices are
-/// one-liners, and the cap exists so a future caller passing something large
-/// cannot bloat the log.
-pub(in crate::orchestration) const NOTICE_AUDIT_TEXT_CAP: usize = 500;
-
-/// #578: one group's parked orchestrator-target queue notices — the durable
-/// half of [`HoldChannel::OrchestratorInbox`].
-#[derive(Default, Debug, Clone)]
-pub struct OrchNoticeInbox {
-    /// Oldest first, capped at [`ORCH_NOTICE_INBOX_MAX`].
-    pub notices: Vec<String>,
-    /// How many the cap pushed out. **Counted, not forgotten**: a relay that
-    /// silently held back N notices would read as complete while being
-    /// short — the exact "looks complete, isn't" defect the whole
-    /// #445/#467/#563 lineage exists to eliminate.
-    pub elided: usize,
-}
-
-impl OrchNoticeInbox {
-    /// Park one notice, evicting the oldest (and counting it) past the cap.
-    /// Oldest-first eviction on purpose: the newest notice is the one whose
-    /// claim is still true — a `dropped_notice` from ten minutes ago has been
-    /// superseded by whatever the queue did since.
-    ///
-    /// **The maskability invariant is checked at the door** (#576/#621, review
-    /// NB3). [`orch_notice_relay_text`] can only keep every row maskable if
-    /// every notice it is given is itself one marker-led line; a caller passing
-    /// a multi-line or unprefixed string would produce rows
-    /// [`mask_loomux_notices`] cannot claim, and the failure would surface in
-    /// the rendered block, far from the call site that caused it. Asserted
-    /// through `mask_loomux_notices` itself rather than by re-deriving the
-    /// rule, so the check cannot drift from what it is standing in for.
-    /// `debug_assert` because CI's test builds are debug (so it fires where a
-    /// mistake is introduced) while a release build never panics a live session
-    /// over it — the degraded outcome is a gate that holds too long, which
-    /// `QuestionStale` already reports.
-    pub fn park(&mut self, text: &str) {
-        debug_assert!(
-            mask_loomux_notices(text).is_empty(),
-            "a parked queue notice must be a single {NOTICE_MARKER}-led line or the relay \
-             block stops being maskable (#576/#621) — got {text:?}"
-        );
-        self.notices.push(text.to_string());
-        if self.notices.len() > ORCH_NOTICE_INBOX_MAX {
-            let overflow = self.notices.len() - ORCH_NOTICE_INBOX_MAX;
-            self.notices.drain(..overflow);
-            self.elided += overflow;
-        }
-    }
 }
 
 /// Human-readable "what's held and why" line for a delivery-held badge/toast

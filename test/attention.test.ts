@@ -119,7 +119,7 @@ test("the test's backend list is read off attention_tick's own chain", () => {
   );
   // Non-vacuity: the scan must have SEEN the chain, not a stub of it — and
   // must include the two reasons that historically slipped through.
-  assert.ok(scanned.size >= 6, `only ${scanned.size} chain reasons scanned`);
+  assert.ok(scanned.size >= 5, `only ${scanned.size} chain reasons scanned`);
   for (const required of ["dialog", "stranded"]) {
     assert.ok(
       scanned.has(required),

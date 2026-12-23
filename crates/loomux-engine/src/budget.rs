@@ -49,8 +49,8 @@
 //!   observed at depth > 0 does not unwind at all: it waits, unbounded, and
 //!   breadcrumbs `lock-busy-in-mutation`. A half-applied multi-map mutation is
 //!   therefore not *unlikely*, it is unreachable.
-//! - The audit of the writes that happen on READ paths — `usage_memo`,
-//!   `default_branch_memo` and the rest — which is `docs/design/lock-liveness.md`
+//! - The audit of the writes that happen on READ paths — `usage_memo`
+//!   and the rest — which is `docs/design/lock-liveness.md`
 //!   §4, and is where a reviewer should hold this.
 
 use crate::lockwatch::Busy;
@@ -81,7 +81,7 @@ pub const TICK_LOCK_BUDGET: Duration = Duration::from_secs(5);
 /// Resolving an MCP caller's token, before dispatch.
 ///
 /// The tightest of the MCP three because it is paid by EVERY request including
-/// `ping`, which takes no registry lock of its own and is the orchestrator's
+/// `ping`, which takes no registry lock of its own and is the MCP client's
 /// "are you alive" probe. This is the budget that answers #1606's measured
 /// hole.
 pub const MCP_AUTH_BUDGET: Duration = Duration::from_secs(5);
@@ -383,7 +383,7 @@ const SEAL_BREADCRUMBS: u64 = 8;
 /// Rider R1 asked for the writes on read paths to be proved or scoped. Round 1
 /// of review showed the enumeration answering it was incomplete — four
 /// `ToolKind::Read` arms wrote durably and were never looked at, one of them
-/// (`check_mail`) *consumingly*. Two structural rules were available:
+/// *consumingly*. Two structural rules were available:
 ///
 /// 1. every tool arm that writes durably becomes `ToolKind::Mutate`; or
 /// 2. every durable write on a read path is followed by mutation semantics, so
@@ -521,8 +521,7 @@ mod tests {
     /// deadline on the holder, the same neuter returns late with the wrong
     /// answer and the assertion says so (the #744 idiom).
     ///
-    /// Four seconds is the same value `hold_lock_for_test` uses in
-    /// `tests/liveness.rs`, and a 40-80x margin over the budgets below.
+    /// Four seconds is a 40-80x margin over the budgets below.
     const HOLD_MAX: Duration = Duration::from_secs(4);
     /// Hold `lock` until the returned sender drops — or until [`HOLD_MAX`],
     /// whichever comes first — returning once the hold is REAL. Same handshake
@@ -735,9 +734,9 @@ mod tests {
     fn a_durable_write_seals_its_budget_frame_so_a_later_timeout_waits() {
         // Review round 1, B1/B2. The tear is never the write itself — an unwind
         // can only fire at a lock acquisition, so a write is torn by an
-        // acquisition that comes AFTER it. `check_mail` was the live instance:
-        // it atomically replaces `mailbox.json` with every message marked read,
-        // and THEN takes `app` and `AUDIT_LOCK`. An unwind at either left the
+        // acquisition that comes AFTER it. The live instance was a read that
+        // atomically replaced a mailbox file with every message marked read,
+        // and THEN took `app` and `AUDIT_LOCK`. An unwind at either left the
         // human's mail consumed on disk while the caller was told "Nothing was
         // executed".
         //

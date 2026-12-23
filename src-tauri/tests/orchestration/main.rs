@@ -1,5 +1,6 @@
-//! Functional tests for the orchestration backend: guardrails, role authz,
-//! group isolation, persistence, audit, and the MCP dispatch surface.
+//! Functional tests for the registry behind a standalone pane: delivery, holds
+//! and notices, the task board, decision inbox and channels, and the MCP tools
+//! the pane is given.
 //!
 //! These live as integration tests (not unit tests) because test executables
 //! that link the full lib need the common-controls-v6 manifest embedded via
@@ -70,7 +71,6 @@ use loomux_lib::orchestration::{
     // #590 L2: the host-side diagnosis for a pane holding loomux's own notice.
     undeliverable_cause, undeliverable_notice, UndeliverableCause,
     // #578: the orchestrator-target notice relay.
-    OrchNoticeInbox, ORCH_NOTICE_INBOX_MAX,
     AuditEntry,
     StrandedNote, 
     // #579: front-door refusals, the losses with no queue id to report them under.
@@ -136,7 +136,7 @@ use loomux_lib::orchestration::{
     Task, TaskNote, TaskSummary,
     PasteGate, Role, TaskPatch, UsageSnapshot, CLAUDE_UNATTENDED_ALLOW, COPILOT_AUTOPILOT_CONFIRM_KEYS,
     COPILOT_GROUP_AUTOPILOT_FLAGS, 
-    SOLO_GROUP, solo_group_id, AUTOPILOT_DIALOG_WAIT, SOLO_AUTOPILOT_DIALOG_WAIT,
+    SOLO_GROUP, solo_group_id, SOLO_AUTOPILOT_DIALOG_WAIT,
     SUPPORTED_CLIS,
     // #267 stage 2: gemini as a reviewer-capable CLI, and the capability table
     // that decides which classes any CLI may host.
@@ -163,37 +163,35 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use loomux_lib::orchestration::humanq;
 use loomux_lib::orchestration::needsyou;
 
-// #3498 P1: this target was one 71k-line file; it is now a module tree with
-// one test binary, so `cargo test -p orrerix --test orchestration <filter>`
-// is unchanged. `helpers` comes first and carries `#[macro_use]` because
-// `macro_rules!` is textually scoped. Every module opens with `use super::*`,
-// which sees the imports above and the `pub(crate)` items the globs below
-// re-export — the one module namespace the single file used to be.
+// This target is a module tree with one test binary, so
+// `cargo test -p orrerix --test orchestration <filter>` reaches any module.
+// `helpers` comes first and carries `#[macro_use]` because `macro_rules!` is
+// textually scoped. Every module opens with `use super::*`, which sees the
+// imports above and the `pub(crate)` items the globs below re-export.
 #[macro_use]
 mod helpers;
 mod guards;
 mod registry;
 mod deliveryqueue;
-mod launch;
+mod output_grid;
+mod cli_launch;
 mod tasks;
 mod sessions;
-mod mcp;
-mod compact;
+mod delivery_confirm;
 mod attention;
 mod holds;
-mod janitor;
-mod lifecycle;
-mod promote;
-mod ghpoller;
+mod stuck_prompt;
+mod paste_hold;
+mod bounded_wait;
 mod channels;
 mod boxscan;
 mod questions;
-mod mqdriver;
+mod cli_knobs;
 mod composer;
 mod humanquestions;
 mod needsyoupanel;
 mod board;
-mod sprints;
+mod board_sprints;
 mod clis;
 mod usage;
 mod fork;
@@ -208,20 +206,22 @@ use loomux_lib::orchestration::{
 mod cacheage;
 mod promptcost;
 mod usagestore;
+mod strip_view;
+mod solo_delivery;
 
 use helpers::*;
 use registry::*;
 use deliveryqueue::*;
-use launch::*;
+use output_grid::*;
+use cli_launch::*;
 use tasks::*;
 use sessions::*;
-use mcp::*;
-use compact::*;
+use delivery_confirm::*;
 use attention::*;
 use holds::*;
-use janitor::*;
-use promote::*;
-use ghpoller::*;
+use stuck_prompt::*;
+use paste_hold::*;
+use bounded_wait::*;
 use channels::*;
 use boxscan::*;
 use questions::*;

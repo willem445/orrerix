@@ -1,6 +1,6 @@
 //! Stranded prompts and hold episodes: pushing, actuating, re-wording and
 //! dismissing a stranded entry, re-delivering a lost kickoff, the
-//! provider-limit and question-held latches, and the drainer's hold episodes
+//! question-held latch, and the drainer's hold episodes
 //! and their escalation, as an `impl OrchRegistry` block (#3498). The janitor
 //! that finds stranded prompts is in `delivery.rs`. The design is
 //! `docs/design/orchestration.md`.
@@ -66,7 +66,7 @@ impl OrchRegistry {
     }
 
     /// The push itself, performed on an ALREADY-HELD `queues` entry (#496
-    /// PR-C rev-47 B1). Extracted so `admit_stranded_selfheal` can fuse its
+    /// PR-C). Extracted so `admit_stranded_selfheal` can fuse its
     /// gate check and this push into ONE critical section without
     /// duplicating the push — the pre-fix shape called `enqueue_stranded_
     /// front`, which re-took the lock, and that gap was the race. Returns
@@ -111,7 +111,6 @@ impl OrchRegistry {
             // out of and which pane it was for, to audit and surface the
             // loss instead of dropping it quietly.
             group: Some(group.clone()),
-            to_orchestrator: target.is_orchestrator,
             session_id: target.session_id.clone(),
             // #620: a marker is an Enter press against text ALREADY in the
             // pane's input box — the boot it might once have been part of is
@@ -171,7 +170,7 @@ impl OrchRegistry {
     /// nothing is pasted on top of the stranded text") is testable without
     /// an `AppHandle`.
     ///
-    /// **One critical section, not three (rev-47 B1).** The gate check and
+    /// **One critical section, not three.** The gate check and
     /// the push happen under a SINGLE acquisition of `queues`, with
     /// `queue_draining` consulted while that lock is held. The pre-fix shape
     /// — peek `queues`, release; read `queue_draining`, release; re-take
@@ -183,9 +182,9 @@ impl OrchRegistry {
     /// `pop_front_dequeued(text id)` finds a mismatched front, pops nothing,
     /// and leaves an ALREADY-DELIVERED entry queued for a second delivery.
     /// That window is not exotic: the delivery most likely to arrive at that
-    /// instant is the idle tick's nudge to the same wedged pane, and the
-    /// idle tick and `DeclareFailed` key off the same quiet condition, so
-    /// they are correlated rather than independent.
+    /// instant is a fresh prompt to the same wedged pane, and that delivery
+    /// and `DeclareFailed` key off the same quiet condition, so they are
+    /// correlated rather than independent.
     ///
     /// Fusing them closes it: any drainer that could ever peek this front
     /// must register BEFORE it peeks (`ensure_drainer`) and must take
@@ -320,7 +319,7 @@ impl OrchRegistry {
                 // (`None`) without counting it against the budget.
                 Ok(false) => None,
                 Err(e) => {
-                    // rev-47 NB4: its OWN blocker, not `Exhausted` — no heal
+                    // Its OWN blocker, not `Exhausted` — no heal
                     // was attempted here, so the badge must not say one was.
                     self.audit(group, brand::AUDIT_ACTOR, "stranded-selfheal-skipped",
                         json!({ "to": agent_id, "reason": "queue-full", "error": e }));
@@ -383,7 +382,7 @@ impl OrchRegistry {
                 json!({ "to": agent_id, "reason": "already-queued", "id": admitted.id }));
             return false;
         }
-        // Review F4: the re-delivery runs under the SAME boot wait the
+        // The re-delivery runs under the SAME boot wait the
         // original kickoff had — see `redelivery_treatment` for why the
         // other two flags are deliberately not copied with it, and why
         // `was_first` gates it exactly as `deliver_prompt`'s front door does.
@@ -533,19 +532,6 @@ impl OrchRegistry {
         }
     }
 
-    pub fn latch_question_held(&self, agent_id: &str) {
-        self.attn_question_held.lock_safe().insert(agent_id.to_string());
-    }
-
-    /// Releases [`Self::latch_question_held`]. Called unconditionally from
-    /// `deliver_now`'s `emit_held_cleared` closure whenever ANY hold in that
-    /// function clears (Typing/BoxOccupied included) — safe because removing
-    /// an id the latch was never holding for is a no-op; see
-    /// `attn_question_held`'s doc for why that can't race a different hold.
-    pub fn unlatch_question_held(&self, agent_id: &str) {
-        self.attn_question_held.lock_safe().remove(agent_id);
-    }
-
     /// #560: record one drainer observation against `pty_id`'s hold episode,
     /// returning when the (possibly just-opened) episode began, or `None` when
     /// no episode is open.
@@ -557,8 +543,8 @@ impl OrchRegistry {
     /// came to disagree in the first place.
     ///
     /// **It is NOT the only writer of [`OrchRegistry::hold_episodes`], and an
-    /// earlier version of this doc said it was** (#599 review, rev-10). Four
-    /// functions write the map, at six points, every one of them deliberate —
+    /// earlier version of this doc said it was** (#599 review, rev-10). Three
+    /// functions write the map, at five points, every one of them deliberate —
     /// enumerated here so the safety argument invites the audit rather than
     /// ending it:
     ///
@@ -569,7 +555,6 @@ impl OrchRegistry {
     /// | [`OrchRegistry::hold_escalation_step`] | sets `announced` | needs the audit-line decision it is making |
     /// | [`OrchRegistry::hold_escalation_step`] | sets `badged` | gated on `stranded_note`, which the lifecycle rule knows nothing about |
     /// | `commit_exit` | removes | must be ATOMIC with the emptiness check + `queue_draining` removal |
-    /// | `drop_queue` | removes | the pane's queue is gone; no observation describes it |
     ///
     /// What IS true, and is the invariant worth relying on: the two fields that
     /// have to agree — `started_ms` and `badged` — are only ever created and
@@ -760,11 +745,11 @@ impl OrchRegistry {
             }
         }
         // #590 L2. Evaluated on the BOUND, not on `escalation`, and outside the
-        // `Badge` arm entirely — rev-128's blocking finding, plus the half its
-        // remedy did not reach.
+        // `Badge` arm entirely.
         //
-        // The badge is the human's channel and this is the orchestrator agent's,
-        // and the two arms of `held_escalation` they need are not the same one:
+        // The badge is the human's channel and this is the held pane's own
+        // notice, and the two arms of `held_escalation` they need are not the
+        // same one:
         //
         // - a RAISED badge sets `HoldEpisode::badged`, after which
         //   `held_escalation` returns `None` for the rest of the episode
@@ -775,7 +760,7 @@ impl OrchRegistry {
         // Nested in that arm, this fires exactly once and only at the instant
         // the bound is crossed — which is the whole defect: an episode that
         // crosses the bound holding only work would never look again, and the
-        // notice that arrives afterwards (the watch firing behind a held
+        // notice that arrives afterwards (a notice behind a held
         // follow-up — one step from #590's own incident) stays silent for as
         // long as the pane stays held. Keyed on the bound instead, every later
         // poll re-asks, and `HoldEpisode::notice_reported` — claimed by the poll
@@ -803,11 +788,10 @@ impl OrchRegistry {
     /// other payload waiting on a busy pane is work, and a busy pane finishing
     /// its turn delivers it; the chip and the badge are the right channels and
     /// the human at the window is the right reader. A *notice* is the one
-    /// payload whose non-delivery can be the reason the pane stays busy:
-    /// #590's worker was blocked on a CI condition that
-    /// `notify::watch_conflicting_notice` had already resolved, in a notice it
-    /// could not be told. That is not a hold a human's attention fixes — it is
-    /// a hold whose only readers are elsewhere.
+    /// payload whose non-delivery can be the reason the pane stays busy: a
+    /// pane can be blocked on a condition that a notice had already resolved,
+    /// in a notice it could not be told (#590). That is not a hold a human's
+    /// attention fixes — it is a hold whose only readers are elsewhere.
     ///
     /// **The queue is re-read here rather than taken as a parameter**, matching
     /// `note_queue_capacity`'s rule for the same reason: every caller then
@@ -865,14 +849,11 @@ impl OrchRegistry {
         // inversion is all a deadlock needs. `queue_snapshot` does release its
         // guard before returning, so this is discipline rather than a live bug,
         // which is exactly when it is cheap to keep.
-        let target_is_orchestrator = self
-            .agent(agent_id)
-            .is_some_and(|a| a.role == Role::Orchestrator);
         let entries = self.queue_snapshot(pty_id);
         let notices = queue::queued_notice_count(&entries);
         if notices == 0 {
             // The gate, and what keeps this from being a second, noisier copy
-            // of `HoldClass::QueueStaleEscalation`. Nothing has been spent: the
+            // of the stale-queue escalation. Nothing has been spent: the
             // next poll asks again, which is what lets a notice joining an
             // already-held pane still be reported.
             return;
@@ -897,10 +878,10 @@ impl OrchRegistry {
         let cause =
             undeliverable_cause(admission.held_reason(), last_user_input_ms, started_ms);
         let minutes = bound_ms / 60_000;
-        // The durable half, and the one a test can read: `notify_queue`'s own
-        // delivery can be refused with no record at all when the orchestrator
-        // pane is dead or unbound (#633), so the audit line is written FIRST
-        // and unconditionally.
+        // The durable half, and the one a test can read: the notice's own
+        // delivery can be refused with no record at all when the pane is dead
+        // or unbound (#633), so the audit line is written FIRST and
+        // unconditionally.
         self.audit(group, brand::AUDIT_ACTOR, "notice-undeliverable", json!({
             "to": agent_id,
             "pty": pty_id,
@@ -910,18 +891,8 @@ impl OrchRegistry {
             "cause": cause.as_str(),
             "blocked_on": admission.enqueue_reason().as_str(),
         }));
-        // Through `notify_queue`, which is what makes the orchestrator's OWN
-        // stuck pane work: that branch parks the notice for #578's inbox
-        // instead of typing it into the pane it is about. Nothing is enqueued
-        // for the blocked pane on any path, so the notice cannot queue behind
-        // the block it reports — and a parked notice about the orchestrator's
-        // pane cannot re-trigger this either, since parking creates no queue
-        // entry and the one-shot above is already spent.
-        self.notify_queue(
-            group,
-            agent_id,
-            target_is_orchestrator,
-            &undeliverable_notice(agent_id, notices, entries.len(), minutes, cause),
-        );
+        // No pane notice is sent. Nothing is enqueued for the blocked pane on
+        // any path, so this cannot queue behind the block it reports, and it
+        // cannot re-trigger itself: the one-shot above is already spent.
     }
 }

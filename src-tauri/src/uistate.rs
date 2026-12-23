@@ -2,8 +2,8 @@
 //! since #370 app-wide terminal settings, since #887 the user's SSH
 //! connection profiles, since #1270 the task board's view preferences, and
 //! since #2116 orrerix's own sessions log. All five are app-global —
-//! `boardprefs.json` holds one record PER GROUP and `sessionlog.json` one PER
-//! SESSION, but the group/session id is a map key inside the blob and never a
+//! `boardprefs.json` holds one record PER BOARD and `sessionlog.json` one PER
+//! SESSION, but the board/session id is a map key inside the blob and never a
 //! path — so they live directly under the app data dir as
 //! `tabs.json`/`settings.json`/`sshprofiles.json`/`boardprefs.json`/`sessionlog.json`,
 //! siblings of `orchestration/` and `logs/` — the same `<data dir>/loomux/…`
@@ -155,7 +155,7 @@ fn ssh_profiles_path() -> PathBuf {
 /// Absolute path of the persisted task-board view preferences (#1270).
 ///
 /// A sibling file for the same reason `sshprofiles.json` is one: a multi-entry
-/// structure with its own lifecycle (one record per orchestration group, evicted
+/// structure with its own lifecycle (one record per board, evicted
 /// LRU by `src/boardprefs.ts`) does not belong inside `settings.json`'s flat bag
 /// of app-wide scalars.
 ///
@@ -167,7 +167,7 @@ fn ssh_profiles_path() -> PathBuf {
 /// up" is not, and belongs here. Nothing in this file is board data, no agent
 /// reads it, and no MCP tool can reach it.
 ///
-/// **The group id is a JSON map key inside the blob and never a path.** This
+/// **The board id is a JSON map key inside the blob and never a path.** This
 /// function takes no argument and joins one constant file name, so the
 /// single-assembly-point rule (CLAUDE.md constraint 6) is untouched by it.
 fn board_prefs_path() -> PathBuf {
@@ -188,7 +188,7 @@ fn board_prefs_path() -> PathBuf {
 /// wrote — things the harness has no idea about. Losing it loses those and
 /// nothing else; every session still lists.
 ///
-/// It is also not a group directory. A basic (non-orchestration) pane has no
+/// It is also not a group directory. A pane without Orrerix tools has no
 /// group, so a note keyed there would have two homes depending on how its pane
 /// was started.
 ///

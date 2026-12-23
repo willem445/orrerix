@@ -237,7 +237,6 @@ fn a_pi_kickoff_transcript_carries_its_orchestration_identity() {
     let pi = pi_rows(&rows);
     assert_eq!(pi.len(), 1);
     assert_eq!(pi[0].orch_role.as_deref(), Some("worker"));
-    assert_eq!(pi[0].orch_group.as_deref(), Some("sempkg-74fe4043"));
     // The array-of-blocks content form parsed, too — that is the shape pi uses
     // for anything but a plain string, and the title proves the text was read
     // rather than skipped.

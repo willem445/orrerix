@@ -94,14 +94,12 @@ impl OrchRegistry {
             let mut questions = self.questions(group)?;
             let pending = questions.iter().filter(|q| !q.status.is_settled()).count();
             if pending >= humanq::PENDING_MAX {
-                // Actionable for whoever reads it (#1091 slice E): the advice
-                // is written once, rather than threading a role into the
-                // registry.
+                // Names the one tool a pane has for clearing its own rows.
                 return Err(format!(
                     "{pending} questions are already pending for this group (max {}) — no human is \
                      working through a backlog that size. Clear the ones overtaken by events \
-                     before asking another: withdraw_question if you hold it, otherwise name them \
-                     to the orchestrator, which does",
+                     before asking another: withdraw_question if you asked it; otherwise tell the human \
+                     which ones are stale",
                     humanq::PENDING_MAX
                 ));
             }

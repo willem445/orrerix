@@ -806,15 +806,6 @@ pub(in crate::orchestration) fn deliver_now(
     };
     let emit_held_cleared = || {
         let _ = app.emit("orch-delivery-held-cleared", delivery_held_cleared_event(pty_id));
-        // Unconditional removal is safe, not merely convenient:
-        // `attn_question_held`'s doc explains why every hold this function
-        // enters is sequential within one locked delivery attempt, so
-        // clearing an id the latch was never holding for (a Typing/
-        // BoxOccupied hold's own clear) is a no-op, never a race with a
-        // DIFFERENT hold's latch.
-        if let Some(r) = &reg {
-            r.unlatch_question_held(&agent);
-        }
     };
 
     let start = std::time::Instant::now();

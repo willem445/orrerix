@@ -71,7 +71,6 @@ use loomux_lib::orchestration::{
     // #590 L2: the host-side diagnosis for a pane holding loomux's own notice.
     undeliverable_cause, undeliverable_notice, UndeliverableCause,
     // #578: the orchestrator-target notice relay.
-    OrchNoticeInbox, ORCH_NOTICE_INBOX_MAX,
     AuditEntry,
     StrandedNote, 
     // #579: front-door refusals, the losses with no queue id to report them under.

@@ -176,7 +176,7 @@ pub fn held_escalation(
 /// on boot for a hold a human may well have resolved while loomux was down,
 /// which is a false claim on the badge whose whole job is to be trustworthy —
 /// and the loss is bounded by the restart already announcing itself through
-/// recovery notices and `queue_orphans`.
+/// the `queue-recovered` audit lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::orchestration) struct HoldEpisode {
     /// When this pane's current hold episode began — the drainer's first
@@ -462,12 +462,11 @@ pub fn undeliverable_cause(
 }
 
 /// #590 L2: the notice for a pane that has been holding loomux's own notice
-/// past the escalation bound. It reaches the audit log through `notify_queue`;
-/// no pane receives it.
+/// past the escalation bound. No pane receives it; the `notice-undeliverable`
+/// audit line is the record.
 ///
-/// **One line, marker-led**, like every other text that can reach
-/// [`OrchNoticeInbox::park`] — see that method's `debug_assert`, and #621 for
-/// why a row loomux writes must be one `mask_loomux_notices` can claim.
+/// **One line, marker-led**, like every row loomux writes: #621 requires that
+/// `mask_loomux_notices` can claim it.
 ///
 /// **What it says that `queue::still_queued_notice` does not**, which is the
 /// whole reason it exists as a second notice rather than a reworded first one:
@@ -495,69 +494,6 @@ pub fn undeliverable_notice(
          accepted nothing since — {}",
         cause.phrase()
     )
-}
-
-/// #578: how many parked notices one [`OrchNoticeInbox`] holds before the
-/// oldest start being elided.
-///
-/// Sized for a burst, not a backlog: the twentieth "your queue is backed up"
-/// tells a reader nothing the first one did, and every one of them is in
-/// `audit.jsonl` verbatim regardless. Bounded because the list is written by
-/// loomux's own delivery paths and read by an agent whose context is the
-/// scarce resource: an unbounded relay would be a memory leak at one end and
-/// a context bomb at the other.
-pub const ORCH_NOTICE_INBOX_MAX: usize = 20;
-
-/// #578: how much of a suppressed notice's text the `notice-suppressed` audit
-/// line carries. Matches the `tool-result` line's own cap — the notices are
-/// one-liners, and the cap exists so a future caller passing something large
-/// cannot bloat the log.
-pub(in crate::orchestration) const NOTICE_AUDIT_TEXT_CAP: usize = 500;
-
-/// #578: a bounded list of parked queue notices, oldest first. No production
-/// path parks into it today; the type keeps its cap and its maskability check.
-#[derive(Default, Debug, Clone)]
-pub struct OrchNoticeInbox {
-    /// Oldest first, capped at [`ORCH_NOTICE_INBOX_MAX`].
-    pub notices: Vec<String>,
-    /// How many the cap pushed out. **Counted, not forgotten**: a relay that
-    /// silently held back N notices would read as complete while being
-    /// short — the exact "looks complete, isn't" defect the whole
-    /// #445/#467/#563 lineage exists to eliminate.
-    pub elided: usize,
-}
-
-impl OrchNoticeInbox {
-    /// Park one notice, evicting the oldest (and counting it) past the cap.
-    /// Oldest-first eviction on purpose: the newest notice is the one whose
-    /// claim is still true — a `dropped_notice` from ten minutes ago has been
-    /// superseded by whatever the queue did since.
-    ///
-    /// **The maskability invariant is checked at the door** (#576/#621).
-    /// A relayed block stays maskable only if every notice in it is itself one
-    /// marker-led line; a caller passing a multi-line or unprefixed string
-    /// would produce rows [`mask_loomux_notices`] cannot claim, and the
-    /// failure would surface in the rendered block, far from the call site
-    /// that caused it. Asserted
-    /// through `mask_loomux_notices` itself rather than by re-deriving the
-    /// rule, so the check cannot drift from what it is standing in for.
-    /// `debug_assert` because CI's test builds are debug (so it fires where a
-    /// mistake is introduced) while a release build never panics a live session
-    /// over it — the degraded outcome is a gate that holds too long, which
-    /// `QuestionStale` already reports.
-    pub fn park(&mut self, text: &str) {
-        debug_assert!(
-            mask_loomux_notices(text).is_empty(),
-            "a parked queue notice must be a single {NOTICE_MARKER}-led line or the relay \
-             block stops being maskable (#576/#621) — got {text:?}"
-        );
-        self.notices.push(text.to_string());
-        if self.notices.len() > ORCH_NOTICE_INBOX_MAX {
-            let overflow = self.notices.len() - ORCH_NOTICE_INBOX_MAX;
-            self.notices.drain(..overflow);
-            self.elided += overflow;
-        }
-    }
 }
 
 /// Human-readable "what's held and why" line for a delivery-held badge/toast

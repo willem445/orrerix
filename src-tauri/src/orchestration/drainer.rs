@@ -379,40 +379,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
             debug_assert!(entries.is_empty(), "force:false only commits when the queue was already empty");
             return;
         }
-        // #569: the human paused this group — the queue HOLDS. Nothing is
-        // planned, nothing is pasted, no notice is spent and no hold clock
-        // runs: a pause is not a stuck pane, and escalating one as though it
-        // were would badge the human about a state they set themselves.
-        //
-        // Placed AFTER the liveness checks and `commit_exit`, which is what
-        // makes those two still reachable during a pause: an empty paused
-        // queue exits its drainer rather than polling for the whole pause,
-        // and a pane whose agent died mid-pause has its queue dropped and
-        // announced through the ordinary `AgentDied` path instead of being
-        // retained forever with nothing left to look at it.
-        //
-        // Reached at all only because `deliver_prompt`'s pause branch is not
-        // the sole way a drainer starts: `readmit_recovered` kicks one when a
-        // pane rebinds after a restart, which for a group paused across that
-        // restart would otherwise paste straight into the pause.
-        //
-        // The chip comes down because the pane is no longer held on anything
-        // the human can clear from the pane — the group's paused state is
-        // what is holding it, and the group UI already says so
-        // (`HoldClass::GroupPaused`'s `PausedGroupUi` channel).
-        if reg.is_paused(&group) {
-            lower_chip();
-            // Only pass 1 sleeps here (review N2). Every later pass already
-            // slept at the loop top, and sleeping again would poll a paused
-            // pane at half cadence — doubling resume latency for a second
-            // sleep that reads as if it were doing something. Pass 1 skips the
-            // loop-top sleep by design (`immediate_first_pass`), so without
-            // this the gate would spin.
-            if immediate_first_pass {
-                std::thread::sleep(queue::QUEUE_DRAIN_POLL);
-            }
-            continue;
-        }
         // Not empty (confirmed above) — safe to peek normally now; only
         // this single-consumer thread ever pops the front, so nothing can
         // make it empty again out from under us before we act on it.
@@ -501,9 +467,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 queue::undelivered_since(oldest_entry_ms, reg.hold_episode_since(pty_id));
             if queue::should_fire_still_queued_notice(waiting_since, now_ms(), already_notified) {
                 reg.queue_still_notified.lock_safe().insert(pty_id);
-                let minutes = queue::QUEUE_STILL_QUEUED_NOTICE_AFTER.as_secs() / 60;
-                reg.notify_queue(&group, &front.agent_id,
-                    &queue::still_queued_notice(&front.agent_id, depth, minutes));
             }
 
             // #532: the same `write_admission` the paste point uses, rather
@@ -923,20 +886,9 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 reg.queue_still_notified.lock_safe().remove(&pty_id);
                 lower_chip();
             }
-            DeliverOutcome::AbortedPrePaste(reason) => {
-                // Nothing pasted (or the stranded flush declined) — leave
-                // the entry at the front exactly as it was; retry next tick.
-                // #470: the ONE point at which this entry transitions from
-                // "attempted immediately" to "now genuinely queued" — the
-                // moment #445's notice vocabulary exists to announce, and
-                // (unlike every later retry of the SAME entry, which stays
-                // silent) the only point it's still correct to announce,
-                // since a `BehindQueue` admission was never announced at
-                // admission time either.
-                if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id,
-                        &queue::queued_notice(&front.agent_id, reason));
-                }
+            DeliverOutcome::AbortedPrePaste(_) => {
+                // Nothing pasted (or the stranded flush declined). Leave the entry
+                // at the front exactly as it was; retry next tick.
             }
             DeliverOutcome::AbortedPreEnter(reason) => {
                 // The Text entry WAS pasted; only the Enter was withheld.
@@ -945,10 +897,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 //
                 // #532: `reason` comes from the gate that actually declined,
                 // never a hardcoded `Question`; this path has two causes.
-                if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id,
-                        &queue::queued_notice(&front.agent_id, reason));
-                }
                 // #533-A: the paste that landed in the box was the WHOLE
                 // batch, so the whole batch closes out here and ONE marker
                 // stands for all of it. Popping only the front (the
@@ -970,16 +918,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // recorded under. It is the same value the notice above was
                 // already sent with; the audit line simply stopped disagreeing
                 // with the notice about one event.
-                if let Err(_queue_full) =
-                    reg.enqueue_stranded_front(&group, &front.agent_id, &front.from, pty_id, reason)
-                {
-                    // #533-A: the marker that failed to push stood for the
-                    // WHOLE batch that was pasted, so the count names every
-                    // delivery left pasted-but-unsubmitted — saying "1" here
-                    // would understate what a reader has to go look at.
-                    reg.notify_queue(&group, &front.agent_id,
-                        &queue::dropped_notice(&front.agent_id, closed.len(), queue::DropReason::QueueFull));
-                }
+                let _ = reg.enqueue_stranded_front(&group, &front.agent_id, &front.from, pty_id, reason);
             }
         }
     }

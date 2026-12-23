@@ -518,7 +518,7 @@ pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
     })
 }
 
-/// The two flags `redelivery_treatment` and `paused_flush_treatment` decide,
+/// The two flags `redelivery_treatment` decides,
 /// named rather than a bare `(bool, bool)`: they are the same type and mean
 /// opposite things, so a positional tuple is one transposed edit away from
 /// making a re-delivery recoverable and unbounding the feature. The public mirror of the private

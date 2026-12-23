@@ -215,15 +215,12 @@ pub struct OrchRegistry {
     /// A staging area, deliberately NOT the live `queues` map: every entry
     /// here was queued for a `pty_id` that no longer exists, and re-admitting
     /// one under its old key would target whatever unrelated pane inherits
-    /// that number. An entry leaves here when its pane comes back with a
-    /// matching durable identity (`queue::rebinds_to`), which moves it into the
-    /// live queue, or when `archive_staged_overflow` rolls it to the archive
-    /// file. Nothing else expires them: an entry silently vanishing from here
+    /// that number. An entry leaves here only when `archive_staged_overflow`
+    /// rolls it to the archive file. Nothing else expires them: an entry silently vanishing from here
     /// is the exact failure #445 exists to prevent.
     pub(super) recovered_queue: Arc<TrackedMutex<HashMap<GroupId, Vec<queue::PersistedEntry>>>>,
     /// `StrandedSubmit` markers a restart made unreplayable (#467), kept
-    /// separately from `recovered_queue` and never offered to
-    /// `readmit_recovered`.
+    /// separately from `recovered_queue` and never replayed.
     ///
     /// They are here so the loss stays on record in the audit log
     /// (`queue-stranded-unreplayable`) and the staged snapshot rather than
@@ -527,14 +524,6 @@ pub struct OrchRegistry {
     /// production bound is 20 seconds and a suite that spends 20 seconds per
     /// timeout assertion is a suite people stop running. `None` in the app.
     pub(super) gh_exec_override: TrackedMutex<Option<(PathBuf, Duration)>>,
-    /// Groups the human has paused: loomux stops pasting prompts into their
-    /// panes, so their agents idle out.
-    ///
-    /// Read on two paths: `run_queue_drainer` refuses to paste what is already
-    /// queued while a group is in here, and `is_paused` lets the notice paths
-    /// stay quiet. A payload that arrives meanwhile is held in the pane's
-    /// queue — see `deliver_prompt`'s pause note.
-    pub(super) paused: TrackedMutex<HashSet<GroupId>>,
     /// Weak handle to our own `Arc`, set once at startup (`set_self_arc`), so
     /// `&self` methods can hand an owned registry to background threads (e.g.
     /// the copilot session watcher). `Weak` avoids a self-referential `Arc`
@@ -568,28 +557,6 @@ pub struct OrchRegistry {
     /// prompt. Cleared by `clear_stranded` when the ledger says the delivery
     /// resolved, and pruned in `attention_tick` when the agent stops running.
     pub(super) attn_stranded: TrackedMutex<HashMap<String, StrandedNote>>,
-    /// Attention routing (#946 Q4 / #1091 slice H): agent ids whose own pane is
-    /// holding delivery on `HeldReason::InteractiveQuestion` (#420). Read by
-    /// `attention_tick`, which raises `held-dialog` for each id.
-    ///
-    /// Latched, not RE-DERIVED each scan the way `waiting` is, because the hold
-    /// lives on `deliver_now`'s own call stack (blocked inside
-    /// `hold_for_human_input`, capped at `QUESTION_HOLD_MAX` — 120s), not in
-    /// any pty state a periodic scan could read the way `waiting` reads a
-    /// prompt-shaped tail. `unlatch_question_held` removes an id; `deliver_now`
-    /// calls it whenever ANY hold clears, which is safe because the holds in one
-    /// delivery attempt are sequential, so removing an id the latch was not
-    /// holding for is a no-op. `attention_tick` also prunes it when the agent
-    /// stops running, mirroring `attn_stranded`.
-    ///
-    /// **Disjoint from #1091 slice D's `question` reason by construction.**
-    /// D's reason is DERIVED from the engine's `ask_human` registry (a pending
-    /// question — #946 Q1 state, no pane involved). This set is about the
-    /// delivery PIPE itself being held on a live interactive dialog on screen —
-    /// a different signal, populated by a different subsystem. The two sit
-    /// beside each other in `attention_tick`'s `reason` match, never merged
-    /// into one.
-    pub(super) attn_question_held: TrackedMutex<HashSet<String>>,
     /// Which opencode-store degrade (#722) has already been audited for a
     /// group, so a persistent one costs one line instead of one per poll.
     ///
@@ -740,14 +707,12 @@ impl OrchRegistry {
             poll_read_failed: TrackedMutex::new("poll_read_failed", HashSet::new()),
             marker_io: TrackedMutex::new_ranked("marker_io", lockorder::MARKER_IO, ()),
             gh_exec_override: TrackedMutex::new("gh_exec_override", None),
-            paused: TrackedMutex::new("paused", HashSet::new()),
             self_arc: TrackedMutex::new("self_arc", Weak::new()),
             attn_reports: TrackedMutex::new("attn_reports", HashMap::new()),
             attn_quiet: TrackedMutex::new("attn_quiet", HashMap::new()),
             attn_waiting_ack: TrackedMutex::new("attn_waiting_ack", HashSet::new()),
             attn_emitted: TrackedMutex::new("attn_emitted", HashMap::new()),
             attn_stranded: TrackedMutex::new("attn_stranded", HashMap::new()),
-            attn_question_held: TrackedMutex::new("attn_question_held", HashSet::new()),
             opencode_db_degraded: TrackedMutex::new("opencode_db_degraded", HashMap::new()),
             usage_cursors: Default::default(),
             claude_projects_dir: TrackedMutex::new("claude_projects_dir", None),

@@ -900,8 +900,8 @@ so its `model` is an id rather than the column's JSON text.
 - **Driving `opencode serve` over HTTP** instead of a PTY+TUI pane. A different
   integration architecture from every other CLI; loomux is a terminal
   multiplexer and panes are the product.
-- **A compact-nudge banner.** `auto_compact_banner_substrings` and its copilot
-  counterpart are *observations of a live pane*, and constraint 3 forbids an
+- **A compact-nudge banner.** A banner substring table and its copilot
+  counterpart would be *observations of a live pane*, and constraint 3 forbids an
   agent spawning one to collect them. opencode gets an empty slice honestly,
   like gemini, rather than a guessed literal that would silently match nothing.
 

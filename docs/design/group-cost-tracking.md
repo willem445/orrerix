@@ -58,7 +58,7 @@ always our own estimate (see the price table). Tokens are exact regardless of
 plan. Locating the file is a scan of the project folders for `<session>.jsonl`
 (the cwd→folder encoding is not re-derived). The projects root is
 `~/.claude/projects` by default; the registry exposes a per-instance override
-(`set_claude_projects_dir`) so tests point at a fixture tree without touching
+so tests point at a fixture tree without touching
 global state (safe under parallel execution).
 
 ### pi — transcript token records, priced by pi (#2126)
@@ -150,7 +150,7 @@ no public pre-mint flag), so this arm is idle until the store watcher binds one.
 Copilot keeps only `session-state/<id>/workspace.yaml`, which records no token
 counts we can read. Copilot sessions therefore have no transcript usage source
 and fall through to the statusline parse. If a future Copilot build writes a
-usage record, add a `copilot_session_usage` reader in `usage.rs`; it slots in
+usage record, add a Copilot session reader in `usage.rs`; it slots in
 ahead of the fallback with no other change.
 
 ### Statusline parse — last resort
@@ -218,10 +218,7 @@ section is what the rows mean.
   account prints a real figure, which still wins — on any tick where the
   transcript read misses. And it matters MORE after this fix, not less: the
   transcript row it can destroy now carries the tokens the collector was
-  previously failing to capture at all. Pinned as a counterfactual by
-  `the_disclosed_residual_holds_a_priced_statusline_row_still_replaces_tokens`,
-  so the disclosure cannot go stale in either direction with nothing red to say
-  so.
+  previously failing to capture at all.
 - **Each row also carries its `activity`** (#3407): when its counters last moved
   and what its last wake cost, folded by `cacheage::fold_activity` inside the same
   merge, off the reading the tick already made. It is what the pane's cache-age

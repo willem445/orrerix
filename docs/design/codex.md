@@ -301,7 +301,7 @@ or the human's own terminal created.
 `CODEX_HOME`, which moves the *whole* Codex home — `auth.json` and `config.toml`
 included — so a per-group `CODEX_HOME` would boot every pane logged out. (That is
 pi's `PI_CODING_AGENT_DIR` argument, reaching the same answer.) So orrerix writes
-no `CODEX_HOME` at all, `group_local_session_store("codex")` is false, and every
+no `CODEX_HOME` at all, so every
 Codex session — a group's and the human's alike — lives in `~/.codex/sessions`
 and appears in the Sessions tab.
 
@@ -1070,8 +1070,8 @@ it cannot without deciding something that is the human's.** Read at
   made wider: it runs every enabled hook, the human's untrusted ones included,
   for the whole session.
 - **The plan's fallback, one global hook file, is not the Copilot shape.**
-  Copilot reads every file in its user hooks DIRECTORY, so orrerix adds one
-  file of its own there (`ensure_copilot_compact_hook`). codex reads ONE
+  Copilot reads every file in its user hooks DIRECTORY, so orrerix would add one
+  file of its own there. codex reads ONE
   `hooks.json` per config folder (`load_hooks_json`: `config_folder?.join("hooks.json")`),
   so orrerix writing `~/.codex/hooks.json` would replace a human's own file.
   Merging into it would put orrerix's entries into the human's trust keys:

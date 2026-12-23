@@ -306,7 +306,7 @@ printed back at head, and any placeholder still in the body. The default invocat
 REFUSES nothing and exits 0 always (`--gate`, added for CI at #3367 item 3, is the one
 nonzero exit — see the paragraph below): **MISMATCH** rows are facts that disagree with
 head and must be zero
-before `report(done)`; **CHECK** rows are sentences to re-read. Run it after every push
+before you report or hand back; **CHECK** rows are sentences to re-read. Run it after every push
 and on a body-only fix, because a fix is where the next stale figure comes from. It runs
 clean over the ten merged bodies of the #2168 corpus, so a MISMATCH is a finding rather
 than noise. `--list-claims` prints the ordinals, counts and only/never/no-other phrases
@@ -327,7 +327,7 @@ deliberately stale, and its rows are still worth reading),
 and the same job re-runs the script over the last 10 merged PRs, so
 a body shape the checker false-flags shows up as a red corpus step rather than a red
 gate. CI running it does not retire step 1 above: you still run it locally before
-`report(done)`, because the run a worker cites is the one it read, not the one Actions
+you report or hand back, because the run you cite is the one it read, not the one Actions
 read a minute earlier.
 ## Definition of validated
 
@@ -674,7 +674,7 @@ At #1426's own transition (`cd164c72` to `a8ed6604`): the fn population is UNCHA
 across the two blobs — that invariance is the control, not the number itself, which is
 relative to your fn-matching pattern (two independent censuses of this transition
 counted 986 and 1005 and decided identically). Exactly
-one name gains a block (`live_delegate_count`), zero lose one — the splice is solely
+one name gains a block, zero lose one — the splice is solely
 fixed, which is what the body's sweep claimed and could not show.
 
 **The census has the mirror blind spot, and it is worth stating.** Run `4e5a537e` to
@@ -823,8 +823,7 @@ each round, re-check every earlier row against the shipped tree and mark the one
 whose site no longer exists as **superseded** rather than restating them. Better,
 stop the table needing that: promote the superseded expression into a permanent
 in-suite witness — a literal copy of the *old* reduction, deliberately not
-derived from the live constant, asserted against a committed fixture (`BEFORE_ROUND_1`
-in `src-tauri/tests/mergequeue.rs`). The red then lives in the suite instead of on
+derived from the live constant, asserted against a committed fixture. The red then lives in the suite instead of on
 a deleted scratch branch (#1181).
 
 **And where the site still EXISTS, the red transfers only if you SHOW it does.**
@@ -995,7 +994,7 @@ Run `--check <pr>` again after **every** push, a body-only fix included, beside
 neither substitutes for the other: `pr-body-check` re-measures the body against
 HEAD and never opens a log, so it cannot see a wrong pass/fail split; this opens
 the log and never looks at head. MISMATCH must be zero in both before
-`report(done)`.
+you report or hand back.
 
 What it cannot see -- an expired or truncated log, a runner that printed no
 totals, whether a round was cut from the right base -- is in

@@ -10,7 +10,7 @@ directory, so `has_app_acl_manifest` was `false`, and every window is a
 `local` origin — so `is_local` alone exempted every one of loomux's ~120
 `#[tauri::command]`s from ACL, for every window, regardless of any
 `capabilities/*.json` file's contents. Concretely: any script executing in
-*any* webview context could `invoke` `orch_grant_merge`, `git_push`,
+*any* webview context could `invoke` `orch_question_answer`, `git_push`,
 `ft_write_file`, `spawn_pty` — the full command surface — with no capability
 check in the loop at all.
 
@@ -158,7 +158,7 @@ breaks main" into "CI is red." Three tests:
    (zero-arg no-ops — no PTYs, no git/gh calls, no registry side
    effects), invokes every one of them against the `main` window label and
    asserts none are denied, then invokes the plan's representative dangerous
-   spread (`orch_grant_merge`, `git_push`, `ft_write_file`, `spawn_pty`,
+   spread (`orch_question_answer`, `git_push`, `ft_write_file`, `spawn_pty`,
    `open_in_editor`) plus a benign control (`pty_backend_info`) against the
    `plugin-zero-template` window label and asserts the spread **and** the
    control are denied there — while the same control stays allowed for

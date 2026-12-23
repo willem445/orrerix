@@ -648,7 +648,7 @@ Every site also checks that the restored command actually contains
 pane that could not possibly show the dialog it exists to answer.
 
 **Review round 2 (rev-6 close-out), the last unpinned corner: a store the
-code cannot parse.** `load_copilot_posture` already degraded a missing,
+code cannot parse.** The copilot posture loader already degraded a missing,
 corrupt, or wrong-shape store file to an EMPTY store — never a crash, never
 a stale grant — via the same `uistate::load_or_quarantine` + atomic
 `serde_json::from_str` this file's other stores use. rev-6 verified this by

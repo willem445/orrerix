@@ -44,8 +44,7 @@ argument, and one review of what the board now stores.
 This is the fourth time the board has grown this way (`pr_base` #581, the link arrays #582,
 `parent`/`kind` #958, `demo_path` #1091, `cleared_ms` #1152), and the contract is unchanged:
 **an old board loads with the fields absent, and a board that uses neither re-serializes
-byte-identical.** `pre_1272_boards_load_unchanged_and_sprintless_linkless_boards_stay_that_way`
-pins both halves, extending the #582 pin it is modelled on.
+byte-identical.**
 
 That test *is* the migration story. There has never been a load-time migration pass on
 `tasks.json` and none is planned — `task-hierarchy.md` §5 makes that a design position
@@ -81,8 +80,7 @@ mistake, where an error can still explain the distinction. Nothing downstream re
 having fired, and this is deliberate: `strip_deleted_links` does **not** touch `links`, so
 an external target that merely looks like a task id (`t-404` naming nothing, a path that
 happens to collide) is never silently rewritten or deleted by an unrelated board edit.
-Pinned by `a_links_target_naming_a_live_board_task_is_refused_and_names_deps_related`,
-which asserts the refusal *and* both non-refusals. The non-strip half is only worth
+The non-strip half is only worth
 anything if the deleted id is **exactly** the link's target — a link naming something the
 delete never mentions survives under every possible implementation — so the test writes
 the link at an id that does not exist yet (legal: the guard refuses only *live* ids),
@@ -201,8 +199,7 @@ worked while the board disagrees is the worse failure):
   clear that `pr`/`parent`/`kind` use. 0 is exactly the value that is not a legal sprint,
   which makes it unambiguous rather than merely conventional. The JSON schema says
   `minimum: 0`, **not 1**, for the same reason `""` sits in the `kind` enum: a client that
-  enforces the schema could otherwise never reach the documented affordance. Pinned by
-  `the_upsert_task_schema_admits_the_sprint_clear_it_documents`.
+  enforces the schema could otherwise never reach the documented affordance.
 - `links` — an object array; replace / omit-untouched / `[]`-clears, the same rule as
   `deps`, so there is one array convention on this patch rather than two. Hand-parsed
   (`arg_task_links`) following the `arg_option_specs` precedent, because serde's untagged
@@ -529,8 +526,7 @@ bump site to forget**: every path that changes one of those arrays moves the tok
 construction — an agent's `upsert_task`, the human's board, `strip_deleted_links` when a linked
 task is deleted, `promote_orphans`, even a hand edit of the file. A stored counter would need
 an increment at each of those, and the one nobody remembers is the one that leaves the guard
-silently inert. `a_delete_that_strips_a_dep_moves_the_survivors_etag` is that property under
-test, against a path that has never heard of #1349.
+silently inert.
 
 **Scoped to the three arrays, and nothing else.** The token covers what a whole-array replace
 DESTROYS. A note append, a status flip, an assignee write and a sprint change all leave a

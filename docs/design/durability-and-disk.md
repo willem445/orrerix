@@ -189,7 +189,7 @@ The fix has two parts:
    Worth restating rather than claiming a guarantee the API doesn't make — audit
    records can be large, since full prompt texts land here.
 2. **`AUDIT_LOCK`** — a process-wide `std::sync::Mutex<()>` (no new deps, no
-   getrandom) held across `rotate_audit_if_needed` + the append, as one unit. It
+   getrandom) held across `rotate_audit_locked` + the append, as one unit. It
    buys two things a single write can't: no thread holds an append handle across
    another thread's rotation rename, and two threads can't both act on a
    past-the-cap size check and *both* rename — the second would move the fresh,
@@ -202,12 +202,7 @@ The fix has two parts:
    The two halves of the fix protect *different* failures, and each is verified
    by a test that goes red without it. This matters: the single `write_all` alone
    makes the corruption tests pass, so without a dedicated reproducer the lock
-   would ship on argument only. The check-to-rename window is a few instructions
-   wide, so `set_rotate_check_pause_for_test` (a thread-local, zero in production,
-   read only when a rollover actually fires) widens it on demand and lets
-   `concurrent_rotations_keep_the_retained_generation` force the double-rename.
-   With the lock removed but `write_all` kept, that test loses **all 50** seeded
-   records, 6 runs out of 6.
+   would ship on argument only. The check-to-rename window is a few instructions wide.
 **The rotation/append handle race is accepted, not fixed.** A writer in another process can open the
 log a moment before a rename and write through that handle afterwards; the
 handle keeps pointing at the same file, so the line lands at the tail of
@@ -217,7 +212,7 @@ first — only its position in the timeline shifts, and only for a record that
 raced an 8 MB rollover. Closing that would need cross-process locking for no
 real gain.
 
-**Silence was half the bug.** `parse_audit_lines_counted` now reports how many
+**Silence was half the bug.** The audit reader reports how many
 non-blank lines failed to parse, and `audit_log` breadcrumbs a non-zero count
 (`audit-lines-unreadable group=… skipped=…`) — once per *change*, because the
 viewer re-polls in follow mode and every log written before this fix keeps its

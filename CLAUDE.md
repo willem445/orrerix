@@ -469,11 +469,10 @@ Module naming and navigation conventions are in
 - **A rename of an identity string classifies every site as EMIT or ACCEPT before
   rewriting it.** An emit site takes the new spelling alone; a reader keeps every
   accepted spelling — and a reader whose question is *what did the author DECIDE*
-  fails by WIDENING a capability grant when it stops recognising the old one, which is
-  the app granting itself capability that #222's closure forbids. Accept-both is not
-  the blanket answer either, so split per question: `docs/design/rebrand-protocol.md`,
-  "The one reader that must NOT accept every spelling". Pin the pre-rename specimen
-  BESIDE the current one (#1225).
+  fails by WIDENING a capability grant when it stops recognising the old one.
+  Accept-both is not the blanket answer either, so split per question (see
+  `docs/design/rebrand-protocol.md`). Pin the pre-rename specimen BESIDE the
+  current one (#1225).
 - **A documented escape hatch is a counterfactual — only a test that performs the
   edit pins it.** When a comment, design note or PR body says a policy can be undone
   by changing one arm or flag, the dispatch below it must give that variant its own
@@ -505,8 +504,7 @@ Module naming and navigation conventions are in
   site and absent from its sibling. Union every field on one side *inside* the
   pure guard — never at the DOM call sites, which drift — and pin all four
   crossings of {which side says X} × {which side says Y} plus the negative
-  control, so "refuse everything" cannot pass either. Worked example:
-  the SSH launch refusal in `docs/design/ssh-panes.md` (#859, #906, #921).
+  control, so "refuse everything" cannot pass either (#859, #906, #921).
   The two signals can also be ONE state read at two POINTS: a "before" snapshot
   taken below any part of the write — the row insertion included — is the same
   asymmetry, and it leaves the guard inert exactly where before and after
@@ -587,6 +585,8 @@ narrow their ask back down to the original ticket on your own judgment.
   is permanent and a chat-session link is not provenance. `Co-Authored-By:` stays.
   The one-line AI tail below a body's agent layer is not a footer: it carries no URL or
   session id, and the squash cut drops it.
+- **A PR body, issue or comment follows the `pr-writing` skill** (`.claude/skills/pr-writing/SKILL.md`):
+  human layer first, receipts in the agent layer, STE-100 style, and the one-line AI tail.
 - **Clean up after every PR: its scratch PRs, its branch, its worktrees.**
   Each is left behind by default, and they accumulate across every agent the
   repo has ever run. Close each scratch PR you open

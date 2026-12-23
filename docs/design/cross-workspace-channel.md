@@ -320,8 +320,8 @@ direct, one-line answer to "a solo token must carry zero group-scoped power" (st
 rule in the `__solo__` group; #3968 widens it for a pane with a repository board, see
 `docs/design/solo-tools.md`): it is
 neither listed nor dispatchable for anything else (pinned in
-`solo_role_tool_surface_is_exactly_channel_send_and_channel_status` and
-`solo_role_cannot_dispatch_any_group_scoped_tool`, `tests/orchestration/`).
+`the_gate_and_the_listing_agree_for_a_solo_pane` and
+`a_pane_in_the_shared_group_keeps_the_channel_pair_alone`, `tests/orchestration/`).
 
 *Rejected alternatives:* pane/pty-id-keyed membership (a second key scheme — forces
 `ChannelMember` into an enum, branches every channel method, rewrites the just-approved

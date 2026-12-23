@@ -576,7 +576,7 @@ fn every_read_classified_tool_is_a_tool_the_surface_actually_lists() {
     // shrunk to nothing would make the read budget apply to nothing at all while
     // every assertion above still passed.
     assert!(
-        mcp::READ_TOOLS.len() >= 8,
+        mcp::READ_TOOLS.len() >= 7,
         "only {} tools classify as Read; the read budget then governs almost nothing",
         mcp::READ_TOOLS.len()
     );

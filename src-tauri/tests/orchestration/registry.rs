@@ -1,8 +1,7 @@
-//! The merge queue's registry seam, guardrails, spawn expiry, max_agents, exit surfacing, identity durability and delivery-queue bookkeeping.
+//! The submit transport and its confirmation, exit diagnostics and the human-input classifier.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

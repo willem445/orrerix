@@ -1,8 +1,7 @@
-//! Per-task sessions and resume, merge-gate actions, prototype status, review-round regressions, durable roster restore and group rejoin.
+//! Remote web-base and ref-URL resolution, plus the audit-log line fixtures.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

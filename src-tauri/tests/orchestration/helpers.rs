@@ -1,8 +1,7 @@
-//! Shared fixtures for every topic module: `rails`, the registry constructors, `RealRepo`, `MqFake`, `scratch_dir`, the session-store fixtures, the three shared macros and `CAPTURE_SERIAL`.
+//! Shared fixtures for every topic module: the registry constructors, `RealRepo`, `scratch_dir`, the CLI session-store fixtures, the `ledger_with!` macro and `capture_lock`.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

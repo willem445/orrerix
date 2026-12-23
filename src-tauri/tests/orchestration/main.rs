@@ -1,5 +1,6 @@
-//! Functional tests for the orchestration backend: guardrails, role authz,
-//! group isolation, persistence, audit, and the MCP dispatch surface.
+//! Functional tests for the registry behind a standalone pane: delivery, holds
+//! and notices, the task board, decision inbox and channels, and the MCP tools
+//! the pane is given.
 //!
 //! These live as integration tests (not unit tests) because test executables
 //! that link the full lib need the common-controls-v6 manifest embedded via
@@ -163,37 +164,35 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use loomux_lib::orchestration::humanq;
 use loomux_lib::orchestration::needsyou;
 
-// #3498 P1: this target was one 71k-line file; it is now a module tree with
-// one test binary, so `cargo test -p orrerix --test orchestration <filter>`
-// is unchanged. `helpers` comes first and carries `#[macro_use]` because
-// `macro_rules!` is textually scoped. Every module opens with `use super::*`,
-// which sees the imports above and the `pub(crate)` items the globs below
-// re-export — the one module namespace the single file used to be.
+// This target is a module tree with one test binary, so
+// `cargo test -p orrerix --test orchestration <filter>` reaches any module.
+// `helpers` comes first and carries `#[macro_use]` because `macro_rules!` is
+// textually scoped. Every module opens with `use super::*`, which sees the
+// imports above and the `pub(crate)` items the globs below re-export.
 #[macro_use]
 mod helpers;
 mod guards;
 mod registry;
 mod deliveryqueue;
-mod launch;
+mod output_grid;
+mod cli_launch;
 mod tasks;
 mod sessions;
-mod mcp;
-mod compact;
+mod delivery_confirm;
 mod attention;
 mod holds;
-mod janitor;
-mod lifecycle;
-mod promote;
-mod ghpoller;
+mod stuck_prompt;
+mod paste_hold;
+mod bounded_wait;
 mod channels;
 mod boxscan;
 mod questions;
-mod mqdriver;
+mod cli_knobs;
 mod composer;
 mod humanquestions;
 mod needsyoupanel;
 mod board;
-mod sprints;
+mod board_sprints;
 mod clis;
 mod usage;
 mod fork;
@@ -212,16 +211,16 @@ mod usagestore;
 use helpers::*;
 use registry::*;
 use deliveryqueue::*;
-use launch::*;
+use output_grid::*;
+use cli_launch::*;
 use tasks::*;
 use sessions::*;
-use mcp::*;
-use compact::*;
+use delivery_confirm::*;
 use attention::*;
 use holds::*;
-use janitor::*;
-use promote::*;
-use ghpoller::*;
+use stuck_prompt::*;
+use paste_hold::*;
+use bounded_wait::*;
 use channels::*;
 use boxscan::*;
 use questions::*;

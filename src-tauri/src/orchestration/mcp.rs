@@ -568,7 +568,13 @@ pub fn dispatch(
         // the busy answer is the protocol-level one: the caller has no tool result to
         // attach it to.
         "tools/list" => budget::read_budget(budget::MCP_READ_BUDGET, || {
-            let listing = solotools::scope(solotools::tool_defs(), caller.group.as_str() != SOLO_GROUP);
+            // Only a standalone pane is minted a token, so any other role here is a
+            // forged or stale caller: it is listed nothing.
+            let listing = if caller.role == Role::Solo {
+                solotools::scope(solotools::tool_defs(), caller.group.as_str() != SOLO_GROUP)
+            } else {
+                Vec::new()
+            };
             json!({ "tools": listing })
         })
         .map_err(|busy| (MCP_BUSY_CODE, format!("loomux busy: {busy}; retry"))),
@@ -1202,6 +1208,10 @@ fn todo_matches(item: &todo::TodoItem, query: &str) -> bool {
 /// `tools/list` is built from `solotools::tool_defs`. A tool added to an arm
 /// below without a name in the gate is unreachable by design.
 fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> Result<String, String> {
+    if caller.role != Role::Solo {
+        return Err("permission denied: these tools are for a standalone pane with Orrerix tools, and this token is not one"
+            .into());
+    }
     solotools::gate(name, caller.group.as_str() != SOLO_GROUP)?;
     match name {
         "list_tasks" => {

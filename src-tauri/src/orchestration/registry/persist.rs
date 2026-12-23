@@ -174,36 +174,10 @@ impl OrchRegistry {
         // A max inherits each source's strength and neither's weakness, and
         // costs one directory scan per process — which the migration path
         // already paid for.
-        let mark = from_file.unwrap_or(0).max(self.agent_seq_floor_from_rosters());
+        let mark = from_file.unwrap_or(0);
         // `fetch_max`, not `store`: a seed may never move the counter
         // BACKWARDS, which is the one direction that reintroduces the bug.
         self.seq.fetch_max(mark, Ordering::SeqCst);
-    }
-
-    /// Highest agent-id suffix recorded in any group's durable roster — one of
-    /// the two sources `seed_agent_seq_locked` takes the max of, never a
-    /// fallback consulted only when the other is missing (see its comment).
-    /// Best-effort by construction: an unreadable root, group dir, or
-    /// `agents.json` contributes nothing rather than failing a spawn.
-    fn agent_seq_floor_from_rosters(&self) -> u32 {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return 0;
-        };
-        let mut high = 0u32;
-        for e in entries.flatten().filter(|e| e.path().is_dir()) {
-            let Ok(text) = fs::read_to_string(e.path().join("agents.json")) else {
-                continue;
-            };
-            let Ok(list) = serde_json::from_str::<Vec<AgentRecord>>(&text) else {
-                continue;
-            };
-            for r in list {
-                if let Some(n) = agent_id_suffix(&r.id) {
-                    high = high.max(n);
-                }
-            }
-        }
-        high
     }
 
     /// Take the next agent-id suffix, durably (#524) — the ONLY way a value

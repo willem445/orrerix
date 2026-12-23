@@ -69,7 +69,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "git_merge",
     "git_rebase",
     "git_branches",
-    // gh (11)
+    // gh (10)
     "gh_auth_status",
     "gh_label_vocabulary",
     "gh_issue_list",
@@ -80,14 +80,10 @@ pub const APP_COMMANDS: &[&str] = &[
     "gh_pr_list",
     "gh_pr_view",
     "gh_pr_comment",
-    "gh_activity",
     // gitwatch (2)
     "git_watch",
     "git_unwatch",
-    // orchestration (32 — COUNTED, by `scripts/command-roster.cjs`, which
-    // compares this number with the entries under it and with the protocol
-    // note's roster table; `test/commandroster.test.ts` runs it. The
-    // parenthetical was hand-kept before that.)
+    // orchestration (32)
     "agent_autopilot_flags",
     "agent_cli_knobs",
     "orch_tasks",

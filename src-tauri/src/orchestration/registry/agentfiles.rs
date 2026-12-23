@@ -144,4 +144,75 @@ impl OrchRegistry {
         }
     }
 
+
+    /// The directories the removed group launcher wrote generated custom-agent
+    /// files into: the user's `~/.claude/agents` and `~/.copilot/agents`. A
+    /// registry that is not the app's live one keeps them under its own root, so
+    /// a test never touches the real home directory.
+    fn generated_agent_dirs(&self) -> Vec<PathBuf> {
+        if !self.is_live_registry() {
+            return vec![self.root.join("claude-agents"), self.root.join("copilot-agents")];
+        }
+        match dirs::home_dir() {
+            Some(home) => vec![home.join(".claude").join("agents"), home.join(".copilot").join("agents")],
+            None => Vec::new(),
+        }
+    }
+
+    /// Startup sweep for generated files a crash left behind (#464). Run once
+    /// before any pane exists, so no agent of this process holds a file yet:
+    ///
+    /// - every `loomux-*.md` / `<brand>-*.md` in the two agent directories is
+    ///   a file an earlier version generated for a group agent; no group can be
+    ///   live, so all of them are orphans;
+    /// - every `<brand>-<agent>.config.toml` in `CODEX_HOME` is a standalone codex
+    ///   pane's profile, which only `mark_dead` removes — a crash would
+    ///   otherwise leak it for good. A profile of an agent this process already
+    ///   holds is left alone.
+    ///
+    /// Files that do not carry the brand prefix are never touched.
+    pub fn sweep_orphaned_agent_files(&self) -> Value {
+        let mut reclaimed: Vec<String> = Vec::new();
+        let mut errors: Vec<Value> = Vec::new();
+        let mut remove = |path: &Path, what: &str| match fs::remove_file(path) {
+            Ok(()) => {
+                crate::obs::breadcrumb("fixture-sweep", &format!("reclaimed orphaned {what} {}", path.display()));
+                reclaimed.push(path.to_string_lossy().into_owned());
+            }
+            Err(e) => errors.push(json!({ "path": path.to_string_lossy(), "error": e.to_string() })),
+        };
+        let brand_prefix = format!("{}-", brand::NAME);
+        for dir in self.generated_agent_dirs() {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+                if !path.is_file() || !name.ends_with(".md") {
+                    continue;
+                }
+                if name.starts_with("loomux-") || name.starts_with(&brand_prefix) {
+                    remove(&path, "generated-agent file");
+                }
+            }
+        }
+        let held: HashSet<String> = self.agents.lock_safe().values().map(|a| a.id.clone()).collect();
+        if let Some(home) = self.codex_home_dir() {
+            if let Ok(entries) = fs::read_dir(&home) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(stem) = name.strip_suffix(".config.toml") else { continue };
+                    let Some(agent) = stem.strip_prefix(&brand_prefix) else { continue };
+                    if !held.contains(agent) {
+                        remove(&path, "codex profile");
+                    }
+                }
+            }
+        }
+        json!({ "reclaimed": reclaimed, "errors": errors })
+    }
+
 }

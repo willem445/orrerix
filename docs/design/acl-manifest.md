@@ -78,7 +78,7 @@ codegen generates:
 | `pty-control` | 5 | `spawn_pty`, `write_pty`, `kill_pty`, `change_dir`, `resize_pty` |
 | `git-read` | 6 | repo root/log/status/diff/branches/worktree-list |
 | `git-write` | 16 | commit/stage/checkout/discard/fetch/push/pull/merge/rebase/tag/… |
-| `gh-read` | 7 | auth status, issue/PR list and view, lifecycle activity |
+| `gh-read` | 6 | auth status, issue/PR list and view |
 | `gh-write` | 4 | issue create/set-labels/comment, PR comment |
 | `gitwatch` | 2 | `git_watch`, `git_unwatch` |
 | `orch-read` | 8 | repo task board, questions and needs-you lists, strip view, channel for a pane, per-CLI knobs, to-do snapshot |

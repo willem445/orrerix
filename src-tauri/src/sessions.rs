@@ -138,8 +138,6 @@ pub struct SessionInfo {
     /// notice signatures ("orchestrator" | "worker" | "reviewer"). Content
     /// fallback for sessions that predate the durable roster.
     pub orch_role: Option<String>,
-    /// Orchestration group detected alongside `orch_role`.
-    pub orch_group: Option<String>,
 }
 
 /// One session file the scan *might* index, discovered from directory metadata
@@ -1272,41 +1270,9 @@ fn parse_candidate(c: &Candidate) -> Option<Parsed> {
 /// — where no TTY is available for one — a loud error, never a silent
 /// wrong-session attach) plus a stray positional.
 fn to_session_info(source: &str, e: &IndexEntry, intent: &LaunchIntentStore) -> SessionInfo {
-    // Notice-only detections carry no group id; derive it from the session's
-    // cwd, keeping it only if that group exists on disk. #493: this is derived
-    // EVERY scan and never cached — a group directory can be deleted while the
-    // transcript that named it stays byte-identical, so a cached `orch_group`
-    // would keep claiming a group that isn't there any more.
-    // #904: both arms re-validate. The `Some(gid)` arm reads a group id back
-    // out of the PERSISTED session index — a file an older build wrote, and one
-    // nothing re-checks on load — and the derived arm builds a path from it. An
-    // id that no longer satisfies `GroupId::parse` reads as "no group" rather
-    // than travelling on to `resume_orch_session`, which would join it.
-    let (orch_role, orch_group) = match (&e.orch_role, &e.orch_gid) {
-        (Some(role), Some(gid)) => (
-            Some(role.clone()),
-            crate::orchestration::GroupId::parse(gid)
-                .ok()
-                .map(|g| g.into_string()),
-        ),
-        (Some(role), None) if !e.cwd.is_empty() => {
-            let gid = crate::orchestration::group_id_for_repo(&e.cwd);
-            let exists = crate::orchestration::GroupId::parse(&gid).is_ok_and(|g| {
-                // #904: through the one assembly point, not a local join —
-                // this file is outside `orchestration`, which is exactly the
-                // kind of distance a second opinion grows in.
-                crate::orchestration::group_dir_at(
-                    &crate::orchestration::OrchRegistry::default_root(),
-                    &g,
-                )
-                .join("group.json")
-                .is_file()
-            });
-            (Some(role.clone()), exists.then_some(gid))
-        }
-        (Some(role), None) => (Some(role.clone()), None),
-        (None, _) => (None, None),
-    };
+    // The role a transcript's kickoff or notice signature names, if any. It is read
+    // from the session index as text; nothing here resolves it to a group.
+    let orch_role = e.orch_role.clone();
     SessionInfo {
         resume_command: build_resume_command(source, &e.id, &e.cwd, intent),
         id: e.id.clone(),
@@ -1315,7 +1281,6 @@ fn to_session_info(source: &str, e: &IndexEntry, intent: &LaunchIntentStore) -> 
         cwd: e.cwd.clone(),
         modified_ms: e.modified_ms,
         orch_role,
-        orch_group,
     }
 }
 
@@ -1365,7 +1330,6 @@ fn scan_opencode(limit: usize, intent: &LaunchIntentStore) -> Vec<SessionInfo> {
                 // Unlike copilot's `None` (a transcript this scanner simply
                 // doesn't parse), that is structural, not a gap.
                 orch_role: None,
-                orch_group: None,
             }
         })
         .collect()
@@ -1391,7 +1355,6 @@ fn scan_agy(limit: usize, intent: &LaunchIntentStore) -> Vec<SessionInfo> {
             cwd: c.cwd,
             modified_ms: c.modified_ms,
             orch_role: None,
-            orch_group: None,
         })
         .collect()
 }

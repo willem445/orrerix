@@ -1,5 +1,6 @@
 //! A pane queue's drainer thread (`run_queue_drainer`), its guard and first
 //! attempt, and the admit/deliver outcomes it reports.
+//! Design note: `docs/design/delivery-queue.md`.
 
 use super::*;
 
@@ -102,7 +103,8 @@ pub(in crate::orchestration) enum DeliverOutcome {
 /// (`enqueue_text`'s `was_first`) or whether it's landing behind an
 /// existing queue a drainer is already (or about to be) working through.
 /// There is no longer a separate "race a raw mutex, bypass the queue
-/// entirely" path for a later arrival to use to cut ahead (#470). A plain fair mutex
+/// entirely" path for a later arrival to use to cut ahead (#470; see `docs/design/delivery-queue.md`,
+/// "Ordering"). A plain fair mutex
 /// does NOT close that gap: a delivery deferred at its OWN paste-point recheck
 /// can still lose its arrival position to a later arrival that queued via a
 /// bypass the fair lock never touched.

@@ -2,8 +2,8 @@
 //! `_as` form), the per-delivery body
 //! (`deliver_now`) and its late-confirmation monitor, the pane queues'
 //! read side (`queue_*`), and the stranded-prompt janitor and re-admission
-//! passes, as an `impl OrchRegistry` block (#3498). The queue is #445;
-//! its locking is in `docs/design/pty-input-path.md`.
+//! passes, as an `impl OrchRegistry` block (#3498). The queue is #445
+//! (`docs/design/delivery-queue.md`); its locking is in `docs/design/pty-input-path.md`.
 
 use super::*;
 
@@ -645,7 +645,8 @@ fn run_late_confirmation_monitor(
 /// admitted into `pty_id`'s queue at arrival (`deliver_prompt`'s front
 /// door), and only the queue's front entry is ever handed to this function
 /// — there is no more separate "fresh delivery races a raw mutex" path for
-/// this to serve (that path was the actual ordering bug, not merely unfair, #470). `reg`
+/// this to serve (that path was the actual ordering bug, not merely unfair, #470; see
+/// `docs/design/delivery-queue.md`, "Ordering"). `reg`
 /// is used only for the pre-existing (#103/#112)
 /// `notify_unconfirmed_delivery`/late-monitor wiring, unrelated to the
 /// queue — `deliver_now` never touches the queue itself; only its caller
@@ -1116,7 +1117,7 @@ pub(in crate::orchestration) fn deliver_now(
     // that timed out its own hold and enqueued WHILE this one was blocked
     // could otherwise be overtaken. #470 removes the recheck rather than
     // widening it (a reviewer proved widening it to 3+ contenders
-    // insufficient, #470): every delivery, including this one, is now admitted
+    // insufficient, #470; see `docs/design/delivery-queue.md`): every delivery, including this one, is now admitted
     // into the SAME queue at `deliver_prompt`'s front door, atomically with
     // the emptiness check that decided whether it or something else runs
     // first. By the time ANY call reaches this function, its own entry is
@@ -2155,7 +2156,7 @@ impl OrchRegistry {
     /// at all, so a LATER arrival's direct queue-append could land ahead of
     /// it once the mutex-holder's own paste-point recheck deferred to the
     /// tail — losing its arrival position to something that arrived after
-    /// it. A reviewer proved this survives even a perfectly FAIR mutex (#470), which is why
+    /// it. A reviewer proved this survives even a perfectly FAIR mutex (#470; see `docs/design/delivery-queue.md`), which is why
     /// the fix is unifying admission, not fairing the old lock. Only the
     /// admission that observes an empty queue (`was_first`) is responsible
     /// for kicking off `run_queue_drainer`, below, which is now the ONLY

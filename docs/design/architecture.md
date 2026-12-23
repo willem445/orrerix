@@ -53,6 +53,9 @@ src-tauri/src/
     The opencode seam (an env-delivered config document, its permission-key containment and its
     per-group session store) is docs/design/opencode.md. The codex seam (a config document layered
     by `-p/--profile` into the user's own `CODEX_HOME`) is docs/design/codex.md.
+    The per-pane delivery queue, its drainer and its holds are docs/design/delivery-queue.md.
+    The paste guards, notice masking and delivery confirmation are
+    docs/design/delivery-confirmation-and-paste-guards.md.
     mod.rs           The module root: the module declarations, the re-exports from `crates/loomux-engine` (the list of `pub use` lines is the list of what moved) and `now_ms`.
     mcp.rs           The minimal MCP server (Streamable HTTP, JSON responses) for a standalone pane's Orrerix tools. `mcp/solotools.rs` lists and re-checks the tools a pane may call. `mcp/boardtools.rs` holds the input schemas of the board, inbox, needs-you and to-do tools once. See docs/design/solo-tools.md.
     commands/        The Tauri boundary: every `#[tauri::command]` the webview calls into the registry, one file per concern (`launch`, `attention`, `guardrails`, `channels`, `panes`, `humanside`, `tasks`, `mergegate`), plus `commands/mod.rs`, which holds the helpers every command shares (`run_blocking`, `reg_of`, `COMMAND_REFUSED`, `command_group`). `tests/synccommands.rs` (constraint 10) and `tests/groupid.rs` (constraint 6) each require every file here to be one of their rows. See docs/design/module-layout.md.

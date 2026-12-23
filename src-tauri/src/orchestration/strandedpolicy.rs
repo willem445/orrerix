@@ -1,6 +1,7 @@
 //! Stranded deliveries' pure decisions: what blocks one, self-heal and kickoff
 //! recovery, badge release and admission, the stranded marker, and flushing
 //! stranded text before a paste.
+//! Design notes: `docs/design/delivery-queue.md` and `docs/design/delivery-confirmation-and-paste-guards.md`.
 
 use super::*;
 
@@ -150,7 +151,7 @@ pub enum StrandedBlocker {
     /// real reading. Note it is NOT a drop-in — `termgrid::render_screen`
     /// returns scrolled-off history rows *followed by* the on-screen rows, so
     /// pointing the detector at it unchanged would reproduce this same bug.
-    /// The follow-up (#532) needs more than that.
+    /// The follow-up (#532) needs more than that; see `docs/design/delivery-queue.md`.
     QuestionStale,
 }
 
@@ -1003,7 +1004,7 @@ pub enum StrandedMarkerAction {
 }
 
 /// **A marker is a repair, not a payload** — and that is the whole argument for
-/// #813.
+/// #813 (see `docs/design/delivery-queue.md`).
 ///
 /// Before this, a marker that could not fire stayed at the FRONT of the pane's
 /// queue and was retried "next tick, no cap, exactly like every other queued

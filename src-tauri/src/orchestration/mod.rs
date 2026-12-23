@@ -74,8 +74,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::obs::LockExt;
 
-mod templates;
-pub use templates::*;
 mod agentmodel;
 pub use agentmodel::*;
 mod auditlog;

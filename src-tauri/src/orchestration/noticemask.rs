@@ -1082,7 +1082,8 @@ impl DeliveredPrompts {
 /// would have painted on its own, so masking them would blind the gate to
 /// ordinary pane content that no other delivery path hides. They are passed in
 /// here and excused; everything else in the block is loomux's own framing and
-/// must mask away. Leaving them to latch is the conservative direction (#632).
+/// must mask away. Leaving them to latch is the conservative direction (#632; see
+/// `docs/design/delivery-confirmation-and-paste-guards.md`).
 ///
 /// Comparison is on trimmed, non-empty rows: blank rows carry no tokens for
 /// `prompt_wait_detected` to match, and a framing row that were ever

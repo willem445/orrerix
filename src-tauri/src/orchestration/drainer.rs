@@ -41,12 +41,11 @@ pub struct AdmitOutcome {
 /// The part of a delivery target's identity that outlives a loomux restart
 /// (#467) — resolved once at admission by `OrchRegistry::durable_target` and
 /// stamped onto the queued entry, because at recovery time the agent it came
-/// from may not exist. See `queue::QueuedDelivery`'s `to_orchestrator` /
-/// `session_id` fields for why the obvious keys (`pty_id`, `agent_id`) are
-/// both re-minted by a restore and therefore cannot serve.
+/// from may not exist. See `queue::QueuedDelivery`'s `session_id` field for
+/// why the obvious keys (`pty_id`, `agent_id`) are both re-minted by a
+/// restore and therefore cannot serve.
 #[derive(Clone, Debug, Default)]
 pub(in crate::orchestration) struct DurableTarget {
-    pub(in crate::orchestration) is_orchestrator: bool,
     pub(in crate::orchestration) session_id: Option<String>,
 }
 
@@ -200,13 +199,12 @@ impl Drop for DrainerGuard {
 /// doc) race where a DIFFERENT, non-kickoff caller's `ensure_drainer` call
 /// happens to win the idempotent spawn instead of the kickoff's own: if the
 /// front entry on the first pass isn't this id, `wait_ready`/
-/// `confirm_autopilot` are NOT applied — falling back to the always-safe
+/// `fresh_kickoff` are NOT applied — falling back to the always-safe
 /// `false, false` rather than misapplying kickoff behavior to a different
 /// delivery.
 pub(in crate::orchestration) struct FreshFirstAttempt {
     pub(in crate::orchestration) id: u64,
     pub(in crate::orchestration) wait_ready: bool,
-    pub(in crate::orchestration) confirm_autopilot: bool,
     /// #517: this attempt is a FRESH spawn's kickoff brief specifically
     /// (`Delivery::FreshKickoff`), the one payload with no other route to
     /// the agent if it never lands. Deliberately NOT the same fact as
@@ -235,7 +233,6 @@ impl From<(u64, KickoffTreatment)> for FreshFirstAttempt {
         FreshFirstAttempt {
             id,
             wait_ready: t.wait_ready,
-            confirm_autopilot: t.confirm_autopilot,
             fresh_kickoff: t.fresh_kickoff,
         }
     }
@@ -515,8 +512,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
             if queue::should_fire_still_queued_notice(waiting_since, now_ms(), already_notified) {
                 reg.queue_still_notified.lock_safe().insert(pty_id);
                 let minutes = queue::QUEUE_STILL_QUEUED_NOTICE_AFTER.as_secs() / 60;
-                let target_is_orchestrator = a.role == Role::Orchestrator;
-                reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
+                reg.notify_queue(&group, &front.agent_id,
                     &queue::still_queued_notice(&front.agent_id, depth, minutes));
             }
 
@@ -688,7 +684,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
             }
         }
 
-        let target_is_orchestrator = a.role == Role::Orchestrator;
         let cli = reg.cli_for_agent(&a);
         let lock = reg
             .delivery
@@ -710,11 +705,11 @@ pub(in crate::orchestration) fn run_queue_drainer(
         // notified once, at the moment this entry first became genuinely
         // queued, and a `BehindQueue` admission was never notified at all).
         let is_fresh_attempt = fresh_first.as_ref().is_some_and(|f| immediate_first_pass && f.id == front.id);
-        let (wait_ready, confirm_autopilot, fresh_kickoff) = fresh_first
+        let (wait_ready, fresh_kickoff) = fresh_first
             .as_ref()
             .filter(|_| is_fresh_attempt)
-            .map(|f| (f.wait_ready, f.confirm_autopilot, f.fresh_kickoff))
-            .unwrap_or((false, false, false));
+            .map(|f| (f.wait_ready, f.fresh_kickoff))
+            .unwrap_or((false, false));
 
         // #3930: a typed fork is sent alone and bare on every pass, and the entries this
         // pass takes are cut to match before anything is sent or consumed.
@@ -827,8 +822,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // down here instead of being left to the reader.
                 let out = deliver_now(
                     app.clone(), root, group.clone(), front.agent_id.clone(), pty_id,
-                    payload, front.from.clone(), confirm_autopilot, wait_ready, cli, lock,
-                    reg.last_delivery.clone(), target_is_orchestrator, reg_for_call,
+                    payload, front.from.clone(), wait_ready, cli, lock,
+                    reg.last_delivery.clone(), reg_for_call,
                     fresh_kickoff.then(|| text.clone()),
                     question_overridden,
                     record_contributions,
@@ -952,7 +947,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // since a `BehindQueue` admission was never announced at
                 // admission time either.
                 if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
+                    reg.notify_queue(&group, &front.agent_id,
                         &queue::queued_notice(&front.agent_id, reason));
                 }
             }
@@ -966,7 +961,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // a second cause, and the hardcode was telling the
                 // orchestrator to go find a dialog that did not exist.
                 if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
+                    reg.notify_queue(&group, &front.agent_id,
                         &queue::queued_notice(&front.agent_id, reason));
                 }
                 // #533-A: the paste that landed in the box was the WHOLE
@@ -997,7 +992,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                     // WHOLE batch that was pasted, so the count names every
                     // delivery left pasted-but-unsubmitted — saying "1" here
                     // would understate what a reader has to go look at.
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
+                    reg.notify_queue(&group, &front.agent_id,
                         &queue::dropped_notice(&front.agent_id, closed.len(), queue::DropReason::QueueFull));
                 }
             }

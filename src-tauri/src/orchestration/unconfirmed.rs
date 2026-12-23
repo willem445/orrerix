@@ -449,18 +449,13 @@ pub fn late_monitor_tick(
     MonitorAction::KeepWaiting
 }
 
-/// Whether an unconfirmed delivery should raise a one-shot notice to the group's
-/// orchestrator so it can close the loop (#103). Fires only for a delivery to a
-/// NON-orchestrator agent whose submit went unconfirmed: the prompt may be
-/// sitting unsubmitted in the pane while the orchestrator, believing it landed,
-/// is none the wiser. Suppressed when the target IS the orchestrator — a notice
-/// about a delivery to the orchestrator would itself be a delivery to the
-/// orchestrator, an endless loop; those rely on #99's stranded-text flush on the
-/// next delivery instead. Suppressed when confirmed: the prompt landed, nothing
+/// Whether an unconfirmed delivery should raise a one-shot notice (#103). Fires
+/// only for a delivery whose submit went unconfirmed: the prompt may be sitting
+/// unsubmitted in the pane. Suppressed when confirmed: the prompt landed, nothing
 /// to chase. Pure so the gate is testable; emission (exactly once per delivery,
 /// past the submit retries) lives in `deliver_prompt`'s delivery thread.
-pub fn should_notify_unconfirmed(target_is_orchestrator: bool, confirmed: bool) -> bool {
-    !target_is_orchestrator && !confirmed
+pub fn should_notify_unconfirmed(confirmed: bool) -> bool {
+    !confirmed
 }
 
 /// The notice delivered to the orchestrator for the unconfirmed deliveries to

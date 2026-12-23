@@ -120,9 +120,7 @@ impl OrchRegistry {
     ///   shared pane — exactly the uncontrolled cross-talk this feature
     ///   exists to bound (the one-channel-per-pane invariant, see the design
     ///   note's Membership section).
-    /// Rejects planners (a planner's pane closes the instant it reports done,
-    /// #203 — a member that can vanish mid-session is a liability), managers,
-    /// pane-only CLIs (#3939) and dead/unknown/stale agent references.
+    /// Rejects pane-only CLIs (#3939) and dead/unknown/stale agent references.
     ///
     /// `sender_agent` (#271 W3 addendum, part B) means something different
     /// depending on whether this is a MINT or a JOIN — review round 2's B1
@@ -163,28 +161,6 @@ impl OrchRegistry {
         }
         if a.status == AgentStatus::Dead || b.status == AgentStatus::Dead {
             return Err("cannot connect a dead pane".into());
-        }
-        if a.role == Role::Planner || b.role == Role::Planner {
-            return Err("a planner's pane closes the instant it reports done (#203) — \
-                         planners can never join a channel"
-                .into());
-        }
-        // #1161 M2: a manager can never join a channel either, and for a
-        // different reason worth stating rather than folding into the arm
-        // above. A planner is excluded because its pane will not be there;
-        // a manager's pane will be there and is exactly the problem —
-        // `channel_send` DELIVERS, and delivery into the human's own
-        // conversation is the one thing this feature forbids.
-        //
-        // `deliver_prompt` would refuse the send anyway, so this is not what
-        // makes the guarantee hold. It is what makes the refusal legible: a
-        // human connecting two panes learns now, at the gesture, instead of
-        // watching every later message vanish into an audit line.
-        if a.role == Role::Manager || b.role == Role::Manager {
-            return Err("a manager's pane is the human's own conversation, and it takes no \
-                         delivery from any agent (#1161) — a manager can never join a channel. The \
-                         orchestrator reaches it with message_manager instead."
-                .into());
         }
         // #3939: an agy pane is an agent pane and nothing else. It joins no
         // channel, as sender or receiver, whichever side the gesture names. The

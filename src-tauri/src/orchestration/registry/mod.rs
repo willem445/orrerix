@@ -333,20 +333,6 @@ pub struct OrchRegistry {
     /// this map is empty in the ordinary case and cannot grow without a
     /// pending timer that will drain it.
     pub(super) unconfirmed_pending: Arc<TrackedMutex<HashMap<(String, String, bool), Vec<u64>>>>,
-    /// #578: queue notices `notify_queue` could not deliver because the
-    /// TARGET was the group's own orchestrator, parked per group until that
-    /// orchestrator's next MCP tool call carries them back
-    /// ([`OrchRegistry::take_orchestrator_notices`]).
-    ///
-    /// **Keyed by group, not by agent**, because the notice's reader is
-    /// whoever `deliver_to_orchestrator` would have delivered it to — the
-    /// group's live orchestrator — and that is a role, not a fixed id.
-    ///
-    /// In memory only, and deliberately so: this is a relay for the *next
-    /// turn*, not a durable record. The durable record is the
-    /// `notice-suppressed` audit line, which since #578 carries the notice
-    /// text — so a loomux restart loses the relay and not the information.
-    pub(super) orch_notice_inbox: Arc<TrackedMutex<HashMap<GroupId, OrchNoticeInbox>>>,
 
     /// Serializes task-board read-modify-write cycles (MCP threads and the
     /// human UI mutate the same tasks.json).
@@ -719,15 +705,10 @@ pub struct OrchRegistry {
     /// otherwise emit a breadcrumb per poll and flood out the crash-forensics
     /// history it shares the file with. Report only when the count *changes*.
     pub(super) audit_skips_notified: TrackedMutex<HashMap<GroupId, usize>>,
-    /// Notification backend (#243): registered self-addressed CI/run watches,
-    /// keyed by watch id. Same lifetime class as the `attn_*` maps —
-    /// per-live-agent, in-memory only (see `notify.rs`'s module doc and the
-    /// design note's persistence rationale).
-    pub(super) watches: TrackedMutex<HashMap<String, notify::Watch>>,
     /// Cross-workspace channels (#271): human-connected sets of two-or-more
-    /// agent panes that may span different groups, keyed by channel id. Same
-    /// lifetime class as `watches` — in-memory only, no persistence across a
-    /// restart (see the design note's persistence rationale). One OS
+    /// agent panes that may span different groups, keyed by channel id.
+    /// In-memory only, no persistence across a restart (see the design note's
+    /// persistence rationale). One OS
     /// process / one registry means "cross-workspace" is just shared state
     /// here, not a second transport.
     pub(super) channels: TrackedMutex<HashMap<String, Channel>>,
@@ -811,7 +792,6 @@ impl OrchRegistry {
             queue_pressure: Arc::new(TrackedMutex::new("queue_pressure", HashMap::new())),
             queue_depth_emitted: Arc::new(TrackedMutex::new("queue_depth_emitted", (Vec::new(), 0))),
             unconfirmed_pending: Arc::new(TrackedMutex::new("unconfirmed_pending", HashMap::new())),
-            orch_notice_inbox: Arc::new(TrackedMutex::new("orch_notice_inbox", HashMap::new())),
             tasks_lock: TrackedMutex::new_ranked("tasks_lock", lockorder::TASKS, ()),
             questions_lock: TrackedMutex::new_ranked("questions_lock", lockorder::QUESTIONS, ()),
             needs_you_lock: TrackedMutex::new_ranked("needs_you_lock", lockorder::NEEDS_YOU, ()),
@@ -836,7 +816,6 @@ impl OrchRegistry {
             claude_projects_dir: TrackedMutex::new("claude_projects_dir", None),
             codex_home_override: TrackedMutex::new("codex_home_override", None),
             audit_skips_notified: TrackedMutex::new("audit_skips_notified", HashMap::new()),
-            watches: TrackedMutex::new("watches", HashMap::new()),
             channels: TrackedMutex::new("channels", HashMap::new()),
             agent_channel: TrackedMutex::new("agent_channel", HashMap::new()),
             channel_seq: AtomicU32::new(0),

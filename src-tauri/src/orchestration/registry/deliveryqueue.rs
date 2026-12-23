@@ -154,7 +154,6 @@ impl OrchRegistry {
                         payload: queue::QueuedPayload::Text(text.to_string()),
                         reason, enqueued_ms: now_ms(), coalesced: 0,
                         group: Some(group.clone()),
-                        to_orchestrator: target.is_orchestrator,
                         session_id: target.session_id,
                         delivery_kind: kind,
                     });
@@ -598,80 +597,22 @@ impl OrchRegistry {
         // In practice every entry in one pane's queue shares the same
         // target — named from the last (most recent) entry.
         if let Some(last) = entries.last() {
-            let target_is_orchestrator =
-                self.agent(&last.agent_id).map(|a| a.role == Role::Orchestrator).unwrap_or(false);
-            self.notify_queue(group, &last.agent_id, target_is_orchestrator,
+            self.notify_queue(group, &last.agent_id,
                 &queue::dropped_notice(&last.agent_id, entries.len(), reason));
         }
     }
 
-    /// Best-effort notice for a queue event (#445) — same suppression
-    /// discipline as every other delivery notice: never to an
-    /// orchestrator-target pane (a notice about a delivery to the
-    /// orchestrator is itself a delivery to the orchestrator — a loop) or a
-    /// paused group, and every suppression leaves a `notice-suppressed`
-    /// audit line so it's discoverable after the fact instead of silently
-    /// vanishing (the routed #451 finding this issue also owns).
-    ///
-    /// **#578: suppressed as a delivery is no longer discarded as
-    /// information.** The orchestrator-target branch parks the notice in
-    /// [`OrchRegistry::orch_notice_inbox`] and the text goes into the audit
-    /// line, so the same fact reaches the orchestrator on its next MCP tool
-    /// result ([`HoldChannel::OrchestratorInbox`]) without anything ever
-    /// being typed into the blocked pane. The suppression itself is
-    /// unchanged — that is the point: the loop the early return prevents is
-    /// real, and the fix is a channel that is not a delivery, not a relaxed
-    /// gate.
+    /// Best-effort notice for a queue event (#445). No pane receives it: the
+    /// group's orchestrator was the only recipient, and none exists now. The
+    /// one trace left is the `notice-suppressed` audit line for a paused
+    /// group, so a notice that would have been held back is still
+    /// discoverable after the fact.
     #[doc(hidden)] // pub for integration tests
-    pub fn notify_queue(&self, group: &GroupId, agent_id: &str, target_is_orchestrator: bool, text: &str) {
-        if target_is_orchestrator {
-            self.orch_notice_inbox
-                .lock_safe()
-                .entry(group.clone())
-                .or_default()
-                .park(text);
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({
-                    "kind": "queue", "to": agent_id, "reason": "target-is-orchestrator",
-                    // #578: the two fields that make this line a RECORD of the
-                    // notice rather than a record that one existed — the relay
-                    // is in memory, so after a restart this is all there is.
-                    "parked": true,
-                    "text": text.chars().take(NOTICE_AUDIT_TEXT_CAP).collect::<String>(),
-                }));
-            return;
-        }
+    pub fn notify_queue(&self, group: &GroupId, agent_id: &str, _text: &str) {
         if self.is_paused(group) {
-            // **Reached only by a non-orchestrator target**, because the branch
-            // above returns first, and that order is deliberate (review NB2).
-            // An orchestrator-target notice raised while the group is paused —
-            // `note_queue_capacity` on the orchestrator's own pane is the live
-            // path — IS parked, and should be: a pause suppresses DELIVERIES,
-            // and the relay is not one. A paused orchestrator can still call
-            // tools, and its own pane's queue pressure is precisely what it
-            // should learn about while everything else is held.
-            //
-            // What follows is therefore about a WORKER target during a pause.
-            // Deliberately NOT parked (#578), and #615 sharpened the reason
-            // rather than weakening it. Since option 2 (enqueue-while-paused)
-            // a pause is a DELAY, not a discard: the deliveries behind it sit
-            // in the pane's durable queue and are flushed in arrival order at
-            // resume, with `flush_header_text` announcing them then. So a
-            // queue notice suppressed here describes an event whose payload is
-            // safe and which the resume flush reports IN TIME and accurately;
-            // relaying it minutes later, out of a parked buffer, would say
-            // "queued" about a delivery that has since landed.
-            //
-            // The one loss a pause on this build can still cause — a pane
-            // already at `queue::QUEUE_MAX_PER_PANE` refusing admissions for as
-            // long as the pause lasts — has its own channel in
-            // `announce_pause_suppression` (and its badge fallback), so parking
-            // here would be a second report of a fact that already has one.
             self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
                 json!({ "kind": "queue", "to": agent_id, "reason": "group-paused" }));
-            return;
         }
-        let _ = self.deliver_to_orchestrator(group, text, brand::AUDIT_ACTOR);
     }
 
     /// #563: re-read `pty_id`'s queue depth and, if its capacity state has
@@ -791,14 +732,9 @@ impl OrchRegistry {
             if existing.is_none() || ours {
                 self.mark_stranded(group, &agent_id, Some(blocker));
             }
-            let target_is_orchestrator =
-                self.agent(&agent_id).map(|a| a.role == Role::Orchestrator).unwrap_or(false);
-            // Suppressed on an orchestrator target (and audited as such) — which is
-            // exactly why the badge above is raised first and unconditionally.
-            // Terminates: the only notice this can generate is one delivery to the
-            // orchestrator's own pane, and a pressure reading on THAT pane
-            // suppresses here rather than sending a third.
-            self.notify_queue(group, &agent_id, target_is_orchestrator, &text);
+            // The badge above is raised first and unconditionally; the notice
+            // has no recipient.
+            self.notify_queue(group, &agent_id, &text);
         }
         // #658: this ONE transition — the pane was at its cap and its depth has
         // now come back down — is the first moment loomux can tell the pane
@@ -1246,18 +1182,15 @@ impl OrchRegistry {
 
     /// The durable identity of a delivery target (#467), resolved at
     /// admission because that is the only moment the agent is guaranteed to
-    /// still exist. See `QueuedDelivery::to_orchestrator`/`session_id` for
+    /// still exist. See `QueuedDelivery::session_id` for
     /// why neither `pty_id` nor `agent_id` can serve. An unknown agent
     /// (integration tests seeding a queue for a pane with no roster entry)
     /// resolves to "no durable identity", which surfaces as an orphan —
     /// the safe direction.
     pub(in crate::orchestration) fn durable_target(&self, agent_id: &str) -> DurableTarget {
         match self.agent(agent_id) {
-            Some(a) => DurableTarget {
-                is_orchestrator: a.role == Role::Orchestrator,
-                session_id: a.session_id.clone(),
-            },
-            None => DurableTarget { is_orchestrator: false, session_id: None },
+            Some(a) => DurableTarget { session_id: a.session_id.clone() },
+            None => DurableTarget { session_id: None },
         }
     }
 
@@ -1291,16 +1224,15 @@ impl OrchRegistry {
     /// may not deliver, enqueue, or otherwise re-enter recovery.**
     /// `std::sync::Mutex` is not reentrant, so a re-entry on THIS thread
     /// deadlocks rather than looping. Auditing is fine (file I/O, no
-    /// callback); notices are not, which is why every notice is collected
-    /// and sent in phase 2, after the guard drops.
+    /// callback); a delivery is not.
     ///
     /// The snapshot file is NOT deleted here, and `persist_queues` writes
     /// staged entries back out alongside the live ones — so recovery is
     /// re-runnable across any number of restarts (review round 1, finding 1).
     pub(in crate::orchestration) fn recover_persisted_queue(&self, group: &GroupId) {
-        // ---- phase 1: under the guard, everything another thread must not
-        // observe half-done (the seed, and staging itself) ----
-        let notices: Vec<String> = {
+        // Under the guard: everything another thread must not observe
+        // half-done (the seed, and staging itself).
+        {
             let mut recovered = self.recovered_groups.lock_safe();
             if !recovered.insert(group.clone()) {
                 return;
@@ -1367,7 +1299,6 @@ impl OrchRegistry {
                 (cur < high).then_some(high)
             });
             let split = queue::split_recovered(entries);
-            let mut notices = Vec::new();
             // **These audit lines are deliberately NOT terminal for the
             // orphan scan** (review round 1, finding 1). The previous
             // version closed each recovered id at STAGE time — which made
@@ -1393,19 +1324,11 @@ impl OrchRegistry {
                 }));
             }
             if !split.markers.is_empty() {
-                notices.push(queue::stranded_lost_notice(split.markers.len()));
                 self.recovered_markers.lock_safe().insert(group.clone(), split.markers);
             }
             if !split.replayable.is_empty() {
                 self.recovered_queue.lock_safe().insert(group.clone(), split.replayable);
             }
-            notices
-        };
-        // ---- phase 2: guard released. A notice is a delivery, a delivery
-        // enqueues, an enqueue persists, and persisting calls back into this
-        // function — which is exactly why it cannot happen above. ----
-        for n in notices {
-            let _ = self.deliver_to_orchestrator(group, &n, brand::AUDIT_ACTOR);
         }
     }
 
@@ -1428,19 +1351,18 @@ impl OrchRegistry {
         &self,
         group: &GroupId,
         agent_id: &str,
-        target_is_orchestrator: bool,
         confirmed: bool,
         eaten: bool,
         delivery_id: u64,
     ) {
-        if !should_notify_unconfirmed(target_is_orchestrator, confirmed) {
+        if !should_notify_unconfirmed(confirmed) {
             // #445: every suppression path leaves a trace — a suppressed
             // notification must be discoverable after the fact, never just
             // vanish (the routed #451 finding this issue also owns).
             self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
                 "kind": "unconfirmed-delivery", "to": agent_id, "delivery_id": delivery_id,
                 "eaten": eaten,
-                "reason": if target_is_orchestrator { "target-is-orchestrator" } else { "already-confirmed" },
+                "reason": "already-confirmed",
             }));
             return;
         }
@@ -1615,26 +1537,14 @@ impl OrchRegistry {
             }));
             return;
         }
-        // rev-13 N4: the record follows the attempt, and says whether it
-        // landed. Auditing first and discarding the result asserts a notice
-        // that a dead/unbound orchestrator never received — and coalescing
-        // makes that one false record stand for every id in the batch at once.
-        // `deliver_to_orchestrator`'s "no live orchestrator" branch audits
-        // nothing of its own, so this is the only place it can be recorded.
-        // Same shape as #569's `pause-suppression-notice`.
-        // #585: the wording follows the bucket, so "was LOST, re-send it" can
-        // only ever be said about ids actually read as eaten. The audit keeps
-        // `eaten` too, so "how often is a delivery actually eaten?" stays
-        // greppable apart from "how often is one merely unconfirmed?".
-        let text = if eaten {
-            delivery_eaten_notice(agent_id, &ids)
-        } else {
-            unconfirmed_delivery_notice(agent_id, &ids)
-        };
-        let outcome = self.deliver_to_orchestrator(group, &text, brand::AUDIT_ACTOR);
+        // The notice has no recipient: the group's orchestrator was the only
+        // one, and none exists now. The audit line stays, so the alarm is still
+        // discoverable. It keeps `eaten`, so "how often is a delivery actually
+        // eaten?" stays greppable apart from "how often is one merely
+        // unconfirmed?".
         self.audit(group, brand::AUDIT_ACTOR, "delivery-unconfirmed-notice", json!({
             "to": agent_id, "delivery_ids": ids, "coalesced": ids.len(), "eaten": eaten,
-            "delivered": outcome.is_ok(), "error": outcome.as_ref().err(),
+            "delivered": false, "error": "no recipient",
         }));
     }
 
@@ -1655,19 +1565,13 @@ impl OrchRegistry {
     /// per delivery, from the late-confirmation monitor, only when a
     /// `failed` alarm had actually fired for this exact delivery.
     #[doc(hidden)] // pub for integration tests
-    pub fn notify_delivery_confirmed_late(&self, group: &GroupId, agent_id: &str, target_is_orchestrator: bool) {
-        if target_is_orchestrator {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "delivery-confirmed-late", "to": agent_id, "reason": "target-is-orchestrator" }));
-            return;
-        }
+    pub fn notify_delivery_confirmed_late(&self, group: &GroupId, agent_id: &str) {
         if self.is_paused(group) {
             self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
                 json!({ "kind": "delivery-confirmed-late", "to": agent_id, "reason": "group-paused" }));
             return;
         }
         self.audit(group, brand::AUDIT_ACTOR, "delivery-confirmed-late-notice", json!({ "to": agent_id }));
-        let _ = self.deliver_to_orchestrator(group, &delivery_confirmed_late_notice(agent_id), brand::AUDIT_ACTOR);
     }
 }
 

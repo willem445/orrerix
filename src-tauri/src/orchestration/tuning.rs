@@ -235,22 +235,12 @@ pub(in crate::orchestration) const READY_POLL: Duration = Duration::from_millis(
 // Copilot autopilot consent (#101/#179): a group copilot agent is launched with
 // `--autopilot`, which makes copilot open an "Enable autopilot mode" dialog the
 // first time a message is submitted (NOT at boot — verified live on 1.0.69: a
-// fresh pane paints a normal input box). The kickoff path answers it
-// deterministically (Enter on the default "Enable all permissions") right AFTER
-// the first submit, which both enables autopilot and lets the just-submitted
-// brief proceed. Fail-soft: if the dialog never appears, delivery proceeds.
-/// How long to watch for the consent dialog after the kickoff submit before
-/// giving up and letting the submit retries carry on. Tuned to the GROUP
-/// path, where the dialog-triggering submit is loomux's own kickoff Enter —
-/// fired within milliseconds of this watch starting.
-#[doc(hidden)] // pub for integration tests
-pub const AUTOPILOT_DIALOG_WAIT: Duration = Duration::from_secs(12);
-/// How long a SOLO pane's watcher watches for the consent dialog (#364) before
-/// giving up. Far longer than [`AUTOPILOT_DIALOG_WAIT`] because the
-/// dialog-triggering submit here is the HUMAN's own first message — there is
-/// no programmatic Enter to key the wait off, so it must tolerate however long
-/// a person takes to read a freshly booted pane and type into it, not just the
-/// group path's near-instant follow-through.
+// fresh pane paints a normal input box).
+/// How long a solo pane's watcher watches for the consent dialog (#364) before
+/// giving up. The dialog-triggering submit is the HUMAN's own first message —
+/// there is no programmatic Enter to key the wait off — so the wait must
+/// tolerate however long a person takes to read a freshly booted pane and type
+/// into it. Fail-soft: if the dialog never appears, the watcher just ends.
 #[doc(hidden)] // pub for integration tests
 pub const SOLO_AUTOPILOT_DIALOG_WAIT: Duration = Duration::from_secs(600);
 

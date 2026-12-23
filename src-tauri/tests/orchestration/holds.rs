@@ -624,7 +624,6 @@ fn queued_at(id: u64, enqueued_ms: u64) -> queue::QueuedDelivery {
         enqueued_ms,
         coalesced: 0,
         group: Some(parse_gid("g1")),
-        to_orchestrator: false,
         session_id: None,
         delivery_kind: Delivery::MidSession,
     }

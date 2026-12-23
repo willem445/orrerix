@@ -79,12 +79,10 @@ pub fn copilot_autopilot_prompt_detected(tail: &str) -> bool {
     t.contains("enable autopilot mode") && t.contains("enable all permissions")
 }
 
-/// Whether a delivery should attempt the copilot autopilot-consent confirm.
-/// A *kickoff* (fresh boot OR resume, #364) of an *unattended copilot* agent
-/// can show the "Enable autopilot mode" dialog — a mid-session delivery is
-/// long past boot and never shows it — so only mid-session skips the
-/// (fail-soft, up to `AUTOPILOT_DIALOG_WAIT`) watch. Pure so the gate is
-/// unit-testable without a live pty.
+/// Whether a pane should attempt the copilot autopilot-consent confirm. Only an
+/// *unattended copilot* pane at its *kickoff* (the first submit) can show the
+/// "Enable autopilot mode" dialog. Pure so the gate is unit-testable without a
+/// live pty.
 pub fn should_confirm_copilot_autopilot(cli: &str, unattended: bool, is_kickoff: bool) -> bool {
     is_kickoff && unattended && cli == "copilot"
 }

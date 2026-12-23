@@ -111,7 +111,6 @@ impl OrchRegistry {
             // out of and which pane it was for, to audit and surface the
             // loss instead of dropping it quietly.
             group: Some(group.clone()),
-            to_orchestrator: target.is_orchestrator,
             session_id: target.session_id.clone(),
             // #620: a marker is an Enter press against text ALREADY in the
             // pane's input box — the boot it might once have been part of is
@@ -533,15 +532,12 @@ impl OrchRegistry {
         }
     }
 
-    pub fn latch_question_held(&self, agent_id: &str) {
-        self.attn_question_held.lock_safe().insert(agent_id.to_string());
-    }
-
-    /// Releases [`Self::latch_question_held`]. Called unconditionally from
-    /// `deliver_now`'s `emit_held_cleared` closure whenever ANY hold in that
-    /// function clears (Typing/BoxOccupied included) — safe because removing
-    /// an id the latch was never holding for is a no-op; see
-    /// `attn_question_held`'s doc for why that can't race a different hold.
+    /// Releases the question latch in `attn_question_held`. Called
+    /// unconditionally from `deliver_now`'s `emit_held_cleared` closure
+    /// whenever ANY hold in that function clears (Typing/BoxOccupied included)
+    /// — safe because removing an id the latch was never holding for is a
+    /// no-op; see `attn_question_held`'s doc for why that can't race a
+    /// different hold.
     pub fn unlatch_question_held(&self, agent_id: &str) {
         self.attn_question_held.lock_safe().remove(agent_id);
     }
@@ -865,9 +861,6 @@ impl OrchRegistry {
         // inversion is all a deadlock needs. `queue_snapshot` does release its
         // guard before returning, so this is discipline rather than a live bug,
         // which is exactly when it is cheap to keep.
-        let target_is_orchestrator = self
-            .agent(agent_id)
-            .is_some_and(|a| a.role == Role::Orchestrator);
         let entries = self.queue_snapshot(pty_id);
         let notices = queue::queued_notice_count(&entries);
         if notices == 0 {
@@ -920,7 +913,6 @@ impl OrchRegistry {
         self.notify_queue(
             group,
             agent_id,
-            target_is_orchestrator,
             &undeliverable_notice(agent_id, notices, entries.len(), minutes, cause),
         );
     }

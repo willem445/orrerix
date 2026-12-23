@@ -298,9 +298,6 @@ impl OrchRegistry {
         {
             let mut agents = self.agents.lock_safe();
             let a = agents.get_mut(agent_id).ok_or("unknown agent")?;
-            if a.role != Role::Solo {
-                return Err("solo_bind is only for standalone panes".into());
-            }
             a.pty_id = Some(pty_id);
             a.status = AgentStatus::Running;
         }
@@ -485,14 +482,12 @@ impl OrchRegistry {
         format!("session {session:?} is already held by live pane {holder}; one transcript belongs to one pane")
     }
 
-    /// Human-only (#3831): record the session id of a solo or lead pane whose
+    /// Human-only (#3831): record the session id of a solo pane whose
     /// CLI named it after the pane was registered — claude and pi name theirs
     /// at launch, so a pane bound after its spawn already has one, and codex,
     /// opencode and copilot learn theirs later.
     ///
-    /// Only a `Role::Solo` or `Role::Lead` entry takes one: a delegate learns
-    /// its session from its own CLI through the watcher, and this door must not
-    /// give it a second source. The same id again is a success that changes
+    /// The same id again is a success that changes
     /// nothing: a restored pane re-reports the session its entry already holds. A
     /// different id on record is refused and never overwritten. An id that is not
     /// one path component is refused, because the usage reader builds a transcript
@@ -500,8 +495,7 @@ impl OrchRegistry {
     ///
     /// A solo pane is NOT persisted. `__solo__` has no roster: `agents.json` in
     /// a group directory is read as that group's roster, and a solo pane is the
-    /// human's own pane, not a member of anything. A lead's row is already
-    /// persisted by `lead_prepare`, so its session is written back to that row.
+    /// human's own pane, not a member of anything.
     pub fn human_pane_session(&self, agent_id: &str, session_id: &str) -> Result<(), String> {
         PathSegment::parse(session_id).map_err(|e| format!("invalid session id {session_id:?}: {e}"))?;
         let entry = {
@@ -513,9 +507,6 @@ impl OrchRegistry {
                 return Err(Self::session_held_error(session_id, &holder));
             }
             let a = agents.get_mut(agent_id).ok_or("unknown agent")?;
-            if !matches!(a.role, Role::Solo | Role::Lead) {
-                return Err("human_pane_session is only for solo and lead panes".into());
-            }
             if let Some(existing) = a.session_id.as_deref() {
                 // The same id again is the session the entry already holds — a restored
                 // pane re-reporting it. Nothing changes, so nothing is audited or written.
@@ -528,25 +519,8 @@ impl OrchRegistry {
             a.clone()
         };
         self.audit(&entry.group, "human", "session-learned", json!({ "agent": agent_id, "session": session_id }));
-        if entry.role == Role::Lead {
-            self.persist_agent_record(&entry, "running");
-        }
         Ok(())
     }
-
-    // ---------- lead panes (#2519) ----------
-    //
-    // A lead is a human-launched pane like a solo one — orrerix never builds
-    // its command line, the launcher does, and `lead_prepare` runs BEFORE the
-    // CLI boots so its MCP flags can be appended to that line. What it is not
-    // is a solo pane: it is the ROOT of a real, freshly-minted orchestration
-    // group whose delegates report into it. So the two halves below are
-    // deliberately borrowed from different places — the group mint from
-    // `create_orchestration_group`, the identity/flag half from
-    // `solo_prepare` — rather than either being copied.
-    //
-    // See `docs/design/lead-pane.md` for the class, the surface and the
-    // consent argument.
 
     /// **Type a [`ForkSeam::Slash`] fork into a just-opened Solo fork pane**
     /// (#3898) — copilot's `/fork <marker>`, delivered into the NEW pane the
@@ -577,9 +551,6 @@ impl OrchRegistry {
         let (cli, pty, group) = {
             let agents = self.agents.lock_safe();
             let a = agents.get(agent_id).ok_or("unknown agent")?;
-            if a.role != Role::Solo {
-                return Err("a typed fork is only for a standalone pane".into());
-            }
             (a.solo_cli.clone().unwrap_or_default(), a.pty_id, a.group.clone())
         };
         let Some(pty) = pty else {

@@ -438,28 +438,12 @@ pub struct QueuedDelivery {
     /// here: no recorded identity, matches nothing, never joined onto a path.
     #[serde(default, deserialize_with = "lenient_group_id")]
     pub group: Option<crate::groupid::GroupId>,
-    /// #467: whether the target was this group's orchestrator — the one
-    /// delivery target with an identity that outlives a restart.
-    ///
-    /// Neither of the obvious keys does: `pty_id` is re-minted by the
-    /// terminal layer on every restore, and `agent_id` — while it no longer
-    /// RECYCLES (#524 made the counter durable, so an old id can never name
-    /// a *different* agent) — still names nothing LIVE after a restart,
-    /// because a restore spawns a fresh agent with a fresh id rather than
-    /// reviving the old one. So #468's own filing — "`agent_id` is kept so
-    /// a durable follow-up could rebind by agent (durable across a
-    /// restore)" — does not hold and is not what this implements. Its
-    /// failure mode is simply better now: an id-keyed rebind would find no
-    /// target rather than the WRONG target. A group has exactly one
-    /// orchestrator, so "was this addressed to the orchestrator" survives
-    /// the restart even though the name it was addressed by does not.
-    #[serde(default)]
-    pub to_orchestrator: bool,
     /// #467: the target agent's CLI conversation session id, when it had
-    /// one. This is the durable identity for a NON-orchestrator target:
-    /// `spawn_agent(resume_session, cwd)` reopens exactly this session, and
-    /// the resumed pane is the same worker in every sense that matters to a
-    /// delivery that was addressed to it before the restart. `None` for a
+    /// one. This is the durable identity of a delivery's target: a pane
+    /// that resumes exactly this session is the same agent in every sense
+    /// that matters to a delivery addressed to it before the restart.
+    /// Snapshots written by older builds also carry a `to_orchestrator` key;
+    /// serde ignores it. `None` for a
     /// copilot pane that had not yet minted its id, and for any target
     /// whose entry predates this field — both surface as orphans instead.
     #[serde(default)]
@@ -487,7 +471,7 @@ pub struct QueuedDelivery {
     /// rather than reinstating whatever kind is on disk. That is deliberate,
     /// not an oversight: the boot this kind describes belongs to a pane that
     /// no longer exists (`pty_id` is re-minted at restore and `agent_id` names
-    /// nothing live — see `to_orchestrator` above), the pane it re-binds to
+    /// nothing live — see `session_id` above), the pane it re-binds to
     /// gets its OWN `ResumeKickoff` delivery for the boot it really did just
     /// perform, and re-arming `confirm_autopilot` across a restart would fire
     /// a stray Enter at a dialog nobody is waiting on — the same reasoning
@@ -1818,17 +1802,11 @@ pub fn scan_archive(text: &str) -> Vec<ArchiveLine<'_>> {
 
 /// Whether a recovered entry has a durable identity to re-bind to when
 /// `agent` comes back (#467). Pure so the matching rule is stated in one
-/// place and tested directly, rather than being an `if` buried in a bind
-/// callback: an entry re-binds when it was addressed to this group's
-/// orchestrator and `agent` IS that orchestrator, or when both carry the
-/// SAME non-empty CLI session id. Everything else — including two entries
-/// that merely share an `agent_id`, which a restore never revives (#524
-/// stopped it naming a different agent; it still names no live one) and
-/// which therefore proves nothing — does not match.
-pub fn rebinds_to(entry: &QueuedDelivery, agent_is_orchestrator: bool, agent_session: Option<&str>) -> bool {
-    if entry.to_orchestrator && agent_is_orchestrator {
-        return true;
-    }
+/// place and tested directly: an entry re-binds when both it and the pane
+/// carry the SAME non-empty CLI session id. Everything else — including two
+/// entries that merely share an `agent_id`, which a restore never revives
+/// and which therefore proves nothing — does not match.
+pub fn rebinds_to(entry: &QueuedDelivery, agent_session: Option<&str>) -> bool {
     match (entry.session_id.as_deref(), agent_session) {
         (Some(a), Some(b)) => !a.is_empty() && a == b,
         _ => false,
@@ -2098,7 +2076,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         }
@@ -2147,7 +2124,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         });
@@ -2401,7 +2377,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         }
@@ -2877,7 +2852,7 @@ mod tests {
     #[test]
     fn an_entry_from_an_older_build_parses_but_has_no_durable_identity() {
         // Forward compatibility in the safe direction: a snapshot written
-        // before `group`/`to_orchestrator`/`session_id` existed must still
+        // before `group`/`session_id` existed must still
         // read back (so its payload is surfaced as an orphan) while matching
         // nothing (so it is never replayed into a pane it wasn't for).
         let legacy = serde_json::json!({
@@ -2892,7 +2867,7 @@ mod tests {
         let (back, skipped) = parse_snapshot(&legacy.to_string());
         assert_eq!((back.len(), skipped), (1, 0));
         assert_eq!(back[0].delivery.payload.text(), Some("hello"));
-        assert!(!rebinds_to(&back[0].delivery, true, Some("some-session")),
+        assert!(!rebinds_to(&back[0].delivery, Some("some-session")),
             "an entry with no recorded identity must match nothing, not everything");
     }
 
@@ -2913,26 +2888,41 @@ mod tests {
     }
 
     #[test]
-    fn rebinding_matches_the_orchestrator_or_the_same_session_and_nothing_else() {
-        let to_orch = QueuedDelivery { to_orchestrator: true, ..text_entry(1, "x") };
-        let to_worker = QueuedDelivery { session_id: Some("sess-a".into()), ..text_entry(2, "x") };
+    fn rebinding_matches_the_same_session_and_nothing_else() {
+        let to_pane = QueuedDelivery { session_id: Some("sess-a".into()), ..text_entry(2, "x") };
 
-        assert!(rebinds_to(&to_orch, true, None), "the group's one orchestrator is a durable target");
-        assert!(!rebinds_to(&to_orch, false, Some("sess-a")),
-            "an orchestrator-targeted entry must not land in a worker pane");
-        assert!(rebinds_to(&to_worker, false, Some("sess-a")), "same resumed session = same worker");
-        assert!(!rebinds_to(&to_worker, false, Some("sess-b")), "a different session is a different pane");
-        assert!(!rebinds_to(&to_worker, false, None), "a pane with no session id matches nothing");
-        assert!(!rebinds_to(&to_worker, true, None),
-            "being the orchestrator does not entitle a pane to a worker's backlog");
+        assert!(rebinds_to(&to_pane, Some("sess-a")), "same resumed session = same agent");
+        assert!(!rebinds_to(&to_pane, Some("sess-b")), "a different session is a different pane");
+        assert!(!rebinds_to(&to_pane, None), "a pane with no session id matches nothing");
 
         // `agent_id` is deliberately NOT a key: a restore never revives one
         // (and since #524 never re-mints one either), so two entries sharing
         // one prove nothing about a live pane. Both entries here carry
         // agent_id "w-1" (from `text_entry`) and neither matches on it.
         let anonymous = QueuedDelivery { session_id: Some(String::new()), ..text_entry(3, "x") };
-        assert!(!rebinds_to(&anonymous, false, Some("")),
+        assert!(!rebinds_to(&anonymous, Some("")),
             "two empty session ids are not a match — they are two absences");
+    }
+
+    #[test]
+    fn a_snapshot_entry_that_still_carries_to_orchestrator_decodes_and_ignores_it() {
+        // Builds before the orchestrator was removed wrote `to_orchestrator`.
+        // The key is gone from the struct and serde ignores it, so the entry
+        // still reads back with its session id intact.
+        let old = serde_json::json!({
+            "version": SNAPSHOT_VERSION,
+            "written_ms": 1,
+            "entries": [{
+                "pty_id": 9, "id": 1, "agent_id": "w-1", "from": "orch-1",
+                "payload": { "kind": "text", "text": "hello" },
+                "reason": "arrival", "enqueued_ms": 5, "coalesced": 0,
+                "group": "g-1", "to_orchestrator": true, "session_id": "sess-a",
+            }],
+        });
+        let (back, skipped) = parse_snapshot(&old.to_string());
+        assert_eq!((back.len(), skipped), (1, 0), "an old entry must decode, not be skipped");
+        assert_eq!(back[0].delivery.payload.text(), Some("hello"));
+        assert!(rebinds_to(&back[0].delivery, Some("sess-a")), "the session id survives the ignored key");
     }
 
     #[test]

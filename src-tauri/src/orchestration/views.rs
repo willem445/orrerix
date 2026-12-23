@@ -105,7 +105,7 @@ use loomux_engine::published::{Published, Stamped};
 
 use crate::obs::LockExt;
 
-use super::{mergeqview, GroupId, OrchRegistry, USAGE_POLL_MAX_AGE};
+use super::{GroupId, OrchRegistry, USAGE_POLL_MAX_AGE};
 
 /// How often the publisher recomputes. Equal to `USAGE_POLL_MAX_AGE`, so a
 /// payload served to the group view's 2 s poll is never staler than the memo
@@ -277,18 +277,6 @@ impl ViewPublisher {
     /// claim in a doc comment and becomes something a test refuses to let drift.
     pub fn load(&self) -> Arc<Stamped<ViewSnapshot>> {
         self.published.load()
-    }
-
-    /// Stamp a group's view lease at `now`. Called by `orch_group_view` before
-    /// it reads, so the tier the caller is about to ask for keeps being
-    /// computed for as long as it keeps asking.
-    pub fn note_view_lease_at(&self, group: &GroupId, now: Instant) {
-        self.leases.lock_safe().insert(group.clone(), now);
-    }
-
-    /// [`ViewPublisher::note_view_lease_at`] at the current instant.
-    pub fn note_view_lease(&self, group: &GroupId) {
-        self.note_view_lease_at(group, Instant::now());
     }
 
     /// Stamp a group's STRIP lease at `now` — the tab strip naming a group it
@@ -471,106 +459,6 @@ impl ViewPublisher {
         self.publish_pass_at(reg, Instant::now());
     }
 
-    /// Recompute exactly ONE group and republish, keeping every other group's
-    /// entry (and its own stamp) untouched.
-    ///
-    /// This is the write-side nudge: a mutating command calls it after its own
-    /// write lands, on its own pool thread, so the view's follow-up `load()`
-    /// cannot read the pre-toggle state. It is `usage_memo`'s "invalidate where
-    /// being late is wrong" rule applied to writes rather than to a memo — the
-    /// group view re-reads immediately after every toggle, and a toggle that
-    /// visibly snaps back for a tick is a bug report, not a stale panel.
-    ///
-    /// The group keeps whatever tier it is entitled to: nudging does not grant
-    /// a view lease, so a mutation from the MCP side on an unviewed group stays
-    /// a strip-tier recompute.
-    pub fn publish_group_at(&self, reg: &OrchRegistry, group: &GroupId, now: Instant) {
-        // A well-formed id the registry does not know produces no entry
-        // (#1625 review N4). `publish_pass_at` only ever inserts registry-known
-        // ids, so without this a nudge after a refused write on an unknown
-        // group would add a phantom that `orch_strip_view` lists and whose
-        // stamp its oldest-age `min_by_key` weighs, until the next full pass
-        // dropped it. Self-healing within a tick, but it is a group the app
-        // does not have, so it should never be published at all.
-        // ...unless a tab strip has named it: a restored orchestration is not
-        // in `groups` and is still a group the UI is entitled to see.
-        if reg.group(group.as_str()).is_none()
-            && !self
-                .strip_leases
-                .lock_safe()
-                .get(group)
-                .is_some_and(|at| {
-                    now.saturating_duration_since(*at).as_millis() as u64 <= STRIP_LEASE_MS
-                })
-        {
-            return;
-        }
-        let leased = self.has_view_lease_at(group, now);
-        let started = Instant::now();
-        // Named apart from the `previous` SNAPSHOT taken under the swap lock
-        // below: this one is read before the compute (it is what a busy section
-        // falls back to), that one decides the later-stamp-wins race.
-        let prior = self.published.load();
-        let prev_group = prior.value.groups.get(group).map(|g| g.as_ref());
-        let view = Arc::new(self.compute_group(reg, group, leased, now, prev_group));
-        // The same rule as the full pass: an all-`Null` entry stamped fresh
-        // asserts "this group has nothing" where absence says "ask again
-        // shortly". A nudge that cannot read is a nudge that publishes nothing.
-        if view.partial && prev_group.is_none() {
-            return;
-        }
-        let compute_ms = elapsed_ms(started);
-
-        // Under the same lock as a full pass, taken AFTER the compute, and
-        // obeying THE SAME later-stamp-wins rule.
-        //
-        // Inserting unconditionally here was a real lost update, not a
-        // cosmetic asymmetry (#1625 review B2). Two nudges overlap whenever a
-        // human clicks twice: the first may be computing a leased group's
-        // view tier — a `merge_queue.json` read, a `workflow.yml` parse and a
-        // cold default-branch resolution, which `orch_workflow_status`'s own
-        // doc puts at 2-4 blocking `git` spawns — while the second's compute
-        // is warm and finishes first. The slow one then landed last and
-        // published sections it had read BEFORE the second write, reverting
-        // the toggle the human just clicked and dragging `computed_at`
-        // backwards with it. That is precisely what this nudge exists to
-        // prevent the group view from re-reading.
-        //
-        // Keeping a later entry is strictly safe: a nudge runs only AFTER its
-        // own write has returned, so any entry stamped later than this one was
-        // computed after that write landed and already contains it.
-        let _swap = self.publish_lock.lock_safe();
-        let previous = self.published.load();
-        if previous
-            .value
-            .groups
-            .get(group)
-            .is_some_and(|prev| prev.computed_at > view.computed_at)
-        {
-            // Nothing to publish, and deliberately no store: an identical
-            // republish would bump `seq`, and a reader comparing `seq` would
-            // read that as a new publication when nothing moved.
-            return;
-        }
-        // Shallow: every other group is an `Arc` clone, not a payload copy.
-        let mut groups: HashMap<GroupId, Arc<GroupView>> = previous.value.groups.clone();
-        groups.insert(group.clone(), view);
-        // Re-derived over the whole map rather than inherited from the previous
-        // snapshot: this nudge may be exactly the republish that CLEARS the only
-        // partial group, and carrying the old flag forward would leave the strip
-        // claiming a partial that no longer exists.
-        let partial = groups.values().any(|g| g.partial);
-        self.published.store(ViewSnapshot { groups, partial }, compute_ms);
-    }
-
-    /// [`ViewPublisher::publish_group_at`] at the current instant — the call
-    /// every mutating command appends after its own write returns, on its own
-    /// pool thread, so no registry guard from that write is still held when the
-    /// recompute takes its own locks.
-    pub fn publish_group_now(&self, reg: &OrchRegistry, group: &GroupId) {
-        self.publish_group_at(reg, group, Instant::now());
-    }
-
     /// Compute one group's payloads, view tier included iff `leased`.
     ///
     /// Every section is the SAME registry call its command makes today — the
@@ -632,11 +520,9 @@ impl ViewPublisher {
         let started = Instant::now();
         let partial = Cell::new(false);
 
-        let summary = Self::section(
-            &partial,
-            || previous.map(|p| p.summary.clone()).unwrap_or(Value::Null),
-            || reg.group_summary(group),
-        );
+        // The roster summary is not published any more: no group has a roster to
+        // summarise, and the frontend reads it as optional.
+        let summary = Value::Null;
         let usage = Self::section(
             &partial,
             || previous.map(|p| p.usage.clone()).unwrap_or(Value::Null),
@@ -655,67 +541,8 @@ impl ViewPublisher {
         // `view: None` is not a new degrade: it is the "not leased yet" state
         // both payload builders already render, and `viewstale.ts`'s
         // `view_ready` ladder already re-asks on it.
-        let view = if leased {
-            self.view_tier_computes.fetch_add(1, Ordering::Relaxed);
-            let prev = previous.and_then(|p| p.view.as_ref());
-            let tier_partial = Cell::new(false);
-            let mut tier = Some(GroupViewTier {
-                paused: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.paused),
-                    || reg.is_paused(group),
-                ),
-                notify: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.notify),
-                    || reg.notify_enabled(group),
-                ),
-                spawn_expanded: Self::section(
-                    &tier_partial,
-                    || prev.is_some_and(|v| v.spawn_expanded),
-                    || reg.spawn_expanded(group),
-                ),
-                autonomy: Self::section(
-                    &partial,
-                    || prev.map(|v| v.autonomy.clone()).unwrap_or(Value::Null),
-                    || reg.autonomy_state_within(group, VIEW_USAGE_MAX_AGE),
-                ),
-                watches: Self::section(
-                    &partial,
-                    || prev.map(|v| v.watches.clone()).unwrap_or(Value::Null),
-                    || reg.group_watches(group),
-                ),
-                workflow: Self::section(
-                    &partial,
-                    || prev.map(|v| v.workflow.clone()).unwrap_or(Value::Null),
-                    || reg.workflow_status(group),
-                ),
-                merge_queue: Self::section(
-                    &partial,
-                    || prev.map(|v| v.merge_queue.clone()).unwrap_or(Value::Null),
-                    || mergeqview::merge_queue_view(&reg.group_dir(group)),
-                ),
-                locks: Self::section(
-                    &partial,
-                    || prev.map(|v| v.locks.clone()).unwrap_or(Value::Null),
-                    || reg.lock_state(group),
-                ),
-            });
-            // The tier is WITHHELD when a section of it went busy with nothing
-            // to inherit — `prev` is `None`, so the three booleans would have
-            // fabricated `false`. Its partial-ness still counts toward the
-            // group, because the group IS partial: it was asked for a view tier
-            // and could not produce one.
-            if tier_partial.get() {
-                partial.set(true);
-                if prev.is_none() {
-                    tier = None;
-                }
-            }
-            tier
-        } else {
-            None
-        };
+        let _ = leased;
+        let view: Option<GroupViewTier> = None;
 
         let partial = partial.get();
         // A group that kept a section's previous value keeps that value's AGE
@@ -778,68 +605,6 @@ fn meta(
     })
 }
 
-/// `orch_group_view`'s payload, assembled from a snapshot the caller already
-/// holds. Pure over `(snapshot, group, now)` — it takes no lock at all, which
-/// is what makes the command it serves unable to park.
-///
-/// A group the snapshot does not carry answers `Value::Null`, the same
-/// no-error-channel degrade the ten commands it replaces use (`command_group`'s
-/// doc): a refused id, and a group created since the last pass, are one case to
-/// the caller — keep the previous render, ask again shortly.
-pub fn group_view_payload(
-    snapshot: &Stamped<ViewSnapshot>,
-    group: &GroupId,
-    now: Instant,
-) -> Value {
-    let Some(g) = snapshot.value.groups.get(group) else { return Value::Null };
-    let mut meta = meta(
-        snapshot.seq,
-        g.computed_at,
-        g.computed_unix_ms,
-        g.compute_ms,
-        // This GROUP's flag, not the snapshot's: a busy section while
-        // computing another group says nothing about this panel.
-        g.partial,
-        now,
-    );
-    if let Some(obj) = meta.as_object_mut() {
-        obj.insert("view_ready".into(), Value::Bool(g.view.is_some()));
-    }
-
-    match &g.view {
-        Some(v) => json!({
-            "meta": meta,
-            "summary": g.summary,
-            "usage": g.usage,
-            "paused": v.paused,
-            "notify": v.notify,
-            "spawn_expanded": v.spawn_expanded,
-            "autonomy": v.autonomy,
-            "watches": v.watches,
-            "workflow": v.workflow,
-            "merge_queue": v.merge_queue,
-            "locks": v.locks,
-        }),
-        // The lease has not been picked up yet (a first open, or a reopen after
-        // the tier was dropped). The two strip sections are real and go out;
-        // the eight are honestly absent rather than defaulted, because a
-        // fabricated `paused: false` is a wrong answer rendered as a right one.
-        None => json!({
-            "meta": meta,
-            "summary": g.summary,
-            "usage": g.usage,
-            "paused": Value::Null,
-            "notify": Value::Null,
-            "spawn_expanded": Value::Null,
-            "autonomy": Value::Null,
-            "watches": Value::Null,
-            "workflow": Value::Null,
-            "merge_queue": Value::Null,
-            "locks": Value::Null,
-        }),
-    }
-}
-
 /// `orch_strip_view`'s payload: one entry per group, each carrying the two
 /// sections the tab strip renders. Pure, like [`group_view_payload`].
 ///
@@ -883,20 +648,3 @@ fn elapsed_ms(started: Instant) -> u32 {
     started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32
 }
 
-impl OrchRegistry {
-    /// Recompute and republish ONE group's view immediately — the write-side
-    /// nudge appended to every mutation the group view re-reads after.
-    ///
-    /// Called from the mutating `#[tauri::command]`'s own blocking body, AFTER
-    /// the write returns, so no registry guard from that write is still held
-    /// when the recompute takes its own locks.
-    ///
-    /// **Unconditional, including after a REJECTED write.** A refusal (an
-    /// out-of-range cap, a toggle that needs autonomous on) is exactly when the
-    /// panel most needs to re-sync to the state that really holds, and the
-    /// group view reloads after an error too. Republishing after a failure
-    /// costs one recompute and cannot write anything.
-    pub fn publish_group_now(&self, group: &GroupId) {
-        self.views.publish_group_now(self, group);
-    }
-}

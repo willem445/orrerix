@@ -177,33 +177,3 @@ pub const QUICK_MEM: LockRank = LockRank::new(870);
 /// it, which is what "innermost" means and what this rank enforces.
 pub const AUDIT: LockRank = LockRank::new(900);
 
-/// Every const above, with the registry field it ranks.
-///
-/// Not decoration: `src-tauri/tests/liveness.rs` reads this to assert that
-/// the ranks are DISTINCT (the property that lets re-entrancy be decided by
-/// lock identity rather than by rank equality) and that every name here is
-/// still a live lock in a fresh registry — so a field renamed out from
-/// under a const fails a test instead of silently ranking nothing.
-pub const ALL: &[(&str, LockRank)] = &[
-    ("marker_io", MARKER_IO),
-    ("group_file_io", GROUP_FILE_IO),
-    ("queue_persist", QUEUE_PERSIST),
-    ("queues", QUEUES),
-    ("recovered_queue", RECOVERED_QUEUE),
-    ("recovered_markers", RECOVERED_MARKERS),
-    ("by_pty", BY_PTY),
-    ("agents", AGENTS),
-    ("groups", GROUPS),
-    ("delivered_prompts", DELIVERED_PROMPTS),
-    ("delivered_notices", DELIVERED_NOTICES),
-    ("agent_seq_persist", AGENT_SEQ_PERSIST),
-    ("tasks_lock", TASKS),
-    ("needs_you_lock", NEEDS_YOU),
-    ("questions_lock", QUESTIONS),
-    ("mailbox_lock", MAILBOX),
-    ("usage_lock", USAGE),
-    ("triage_defer_lock", TRIAGE_DEFER),
-    ("qd_state_lock", QUICK_DRIVE),
-    ("qd_mem", QUICK_MEM),
-    ("audit", AUDIT),
-];

@@ -8,33 +8,6 @@
 
 use super::*;
 
-/// Gemini CLI's built-in tool names, per the official
-/// [Tools reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/tools.md)
-/// ("Available tools", fetched as raw markdown via the GitHub contents API and
-/// read off the per-category tables), verified 2026-08-01.
-///
-/// Same job and same limits as [`KNOWN_CLAUDE_TOOLS`]: it catches a typo or a
-/// stale name left in [`GEMINI_EDIT_DENY_TOOLS`] (via
-/// `gemini_edit_deny_tools_are_known_gemini_tools`), and it does NOT catch a
-/// future gemini release renaming a tool out from under an unrefreshed
-/// snapshot. That half needs a human to re-run the refresh.
-///
-/// Only the stable, non-experimental tools are listed — the task-tracker family
-/// is documented as "experimental ... Enable via `experimental.taskTracker`",
-/// and pinning names that only exist behind a flag would make the pin weaker,
-/// not stronger. `complete_task` is likewise omitted: the reference marks it
-/// "not available to the user".
-///
-/// Refresh procedure: re-read `docs/reference/tools.md` in
-/// `google-gemini/gemini-cli` and update this list and the verified-on date.
-#[doc(hidden)] // pub for integration tests
-pub const KNOWN_GEMINI_TOOLS: &[&str] = &[
-    "activate_skill", "ask_user", "enter_plan_mode", "exit_plan_mode", "get_internal_docs",
-    "glob", "google_web_search", "grep_search", "list_directory", "list_mcp_resources",
-    "read_file", "read_many_files", "read_mcp_resource", "replace", "run_shell_command",
-    "search_file_content", "web_fetch", "write_file", "write_todos",
-];
-
 /// The file-editing tool names a gemini agent is denied once its class is
 /// contained at all ([`Containment::denies_edits`]) — the gemini sibling of
 /// [`CLAUDE_EDIT_DENY_TOOLS`] / [`COPILOT_EDIT_DENY_TOOLS`], one list for the
@@ -89,12 +62,6 @@ pub const GEMINI_READONLY_DENY_GIT: &[&str] = &["git commit", "git push"];
 /// mode, not a bypass — a contained agent's deny rules still outrank it (see
 /// [`GEMINI_EDIT_DENY_TOOLS`] for the priority arithmetic).
 pub const GEMINI_UNATTENDED_FLAGS: &str = "--approval-mode yolo";
-
-/// Gemini's attended posture — the explicit spelling of its own default, so a
-/// non-`auto_ops` group's flags say what they mean instead of relying on an
-/// absent flag (the "explicit, not silent" convention the rest of this module
-/// follows).
-pub const GEMINI_ATTENDED_FLAGS: &str = "--approval-mode default";
 
 /// The environment variable a gemini pane is spawned with so it reads the
 /// per-agent settings file loomux generated for it — gemini's

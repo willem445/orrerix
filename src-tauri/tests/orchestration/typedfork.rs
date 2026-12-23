@@ -88,29 +88,6 @@ fn a_release_is_granted_for_this_pty_this_text_and_a_fork_in_flight_only() {
 }
 
 #[test]
-fn a_fork_with_no_footer_releases_nothing_but_still_tracks_its_enter() {
-    let mut forks = TypedForks::default();
-    forks.begin(3, "/fork fork-1", None);
-    assert_eq!(forks.release(3, "/fork fork-1"), None);
-    assert!(!forks.entered(3));
-    assert!(forks.mark_entered(3, "/fork fork-1"));
-    assert!(forks.entered(3));
-}
-
-#[test]
-fn the_first_enter_is_recorded_only_for_this_fork_on_its_own_pane() {
-    let mut forks = TypedForks::default();
-    forks.begin(5, "/fork", Some(FOOTER));
-    assert!(!forks.mark_entered(6, "/fork"), "another pane's Enter is not this fork's");
-    assert!(!forks.mark_entered(5, "something else"), "another text's Enter is not this fork's");
-    assert!(!forks.entered(5));
-    assert!(forks.mark_entered(5, "/fork"));
-    assert!(forks.entered(5));
-    assert!(forks.is_text(5, "/fork"));
-    assert!(!forks.is_text(5, "/forkx"));
-}
-
-#[test]
 fn a_withdrawn_fork_is_never_entered_and_its_queued_text_is_retired_once() {
     let mut forks = TypedForks::default();
     forks.begin(7, "/fork", Some(FOOTER));

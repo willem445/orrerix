@@ -42,26 +42,6 @@ use super::*;
 /// pane's environment with no reader at all.
 pub(in crate::orchestration) const CODEX_TOKEN_ENV: &str = "ORRERIX_AGENT_TOKEN";
 
-/// The suffix a profile-v2 file takes under `CODEX_HOME` — the shape the orphan
-/// sweep and `codex_profile_name_of_path` STRIP, as opposed to the one the
-/// writer builds.
-///
-/// **The two directions are spelled differently on purpose, and the difference
-/// is not a drift.** A const cannot appear inside a `format!` template's
-/// extension position without making the site invisible to
-/// `no_raw_identifier_is_interpolated_into_a_file_name`, whose trigger is an
-/// extension LITERAL in the template (constraint 6). A file name loomux builds
-/// from an identifier must be visible to that scan, so
-/// [`codex_profile_file_name`] writes `.config.toml` literally and carries an
-/// allowlist row arguing why it is safe. The readers cannot use a literal —
-/// `strip_suffix` needs the value, not a template — so they take this const.
-///
-/// `the_codex_profile_suffix_and_its_file_name_builder_agree` pins the two
-/// spellings equal, which is what keeps #502's "a delete path that re-derives a
-/// write path's shape either misses files or matches too widely" from applying:
-/// they are one fact checked in one place, not two literals maintained apart.
-pub(in crate::orchestration) const CODEX_PROFILE_FILE_EXT: &str = ".config.toml";
-
 /// The file name one agent's codex profile takes — **the one place an
 /// identifier becomes a codex profile file name** (constraint 6).
 ///
@@ -227,38 +207,6 @@ pub fn codex_profile_name(agent: &PathSegment) -> Result<String, String> {
         "agent id {agent:?} cannot become a codex profile name: codex accepts only ASCII \
          alphanumerics, '_' and '-' in a --profile value, and {name:?} carries something else"
     ))
-}
-
-/// Recover a profile NAME from the profile FILE path — the inverse of
-/// [`codex_profile_name`] plus [`CODEX_PROFILE_FILE_EXT`], and the one thing
-/// the launch-line builders need that they are not handed.
-///
-/// They receive `cfg`, the generated file, exactly as every other adapter does;
-/// `-p` wants the name that file is stored under. Deriving it from the path
-/// rather than threading the agent id into two fourteen-argument builders keeps
-/// the naming in ONE place — both directions go through the same constant — and
-/// `a_codex_profile_path_round_trips_to_the_name_the_launch_line_spells` pins
-/// the round trip so the pair cannot drift the way #502's write and delete
-/// paths did.
-///
-/// `Path::file_stem` is deliberately not used: the extension has two dots, so a
-/// stem would answer `orrerix-w-3.config` — a name `-p` would look for under a
-/// file that is not there.
-///
-/// `None` is **unreachable on the codex path**, and it is worth being precise
-/// about why rather than calling it a degrade. Every codex pane's `cfg` comes
-/// from `write_mcp_config`'s codex branch, which returns the profile file it
-/// just wrote — so the suffix always strips. If it somehow did not, the pane
-/// would launch with the human's base config and no orrerix layer, which is
-/// **not** a graceful outcome: no trust key means it boots into the trust
-/// dialog and eats its kickoff. That is at least LOUD — a human sees the
-/// dialog — where the alternative, emitting `-p` for a name codex cannot
-/// resolve, is an error at startup nobody is watching for. Neither is good;
-/// this is the less bad one, and the real defence is that the value comes from
-/// the writer rather than from a caller.
-#[doc(hidden)] // pub for integration tests
-pub fn codex_profile_name_of_path(cfg: &Path) -> Option<&str> {
-    cfg.file_name()?.to_str()?.strip_suffix(CODEX_PROFILE_FILE_EXT)
 }
 
 /// The directories a codex pane must be able to write to COMMIT from a linked

@@ -16,25 +16,21 @@
 use super::*;
 
 mod attention;
-mod autonomy;
 mod channels;
 mod guardrails;
 mod humanside;
 mod launch;
 mod mergegate;
 mod panes;
-mod quick;
 mod tasks;
 
 pub use attention::*;
-pub use autonomy::*;
 pub use channels::*;
 pub use guardrails::*;
 pub use humanside::*;
 pub use launch::*;
 pub use mergegate::*;
 pub use panes::*;
-pub use quick::*;
 pub use tasks::*;
 
 // ---------- tauri commands ----------

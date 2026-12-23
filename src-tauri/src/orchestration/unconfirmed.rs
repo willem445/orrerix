@@ -15,7 +15,7 @@ use super::*;
 /// is a paste it cannot bound. The audit log holds every id either way
 /// (`delivery-unconfirmed-notice` records the full `delivery_ids` array), so
 /// nothing is lost by capping the pasted copy.
-pub const UNCONFIRMED_NOTICE_IDS_MAX: usize = PAUSE_SUPPRESSION_LIST_MAX;
+pub const UNCONFIRMED_NOTICE_IDS_MAX: usize = 8;
 
 /// What a `DeclareFailed` tick should actually DO about the pane (#522).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -820,7 +820,6 @@ const DEFAULT_ROOTS = [
   { name: 'src-tauri/src', dir: 'src-tauri/src', exts: ['.rs'] },
   { name: 'src-tauri/tests', dir: 'src-tauri/tests', exts: ['.rs'] },
   { name: 'crates/loomux-engine/src', dir: 'crates/loomux-engine/src', exts: ['.rs'] },
-  { name: 'crates/loomux-server/src', dir: 'crates/loomux-server/src', exts: ['.rs'] },
 ];
 
 function rootTotals(repoRoot, roots) {
@@ -955,11 +954,6 @@ const FILE_BUDGETS = [
     path: "crates/loomux-engine/src/queue.rs",
     ceiling: 4683,
     blob: "8b1ce3ffdad2234c4d528c4f04fc2db093a73cb6"
-  },
-  {
-    path: "src-tauri/src/orchestration/mcp.rs",
-    ceiling: 5815,
-    blob: "1669f55d925c7336b5280f303f0acec90048abbe"
   },
   {
     path: "src/fileedit.ts",

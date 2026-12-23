@@ -290,25 +290,6 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// A minimal queued entry. Built here rather than through a
-    /// production helper: these tests are about the MAP, and what is in it
-    /// is incidental.
-    fn entry(id: u64) -> QueuedDelivery {
-        QueuedDelivery {
-            id,
-            agent_id: "w-1".to_string(),
-            from: "orch-1".to_string(),
-            payload: crate::queue::QueuedPayload::Text("hi".to_string()),
-            reason: crate::queue::EnqueueReason::Arrival,
-            enqueued_ms: 0,
-            coalesced: 0,
-            group: Some("g1".try_into().unwrap()),
-            to_orchestrator: false,
-            session_id: None,
-            delivery_kind: crate::model::Delivery::MidSession,
-        }
-    }
-
     /// Records what the writer was asked to do, and — the property that
     /// matters most — whether the queue lock was already free when it ran.
     struct SpyWriter<'a> {
@@ -330,50 +311,6 @@ mod tests {
             // not be able to HANG the suite if it ever stops being free.
             self.lock_free_at_write.borrow_mut().push(self.map.inner.try_lock_safe().is_some());
         }
-    }
-
-    #[test]
-    fn a_mutation_that_changed_the_snapshot_writes_it() {
-        let map = QueueMap::new();
-        let spy = SpyWriter::new(&map);
-        let depth = map.mutate(&"g1".try_into().unwrap(), &spy, |queues| {
-            queues.entry(7).or_default().push_back(entry(1));
-            (queues[&7].len(), QueueDirty::snapshot())
-        });
-        assert_eq!(depth, 1);
-        assert_eq!(*spy.writes.borrow(), ["g1"], "a snapshot-changing mutation owes exactly one write");
-    }
-
-    #[test]
-    fn a_mutation_that_changed_nothing_writes_nothing() {
-        let map = QueueMap::new();
-        let spy = SpyWriter::new(&map);
-        map.mutate(&"g1".try_into().unwrap(), &spy, |queues| {
-            // The `entry().or_default()` shape `enqueue_text`'s RejectFull
-            // arm hits: the map grew an EMPTY deque, which no byte of
-            // `queue.json` is derived from.
-            queues.entry(7).or_default();
-            ((), QueueDirty::nothing_persisted())
-        });
-        assert!(spy.writes.borrow().is_empty(), "a mutation that changed nothing persisted must not write");
-    }
-
-    #[test]
-    fn the_queue_lock_is_released_before_the_snapshot_is_written() {
-        // The load-bearing half of `mutate`'s contract, and the one a
-        // later "simplification" would break by moving the write inside
-        // the guard scope: `persist_queues` does file I/O and takes
-        // `queue_persist`, whose lock order is BEFORE `queues`. Writing
-        // under the queue lock would invert that order and stall every
-        // delivery in the registry behind a disk write.
-        let map = QueueMap::new();
-        let spy = SpyWriter::new(&map);
-        map.mutate(&"g1".try_into().unwrap(), &spy, |queues| {
-            queues.entry(7).or_default().push_back(entry(1));
-            ((), QueueDirty::snapshot())
-        });
-        assert_eq!(*spy.lock_free_at_write.borrow(), [true],
-            "the writer must run with the queue lock released");
     }
 
     #[test]

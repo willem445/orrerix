@@ -61,7 +61,6 @@ export interface SessionInfo {
    *  `[orrerix] ` line into, so it does not say who owns the session; no
    *  filter reads it. */
   orch_role?: string | null;
-  orch_group?: string | null;
 }
 
 export interface PtyExit {

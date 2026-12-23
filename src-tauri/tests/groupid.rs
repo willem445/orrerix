@@ -16,32 +16,11 @@
 //!    now all routed through `group_dir_at`, driven end to end.
 
 use loomux_lib::orchestration::{
-    generated_agent_handle, group_id_for_repo, promptsubmit_marker_path, solo_group_for_cwd, GroupId,
+    group_id_for_repo, promptsubmit_marker_path, solo_group_for_cwd, GroupId,
     GroupIdError, OrchRegistry, PathSegment, SOLO_GROUP,
 };
 use loomux_lib::sessions::detect_orch_signature;
 use serde_json::json;
-
-/// This file's one sanctioned `OrchRegistry::new` (#464, pinned by
-/// `no_registry_construction_bypasses_the_test_agent_dir_overrides` in
-/// `tests/orchestration/`). Nothing here spawns an agent, but the guard is
-/// deliberately structural rather than case-by-case: a raw registry whose
-/// agent-dir overrides are unset writes generated custom-agent files into the
-/// developer's REAL `~/.claude/agents` on its first spawn, and "this test
-/// doesn't spawn one *yet*" is exactly the reasoning that filled a real agents
-/// dir with 1,111 stray files.
-///
-/// Takes the root rather than minting one, because these tests care about
-/// where the root IS: the point of the escape probes is that a path lands
-/// somewhere other than under it.
-fn registry_at(root: &std::path::Path, scratch: &std::path::Path) -> OrchRegistry {
-    let reg = OrchRegistry::new(root.to_path_buf());
-    reg.set_claude_agents_dir_override(scratch.join("claude-agents"));
-    reg.set_copilot_agents_dir_override(scratch.join("copilot-agents"));
-    reg.set_compact_hook_dir_override(scratch.join("compacthook"));
-    reg.set_copilot_hooks_dir_override(scratch.join("copilot-hooks"));
-    reg
-}
 
 // ─────────────────────────── 1. refusal ───────────────────────────
 
@@ -313,25 +292,6 @@ fn every_group_scoped_path_lands_under_the_orchestration_root() {
     );
 }
 
-/// The handle that becomes a FILE NAME under `~/.claude/agents` and
-/// `~/.copilot/agents` — the one interpolation whose blast radius is outside
-/// loomux's own root entirely.
-///
-/// The refusal is now the type's (see this section's opening note). What still
-/// needs asserting is that a handle built from a *valid* id carries no path
-/// separator of its own: this string is used as a filename, and `end_group`'s
-/// reclaim matches on its shape.
-#[test]
-fn the_generated_agent_handle_is_a_single_filename_component() {
-    let handle = generated_agent_handle(&GroupId::parse("g-1").unwrap(), "worker")
-        .expect("a valid group id must produce a handle");
-    assert_eq!(handle, "loomux-g-1-worker");
-    assert!(
-        !handle.contains('/') && !handle.contains('\\') && !handle.contains(".."),
-        "the handle is used as a FILE NAME under the user's CLI agents dir: {handle:?}"
-    );
-}
-
 /// **The single-assembly-point claim, as a test rather than as prose** (#904).
 ///
 /// The design note and `groupid.rs`'s module doc both say a group path is built
@@ -475,6 +435,10 @@ fn the_orchestration_root_is_joined_with_a_group_in_exactly_one_place() {
         // sequence counter. Literal or `format!`-built, never a caller's id.
         "Some(self.root.join(format!(\"{}-{sub}\", cli_dir.trim_start_matches('.'))))",
         "return Some(self.root.join(\"copilot-home\"));",
+        // The startup sweep's stand-ins for the user's agent directories, for a
+        // registry that is not the live one (#502 containment, as above). Literal
+        // segments, never a caller's id.
+        "return vec![self.root.join(\"claude-agents\"), self.root.join(\"copilot-agents\")];",
         // #2515 C1: codex's home, and the same #502 containment rule its
         // copilot neighbour above is here for — a registry that is not the
         // user's live one gets a stand-in INSIDE its own root rather than
@@ -485,9 +449,6 @@ fn the_orchestration_root_is_joined_with_a_group_in_exactly_one_place() {
         // sanctioned separately in `tests/pathseg.rs`.
         "return Some(self.root.join(\"codex-home\"));",
         "self.root.join(\"agent-seq.json\")",
-        // Siblings of the root, not children of it.
-        "self.root.parent().unwrap_or(&self.root).join(\"ghshim\")",
-        "self.root.parent().unwrap_or(&self.root).join(\"compacthook\")",
         // Handing the root itself onward: `state_root()`, and two background
         // tasks that own a clone. None of these append a segment.
         "self.root.clone()",
@@ -764,21 +725,19 @@ fn every_group_taking_command_parses_its_id_at_the_boundary() {
     const FILES: &[(&str, usize)] = &[
         ("src/orchestration/mod.rs", 0),
         ("src/orchestration/commands/mod.rs", 0),
-        ("src/orchestration/commands/attention.rs", 1),
-        ("src/orchestration/commands/autonomy.rs", 1),
+        ("src/orchestration/commands/attention.rs", 0),
         ("src/orchestration/commands/channels.rs", 1),
-        ("src/orchestration/commands/guardrails.rs", 1),
+        ("src/orchestration/commands/guardrails.rs", 0),
         ("src/orchestration/commands/humanside.rs", 1),
-        ("src/orchestration/commands/launch.rs", 1),
+        ("src/orchestration/commands/launch.rs", 0),
         ("src/orchestration/commands/mergegate.rs", 1),
-        ("src/orchestration/commands/panes.rs", 1),
-        ("src/orchestration/commands/quick.rs", 1),
+        ("src/orchestration/commands/panes.rs", 0),
         ("src/orchestration/commands/tasks.rs", 1),
-        ("src/gh.rs", 2),
+        ("src/gh.rs", 0),
     ];
     /// The floor `mod.rs` alone carried before #3498 P2, over the SUM of the
     /// orchestration rows.
-    const ORCHESTRATION_FLOOR: usize = 45;
+    const ORCHESTRATION_FLOOR: usize = 19;
 
     // Every `.rs` in `orchestration/commands/` must be a row: a new command
     // file this scan does not read is one whose group ids nobody checks.
@@ -930,72 +889,6 @@ fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// A directory under the orchestration root is a name from OUTSIDE this
-/// process — anything at all can create one. `session_roles` walks that
-/// listing and feeds what it finds straight back into group-scoped reads, so
-/// the listing is parsed, not trusted.
-///
-/// **The first version of this test could not fail** (rev-440 B3): it seeded the
-/// squatter with `group.json` alone, and `session_roles` emits a row only per
-/// record from `merged_records` — `agents.json` plus the audit log — so it
-/// produced nothing with *or* without the parse filter, and would have held
-/// just as well for a perfectly valid directory name. It asserted an emptiness
-/// that had nothing to do with the guard.
-///
-/// So the squatter now carries a session-bearing `agents.json`: a row **would**
-/// be emitted if the filter were removed. And the valid group beside it, seeded
-/// identically, is the positive control that tells "filtered" apart from
-/// "this fixture never produces anything" — the failure mode the first version
-/// walked straight into.
-#[test]
-fn a_directory_that_is_not_a_well_formed_group_id_is_not_treated_as_a_group() {
-    fn seed(root: &std::path::Path, dir_name: &str, session: &str) {
-        let dir = root.join(dir_name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("group.json"),
-            format!(r#"{{"group_id":"{dir_name}","repo":"C:/tmp/x"}}"#),
-        )
-        .unwrap();
-        // One roster row with a session id — what `session_roles` turns into a
-        // `SessionRole`. Absent this, the fixture proves nothing.
-        std::fs::write(
-            dir.join("agents.json"),
-            format!(
-                r#"[{{"id":"w-1","role":"worker","name":"w","session":"{session}",
-                     "cwd":"C:/tmp/x","status":"running","updated_ms":1}}]"#
-            ),
-        )
-        .unwrap();
-    }
-
-    let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().join("orchestration");
-    let reg = registry_at(&root, tmp.path());
-
-    seed(&root, "not a group!", "sess-squatter");
-    seed(&root, "repo-1a2b3c4d", "sess-valid");
-
-    let roles = reg.session_roles();
-
-    // Positive control: the identically-seeded VALID group IS enumerated. If
-    // this fails, the fixture is wrong and the negative assertion below is
-    // worthless.
-    assert!(
-        roles.iter().any(|r| r.session_id == "sess-valid"),
-        "the fixture must produce a row for a valid group — otherwise the refusal below is \
-         vacuous. Got {} row(s): {:?}",
-        roles.len(),
-        roles.iter().map(|r| &r.session_id).collect::<Vec<_>>()
-    );
-
-    // The guard: the squatter, seeded the same way, is not.
-    assert!(
-        roles.iter().all(|r| r.session_id != "sess-squatter"),
-        "a directory whose name is not a valid group id must not be enumerated as a group"
-    );
-}
-
 /// The one group id in the codebase whose source is **agent-writable**: an
 /// agent's own transcript. The scraped id is persisted into the session index
 /// and comes back in as `resume_orch_session(group_hint)`, which joins it onto
@@ -1020,4 +913,20 @@ fn a_group_id_scraped_from_an_agent_written_transcript_is_validated() {
     let (role, gid) = detect_orch_signature(ok).unwrap();
     assert_eq!(role, "worker");
     assert_eq!(gid.as_deref(), Some("sempkg-74fe4043"));
+}
+
+/// This file's one sanctioned `OrchRegistry::new` (#464, pinned by
+/// `tests/orchestration/`). Nothing here spawns an agent, but the guard is
+/// deliberately structural rather than case-by-case: a raw registry whose
+/// agent-dir overrides are unset writes generated custom-agent files into the
+/// developer's REAL `~/.claude/agents` on its first spawn, and "this test
+/// doesn't spawn one *yet*" is exactly the reasoning that filled a real agents
+/// dir with 1,111 stray files.
+///
+/// Takes the root rather than minting one, because these tests care about
+/// where the root IS: the point of the escape probes is that a path lands
+/// somewhere other than under it.
+fn registry_at(root: &std::path::Path, scratch: &std::path::Path) -> OrchRegistry {
+    let reg = OrchRegistry::new(root.to_path_buf());
+    reg
 }

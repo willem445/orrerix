@@ -104,7 +104,7 @@ const ROOT_ALLOWLIST: ReadonlyArray<{ entry: string; reason: string }> = [
   { entry: ".gitignore", reason: "git reads a repository's ignore rules from `<repo>/.gitignore`; a nested one only narrows." },
 
   // Source roots — one per language surface, mapped in `docs/design/architecture.md`.
-  { entry: "crates", reason: "the Tauri-free workspace members (`loomux-engine`, `loomux-server`) — see `docs/design/engine-extraction.md`." },
+  { entry: "crates", reason: "the Tauri-free workspace member (`loomux-engine`) — see `docs/design/engine-extraction.md`." },
   { entry: "src", reason: "the frontend (vanilla TypeScript); `index.html` below is its entry document." },
   { entry: "src-tauri", reason: "the desktop app crate — the one workspace member that links Tauri." },
   { entry: "test", reason: "the frontend unit suite; `package.json`'s test script globs `test/**/*.test.ts`, a sibling of `src/`." },
@@ -348,11 +348,9 @@ const CITATION_ALLOWLIST: ReadonlyArray<{ file: string; reason: string }> = [
   { file: "CLAUDE.md", reason: "states the rule — \"There is no `doc/`\" — and names `demo/feedback` as a label. Naming a retired root while saying it is retired is the point." },
   { file: "docs/_config.yml", reason: "the `exclude:` comment explains the fold it implements: \"one documentation root instead of two (`doc/` and `docs/`)\"." },
   { file: "test/repolayout.test.ts", reason: "this file: BANNED_PREFIXES names both roots, and these rows quote them. A guard cannot forbid the string it is written in." },
-  { file: "src-tauri/tests/fixtures/pre222/README.md", reason: "the re-bless log — dated history of what each blessing changed. Rewriting an entry to today's spelling would falsify the record it exists to keep." },
   { file: "docs/design/rebrand-external.md", reason: "a by-root census explicitly labelled \"at analysis time\"; the figures are a measurement of a past tree, not a pointer into this one." },
   { file: "test/prbodycheck.test.ts", reason: "the assertion over `test/fixtures/prbodycheck/diff.txt`, a CAPTURED real diff. It must keep the captured spelling, and the assertion says so inline." },
   { file: "test/filematch.test.ts", reason: "synthetic path literals in a ranking fixture (`doc/restore.md`). They are test data standing for any path, not references to this repo's tree." },
-  { file: "src-tauri/tests/orchestration/tasks.rs", reason: "a synthetic Windows path literal (`C:\\Projects\\demo/`) in a path-fixture test — a test path, not a reference. #3315 exempts it explicitly." },
   { file: "src/todopane.ts", reason: "names `demo/todo-pane` as the tree PR #3271 carried and #3315 removed — a citation of history, phrased as history." },
   { file: ".claude/skills/agent-cli-reference/SKILL.md", reason: "the English phrase \"a demo/live check\", not a path. Matched because the guard reads shape, not meaning." },
 ];

@@ -380,14 +380,14 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
     /// make one impossible. Binding a proof to its enclosing function would mean
     /// parsing Rust, which is the line this scan deliberately does not cross —
     /// the compiler is what actually holds the type, and this is defence in
-    /// depth over the allowlist rotting. Two proofs are checked in a named other
-    /// file instead, because their argument is cross-file: `PROOF_ELSEWHERE` below.
+    /// depth over the allowlist rotting. A proof that is cross-file by nature is checked
+    /// in a named other file instead: `PROOF_ELSEWHERE` below.
     ///
     /// Anything not listed is a finding until it is argued for and added — that
     /// is what makes this default-deny rather than a blocklist. Normalized
     /// (whitespace collapsed) before comparison.
     const SANCTIONED: &[(&str, &str, &str)] = &[
-        // Each of these six sits in a function whose `agent_id` parameter is
+        // Each of these two sits in a function whose `agent_id` parameter is
         // typed `&PathSegment` (#925), so the binding is already proof and the
         // interpolation cannot be handed a raw string.
         (
@@ -395,26 +395,9 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
             "promptsubmit_marker_path(root, &GroupId, &PathSegment)",
             "agent_id: &PathSegment) -> PathBuf {",
         ),
-        // #993 S1: the status-line snapshot, the promptsubmit marker's sibling
-        // in the same `hooks/` dir and built the same way.
-        (
-            ".join(format!(\"{agent_id}.statusline.json\"))",
-            "statusline_snapshot_path(root, &GroupId, &PathSegment)",
-            "pub fn statusline_snapshot_path(root: &Path, group: &GroupId, agent_id: &PathSegment) -> PathBuf {",
-        ),
-        (
-            "self.group_dir(group).join(format!(\"ledger-{agent_id}.log\"))",
-            "OrchRegistry::ledger_path(&GroupId, &PathSegment)",
-            "fn ledger_path(&self, group: &GroupId, agent_id: &PathSegment)",
-        ),
         (
             "let path = dir.join(format!(\"{agent_id}-gemini-policy.toml\"));",
             "write_gemini_policy(dir, &PathSegment, _)",
-            "agent_id: &PathSegment,",
-        ),
-        (
-            "let path = dir.join(format!(\"{agent_id}-hooks.json\"));",
-            "write_hook_settings_file(&GroupId, &PathSegment, _)",
             "agent_id: &PathSegment,",
         ),
         // The site this scan itself found (#925): parsed once in
@@ -489,51 +472,6 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
             "pi_session_file_in_dir(dir, &PathSegment) — the declared assembly point",
             "session: &PathSegment,",
         ),
-        // Not an identifier family at all: `write_shim`/`write_refusal_shim`
-        // take `program: &str`, and every call site passes a string LITERAL —
-        // the proofs below are those call sites, so a future caller threading a
-        // caller-supplied name through here would strand the row and fail the
-        // stale-row check. Listed because a trigger that does not consult names
-        // cannot tell a fixed internal name from an id by looking; that is the
-        // honest cost of dropping the name heuristic, and an argued row is the
-        // price.
-        (
-            "let _ = fs::write(dir.join(format!(\"{program}.cmd\")), cmd(&real_fwd, sh_path).as_bytes());",
-            "write_shim — `program` is a literal at every call site, not a caller id",
-            "self.write_shim(&dir, \"gh\", gh_shim_sh, gh_shim_cmd, sh_path.as_deref(), &shim_paths);",
-        ),
-        (
-            "let _ = fs::write(dir.join(format!(\"{program}.cmd\")), cmd.as_bytes());",
-            "write_refusal_shim — `program` is a literal at both call sites",
-            "self.write_refusal_shim(&dir, \"orrerix\", loomux_shim_sh(), loomux_shim_cmd());",
-        ),
-        // Guarded by the predicate that now delegates to `check_segment`, and
-        // guarded in the BUILDER rather than by the caller — the structural
-        // form, per that function's own rev-183 note.
-        (
-            "Some(std::env::temp_dir().join(format!(\"loomux-mq-{}-{kind}.md\", batch_id.trim())))",
-            "body_file_path refuses the id itself via valid_id_component",
-            "if !valid_id_component(batch_id) {",
-        ),
-        // A roster agent id, which is minted rather than supplied: `Role::prefix()`
-        // is a `&'static str` and the numeric suffix comes from a counter, so
-        // `AgentEntry.id` is always `^(orch|w|rev|plan|solo)-[0-9]+$`. These three
-        // are reads of a hook marker; the id never leaves the roster.
-        (
-            "let precompact_marker = hooks_dir.join(format!(\"{}.precompact.json\", a.id));",
-            "a.id is a minted roster id, never caller-supplied",
-            "let agent_id = format!(\"{}-{seq}\", block.prefix());",
-        ),
-        (
-            "let sessionstart_marker = hooks_dir.join(format!(\"{}.sessionstart-compact.json\", a.id));",
-            "a.id is a minted roster id, never caller-supplied",
-            "let agent_id = format!(\"{}-{seq}\", block.prefix());",
-        ),
-        (
-            "let postcompact_marker = hooks_dir.join(format!(\"{}.postcompact.json\", a.id));",
-            "a.id is a minted roster id, never caller-supplied",
-            "let agent_id = format!(\"{}-{seq}\", block.prefix());",
-        ),
         // The per-pane harness event log (#84 R1). `EventLog` holds its agent id
         // as a `PathSegment` FIELD and interpolates that value directly, rather
         // than binding it to a `&str` first — so the typed value sits at the
@@ -545,56 +483,6 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
             "self.dir.join(format!(\"{}.events.{n}.jsonl\", self.agent))",
             "EventLog::segment_path — the agent id is a `PathSegment` field, set only by `open`",
             "pub fn open(dir: &Path, agent: PathSegment) -> std::io::Result<Self> {",
-        ),
-        // The crash-log name used to be a row here ("not an identifier at all —
-        // a formatted timestamp"). #1219 removed the site rather than the
-        // property: the panic hook's first phase may not touch `core::fmt` (a
-        // panic down there aborts the process before anything is written), so
-        // `crash-<stamp>.log` is now composed byte-wise by `push_stamp` in
-        // `crates/loomux-engine/src/obs.rs`. There is no `format!` template
-        // left for this scan's trigger to match.
-        //
-        // **Residual blind spot, recorded here because the row's absence is
-        // otherwise indistinguishable from the row never having been needed:**
-        // a value interpolated into a file name by `extend_from_slice` instead
-        // of `format!` is invisible to this scan by construction. Today the
-        // crash name's only input is a `u64` from `now_ms()` — no identifier
-        // reaches it — and the same is true of the allocation-failure log,
-        // whose name is a fixed literal. A future caller threading a name into
-        // either would need a different guard, not a row here.
-        // **The known non-member of this family, and the reason it is listed
-        // rather than fixed here.** A workflow block id becomes `<id>.md` in the
-        // group dir, and it is validated by `workflow::sanitize_id` — a FIFTH
-        // predicate, weaker than `check_segment` on exactly the two rules
-        // `pathseg.rs` says the alphabet does not give you: it permits a leading
-        // `-` and a reserved device name. Converting it is out of #925's scope
-        // (block ids come from operator-authored `.loomux/workflow.yml`, not
-        // from a caller, so it is not a containment breach) — but the guard
-        // should SAY so rather than be silently blind to it, which is the whole
-        // of rev-lead's B3. CLAUDE.md constraint 6 names it too.
-        (
-            "format!(\"{}.md\", self.id)",
-            "block ids are validated by workflow::sanitize_id — a separate, weaker predicate, \
-             deliberately not converted by #925",
-            "let Some(id) = sanitize_id(&rb.id) else {",
-        ),
-        // #1689: a workflow NAME becomes `workflows/<name>.yml`, and
-        // `workflow_path_named` is the one place it does — `workflow_file_named`
-        // joins the repo root onto this function's result rather than
-        // re-spelling the name, so there is no second assembly point to keep in
-        // step. The binding is a `WorkflowName`, a newtype whose only
-        // constructor runs `PathSegment::parse`, so the argument is the same one
-        // every row above rests on, one type removed.
-        //
-        // The proof names the SIGNATURE, which fits on one line and carries the
-        // type — the wrapped-signature trap the `pi_session_file_in_dir` row
-        // records. Revert `name: &WorkflowName` to `name: &str` and this row
-        // strands, which is what makes it a checked claim rather than a promise.
-        (
-            "format!(\"{}/{name}.yml\", workflows_dir(repo))",
-            "workflows_dir_file(repo, &WorkflowName) — the one assembly point for a named \
-             workflow's path",
-            "fn workflows_dir_file(repo: &str, name: &WorkflowName) -> String {",
         ),
         // #2515 C1: an agent id becomes `<brand>-<agent>.config.toml` in the
         // human's own `CODEX_HOME`, which makes it the only file name loomux
@@ -635,45 +523,9 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
             "the reap path parses into `agent_seg` before removing",
             "if let Ok(agent_seg) = PathSegment::parse(agent_id) {",
         ),
-        // #2815. `post_issue_comment` stages the comment body and hands `gh`
-        // the path, so the posting agent's id becomes a file name. Same
-        // argument as the four `agent_id: &PathSegment` rows above — the
-        // binding is proven a single component at the signature, and `mcp.rs`
-        // does the parse at the tool boundary rather than passing the raw
-        // `caller.agent_id` through. The second interpolation is a `u64`
-        // counter, which has no spelling that could carry a separator, so the
-        // `PathSegment` at the signature remains the whole of the argument.
-        //
-        // **The receiver moved to a subdirectory** (#3040 P3a / #3061 residual
-        // 1), and the row moved with it — this scan matches the site's exact
-        // normalized text, so it went stale and RED rather than quietly
-        // watching nothing, which is what the row convention is for. The move
-        // strengthens the argument rather than changing it: `staging` is a
-        // directory this method owns, so even a hypothetical separator in the
-        // name could no longer reach a file any other subsystem writes.
-        (
-            "let body_path = staging.join(format!(\"{actor}-comment-body-{seq}.md\"));",
-            "OrchRegistry::post_issue_comment(&GroupId, &PathSegment, u64, &str)",
-            "actor: &PathSegment,",
-        ),
-        // #3679. A quick run writes one findings file per review round, so the
-        // round number becomes a file name. It is the one row here whose
-        // argument is NOT a `PathSegment`, and it does not need to be: the
-        // binding is a `u32`, and a number has no spelling that carries a
-        // separator, a `..` or a device name. The proof pins the parameter's
-        // TYPE at the signature, which is what makes that true — a signature
-        // widened to a string would move this row's proof out from under it
-        // and turn the scan red rather than leaving the site licensed. The
-        // directory it lands in (`<group-dir>/quick`) is joined off `group_dir`
-        // by the wiring, never built here.
-        (
-            "format!(\"round-{round}.md\")",
-            "quickdrive::findings_file_name(u32) — a review round number, never a string",
-            "pub fn findings_file_name(round: u32) -> String {",
-        ),
     ];
 
-    /// The two exceptions to "the proof is in the site's own file": a proof
+    /// The exceptions to "the proof is in the site's own file": a proof
     /// that is cross-file by nature. Each entry is `(site file, proof, proof
     /// file)`, both paths relative to `src-tauri/`, and it applies ONLY to a site
     /// in its own site file. The key is the pair, not the proof text: keyed by
@@ -682,28 +534,11 @@ fn no_raw_identifier_is_interpolated_into_a_file_name() {
     /// rule it stands in for (#3667 review). A site anywhere else falls back to
     /// that rule, and so needs the proof in its own file.
     ///
-    /// The three hook-marker reads above interpolate `a.id` in
-    /// `orchestration/registry/compact.rs` (#3498 P3d), and the line that makes
-    /// `a.id` a minted id is in `spawn_agent_full`, which #3498 P3b moved to
-    /// `orchestration/registry/spawn.rs`. The block-id row's site, `Block`'s
-    /// `<id>.md` name, is in the engine's `workflow/schema.rs`, and the
-    /// `sanitize_id` call every block id passes through is in `parse_workflow`,
-    /// which #3498 P8 moved to `workflow/parse.rs`. In both, the proof text and
-    /// its strength are unchanged; only the file it is checked in moved. Every
-    /// other row stays file-scoped. An entry that no `SANCTIONED` proof uses, or
-    /// whose site file holds none of its sites, fails below.
-    const PROOF_ELSEWHERE: &[(&str, &str, &str)] = &[
-        (
-            "src/orchestration/registry/compact.rs",
-            "let agent_id = format!(\"{}-{seq}\", block.prefix());",
-            "src/orchestration/registry/spawn.rs",
-        ),
-        (
-            "../crates/loomux-engine/src/workflow/schema.rs",
-            "let Some(id) = sanitize_id(&rb.id) else {",
-            "../crates/loomux-engine/src/workflow/parse.rs",
-        ),
-    ];
+    /// The table is empty today: every remaining row proves itself in its own
+    /// file. The mechanism stays, because the next row whose proof is cross-file
+    /// by nature needs it. An entry that no `SANCTIONED` proof uses, or whose site
+    /// file holds none of its sites, fails below.
+    const PROOF_ELSEWHERE: &[(&str, &str, &str)] = &[];
     for (site, proof, rel) in PROOF_ELSEWHERE {
         assert!(
             SANCTIONED.iter().any(|(_, _, p)| p == proof),

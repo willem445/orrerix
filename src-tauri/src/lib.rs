@@ -169,43 +169,20 @@ pub fn run() {
             // Poll open panes' repos for external checkout/commit/stage (#36).
             let watcher = app.state::<Arc<gitwatch::GitWatcher>>().inner().clone();
             gitwatch::start(app.handle().clone(), watcher);
-            // Orchestration MCP server: agents connect with per-pane tokens.
+            // MCP server for a standalone pane's Orrerix tools: panes connect
+            // with per-pane tokens.
             let reg = app.state::<Arc<orchestration::OrchRegistry>>().inner().clone();
             reg.set_app(app.handle().clone());
             // Give the registry a handle to its own Arc so &self methods can
             // spawn background work (e.g. the copilot session watcher).
             reg.set_self_arc();
-            // #464: reclaim generated custom-agent files a group left behind
-            // in ~/.claude/agents or ~/.copilot/agents without ever reaching
-            // `end_group` (crash, kill -9, an orchestration-suite test run).
-            // One-shot and best-effort, like the rest of this setup block —
-            // see `sweep_orphaned_agent_files`'s doc for why this is safe.
-            //
-            // #502 fixed the biggest SOURCE of what this reclaims (a test
-            // registry could write into the user's real agent dirs at all);
-            // the sweep stays, because a crash or kill still skips
-            // `end_group` for a genuine group.
+            // A crash can leave a standalone codex pane's profile (and any file an
+            // earlier version generated) behind; reclaim them before any pane exists.
             reg.sweep_orphaned_agent_files();
-            orchestration::start_idle_reaper(reg.clone());
-            orchestration::start_watchdog(reg.clone());
+            // The attention scan: badges a pane that waits on the human.
             orchestration::start_attention(reg.clone());
-            // #1608: the publisher thread behind orch_group_view/orch_strip_view.
+            // #1608: the publisher thread behind orch_strip_view.
             orchestration::start_view_publisher(reg.clone());
-            orchestration::start_max_notice_flusher(reg.clone());
-            orchestration::start_idle_tick(reg.clone());
-            orchestration::start_compact_nudge(reg.clone());
-            orchestration::start_disk_monitor(reg.clone());
-            // #406: ONE background loop makes `gh` calls per app instance —
-            // the notification backend (#243) and the idle-tick intake gate
-            // (#332) are both serviced by this tick, sharing its clock and
-            // its GitHub API budget. Adding a second `gh`-polling thread here
-            // is the thing that issue exists to prevent.
-            orchestration::start_gh_poller(reg.clone());
-            orchestration::start_workflow_gate_reload(reg.clone());
-            // #1603: a no-op unless this is a dev build AND the opt-in env
-            // var is set. The release arm of `start` is empty, so a shipped
-            // binary contains no injector at all.
-            orchestration::e2ehold::start(reg.clone());
             std::thread::spawn(move || orchestration::mcp::serve(reg));
             Ok(())
         })
@@ -263,24 +240,11 @@ pub fn run() {
             gh::gh_pr_list,
             gh::gh_pr_view,
             gh::gh_pr_comment,
-            gh::gh_activity,
             gitwatch::git_watch,
             gitwatch::git_unwatch,
             orchestration::agent_autopilot_flags,
             orchestration::agent_cli_knobs,
-            orchestration::create_orchestration,
-            orchestration::promote_to_orchestrator,
-            orchestration::bind_agent,
-            orchestration::orch_agent_renamed,
-            orchestration::orch_session_roles,
-            orchestration::orch_list_recorded,
-            orchestration::resume_orch_session,
             orchestration::orch_tasks,
-            orchestration::orch_audit,
-            orchestration::orch_usage_series,
-            orchestration::orch_merge_queue,
-            orchestration::orch_steer,
-            orchestration::orch_save_attachment,
             orchestration::orch_upsert_task,
             orchestration::orch_delete_task,
             orchestration::orch_delete_done_tasks,
@@ -289,52 +253,8 @@ pub fn run() {
             orchestration::orch_delete_tasks,
             orchestration::orch_reorder_tasks,
             orchestration::orch_open_ref,
-            orchestration::orch_approve_task,
-            orchestration::orch_approve_tasks,
-            orchestration::orch_grant_merge,
-            orchestration::orch_grant_release,
-            orchestration::orch_request_changes,
-            orchestration::orch_start_task,
-            orchestration::orch_proceed_task,
-            orchestration::orch_pause_group,
-            orchestration::orch_resume_group,
-            orchestration::orch_group_paused,
-            orchestration::orch_ack_attention,
             orchestration::orch_ack_attention_pty,
-            orchestration::orch_dismiss_stranded,
-            orchestration::orch_notify_enabled,
-            orchestration::orch_set_notify,
-            orchestration::orch_spawn_expanded,
-            orchestration::orch_set_spawn_expanded,
-            orchestration::orch_set_max_agents,
-            orchestration::orch_set_autonomous,
-            orchestration::orch_set_auto_merge,
-            orchestration::orch_set_auto_release,
-            orchestration::orch_set_full_autonomy,
-            orchestration::orch_set_dangerous_mode,
-            orchestration::orch_set_autonomy_budget,
-            orchestration::orch_set_idle_tick_minutes,
-            orchestration::orch_set_idle_activity_floor,
-            orchestration::orch_set_compact_nudge_minutes,
-            orchestration::orch_request_compact,
-            orchestration::orch_set_compact_nudge_roles,
-            orchestration::orch_set_compact_nudge_min_context_percent,
-            orchestration::orch_set_compact_context_threshold,
-            orchestration::orch_autonomy,
-            orchestration::orch_group_usage,
-            orchestration::orch_group_summary,
-            orchestration::orch_group_view,
             orchestration::orch_strip_view,
-            orchestration::orch_workflow_preview,
-            orchestration::orch_workflow_list,
-            orchestration::orch_set_advanced_orchestrator,
-            orchestration::orch_workflow_switch_preview,
-            orchestration::orch_apply_workflow,
-            orchestration::orch_workflow_status,
-            orchestration::orch_answer_pane_ui,
-            orchestration::orch_group_watches,
-            orchestration::orch_lock_state,
-            orchestration::orch_mailbox_status,
             orchestration::orch_questions_list,
             orchestration::orch_question_answer,
             orchestration::orch_question_dismiss,
@@ -342,27 +262,17 @@ pub fn run() {
             orchestration::orch_needs_you_resolve,
             orchestration::orch_needs_you_dismiss,
             orchestration::orch_needs_you_clear,
-            orchestration::orch_end_group,
             orchestration::orch_channel_connect,
             orchestration::orch_channel_disconnect,
-            orchestration::orch_channel_list,
             orchestration::orch_channel_for_pane,
             orchestration::orch_channel_set_sender,
             orchestration::orch_solo_prepare,
             orchestration::orch_solo_bind,
-            orchestration::orch_lead_prepare,
-            orchestration::orch_lead_bind,
-            orchestration::orch_quick_start,
-            orchestration::orch_quick_status,
-            orchestration::orch_quick_control,
-            orchestration::orch_quick_list,
             orchestration::orch_confirm_solo_copilot_autopilot,
             orchestration::orch_solo_adopt,
             agyhook::agy_plugin_status,
             agyhook::agy_hook_read,
             orchestration::orch_human_pane_session,
-            orchestration::orch_fork_agent,
-            orchestration::orch_fork_solo_result,
             orchestration::orch_solo_fork_deliver,
             orchestration::todo::todo_snapshot,
             orchestration::todo::todo_apply,
@@ -395,8 +305,6 @@ pub fn run() {
             uistate::save_settings,
             uistate::load_ssh_profiles,
             uistate::save_ssh_profiles,
-            uistate::load_quick_presets,
-            uistate::save_quick_presets,
             uistate::load_board_prefs,
             uistate::save_board_prefs,
             uistate::load_session_log,

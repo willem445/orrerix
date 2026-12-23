@@ -538,38 +538,6 @@ pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
     })
 }
 
-/// The kickoff treatment a delivery HELD THROUGH A PAUSE runs under when
-/// `flush_paused_queues` finally starts a drainer for its pane (#620).
-///
-/// **The finding.** Nothing guards `spawn_agent` against a paused group, and
-/// since #569 a spawn during a pause routes its `Delivery::FreshKickoff`
-/// through `deliver_prompt`'s pause branch like any other delivery. The
-/// resume then flushed it with `None` — `wait_ready: false`,
-/// `confirm_autopilot: false`, `fresh_kickoff: false` — because the queue
-/// entry carried no kind. For a copilot pane under `--autopilot` that is a
-/// wedge rather than a timing nit: per `confirm_copilot_autopilot_dialog`'s
-/// own note the consent dialog appears AFTER the kickoff Enter, so nobody
-/// dismisses it, and #517's late-kickoff recovery is unarmed because the
-/// drainer was never told this was a kickoff.
-///
-/// So, unlike `redelivery_treatment`, this copies the ORIGINAL delivery's own
-/// flags rather than a narrowed set — the pause changed when the brief lands,
-/// not what it is. `confirm_autopilot` is the one flag that cannot come from
-/// the kind alone (it also depends on the group's CLI and posture); the caller
-/// passes `should_confirm_copilot_autopilot`'s verdict, computed exactly as
-/// `deliver_prompt`'s front door computes it.
-///
-/// `None` for `MidSession`, which is every ordinary held prompt and needs no
-/// treatment at all — the same `None` this path has always passed, now said
-/// rather than assumed.
-pub fn paused_flush_treatment(kind: Delivery, confirm_autopilot: bool) -> Option<KickoffTreatment> {
-    (kind != Delivery::MidSession).then_some(KickoffTreatment {
-        wait_ready: kind.wait_ready(),
-        confirm_autopilot,
-        fresh_kickoff: kind.recovers_lost_kickoff(),
-    })
-}
-
 /// The three flags `redelivery_treatment` and `paused_flush_treatment` decide,
 /// named rather than a bare `(bool, bool, bool)`: they are the same type and
 /// mean opposite things, so a positional tuple is one transposed edit away
@@ -938,43 +906,6 @@ pub struct StrandedNote {
     pub blocker: Option<StrandedBlocker>,
     /// When the delivery was declared stranded (Unix-ms).
     pub since_ms: u64,
-}
-
-/// #569: whether the resume-time suppression notice's FALLBACK badge fires
-/// for one pane that lost deliveries to a pause.
-///
-/// Pure, and separate from `announce_pause_suppression`, because the branch
-/// that matters most cannot be reached in a headless integration test: with no
-/// `AppHandle`, `deliver_prompt` always ends in `Err("no app handle")` after
-/// admitting, so "the notice landed, therefore no badge" is unobservable there
-/// (the same limitation `delivered_texts`' doc in the test file describes from
-/// the other side). Extracting the decision makes all three rules assertable
-/// directly, which is the only way "delivered ⇒ never badge" gets tested at
-/// all rather than asserted in a comment.
-///
-/// - `notice_delivered` — the orchestrator has the full list, so a chip on
-///   every pane that missed something would be noise on top of a channel that
-///   already worked.
-/// - `target_alive` — a dead pane's badge is a chip nobody can act on.
-/// - `existing` — never stomp another mechanism's badge (`note_queue_capacity`
-///   follows the same rule): whatever raised it is telling the human to look at
-///   this same pane, and a *held* pane's badge is the more urgent claim because
-///   it names something still fixable. An in-flight heal (`Some(note)` whose
-///   own `blocker` is `None`) counts as somebody else's badge for the same
-///   reason. Our OWN badge is re-stamped rather than skipped, so a second pause
-///   that loses more does not go quiet.
-pub fn pause_badge_decision(
-    notice_delivered: bool,
-    target_alive: bool,
-    existing: Option<StrandedNote>,
-) -> bool {
-    if notice_delivered || !target_alive {
-        return false;
-    }
-    match existing {
-        None => true,
-        Some(n) => matches!(n.blocker, Some(StrandedBlocker::PauseSuppressed)),
-    }
 }
 
 /// The badge/tooltip wording for a stranded pane (#496 PR-C) — pure, and

@@ -18,7 +18,7 @@ So the rule is now a property of the tree, checked by
 `test/transport.test.ts`: any `@tauri-apps` import outside `transport.ts` fails
 the suite, and the failure names the file.
 
-Two things fall out of that, and both are the actual payoff — the tidiness is
+One thing falls out of that, and it is the actual payoff — the tidiness is
 not the point.
 
 **The frontend became mockable.** Before this, a module that reached the backend
@@ -29,14 +29,6 @@ tests. `setEngineTransport(fake)` removes the obstacle: a `node:test` can now
 hand any module a recording transport and assert the exact commands, arguments
 and event payloads it produces. `test/transport.test.ts` does this to `pty.ts` as
 the worked example.
-
-**It is the cut line #888 needs.** The remote-engine proposal (§12) has the
-frontend running against a server: today's `invoke`/`listen` become a network
-protocol. With the seam in place that is a second `EngineTransport`
-implementation, chosen at boot; without it, it is a rewrite of sixteen modules.
-Nothing in this module anticipates that transport — there is no protocol here,
-no versioning, no reconnect — it is only that the boundary now exists in one
-file instead of being spread across the app.
 
 ## Shape
 

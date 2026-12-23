@@ -1,9 +1,8 @@
 # OpenCode as a loomux agent CLI
 
-How loomux spawns, configures and contains `opencode` panes, and why each
-seam is the one it is. Companion to `docs/design/orchestration.md` (the
-capability model this plugs into) and `docs/design/workflows.md` (how a block's
-persona reaches a CLI at all).
+How loomux spawns and configures `opencode` panes, and why each
+seam is the one it is. Companion to `docs/design/solo-tools.md` (the
+Orrerix tools toggle this plugs into) and `docs/design/harness-adapters.md`.
 
 ## Version pins and evidence labels
 
@@ -37,19 +36,18 @@ pin.
 - **Session identity** is copilot-shaped: `--session <id>` continues an
   existing session and nothing pre-assigns one (`DOCS`, CLI page), so loomux
   cannot mint an id up front the way it does for claude.
-- **Containment** is claude-grade, reached a different way — see below.
+- **Permissions** are one rule set, delivered in the document and again by
+  environment — see *Permission rules* below.
 
 ## The launch line
 
 ```
-opencode [--session <id>] [--model <provider/model>] [--agent <handle>] [--auto]
+opencode [--session <id>] [--model <provider/model>] [--auto]
 ```
 
 That is the whole of it, and the shortness is the design rather than an
-omission: the MCP server, the permission posture and the persona *definition*
-are all keys in a document loomux delivers by environment. A contained pane's
-denials being absent from this string is likewise the design — they are
-asserted on the generated document and on the environment instead.
+omission: the MCP server and the permission posture are keys in a
+document loomux delivers by environment.
 
 **The TUI, not `opencode run`, and that is load-bearing.** `run` handles a
 permission it cannot ask a human about by **rejecting** it outright and
@@ -65,14 +63,14 @@ and mean the same thing (`SOURCE`, `cli/cmd/tui.ts`), but the latter two are
 marked hidden in the CLI's own option table; loomux emits the documented
 spelling. `--auto` is not a policy setting — it replies "allow once" to a
 permission that was already going to be *asked*, and a `deny` never raises an
-ask at all, which is exactly why it cannot reach a contained pane's denials.
+ask at all, which is exactly why it cannot reach a `deny` rule.
 
 **`--model` is omitted when empty**, and `default_model("opencode", …)` is
 empty on purpose. Unlike claude's strong/mid pair or gemini's single `pro`,
 opencode has no vendor-neutral alias: ids are `provider_id/model_id` against a
 catalog of dozens of providers, so any default loomux picked would be a
 hardcoded model table (#329) *and* would silently override a human who had
-already chosen. Blocks and the launcher pin explicit models; an unpinned pane
+already chosen. The launcher pins an explicit model; an unpinned pane
 inherits the human's own configuration.
 
 **Model ids carry a `/`, and `sanitize_model` had to be widened to admit it.**
@@ -98,10 +96,7 @@ deliveries, so the two cannot disagree.
                        "enabled": true, "headers": { "X-Orrerix-Agent": "<token>" },
                        "oauth": false, "timeout": 30000 } },
   "share": "disabled",
-  "permission": { /* the global posture — see below */ },
-  "agent": { "loomux-<group>-<block>": { "mode": "primary",
-                                         "prompt": "{file:<abs path>}",
-                                         "permission": { /* denials */ } } }
+  "permission": { /* the global posture — see below */ }
 }
 ```
 
@@ -111,7 +106,7 @@ deliveries, so the two cannot disagree.
 - **`timeout: 30000`**, above the documented 5000ms default: loomux's tools do
   real work behind a call (`report` writes state and audits, `notify_when`
   registers a watch), and a timeout reads to an agent as the tool being broken.
-- **`share: "disabled"`** — a group agent's session is never published. The
+- **`share: "disabled"`** — a pane's session is never published. The
   vocabulary is `manual` (default) / `auto` / `disabled` (`DOCS`).
 - **Autoupdate is suppressed by environment, not by the config key** — see
   below.
@@ -148,69 +143,16 @@ every project one — `ConfigPaths.directories` does not reverse its list the wa
 `ConfigPaths.files` does (`SOURCE`, `config/paths.ts`). Immaterial to loomux
 (rank 6 beats them all); recorded so nobody re-derives it wrong.
 
-### Namespaced agent handles
+## Permission rules
 
-The generated agent's handle is `generated_agent_handle` —
-`loomux-<group>-<block>` — the same shape claude's and copilot's generated
-files use, and here it is load-bearing rather than merely tidy. loomux's entry
-does win a same-name collision with a repo's own `.opencode/agents/<name>.md`
-(rank 6 beats rank 5), but the merge is a **deep** merge: a colliding file
-would keep every key loomux left unset. A handle a repo cannot guess makes the
-collision impossible instead of survivable — and every field loomux cares about
-is emitted explicitly regardless.
+`edit`, `write` and `apply_patch` all request the one permission key `"edit"`
+(`SOURCE`: each tool's own `permission: "edit"`, and `permission/index.ts`'s
+`disabled()`, whose `edits = ["edit", "write", "apply_patch"]` maps all three to
+that one key). So the posture below sets one key where the claude, copilot and
+gemini constants are lists, and a file-modifying tool opencode ships tomorrow
+asks the same key.
 
-### The contract travels by file
-
-The entry's `prompt` is `{file:<abs path>}`, pointing at a file under the
-group's own `configs/` directory carrying `block_contract_text`'s output. Four
-mechanics govern it (`SOURCE`, `config/variable.ts`):
-
-1. **Substitution is textual, on the raw string, before the document is
-   parsed.** A JSON-escaped Windows path would therefore reach the filesystem
-   with its separators doubled, so loomux emits **forward slashes**
-   (`opencode_path`).
-2. The inserted content is JSON-escaped by opencode, so a persona containing
-   quotes or newlines cannot break the document around it.
-3. The content is `.trim()`ed — nothing may depend on the trailing newline.
-4. **A missing file is fatal to config load.** The file is therefore written by
-   `persona_inject`, which runs before the pane is spawned at both spawn sites
-   — which is why `write_mcp_config` is called *after* `persona_inject` in
-   `register_orchestrator_pane` too, where it used to sit above.
-
-It lives under the group dir rather than a CLI-owned per-user directory for two
-reasons: opencode has no user-level agents directory loomux could write a
-*definition* into without owning its lifecycle (the definition is in the
-document), and a file under the group dir is reclaimed with the group, so it
-needs none of the orphan sweeping `~/.claude/agents` and `~/.copilot/agents`
-do (#464/#502). The repo's own `.opencode/agents/` is never written, for the
-reason copilot's `.github/agents/` is not: loomux does not dirty a user's git
-tree with files they did not write.
-
-## Containment
-
-### One key, not a list of tool names
-
-opencode's permission engine is keyed on the permission a tool **requests**,
-not on the tool's name — and `edit`, `write` and `apply_patch` all request
-`"edit"` (`SOURCE`: each tool's own `permission: "edit"`, and
-`permission/index.ts`'s `disabled()`, whose `edits = ["edit", "write",
-"apply_patch"]` maps all three to that one key). The CLI's own read-only agent
-is built from exactly that rule: `plan`, described "Plan mode. Disallows all
-edit tools", denies with `edit: { "*": "deny" }` (`SOURCE`, `agent/agent.ts`).
-
-So `OPENCODE_EDIT_DENY_PERMISSION` is a single key where the claude, copilot and
-gemini constants are lists — and that makes this tier *stronger* than a name
-list, not weaker. A file-modifying tool opencode ships tomorrow asks the same
-key and is denied with no loomux change: the fail-open direction #465 could
-only close for claude (with `dontAsk`, a mode a reviewer cannot have) is closed
-here by construction, for reviewers included.
-
-The scalar `"deny"` form is deliberate. It becomes a rule with the `*` pattern,
-and `disabled()` drops a tool from the model's toolset entirely when the last
-matching rule for its permission is a `*`-pattern deny — the same "never sees
-it as a choice at all" property claude's bare `--disallowedTools` has.
-
-### Rule order is the containment
+### Rule order matters
 
 `evaluate` takes the **last** matching rule, matching by wildcard on the
 permission KEY as well as the pattern, and `fromConfig` emits rules in the
@@ -218,7 +160,7 @@ document's key order (`SOURCE`, `permission/index.ts`). Two traps follow, both
 pinned by tests:
 
 - **Never emit a `"*"` permission key.** It matches every permission, so one
-  sitting after the specific denials silently re-allows them.
+  sitting after the specific rules silently re-allows them.
 - **Allows before denies within a key.** `git *: allow` after
   `git commit*: deny` re-opens the commit.
 
@@ -230,69 +172,34 @@ with `"*": "allow"`.
 against the whole command, so `git commit*` covers a bare `git commit` where
 `git commit *` would not.
 
-### Two layers, each covering the other's failure mode
+### Two deliveries of the posture
 
-Same "delivered twice, on purpose" shape as gemini's deny rules, and for the
-same kind of reason — not belt-and-braces for its own sake:
-
-- **Agent-level rules** (in the document's `agent.<handle>.permission`) are
-  concatenated **after** the global ruleset (`SOURCE`, `agent/agent.ts`:
-  `item.permission = Permission.merge(item.permission, fromConfig(value.permission))`,
-  where `item.permission` already ends with the global `user` ruleset). Being a
-  strictly-later, separate ruleset is what makes them independent of key order
-  *between* the two objects.
-- **`OPENCODE_PERMISSION`** (rank 11) applies after **every** config rank,
-  including the org/managed/MDM ones loomux does not control.
-
-The second layer exists for a specific silent failure: an unresolvable or
-subagent-mode `--agent` does **not** error. It prints a warning and falls back
-to `build`, the most permissive agent there is (`SOURCE`, `cli/cmd/run.ts`,
-`cli/cmd/tui.ts`). A reviewer degrading into a full-write agent over a dropped
-environment variable or a typo, with only a scrollback line to show for it, is
-exactly the failure #462's guarantee cannot survive — so containment never
-rests on `--agent`, and `mode` is always emitted explicitly. When the contract
-file cannot be written, loomux emits **no** `--agent` at all rather than one
-that would resolve to `build`.
-
-### Project config is skipped for contained panes
-
-`OPENCODE_DISABLE_PROJECT_CONFIG` (`SOURCE`, `flag/flag.ts`; truthy = `"1"` or
-`"true"`) skips rank 4 and drops project `.opencode` dirs from the directory
-list. Set for `Containment::denies_edits()` panes only. For a worker the repo's
-config is legitimate material (its commands, its own MCP servers) and loomux's
-document already wins the merge; for a reviewer or planner the calculus flips —
-"loomux's rules win the merge" is a claim about ordering, "the repo's rules
-never load" is a claim about nothing at all — and a contained pane is the one
-place worth paying a repo's custom commands for the simpler story.
-
-### The size of the guarantee
-
-Unchanged from every other CLI (see `Containment`'s own doc): these are
-structural denials of the tools named, not a sandbox. `bash` stays open for a
-reviewer because a reviewer runs the tests, and `gh` stays open for a planner
-because its deliverable is an issue comment.
+The global posture rides the document's `permission` key and, again,
+`OPENCODE_PERMISSION` (rank 11), which applies after **every** config rank,
+including the org, managed and MDM ranks loomux does not control. A `deny`
+short-circuits before any prompt, so no ask is raised for it and `--auto` —
+which only answers asks — cannot reach it.
 
 ## Postures
 
-| | attended worker | unattended worker | reviewer (`NoEdits`) | planner (`ReadOnly`) |
-|---|---|---|---|---|
-| `edit` | `ask` | `allow` | `deny` | `deny` |
-| `bash` `*` | `ask` | `allow` | `allow` | `allow` |
-| `bash` `git *`, `gh *` | `allow` | — | — | `gh *` allow |
-| `bash` `git commit*`, `git push*` | — | — | — | `deny` |
-| `external_directory` | `allow` | `allow` | `allow` | `allow` |
-| `question` | `allow` | `deny` | attended: `allow` | `deny` |
-| argv | — | `--auto` | follows `auto_ops` | `--auto` (always) |
+| | attended | unattended |
+|---|---|---|
+| `edit` | `ask` | `allow` |
+| `bash` `*` | `ask` | `allow` |
+| `bash` `git *`, `gh *` | `allow` | — |
+| `external_directory` | `allow` | `allow` |
+| `question` | `allow` | `deny` |
+| argv | — | `--auto` |
 
-The attended row runs the opposite direction from every other CLI loomux
+The attended column runs the opposite direction from every other CLI loomux
 spawns: opencode's own default is `"*": "allow"`, *more* permissive than any
 loomux attended pane, so the generated posture **narrows** it rather than
 widening a restrictive default.
 
-`external_directory` is `allow` on every posture because the pane's own
-role-instruction file lives under the group's state dir, outside the worktree,
+`external_directory` is `allow` on every posture because the files loomux
+generates for the pane live under the group's state dir, outside the worktree,
 and that key defaults to `ask` — without it an unattended pane would stall on
-its own contract.
+reading them.
 
 It is the **blanket** form rather than the narrow `{"*": "ask", "<group
 dir>/*": "allow"}` that the stated requirement would suggest, and the narrow
@@ -303,23 +210,16 @@ its reference dirs — and demotes every one of them to `ask`, turning the CLI's
 own internal machinery into prompts. Re-listing those paths here would mean
 hardcoding another vendor's internals, which ages exactly as badly as a model
 table (#329). What the breadth costs is one prompt on an *attended* pane before
-the agent reads outside its worktree; `read` is not a tier loomux contains at
-on any CLI (see `Containment`: these are denials of named tools, never a
+the agent reads outside its worktree; `read` is not a tier loomux denies on
+any CLI (`Containment` is a set of denials of named tools, never a
 filesystem sandbox), so no guarantee rests on it.
 
-`question` is keyed on **attended**, not on containment, and it exists because
-of a consequence of running every pane as a config-declared agent: the built-in
-defaults ruleset denies `question`, and only the default `build` agent
-re-allows it (`SOURCE`, `agent/agent.ts`). Without restoring it an attended
-worker's "should I do X?" would come back as a permission error rather than a
+`question` is keyed on **attended**, and it exists because
+the built-in defaults ruleset denies `question`, and only the default `build`
+agent re-allows it (`SOURCE`, `agent/agent.ts`). Without restoring it an
+attended pane's "should I do X?" would come back as a permission error rather than a
 question. The unattended half is equally deliberate — a pane with nobody to
-answer that stalls on a question is the deadlock `forces_unattended` exists to
-prevent.
-
-The agent-level block carries **denials only**. The shell a reviewer or planner
-still needs is already allowed by the global posture its ruleset is
-concatenated after, so restating it there could only risk stating it
-differently — and widening is not what an agent-level block is for.
+answer that stalls on a question is a deadlock.
 
 ## Environment
 
@@ -329,7 +229,6 @@ differently — and widening is not what an agent-level block is for.
 | `OPENCODE_PERMISSION` | the global posture, again | always |
 | `OPENCODE_DISABLE_AUTOUPDATE` | `1` | always |
 | `OPENCODE_DB` | `<group dir>/opencode/opencode.db` | always |
-| `OPENCODE_DISABLE_PROJECT_CONFIG` | `1` | contained classes only |
 
 **Autoupdate by environment, not the config key.** A mid-boot self-update
 restarts the CLI and flushes anything typed into the first instance — exactly
@@ -425,13 +324,12 @@ is the bound, and it is why shipping on a stated premise is acceptable here.
 
 #### Why the marker is well-founded at all
 
-The segment only exists when opencode has MCP servers configured, and **every
-orchestration opencode pane does**: `opencode_config_json` writes its `"mcp"`
-key unconditionally through `one_server_map`, and the spawn path has no opt-out.
-A solo (delivery-only) pane does not go through this gate at all.
+The segment only exists when opencode has MCP servers configured, and a pane
+launched from `opencode_config_json` has one: that function writes its `"mcp"`
+key unconditionally through `one_server_map`.
 
-That is a load-bearing dependency in the other direction: **if a per-block MCP
-opt-out is ever added, an opencode pane without servers renders no segment, the
+That is a load-bearing dependency in the other direction: **if an MCP opt-out
+is ever added, an opencode pane without servers renders no segment, the
 marker can never match, and every kickoff on it silently pays the ceiling.**
 Whoever adds that opt-out owes this section an edit — either clear
 `ready_marker` for the un-configured case, or accept the ceiling knowingly.
@@ -570,36 +468,36 @@ that issue.
 
 ## Knobs (#687)
 
-Both rows ship empty, with notes that say why:
+Both rows ship empty, with notes that say why. The launcher offers a knob
+only for a CLI that has knob flags (`SOLO_KNOB_FLAGS`, `src/solomodel.ts`), and
+opencode has none:
 
 - **effort.** There *is* a session-scoped reasoning-effort flag — `--variant`,
   "model variant (provider-specific reasoning effort, e.g., high, max,
   minimal)" — but only on `opencode run`; the TUI loomux spawns has no
   `variant` option. The seam that does exist on the TUI path is per-agent
-  `agent.<name>.variant` in the document loomux already generates. It stays
-  unwired because the per-model vocabulary is provider-specific (the flag's own
-  help says "e.g."), and a knob loomux cannot reliably deliver renders disabled
-  with a reason rather than silently doing nothing.
+  `agent.<name>.variant` in the generated document. It stays unwired because the
+  per-model vocabulary is provider-specific (the flag's own help says "e.g."),
+  and a knob loomux cannot reliably deliver is not offered.
 - **context.** Model-determined; no session-scoped variant switch is documented
   or present in the TUI's options.
 
-## The launcher and the workflow pane (#722 slice D)
+## The launcher (#722 slice D)
 
-The frontend adds no vendor fact of its own. It asks
+The frontend adds no vendor fact of its own. It asks the backend
 (`agent_cli_knobs` → `CLI_CAPS`) and renders the answer: both opencode knobs
-come back with an empty value set and a note, which the existing generic path
-already renders as *disabled, carrying opencode's own reason*. No opencode
-special case exists in `selectorknobs.ts`, and adding one would be how the
-launcher comes to advertise a `--variant` loomux does not write.
+come back with an empty value set and a note. No opencode special case exists
+in the launcher's knob code, and adding one would be how the launcher comes to
+advertise a `--variant` loomux does not write.
 
 **The model picker offers "no model at all" as a real row, and lands on it.**
-Every other CLI has a vendor-neutral alias to default a role to — claude's
+Every other CLI has a vendor-neutral alias to default to — claude's
 strong/mid pair, copilot's `auto`, gemini's `pro`. opencode has none, which is
-why `default_model("opencode", _)` is empty. If the launcher defaulted a role
+why `default_model("opencode", _)` is empty. If the launcher defaulted
 to a curated id anyway, the two would disagree: the backend would be inheriting
 the human's own `opencode.json` model while the form quietly pinned one over
-it. So `orchclis.ts`' opencode row pins nothing on any role, and its curated
-list starts with the empty id — which the picker labels rather than rendering as
+it. So `curatedmodels.ts`' opencode row pins nothing, and its curated
+list starts with the empty id (`INHERIT_MODEL`) — which the picker labels rather than rendering as
 a blank line, because a menu row a human cannot read is not an option.
 
 The curated ids are a shortcut, not a catalog:
@@ -617,22 +515,18 @@ DeepSeek V4 Flash Free`) while the id in front keeps every character. It splits
 narrowly — one `/`, a lower-case identifier in front, a model half it can
 actually improve — so a Bedrock ARN goes on passing through untouched, and an id
 whose model half only re-cases (`opencode/auto`) gets no name at all rather than
-a name with the provider stripped off it. The roster box prettifies nothing: it
-states what will be spawned, so an opencode block reads
-`reviewer · opencode · opencode/deepseek-v4-flash-free`, and an unpinned one
-reads `default model`.
+a name with the provider stripped off it.
 
 **PATH detection is unchanged, and deliberately not presence-gating.** opencode
 is listed like every other CLI; the launcher probes the program, warns inline as
 you pick, and refuses the whole launch on submit if it is missing. Hiding a CLI
-until a probe resolved would read as loomux having forgotten it — the same rule
-the disabled-with-a-reason knobs follow. The orchestrator-mode CLI id IS the
-program name probed, which `test/orchclis.test.ts` pins against the launchable
-agent catalog.
+until a probe resolved would read as loomux having forgotten it. Every curated
+CLI id IS the program name probed, which `test/curatedmodels.test.ts` pins
+against the launchable agent catalog.
 
 ## Model enumeration: `opencode models` (#935)
 
-opencode is the one CLI in the roster that can be *asked* what models it has:
+opencode is the one CLI that can be *asked* what models it has:
 `opencode models` "[l]ist[s] all available models from configured providers" and
 "displays all models available across your configured providers in the form of
 `provider/model`" (`DOCS`, https://opencode.ai/docs/cli/). `cliprobe.rs` runs it
@@ -656,7 +550,7 @@ a remote catalog on their behalf, and the cached list is the one their own
 opencode would use anyway.
 
 **Availability is decided by `--help` alone, and the list command can only
-add.** The launcher refuses an entire group launch on `available: false`, so an
+add.** The launcher refuses an entire launch on `available: false`, so an
 enumerator that failed, timed out, or printed a layout the parser doesn't
 recognise must leave that verdict untouched — and it does, structurally: the
 `models` run happens after availability is settled, and only a *non-empty*
@@ -797,16 +691,15 @@ to a single project row. What separates panes is the `session.directory`
 column.
 
 **A candidate is four things at once:** `parent_id IS NULL` (subagents are
-`session` rows too, and binding a pane to its own subagent would make usage,
-resume and digest all answer about the wrong conversation while looking
+`session` rows too, and binding a pane to its own subagent would make usage
+and resume both answer about the wrong conversation while looking
 healthy); in this pane's directory; absent from the pre-spawn baseline; and not
 already bound to another pane in the group.
 
 That last one is the difference from copilot, and it exists because the stores
 differ. Copilot's is the machine's, and two panes racing in one directory is
 the exotic case. A group's opencode store is written by **every pane in that
-group**, and the orchestrator, the reviewer and any worker without its own
-worktree all run in the repo root — so "the newest new session in this
+group**, and panes without their own worktree all run in the repo root — so "the newest new session in this
 directory" naming *another pane's* session is the ordinary case here, not the
 corner.
 
@@ -835,8 +728,8 @@ all and says so once in the audit log. A *missing* store is the opposite and
 genuinely is empty — that is the first opencode pane in a group, whose file
 opencode has not created yet.
 
-**One watcher, not two.** `spawn_session_watcher` serves copilot and opencode;
-`SessionBaseline` carries where to look, and the poll interval and deadline
+**One watcher, not two.** The same session watcher serves copilot and opencode;
+its baseline carries where to look, and the poll interval and deadline
 come with it. OpenCode's deadline is ten minutes against copilot's ninety
 seconds, and that is an honest gap rather than caution: loomux cannot verify
 whether opencode writes the `session` row at TUI boot or at the first turn —
@@ -844,54 +737,24 @@ checking means running the real CLI, which constraint 3 forbids — and a
 deadline chosen for "at boot" would leave every pane whose first turn was late
 permanently unidentified, looking exactly like a CLI that was never installed.
 
-### Two things an opencode pane could not do at all
+### An id shape the validator rejected
 
-Both are identity, both were found building this slice.
+`sanitize_session` rejected every opencode id. It admitted hex digits and
+`-`: exactly a claude UUID. OpenCode mints `ses_` + 12 hex + 14 base62, so a
+resume with an opencode session id failed as "invalid resume session id" with
+nothing wrong with the id. It now admits ASCII alphanumerics plus `-` and
+`_` — which still admits no separator, no `.`, no whitespace, no quote and no
+shell metacharacter, so the `Path::join` and command-line interpolation
+downstream keep every property they had.
 
-- **`sanitize_session` rejected every opencode id.** It admitted hex digits and
-  `-`: exactly a claude UUID. OpenCode mints `ses_` + 12 hex + 14 base62, so
-  `spawn_agent(resume_session = <an opencode id>)` failed as "invalid resume
-  session id" with nothing wrong with the id. Widened to ASCII alphanumerics
-  plus `-` and `_` — which still admits no separator, no `.`, no whitespace, no
-  quote and no shell metacharacter, so the `Path::join` and command-line
-  interpolation downstream keep every property they had.
-- **An opencode group could not be reopened.** `sessions::find_session_cwd`
-  answers for claude and copilot and sends everything else down its *claude*
-  arm, so an opencode orchestrator resume searched `~/.claude/projects`, found
-  nothing, and hard-failed with "not found in the opencode session history on
-  this machine". `session_cwd_in_store` routes opencode to the group's own
-  store — which is where its panes write, `OPENCODE_DB` pointing every one of
-  them at `opencode_db_path(group)`.
+### A store a killed process left behind
 
-### Resuming an orchestrator, and what a killed store does to it (#1563)
-
-The backend resume is CLI-aware, and `opencode_orchestration_restores_from_recorded_session`
-(`src-tauri/tests/orchestration/`) is the pin that says so.
-`resume_recorded_session`'s orchestrator branch resolves the CLI from the
-group's own block, asks `session_cwd_in_store` — which routes opencode to
-`opencode_db_path(group)` — and relaunches through
-`create_orchestration_group`, which emits `opencode --session <id>`. Its
-copilot twin has existed since #412; nothing drove an opencode orchestrator
-through that path until #1563. The three things the pin holds down are the
-three that are opencode-specific: the store consulted is the **group's**, the
-flag is `--session` (opencode's *continue* flag — not claude's `--session-id`,
-not copilot's `--resume`), and the MCP wiring rides the pane environment rather
-than argv, so a resumed orchestrator that came back without
-`OPENCODE_CONFIG_CONTENT` would have its conversation and no loomux server at
-all.
-
-What that pin is **not** is a claim that an opencode orchestrator is resumable
-from the UI. The reason it was not sits above this layer — the learned id never
-reached `tabs.json`, and the sessions browser reads the human's *global* store
-by design (see *The Sessions browser* below). Those are #1563 A and B.
-
-**A store a killed process left behind.** The crash the report started from
-raises a specific question about this path: `opencodedb::open_readonly` is a
-plain read-only open with an `immutable=1` **fallback**, and an immutable
-connection reads the main database file alone — it never consults the WAL. A
-hard kill is exactly the state where that distinction bites, because the main
-file holds what was last checkpointed and the `-wal` holds everything committed
-since, which usually includes the orchestrator's own session row.
+`opencodedb::open_readonly` is a plain read-only open with an `immutable=1`
+**fallback**, and an immutable connection reads the main database file alone —
+it never consults the WAL. A hard kill is exactly the state where that
+distinction bites, because the main file holds what was last checkpointed and
+the `-wal` holds everything committed since, which usually includes the pane's
+own session row.
 
 Measured on the artifacts a kill actually leaves, rather than assumed
 (`an_opencode_store_left_by_a_killed_process_still_resolves_the_session`):
@@ -921,84 +784,15 @@ index forces SQLite's recovery path, which needs directory write access — the
 case where the read-only open really could fail, and the one no test can
 produce deterministically.
 
-## Transcript and digest readback (#722 slice B2)
-
-`session_digest` reduces a finished worker's transcript to friction windows, and
-it does that behind **one normalizer per CLI**, all of them producing the same
-`digest::TranscriptEvent`. OpenCode is the third. Before it, an opencode agent's
-digest was the flat refusal `session_digest does not support agent CLI
-"opencode"` — and, less visibly, every opencode session contributed nothing to
-the #324 recurrence scan, which drops any session whose transcript will not read.
-
-The conversation lives in two more tables of the store slice B already reads, so
-the reader is one more query through the same `open_readonly`, never a second
-connection route: `message JOIN part`, scoped to one session, ordered by the
-vendor's own indexes — `message(session_id, time_created, id)` and
-`part(message_id, id)` (`SOURCE`, `session/sql.ts`). Ordering by id string is
-sound *here* and not at the session level: message and part ids are minted
-`ascending`, while session ids may be minted with an inverted timestamp
-(`SOURCE`, `id.ts` — see *Session identification*).
-
-**Three shape facts do all the work**, each `SOURCE`-verified at the pin in
-`packages/schema/src/v1/session.ts`:
-
-- **A message carries no text.** Both a human's prompt and an agent's reply are
-  `part` rows. So the message document is read for exactly one field — `role` —
-  and the digest's `initial_prompt` is the first user *text part*.
-- **One `tool` part carries the call AND its outcome**, as a `state` of
-  `pending | running | completed | error`, where `completed` holds `output` and
-  `error` holds `error`. Claude writes those as two blocks a message apart. So a
-  finished tool part expands into **two** events — the `ToolCall` every friction
-  signature pairs against, then the `ToolResult` — and an unfinished one emits
-  the call and no result. That asymmetry is deliberate: a call with no outcome
-  is exactly what a session that died mid-tool looks like, and manufacturing a
-  clean result would delete the wall from the digest rather than record it.
-- **Text parts can be `synthetic` or `ignored`** — scaffolding OpenCode injects
-  on the model's behalf, and text it has already decided not to send. Neither is
-  anything a human or an agent said, and `initial_prompt` is the first user text
-  in the stream, so admitting one would put a machine-written string where the
-  task brief goes.
-
-**One shared predicate widened rather than a parallel one added.**
-`is_edit_tool` matched `Edit`/`Write`/`MultiEdit` — Claude's spellings — and
-OpenCode names the same two `edit`/`write`, so the reverted-edit signature was
-structurally dead for it. The predicate is now case-insensitive. The alternative
-was rewriting OpenCode's tool names to Claude's inside the normalizer, which
-would put a name in the event stream that the transcript does not contain, for
-every consumer downstream, to satisfy one predicate. Nothing else moves: no
-Claude tool name differs from those three only by case (`NotebookEdit` is the
-near-miss, and still misses), and Copilot's normalizer emits no tool calls at
-all, so the predicate is unreachable there.
-
-**The edit tool's path key is genuinely ambiguous at the pin**, and the
-normalizer reads both spellings rather than choosing. Two tools are named
-`edit`: the v1 one whose runner writes these rows takes `filePath`
-(`SOURCE`, `packages/opencode/src/tool/edit.ts`), the newer core one takes
-`path` (`SOURCE`, `packages/core/src/tool/edit.ts`). Backing one would switch
-the reverted-edit signature off silently the day the other wins — the single
-failure a digest cannot report about itself, since a digest with no windows and
-a session with no friction look identical.
-
-**Degrading and erroring are different questions here.** `Unavailable` stays a
-degrade on the polled `group_usage` path, where the right answer to a missing
-store is "no number this tick". A digest is one deliberate call whose entire
-product is the transcript, so there it surfaces as an error naming the session
-and the reason — matching the claude arm's "no Claude transcript found". An
-empty digest would read as *this worker hit no friction*, which is a claim about
-the session made from evidence nobody read. Recurrence is unaffected either way:
-`corroborating_session_keys` already drops a session whose transcript will not
-read, so a missing store shrinks `sessions_scanned` rather than failing another
-agent's digest.
-
 ## The Sessions browser (#722 slice C2)
 
 The sidebar lists resumable sessions from every CLI's own store, and opencode's
 is a database rather than a directory of transcripts. Three decisions carry the
 weight.
 
-**It reads the human's GLOBAL store, not any group's.** `OPENCODE_DB` is set
-per group, so a group's sessions live in `opencode_db_path(group)` and a *solo*
-pane — the only kind this sidebar can reopen at all — writes where an unadorned
+**It reads the human's GLOBAL store, not any group's.** A pane launched with
+`OPENCODE_DB` set per group writes to `opencode_db_path(group)`, while a *solo*
+pane — the only kind this sidebar can reopen — writes where an unadorned
 `opencode` writes. Which file that is, is the vendor's own resolution ported
 verbatim (`sessions::opencode_store_from`): `OPENCODE_DB` first (absolute as-is,
 a bare name under the data directory), otherwise `<xdgData>/opencode/opencode.db`
@@ -1006,16 +800,9 @@ with `xdgData` = `XDG_DATA_HOME` or `<home>/.local/share` — that fallback on
 Windows too, which is why the observed path there is
 `%USERPROFILE%\.local\share\opencode`. Only the default channel's file is read:
 a listed row is worth showing only if the resume command beside it works, and
-that command is a bare `opencode`, which reads exactly that file. Group sessions
-are deliberately absent — they are reopened *through the group*, with its
-roster, board and MCP identity, never as a bare `--session` pane. The
-affordance that actually reopens one is the session browser's
-**Orchestrations** section (`orch_list_recorded`, #1563): it reads loomux's own
-record of each group rather than any CLI's store, which is what lets a
-group-store session be surfaced at all. A dormant-group Resume card can carry
-one too, since #1563 slice A persists a learned id to `tabs.json` — but only
-for a pane that was open when the watcher bound it, in a tab set that survived;
-the Orchestrations list is the route that holds regardless.
+that command is a bare `opencode`, which reads exactly that file. Sessions in a
+per-group store are deliberately absent: a bare `opencode` does not read that
+file, so the resume command beside the row would not find the session.
 
 **No index entry, and that is not an oversight.** `session-index.json` (#493)
 exists to avoid re-reading the head of a transcript that has not changed. There
@@ -1106,19 +893,10 @@ so its `model` is an id rather than the column's JSON text.
 
 ## Deliberately not done
 
-- **Reasoning parts in the digest.** OpenCode stores the model's reasoning as
-  its own part type. It is skipped for the same reason `push_claude_block`
-  skips Claude's `thinking` blocks: the digest reduces what an agent *did*, and
-  a scratchpad is the noisiest thing in a transcript per byte of signal.
 - **Solo-pane full channel membership** (#288). Not a gap: a solo launch
   appends flags to a command line the human owns and cannot set environment,
   and opencode has no MCP flag. Recorded as a decision in
   `docs/design/cross-workspace-channel.md`'s matrix.
-- **`persona.extra_allow` translation.** Those are claude/copilot tool-pattern
-  strings; opencode's permission keys and matcher are a different namespace, so
-  translating them would be inventing semantics. Same decision, same reason, as
-  gemini's arm. An opencode block widens nothing; it only ever gets its class's
-  baseline.
 - **Driving `opencode serve` over HTTP** instead of a PTY+TUI pane. A different
   integration architecture from every other CLI; loomux is a terminal
   multiplexer and panes are the product.
@@ -1132,7 +910,7 @@ so its `model` is an id rather than the column's JSON text.
 1. **Zen entitlement.** The model id is settled — `opencode/deepseek-v4-flash-free`
    (`DOCS` Zen page format + the catalog opencode itself consumes) — but
    whether the account can call it needs a real run.
-2. **One manual native-Windows group spawn**: boot dialogs, kickoff
+2. **One manual native-Windows pane spawn**: boot dialogs, delivery
    paste/submit, how the permission footer renders against the question-guard
    heuristics, `--auto` in-pane, loomux MCP tools visible, resume round-trip.
    The vendor recommends WSL over native Windows, so this is also where that

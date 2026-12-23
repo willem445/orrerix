@@ -130,8 +130,8 @@ carried on a comment.
 this process ever print anything" (the DOA signature, #281/#280), which is a
 fact about the pty and not about when loomux chose to render it.
 
-Nothing in orchestration is affected. Attention scanning, question detection and
-`get_output` read the backend's output ring, which is teed on the reader thread
+Nothing on the backend is affected. Attention scanning and question detection
+read the backend's output ring, which is teed on the reader thread
 ahead of even the #714 coalescer — see that note's "Deliberately unchanged".
 
 ## The WebGL re-acquire

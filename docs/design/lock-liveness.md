@@ -36,26 +36,17 @@ blocking pool filling with polled reads, then every pane refusing input. Phase
 out of the registry entirely (#1608). What neither could reach is the MCP half,
 because it fails before any of their machinery runs.
 
-That last hole is **measured, not inferred.** The E2E soak lane (#1606) holds
-`groups` for 90 s and probes. A keystroke lands. An MCP `ping` — which answers in
-6 ms normally and takes no registry lock of its own — gets **no answer in 20 s**
-(`mcp ok=false in 20004ms`; runs 33234732464, 33238467220, 33240132717). The
-reason is one line in `OrchRegistry::resolve_token`:
-
-```rust
-// Dropped the `agents` lock before taking `groups` — resolving the
-// spawning block's role_hint needs both, and locking them together
-// would pin a lock order no other call site promises to respect.
-let role_hint = self.group(&a.group)
-    .and_then(|g| g.guardrails.block(&a.block).and_then(|b| b.role_hint.clone()));
-```
-
-`OrchRegistry::group` takes `groups`. Every request pays it, `ping` included, and
-no amount of snapshot-serving reaches a request that never gets past its token.
+That last hole was **measured, not inferred.** With `groups` held for 90 s, a
+keystroke landed. An MCP `ping` — which answers in 6 ms normally and takes no
+registry lock of its own — got **no answer in 20 s** (`mcp ok=false in
+20004ms`; runs 33234732464, 33238467220, 33240132717). The reason was that
+every request resolves its token before dispatch. `OrchRegistry::resolve_token`
+takes `by_token`, then `agents`, so a request that never gets past its token
+is out of reach of any snapshot-serving.
 
 A bound does not make the registry available. It converts **an unbounded wait
 into a bounded one plus a truthful answer** — which is the difference between an
-orchestrator whose turn is dead and one that knows to retry.
+agent whose turn is dead and one that knows to retry.
 
 ## 2. The mechanism
 
@@ -150,9 +141,8 @@ fresh thread with an empty held-lock stack, which is the only sense in which any
 `Busy` was ever "retryable". Nothing here knows enough to say otherwise, and a
 `retry_after_ms` of 0 would say "hammer it".
 
-`docs/orchestration.md`'s "when an agent reports `loomux busy`" section
-describes the answer a *user* can see, and its core claim — "nothing was
-executed, and you can try again" — is still true of every `busy` answer,
+The user-visible claim of every `busy` answer — "nothing was executed, and you
+can try again" — is still true of every `busy` answer,
 re-entrant refusals included: the refusal happens *instead of* the acquisition,
 so nothing downstream of it ran.
 
@@ -161,9 +151,8 @@ refusal came only from `lock_within`, and `lock_safe` hung the app instead, so
 no shipped read path could return one. Now `lock_safe` refuses too, so a
 re-entrant defect on a read path reaches a user as a `loomux busy:` line naming
 both sites rather than as a freeze — and one on a path with no budget frame
-reaches them as a crash log plus a `tick-panicked` breadcrumb. That page gained
-a paragraph for the second shape, because it is a *new* message a user can see;
-the `busy` text itself did not change.
+reaches them as a crash log plus a `tick-panicked` breadcrumb. The `busy` text
+itself did not change.
 
 The plan's sketch prefixed this with `registry busy: `. Dropped, because every
 caller that renders it already says "busy" in its own first three words, and
@@ -204,8 +193,8 @@ the caller does with the answer**, never by how long the work "should" take.
 
 The plan says to bound each cadenced tick's own entry acquisition. That is not
 a usable instruction here, and `OrchRegistry::tick_gate` deviates from it
-deliberately: three of these ticks enter through
-`agent_output_totals`/`attention_inputs`, whose first acquisition is `app` — a
+deliberately: several of these ticks enter through
+`attention_inputs`, whose first acquisition is `app` — a
 trivial cell that says nothing about whether the registry is wedged — and then
 park on `agents` two frames down. Bounding the lexically-first lock would give
 a gate that passes and a tick that parks anyway.
@@ -223,7 +212,7 @@ mutates, and Phase 0's watchdog is what reports it.
 section that misses this pass is retried next pass, and waiting longer buys a
 fresher number at the cost of the tick it exists to serve. A busy section keeps
 its previously published value AND that value's age: `age_ms` becomes the age of
-the group's stalest part, so `viewstale.ts`'s existing "partly stale" label is
+the group's stalest part, so the panel's existing "partly stale" label is
 correct with no frontend change, and a panel can never read current while
 showing a frozen number. `TICK_LOCK_BUDGET` is
 5 s because that is already the threshold past which a hold is *reportable*
@@ -258,8 +247,7 @@ rather than a message someone can reword later.
 because at that point the caller is not yet known.
 
 `tools/list` is the **second** protocol-level producer of this code: it runs under
-`read_budget(MCP_READ_BUDGET)` (its `lock_menu`/`manager_block` both reach
-`groups`) and has no tool result to attach a busy to either. Both render through
+`read_budget(MCP_READ_BUDGET)` and has no tool result to attach a busy to either. Both render through
 `rpc_error`, which attaches the `data` block for this code ITSELF — so there is
 one envelope shape per code by construction rather than by each producer
 remembering (#1609 review round 2, B2):
@@ -315,8 +303,7 @@ not a hole in the design, it is the design working — a thread that would
 otherwise have wedged the registry forever is released — but it means the
 handler owes the caller a third answer, and `worker_died_text` is it: an
 `isError` naming the crash log and the read tool to verify with, saying the tool
-**may have** partially executed. `docs/orchestration.md` carries the
-user-facing half of the same correction.
+**may have** partially executed.
 
 ### What the busy fallback inherits, and the one case it cannot
 
@@ -360,13 +347,9 @@ ask again shortly" to both payload builders. `publish_pass_at` carries a withhel
 id forward from the swap-time snapshot if a nudge published one meanwhile, so
 withholding can never itself lose a group.
 
-Pinned by `a_first_pass_that_goes_partial_publishes_nothing_rather_than_nulls`
-(`tests/liveness.rs`), whose discriminating half is a second registry proving an
-unheld first pass DOES publish.
-
 ## 4. Rider R1: why abandoning a read path is safe
 
-The orchestrator made this blocking, and rightly: an unwind through arbitrary
+Review made this blocking, and rightly: an unwind through arbitrary
 read code is only safe if no read path is in the middle of writing something
 when it fires.
 
@@ -375,7 +358,7 @@ was insufficient is the reason §4.1 is now a mechanism rather than a list.** Th
 original answer enumerated the writes on the read paths and argued each one
 safe. The enumeration declared its own scope as including "MCP `ToolKind::Read`
 arms" and then never looked at them: four of the seventeen wrote durably, one
-(`check_mail`) *consumingly*, and the `MutationScope` the note quoted for the
+*consumingly*, and the `MutationScope` the note quoted for the
 one hazard it did enumerate was not in the tree at all. An enumeration is a
 claim about today's call graph, re-verified by nobody, and it failed exactly
 where a claim like that fails — in the part somebody assumed rather than read.
@@ -464,33 +447,18 @@ guards. Re-derived from the arms:
 
 | tool | what it does | kind |
 | --- | --- | --- |
-| `check_mail` | marks every message read, prunes, replaces `mailbox.json`, then takes `app` and `AUDIT_LOCK` | **Mutate** |
-| `queue_orphans` | publishes a recovery latch, then a two-phase persist/deliver cascade | **Mutate** |
-| `list_locks` | `with_locks` → `table.sync(declared)`, which drops undeclared resources including live holders, then audits | **Mutate** |
-| `group_usage` | merges into the usage store and, when a row changed, replaces `usage-live.json` or `usage.json` as a cache refresh | Read, sealed |
-| the rest | read registry or on-disk state | Read |
+| `upsert_task`, `remove_task`, `ask_human`, `withdraw_question`, `request_attention`, `withdraw_attention`, the `todo_*` writers | persist a durable file under a lock, then audit | **Mutate** |
+| `channel_send` | delivers to another pane | **Mutate** |
+| `list_tasks`, `get_task`, `list_questions`, `list_needs_you`, `channel_status`, `todo_list`, `todo_get` | read registry or on-disk state | Read |
 
-`check_mail` is the one worth dwelling on: its own doc calls it *"the manager's
-consuming read"*, and the registry it belongs to exists to make *"a message
-silently consumed by nobody"* impossible. Classified as a Read and unwound after
-its write, it produced precisely that — mail marked read and pruned on disk,
-with the caller told nothing had executed.
-
-`group_usage` stays a Read deliberately. Its write is a durable *cache refresh*
-rather than the point of the call, and the seal is what makes it safe; putting
-every usage read on the 30 s mutate deadline would be a heavy answer to a hazard
-the floor already closes.
-
-`pr_checks` was in the Read set and is not a tool at all — `tool_defs` registers
-no such name. A dead row classifies nothing, and a typo'd entry degrades to
-`Mutate` silently, so the classification test now takes its population from what
+The default arm is `Mutate`, so a tool added without a line in the Read table is
+treated as mutating. A dead row classifies nothing, and a typo'd entry degrades to
+`Mutate` silently, so the classification test takes its population from what
 `tools/list` actually returns.
 
 ### 4.3 Which writes seal: replace, not append
 
-The claim this note used to make — *"every durable orchestration state file goes
-through one door"* — was false, and this PR's own L2a fix made it more so by
-moving the `tool-call` audit line inside the read budget. The measured set of
+Not every durable orchestration state file goes through one door. The measured set of
 durable-write primitives in the orchestration tree is `fsatomic::atomic_write`,
 `append_audit` / `append_ledger_line` (append-only, via `OpenOptions`), and a
 small number of direct `fs::write` / `fs::rename` calls.
@@ -552,89 +520,26 @@ holder that no longer exists.
 ### 4.5 R1 is a test, not an argument
 
 `budget::torn_writes()` counts frames that unwound after a durable write — the
-tear itself. The seal makes it structurally zero, and
-`no_read_tool_can_unwind_after_a_durable_write` (`tests/liveness.rs`) is what
-asserts it: every tool the surface classifies as a Read, driven under a budget
-with `app` held — the lock `write_mailbox` takes *after* its durable replace,
-which is the shape the tear needs.
+tear itself. The seal makes it structurally zero. Two claims, kept apart because
+they are easy to conflate:
 
-Three claims, kept apart because they are easy to conflate:
-
-- the **sweep** drives every Read tool with a caller that can run it and asserts
-  none tore. It is a REGRESSION GUARD and nothing more: no run has shown it
-  failing, including the one cut to make it fail — see below;
-- the **probe** beside it — a frame that deliberately writes and then hits a held
-  lock — proves the instrument that would catch one is running, and it is the
-  assertion in this test with a counterfactual. It replaced a
-  population control that asserted "some tool wrote during the sweep", which
-  failed on CI and was right to: no Read tool did, so the sweep's `torn == 0` was
-  vacuous, and even had one written it would have been a fact about the fixture
-  rather than a property;
-- the **seal's own necessity** is carried by neither of those, but by
-  `budget.rs`'s two seal tests, which redden when it is disarmed.
-
-### What has actually been observed
-
-This section exists because the list above once claimed a counterfactual that
-had never run (#1609 review round 2, B1) — a claim now corrected in the bullets
-themselves rather than only refuted here, which is what round 3 found still
-outstanding. The scratch round in question
-mutated the classification AND the seal, so the engine binary reddened first
-and `cargo` never reached `tests/liveness.rs` — the sweep's behaviour on that
-tree was simply unknown, while the note said it had been shown.
-
-The stageable form is the same mutation plus `#[ignore]` on the two `budget.rs`
-seal tests, so the engine binary passes and the integration binaries run.
-That round was cut (`scratch/1609-r3-red`, run **33257747970**) and it settles
-the question in a way worth stating exactly, because it is not the answer the
-retracted sentence claimed.
-
-**`tests/liveness.rs` was reached** — the engine binary reports
-`425 passed; 0 failed; 2 ignored`, so the `#[ignore]`s did their job — and L2g
-**failed**:
-
-```
-test no_read_tool_can_unwind_after_a_durable_write ... FAILED
-panicked at src-tauri/tests/liveness.rs:1465:
-a frame that wrote durably and then hit a held lock UNWOUND. The seal is not
-engaging, so `torn == 0` above measures a mechanism that is not running
-test result: FAILED. 14 passed; 1 failed
-```
-
-**The assertion that fired is the PROBE, at line 1465 — not the sweep.** The
-sweep's own `assert_eq!(torn, 0, ..)` runs first, at line 1438, and it PASSED on
-the defective tree: `check_mail` was back in the Read set, unsealed, and driven
-by a caller that lists it, and the sweep still saw no tear.
-
-So the honest division is the one §4.5 already draws, now measured rather than
-reasoned:
-
-- the **probe** is the assertion with a counterfactual. It is what reddens when
-  the seal stops engaging, and it is why L2g is a test rather than a formality;
-- the **sweep** does NOT catch a misclassified writer, on the evidence. It
-  remains a regression guard — it drives every Read tool with a caller that can
-  run it and asserts none tore — but no run has shown it failing, and this round
-  is the one that would have.
-
-Why the sweep stayed green is not established here and is deliberately not
-guessed at; what is established is that it did. The claim this section replaced
-said the sweep catches such a writer, and the round cut to prove it proved the
-opposite.
+- the **probe** — a frame that deliberately writes and then hits a held lock —
+  proves the instrument that would catch a tear is running, and it is the
+  assertion with a counterfactual;
+- the **seal's own necessity** is carried by `budget.rs`'s seal tests, which
+  redden when it is disarmed.
 
 **What is still not covered**, stated rather than left to be found:
 
 - `note_durable_write` is called from the replace-shaped writers named in §4.3.
-  A new durable write that reaches neither of them is invisible to the seal, and
-  the sweep would only catch it if it were on a Read arm and tore during that
-  test.
+  A new durable write that reaches neither of them is invisible to the seal.
 - The seal is per frame and per thread. Work handed to another thread inside a
   read frame does not inherit it; nothing on these paths does that today.
-- **The converse of per-frame scoping**, which the line above reads as a pure
-  virtue (#1609 review round 2, N-C): `read_budget` restores both `SEALED` and
+- **The converse of per-frame scoping**: `read_budget` restores both `SEALED` and
   `WROTE` on exit, so an INNER frame's durable write leaves the OUTER frame
   neither sealed nor counted for its remaining acquisitions. A nested read
   frame whose inner half writes is therefore both tearable and invisible to
-  `torn_writes()`. Vacuous today — the five production `read_budget` call sites
+  `torn_writes()`. Vacuous today — the production `read_budget` call sites
   (auth, `tools/list`, the read-tool arm, `read_command`, the publisher's
   `section`) are each outermost and none nests — but it is a property of the
   mechanism rather than of today's call sites, so it belongs in this list
@@ -650,13 +555,11 @@ opposite.
   case a mutating or sealed frame does NOT wait for is a re-entrant
   acquisition, which is not contention at all — §4.1's narrowing (#1702).
 - **It does not bound the per-pane delivery locks.** Waiting on a busy CLI is the
-  feature (#1600 P6), and `mq_state_lock` keeps its existing `MQ_CMD_TIMEOUT`
-  rather than gaining a second bound (X4).
+  feature (#1600 P6).
 - **It adds no source-scan guard.** The epic's §2.2 is that every guard added for
   the last four hangs described the previous failure exactly and none of them
-  caught the next one. The enforcement here is a liveness test — `tests/liveness.rs`
-  L2a-L2d, which ask whether the app still answers while something is stuck —
-  plus the runtime detector in §4.3.
+  caught the next one. The enforcement here is the budget's own tests (`budget.rs`)
+  plus the runtime detector in §4.5.
 
 ## 6. The hold side: re-entrancy, and why a budget cannot see it
 
@@ -730,35 +633,15 @@ that the mask reconciles a record proportional to a session's age, and that is
 false; recording it here is the point of this paragraph, because the next reader
 of the issue will otherwise add a cap that is already there.
 `delivered_mask_lines` unions two drop-oldest records, each capped where it is
-written — `DELIVERED_NOTICES_PER_PANE` (24) lines of the pane's notice record
-and `DELIVERED_PROMPT_LINES_PER_SESSION` (16) of the session's prompt record —
-so it returns at most 40 lines however many thousands of deliveries a session
-has taken, and the maps holding them are capped by pane and by session as well
-(`DELIVERED_NOTICE_PANES`, `DELIVERED_PROMPT_SESSIONS`), which is what bounds
-the memory. The other operand is capped too: `attention_tail` reads only the
+written — the pane's notice record and `DELIVERED_PROMPT_LINES_PER_SESSION` (16)
+of the session's prompt record — so it returns a bounded set of lines however
+many thousands of deliveries a session has taken, and the maps holding them are
+capped as well (`DELIVERED_PROMPT_SESSIONS`), which is what bounds the memory. The other operand is capped too: `attention_tail` reads only the
 trailing `ATTENTION_SCAN_BYTES` (4096) of the ring. One agent's mask is
-therefore about 100 rows against 40 records. **No second cap was added**, and
+therefore a bounded number of rows against a bounded record. **No second cap was added**, and
 that is a decision rather than an omission: a cap over an already-capped record
 could only narrow what the mask may claim, which is a change to #903 B2's
 guarantees, and it would buy no bound that is not already held.
-
-**How it is guarded, and what that guard does NOT cover.** The regression guard
-is two rows in `tests/liveness.rs`:
-`l6a_the_attention_tick_returns_on_the_state_that_deadlocked_it` and
-`l6b_the_masks_the_tick_applies_equal_the_unbounded_computation`. They are
-split because they redden for different reasons and a red evidences only the
-assertion it reached: on the pre-fix tick L6a never gets past "did the call
-return", so an equality assertion sharing its body would bank a coverage claim
-no run ever produced.
-
-Their fixture is the finding as much as the assertions are: the defect survived
-four betas because *no test in this repo could build the shape*. `attention_setup`, the helper every attention test in
-`tests/orchestration/attention.rs` uses, spawns agents with no pty, so `pty_id` is `None` and
-the mask is never reached at all; the soak lane wedges a lock deliberately and
-probes, which measures victims of a hold and never constructs a holder out of
-ordinary state. `tests/common/mod.rs` builds the missing subject — pty-bound,
-`by_pty`-mapped, session-bound, session-sized — as a generator, because the
-siblings of this defect want the same subject.
 
 **And there is now a class guard, which changes what this defect looks like.**
 Phase 3a (#1698) merged while this slice was in flight, so `agents` carries
@@ -766,17 +649,7 @@ Phase 3a (#1698) merged while this slice was in flight, so `agents` carries
 therefore fails one line EARLIER than the re-entrant acquire and for a
 different stated reason: holding 510 and reaching for 500 is a descending pair,
 so the checker panics naming both locks before the deadlock can form. The
-timeout and the panic are the same defect through two instruments, which is why
-L6a distinguishes them in its failure message rather than reporting one as the
-other.
-
-L6a refuses an observed `agents` hold of 50 ms or more, which is the figure a
-deliberate 250 ms hold on the measured thread proves the sampler reports — the
-assertion and the instrument's demonstrated sensitivity are deliberately the
-same number, so the row cannot refuse something it has not been shown to see.
-Between 50 ms and 250 ms the sensitivity is argued from the 500 us sampling
-cadence rather than measured, and phase 1's true hold (microseconds) is below
-the sampler's floor entirely: this is a CEILING, not a measurement of the hold.
+timeout and the panic are the same defect through two instruments.
 
 That is a better failure than a hang, and it is not a substitute for this
 section. The checker sees a pair of RANKED locks held at once; it does not see
@@ -786,32 +659,6 @@ across an IPC emit and three further locks is invisible to it. Ranks bound the
 ORDER of a nesting; §6's rule is that a registry lock should not span such a
 call at all. Review is still the enforcement for that, as §5's last bullet says
 of source scans, for the same reason.
-
-### A shipped-build witness for the reentrant refusal (#1702 P5(B))
-
-#1713 gave every synchronous mutating command a `read_budget` frame
-(`OrchRegistry::mutating_command`) so a re-entrant `lock_safe()` — this
-section's own defect, one lock-order rank away from what actually shipped —
-degrades to the command's own refused value instead of unwinding into the
-WebView2 COM frame that aborts the process. `tests/synccommands.rs`'s
-`the_command_boundary_wrappers_really_install_a_frame` proves the frame and
-its `MutationScope` are really installed; nothing combined that with an
-ACTUAL re-entrant acquisition, with `LOCK_ORDER_PANICS` off — release
-semantics, since the constant defaults to `cfg!(debug_assertions)` — to check
-the whole path end to end rather than the plumbing alone.
-
-`tests/liveness.rs`'s L8 is that witness: a real `lock_safe()` re-entered from
-inside `mutating_command`'s body, with the panic disarmed, answers
-`COMMAND_REFUSED` rather than aborting the process or leaving a lock wedged,
-and a bare (unframed) control confirms it is the FRAME buying that rather
-than the disarmed flag alone — without the frame, the same re-entrant mistake
-still panics regardless of `LOCK_ORDER_PANICS`. Nothing before it checked the
-reentrant-refusal mechanism end to end, through the shipped wrapper, with a
-real acquisition; L8 closes that gap. It does **not** touch the E2E soak
-lane: seeding it against a session-sized registry with `HOLD_PANICS` armed
-via `e2ehold`, and the plan's own P5 row (`e2e_seed_session`, a solo-adopted
-pane, a crumb assertion) remain open — tracked separately, not as this
-paragraph's "P5(B)".
 
 ## 7. Holds are bounded in a test build
 
@@ -845,27 +692,23 @@ together, so an edit to one of them is a red rather than a drift.
 ### The allowlist is a thread-scoped permit, not a site list
 
 A `lockwatch::LongHoldPermit` exempts the thread that holds it, for as long as
-it lives. Two sites take one, and both have the same argument in different
-clothes — the site's entire purpose is to hold a lock longer than the app ever
-should, so that something else can be observed surviving it:
-
-| site | hold | why it is exempt |
-| --- | --- | --- |
-| `OrchRegistry::hold_lock_for_test` | 20–30 s | the liveness suite's deliberate wedge. L1, L2a, L2c and L7b all probe that everything else answers while one registry lock is held; without the permit the enforcement would fail the suite on its own fixtures |
-| `orchestration::e2ehold::hold` | 90 s | the soak lane's injected hold (#1606), behind `#[cfg(debug_assertions)]` plus a single-value opt-in, and already the subject of `e2ehold_guard.rs`'s four properties |
+it lives. It exists for a site whose entire purpose is to hold a lock longer than the app
+ever should, so that something else can be observed surviving it. **No production
+site takes one today**, and `PERMITTED_LONG_HOLDS` in `tests/liveness.rs` is
+empty.
 
 It is a permit rather than a `file:line` table because a table has to be
 maintained against line numbers that every edit above them moves, and it fails
 in the dangerous direction: a stale entry stops matching the injector it was
 written for and starts matching whatever moved onto that line, so the table
 quietly allows one real hold while failing the deliberate one. A permit taken
-by the injector cannot go stale, because it is taken by the code that is about
+by the holder cannot go stale, because it is taken by the code that is about
 to hold.
 
 The **reviewable** allowlist is therefore the set of construction sites, and
 `only_argued_sites_may_permit_a_long_hold` (`tests/liveness.rs`) is a
-default-deny scan over both production source roots that holds it to the two
-rows above — in both directions, since a row matching nothing is a row watching
+default-deny scan over both production source roots that holds it to the rows
+of that table — in both directions, since a row matching nothing is a row watching
 nothing.
 
 One subtlety is worth writing down because it is invisible from the outside:
@@ -873,7 +716,7 @@ One subtlety is worth writing down because it is invisible from the outside:
 classified from two sources, and only one of them can consult a live permit. An
 IN-FLIGHT hold is read off `held_locks` while its permit is necessarily still
 there, so the registry answers it. A COMPLETED one is stamped by
-`TrackedGuard::drop` — which runs *before* the injector's permit drops — and is
+`TrackedGuard::drop` — which runs *before* the permit drops — and is
 drained some time after both, so by the time anything classifies it the
 registry no longer knows.
 
@@ -885,21 +728,17 @@ read and one relaxed store.
 
 The first version of this closed the race the other way, by RETIRING permits
 rather than removing them, so a thread that had ever held one stayed exempt for
-its life. That was wrong, and the review that caught it (#1722 B1) named the
-case the argument had missed: a permitting thread is not necessarily dedicated.
-`e2ehold`'s is the long-lived `watch` loop — `start` spawns one thread running
-`loop { sleep; run_once }`, and `hold` runs on it — so after a single injection
-that loop's every later hold, on the one thread the soak lane most wants
-watched, would have been exempt. The default-deny scan could not have covered
-it either: a scan bounds construction **sites**, not thread lifetimes.
+its life. That was wrong (#1722 B1): a permitting thread is not necessarily
+dedicated. On a long-lived loop thread, one injection would exempt every later
+hold. The default-deny scan could not have covered it either: a scan bounds
+construction **sites**, not thread lifetimes.
 
 ### A hold can be long because its holder is waiting
 
 The enforcement found one of these on its first CI run, which is worth
 recording because it is a shape neither §2 nor §6 names.
 `group_usage_memoed` takes a group's `usage_memo_cell` and holds it across
-`compute_group_usage` **on purpose** — a groupview + tabbar + `orch_autonomy`
-stampede then costs one computation rather than three. But
+`compute_group_usage` **on purpose** — a polling stampede then costs one computation rather than three. But
 `compute_group_usage`'s first act is `self.agents.lock_safe()`, so when another
 row in the same binary had `agents` deliberately wedged, the poller sat on
 `usage_memo_cell` for 14.6 s.
@@ -933,15 +772,7 @@ for a silent one, on the exact instrument #1702 was diagnosed from.
 So the failure is armed where a failure is what the caller wants:
 
 - **`cargo test`** — `lockwatch::assert_no_disallowed_hold_over(HOLD_FAIL_MS)`
-  arms, scans, and restores. L7a calls it, and the arming is pinned rather than
-  assumed: L7a plants a five-second hold at a site with no permit and requires
-  the call to fail naming that site and that duration, so a build that stopped
-  arming goes red.
-- **the E2E soak lane** — `orchestration::e2ehold`'s gated module is the second
-  arming point (#1702 P5, not yet wired): it already runs in a
-  `debug_assertions` build behind a single-value opt-in, and its own injected
-  hold is exempt by construction, so arming there makes an unrelated hold a
-  visible failure without touching the injector it exists to run.
+  arms, scans, and restores.
 - **a shipped build, and `npm run tauri dev`** — unchanged. Neither calls the
   hook at all; the watchdog keeps writing the Phase 0 `lock-slow`/`lock-freed`
   breadcrumb, which is what the field diagnosis of #1702 was built from.
@@ -951,8 +782,7 @@ a change turning a WAIT into a panic owes a measured cost per executing-thread
 class, because an unwind that merely releases a lock on a pool thread aborts the
 process on the GUI one. This hook introduces a panic, so it owes that — and
 discharges it by REACHABILITY rather than by measurement: the panic fires only
-while `HOLD_PANICS` is armed, the only arming points are a `cargo test` binary
-and `e2ehold`'s `#[cfg(debug_assertions)]` module, and no `#[tauri::command]` —
+while `HOLD_PANICS` is armed, the only arming point is a `cargo test` binary, and no `#[tauri::command]` —
 sync or async — calls `enforce_hold_budget` at all. So the GUI-thread class
 cannot reach it, and the class that can is a test harness whose whole purpose is
 to fail. The residual, stated because nothing enforces it: that is a fact about
@@ -964,73 +794,20 @@ failing, and it is a counterfactual rather than a promise:
 `the_enforcement_panics_only_while_it_is_armed` performs the edit and checks
 that the violation is still **classified** and counted while disarmed.
 
-### The fixture, which is as much of the guard as the assertions are
-
-The enforcement above only means anything against a population that can produce
-a violation, and #1702 survived four betas because no test in this repo could
-build the state that triggers it: `attention_setup`, the helper every attention
-test uses, spawns agents with no pty, so the mask is never reached at all.
-
-`tests/common/mod.rs` builds the missing subject. `seed_day_old_session` takes
-a `SessionScale` and produces a registry equivalent to a day of orchestrating,
-one field per growth row of the #1702 plan's size table: 300 dead agents that
-nothing prunes (row 1), 4000 prompt deliveries per live session against a
-40-line cap (row 2), an audit log past the viewer's own window (row 5), a
-400-row board (row 6), and the pending-question set at `humanq::PENDING_MAX`
-(row 7) — plus a live fleet that is `Running`, pty-bound, `by_pty`-mapped,
-session-bound and quiet, which is #1702's trigger.
-
-Everything is written through a **production** path — `spawn_agent`,
-`bind_pane_for_test`, `mark_dead`, `record_delivered_prompt`, `audit`,
-`upsert_task`, `ask_human` — and that is load-bearing rather than stylistic.
-`bind_pane` was extracted out of `spawn_agent_bound`'s bind arm for it: the
-older `set_pty_for_test` is a SECOND write site for the same fields, free to
-drift out of step with the real one, and it writes neither the `agent-bind`
-audit row nor the breadcrumb a real session's log carries. A fixture built on a
-re-implementation proves the algorithm rather than the code
-(`.orrerix/lessons.md`).
-
-What the extraction does **not** buy is a `status` the seam would have got
-wrong, and that correction is recorded here because the first version of this
-section claimed it did. Headlessly `spawn_agent_bound` returns at its `app`
-check having already marked the agent `Running`, so `bind_pane`'s status write
-is redundant on every path a test can drive — deleting it reddens nothing
-(scratch round j3). It is not dead code: in production the arm is reached only
-through the app handle, where that branch never ran and the agent is still
-`Starting`. That path needs a Tauri window, so the decision is covered by
-inspection rather than by a watched red, and j3 is what establishes it.
-
-`attention_inputs_from(&PtyManager)` is the same extraction for the gather, so
-L7a runs the tick on the maps production would have built over
-`register_fake_for_test` panes, rather than on synthetic ones.
-
-What the fixture deliberately does **not** do is make `audit.jsonl` rotate.
-The log rotates at 8 MB keeping one generation, and row 5 is about the cost of
-reading two of them — but writing 16 MB through `audit()` costs more wall clock
-than every other liveness row put together, and the property L7 is about is
-that a tick does not hold a registry lock while something reads a file, which
-does not vary with how many bytes there are to read. The fixture pushes the log
-past the viewer's own window instead and asserts that it did, so the size axis
-is a checked figure rather than an unstated one.
-
 ### What this still does not cover
 
 - **A hold under the threshold.** Four seconds on `agents` every three seconds
-  is a wedge in every way that matters to a human and is invisible here. L6a
-  refuses an `agents` hold of 50 ms *for the attention tick specifically*,
-  which is the tighter bound where the instrument supports one; there is no
-  general one, and the argument for 5 s above is exactly the argument against
-  inventing a lower global figure.
+  is a wedge in every way that matters to a human and is invisible here. There is
+  no lower global figure, and the argument for 5 s above is exactly the argument
+  against inventing one.
 - **A hold nobody scans for.** The enforcement fires where
   `assert_no_disallowed_hold_over` is called, so a long hold taken by a test
   that never calls it is not caught in `cargo test`. What closes that in a
-  running build is the watchdog's breadcrumb, and what will close it in the
-  soak lane is P5's arming plus its crumb assertion.
+  running build is the watchdog's breadcrumb.
 - **A hold taken while a permit is live, for something other than the
   injection.** The permit covers the thread for as long as it is alive, so
-  anything else that thread holds in that window is exempt too. Both argued
-  sites take the permit immediately around their own acquisition, which is what
-  keeps the window narrow — but it is a window, not a point, and the
+  anything else that thread holds in that window is exempt too. A site should take the permit immediately around its own acquisition, which is
+  what keeps the window narrow — but it is a window, not a point, and the
   default-deny scan bounds construction sites rather than what happens inside
   one. What is NOT a residual any more is a hold after the permit drops: that
   is a violation like any other, including on a thread that has injected
@@ -1041,5 +818,4 @@ is a checked figure rather than an unstated one.
   `usage_memo_cell` finding above is exactly that. A Rust row therefore scopes
   to the threads it created (`assert_no_disallowed_hold_over_on`), which means
   a long hold taken by a thread it did not create is out of ITS scope by
-  construction. The whole-process question is the E2E lane's, where there are
-  no neighbours.
+  construction.

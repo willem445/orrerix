@@ -78,7 +78,7 @@ second copy is a second place for the answer to drift.
 | price | `usage::price_quote` for the row's current model | any model the table does not list; any row whose CLI reports its own dollars |
 | `T`, the cache state | the chip's own reading; the TTL beside it is the usage row's resolved `cache_ttl_minutes` | a CLI with no TTL and nothing detected; a pane no request has been seen on yet. Both still show all three figures, with none called "now" |
 | characters per token | resolved beside the price | wherever the price is |
-| `P` | the compose strip's text | every pane without a compose strip |
+| `P` | none: orrerix cannot see text typed into a CLI's own input box | every pane |
 
 `prompt_cost` is an object on a **live** row and `null` on a historical one. A
 row whose agent is gone has no next prompt. It is also the row the MCP
@@ -112,18 +112,9 @@ tokenize differently, and the surface says so. Where no characters-per-token
 figure is known, the typed prompt is **left out** of every figure and the surface
 says that, instead of counting it with a constant nobody sourced.
 
-The typed text is visible only in the compose strip, which only an orchestrator
-pane has. Text typed into a CLI's own input box never reaches orrerix. Everywhere
-else the estimate is for the history alone, and the menu says "typed prompt not
-visible — add its length yourself".
-
-**Images attached in the compose strip are not counted.** They are sent as
-"Attached image: <path>" lines, which the agent then reads with a tool. Neither
-those lines nor what reading the images costs is in any figure, and that cost is
-not knowable here: it depends on the images and on how the model reads them. The
-inputs row says "N images attached, not counted" and the compose line ends with
-"(N images not counted)", so an images-only draft does not read as nothing to
-send.
+Text typed into a CLI's own input box never reaches orrerix. So the estimate is
+for the history alone, and the menu says "typed prompt not visible — add its
+length yourself".
 
 ## The price table
 
@@ -192,13 +183,12 @@ table is in the chip menu, on the row it applies to or in that row's tooltip.
 | the CLI compacts on its own | the context is "the last turn's"; with a compact in flight, "compact in flight" and "may have dropped since" |
 | the chip errs toward hot | the warm figure is "if the cache is still warm (inferred, not observed)" |
 | the warm model assumes the whole context is read | it points at the last wake, shown above it in the same menu: what a real request read and wrote |
-| typed text is not tokens | `≈`, and that it is counted from its length, with the characters-per-token used; where it cannot be counted, "typed … not counted" in the menu and "(typed not counted)" on the compose line itself |
+| typed text is not tokens | `≈`, and that it is counted from its length, with the characters-per-token used; where it cannot be counted, "typed … not counted" in the menu |
 | `F` includes that session's first prompt | stated, with `F`'s size |
 | a subscription pays no per-token price | "list price", with the model and the date; tokens come first on every row |
 | Haiku 5.5's price flips at 100,000 tokens | the tier each figure was priced at is named |
 | the version is not in the table | "its family's highest current price is used and the figure may be high" |
-| the cache state is not known | no figure is called "now"; a row says "Cache state unknown" and why, and the compose line ends "(cache state unknown)" |
-| images are attached to the draft | "N images attached, not counted" on the inputs row; "(N images not counted)" on the compose line |
+| the cache state is not known | no figure is called "now"; a row says "Cache state unknown" and why |
 
 ### What was measured
 
@@ -256,31 +246,18 @@ call per keystroke.
 - **The cache chip's menu**, on every pane whose chip has a reading: a header
   row, the figures, and an inputs row. All read-only; each row's tooltip carries
   what the figure assumes. That includes the panes #3837 gave a chip: a solo
-  pane, a lead pane and a plain agent pane adopted at spawn are looked up under
+  pane and a plain agent pane adopted at spawn are looked up under
   the same identity the chip uses (`cacheIdentityOfPane`), and their rows carry
   the same `prompt_cost` object.
 - **On a pane whose chip reads `cache —`, the estimate alone, where the context
   is known.** Clicking that chip opens a menu of the estimate's rows and nothing
-  else: there is no wake on record and nothing to compact from there. On an
-  orchestrator pane the compose line shows too. The chip's tooltip ends "Click
-  for what the next prompt would cost", since nothing else about a muted chip
+  else: there is no wake on record and nothing to compact from there. The chip's
+  tooltip ends "Click for what the next prompt would cost", since nothing else about a muted chip
   says it opens anything. Where the context is not known either, the click
   opens nothing, as it did before, and the tooltip does not offer it.
-- **The compose strip**, on orchestrator panes: one line under the box, with the
-  same rows as its tooltip. It shares the status line's fixed-height slot rather
-  than taking a row, so the strip is exactly as tall as before and the terminal
-  above it is never resized (CLAUDE.md constraint 1). A rejected send's message
-  takes the slot while it shows. What the line leaves out it says on the line,
-  not only in the tooltip: a draft that cannot be counted ends it with "(typed
-  not counted)", because the line is what is read while typing.
 
-There is no timer. The line is recomputed when the draft changes, coalesced to
-one per animation frame, and on each strip delivery, which is the read the chip
-already rides.
-
-One function, `PaneBadges.promptCostView`, builds the estimate for both surfaces,
-and every decision in it is `costContextFor`'s, in `promptcost.ts`, where it is
-tested. The cache state is the chip's own. The TTL is the usage row's resolved
+One function, `PaneBadges.promptCostView`, builds the estimate, and every
+decision in it is `costContextFor`'s, in `promptcost.ts`, where it is tested. The cache state is the chip's own. The TTL is the usage row's resolved
 `cache_ttl_minutes`, the one field the chip reads too, so the estimate and the
 chip cannot be on different TTLs, and a pane with no chip reading still has one. How that TTL is resolved, including the
 lifetime read off a session's own cache writes, is in
@@ -305,7 +282,7 @@ frontend: against a backend that sends neither, the menu says what is missing.
 - **An app setting for "my account bills per token".** A second place for the
   truth, which nothing in a transcript can check. Dollars are labelled list
   price and tokens lead instead.
-- **A prompt-length field in the menu** for panes without a compose strip. One
+- **A prompt-length field in the menu.** One
   more control to explain, for a term that is normally under 1 % of the figure.
 - **Adding the last reply to the write side.** Measured above; worse.
 
@@ -329,7 +306,6 @@ frontend: against a backend that sends neither, the menu says what is missing.
   and an uncountable prompt, each staying unknown; the tier; the strip lookup;
   the pane with no chip reading, priced with no state claimed, with its exact
   rows, figures and reason; the pane with no chip reading and no context, which
-  shows nothing; which unknown each reason belongs to; attached images; and the
-  words on both surfaces.
-- The menu rows and the compose-strip line are DOM wiring over that module,
-  validated by hand (see the PR).
+  shows nothing; which unknown each reason belongs to; and the
+  words on the menu.
+- The menu rows are DOM wiring over that module, validated by hand (see the PR).

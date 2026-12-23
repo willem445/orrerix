@@ -1,8 +1,7 @@
 # Watched panes: the human's own mark on a pane (#3319)
 
-Status: implemented (#3320). Sibling notes: `attention-provider-limit.md` and
-the rest of the attention family — this is the mark that sits *beside* those and
-is deliberately not one of them.
+Status: implemented (#3320). This is the mark that sits *beside* the attention
+reasons and is deliberately not one of them.
 
 The ask, verbatim, because the whole design follows from the second sentence:
 
@@ -91,8 +90,8 @@ pigment cannot say both "you are here" and "come back here" while staying
 useful for either.
 
 **The cost, which is real — and larger than this note first claimed.** This is
-violet's second meaning: it is also `--id-violet` (the fleet icon, the reviewer
-and PR badges, the review status, the group timeline lane). The rule the
+violet's second meaning: it is also `--id-violet` (the fleet icon, the merged-PR
+state, the review status). The rule the
 three-channel design enforces is that no identity-only hue may fill a **state**
 role, and watched is not a state — which is why the token takes a `--mark-`
 prefix rather than `--state-`, keeping it out of `STATE_DYES` by construction

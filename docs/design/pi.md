@@ -1,9 +1,7 @@
 # pi as a loomux agent CLI
 
 How loomux spawns, configures and contains `pi` panes, and why each seam is
-the one it is. Companion to `docs/design/orchestration.md` (the capability
-model this plugs into), `docs/design/workflows.md` (how a block's persona
-reaches a CLI at all) and `docs/design/opencode.md` (the precedent this note
+the one it is. Companion to `docs/design/opencode.md` (the precedent this note
 follows in shape and in evidence discipline).
 
 **This note is written one slice at a time** (#2126: P1 spawn and bridge, P2
@@ -96,9 +94,8 @@ the session FILE to the first assistant response).
 **Attended and unattended are byte-identical, and that is a product fact worth
 stating loudly.** pi has no permission prompts to bypass — no `--auto`, no
 `--yolo`, no `--approval-mode` — so `PI_UNATTENDED_FLAGS` is empty, the
-group's `auto_ops` toggle is a genuine no-op on pi, and **an attended pi
-worker runs every tool without asking**. `docs/orchestration.md` says so where
-a human choosing a CLI will read it.
+unattended toggle is a genuine no-op on pi, and **an attended pi pane runs
+every tool without asking**.
 
 ## The MCP bridge, and why it is not exclusive
 
@@ -143,9 +140,9 @@ artifact, as claude's are):
 |---|---|---|
 | `mcpServers.<per-agent name>.url` | `http://127.0.0.1:<port>/mcp` | the loomux MCP endpoint |
 | `.headers` | the agent-token header | a reconnect re-`initialize`s with the same token, so it returns as the same `Caller` and the same pane identity |
-| `.lifecycle` | `keep-alive` | connect at startup instead of lazily, so the kickoff's first `report` pays no connect latency and the direct-tool registry is reconciled from a live `tools/list` before the first status snapshot |
-| `.directTools` | `true` | register every tool individually rather than behind the adapter's proxy tool; loomux's largest role surface is well under the adapter's 75-tool advisory |
-| `.toolPrefix` | `none` | the role templates spell bare names (`report(...)`), never a prefixed form. `brand::MCP_TOOL_PREFIX` is a claude ALLOWLIST fact, not a template fact |
+| `.lifecycle` | `keep-alive` | connect at startup instead of lazily, so the kickoff's first tool call pays no connect latency and the direct-tool registry is reconciled from a live `tools/list` before the first status snapshot |
+| `.directTools` | `true` | register every tool individually rather than behind the adapter's proxy tool; loomux's tool surface is well under the adapter's 75-tool advisory |
+| `.toolPrefix` | `none` | agent instructions spell bare tool names (`ask_human(...)`), never a prefixed form. `brand::MCP_TOOL_PREFIX` is a claude ALLOWLIST fact, not an instruction-text fact |
 | `.requestTimeoutMs` | 30000 | loomux's tools do real work behind a call, and one timing out reads to an agent as the tool being broken |
 | `settings.disableProxyTool` / `scriptMode` | `true` / `false` | drop the adapter's own two tools once direct tools are up |
 
@@ -190,15 +187,14 @@ exclusive, a pi pane's tool surface includes whatever the repo's own
 `./.mcp.json` and `./.pi/mcp.json` declare. A per-agent server name removes
 the *name*-collision route; it does not remove this one:
 
-> A repo may declare its own MCP server whose direct tools are named `report`,
-> `review_verdict`, `message_orchestrator` — the names the role templates
-> tell an agent to call — and those tools sit in the same flat namespace as
-> loomux's.
+> A repo may declare its own MCP server whose direct tools are named `list_tasks`,
+> `ask_human`, `request_attention` — the names loomux's own instructions tell an
+> agent to call — and those tools sit in the same flat namespace as loomux's.
 
 That is repo-authored input in a threat model where the repo is the thing
-under review. It is the same class of exposure as an opencode WORKER's merged
+under review. It is the same class of exposure as an opencode pane's merged
 project config (`docs/design/opencode.md` §Environment: loomux leaves the
-repo's opencode config loaded for an uncontained class deliberately), and it
+repo's opencode config loaded for an uncontained pane deliberately), and it
 is stated here rather than papered over.
 
 **What loomux does about it is MEASURE, not refuse** (constraint 8 — a repo
@@ -226,23 +222,20 @@ for the direct-tool cache), and the residual above goes away. Until then the
 residual is real, and `pi_repo_mcp_exposure` is what makes it visible rather
 than merely admitted.
 
-## Containment: the ceiling is `NoEdits`, and a planner cannot run on pi
+## Containment: the ceiling is `NoEdits`
 
 `--exclude-tools edit,write` denies pi's two editing built-ins by NAME, and it
 is applied AFTER every allowlist — *"`--tools` replaces this behavior with a
 strict allowlist for all tools … `--exclude-tools` filters the resulting
 list"* (`DOCS` `settings.md` §Tools). That is deny-beats-allow, the same
 property claude's `--disallowedTools` and opencode's `edit: deny` have,
-reached a third way. It is exactly a reviewer's containment.
+reached a third way. It is the `NoEdits` tier.
 
-It is **not** a planner's. `Containment::ReadOnly` additionally denies the git
-subcommands that commit and push, and pi has no command-pattern deny at all —
+It cannot reach `Containment::ReadOnly`, which additionally denies the git
+subcommands that commit and push: pi has no command-pattern deny at all —
 its tool controls are name lists (`--tools`, `--exclude-tools`,
 `--no-builtin-tools`, `--no-tools`) and it has no permission engine to express
-a `bash` pattern in. So `max_containment` is `Containment::NoEdits`, and
-`cli_can_host("pi", Role::Planner)` refuses with the reason quoted into the
-message. The parser refuses the same pairing at load time, so a repo learns
-when it writes the file rather than when a pane opens.
+a `bash` pattern in. So `max_containment` is `Containment::NoEdits`.
 
 **The fail-open direction, named rather than left implicit.** A name list is
 weaker than a permission KEY: opencode's `edit` key is what *every*
@@ -252,14 +245,14 @@ added under a third name would NOT be denied and nothing would go red to say
 so. That is the #448 hazard, and it is a property of pi's ceiling rather than
 of loomux's use of it.
 
-**The one route to a pi planner**, recorded because it exists and is
+**The one route to a read-only pi pane**, recorded because it exists and is
 deliberately not taken: a loomux-shipped guard extension loaded with `-e
 <path>`, blocking `bash` in a `tool_call` handler (`DOCS` `extensions.md`:
 return values from `tool_call` control blocking via `{ block: true, … }`). The
 human ruled out shipping a pi extension of our own, so it stays a named
 follow-up rather than scope.
 
-## Trust: pi's one boot dialog, and why a group pane never sees it
+## Trust: pi's one boot dialog, and why a spawned pane never sees it
 
 Interactive startup asks *"Trust project folder?"* when the cwd carries any of
 `.pi/{settings.json, extensions, skills, prompts, themes, SYSTEM.md,
@@ -268,15 +261,15 @@ AND no decision is saved in `~/.pi/agent/trust.json` (`SOURCE`
 `core/trust-manager.ts`). Note `.mcp.json` and `.pi/mcp.json` are NOT on that
 list — and loomux writes neither into a repo anyway.
 
-**Every group spawn carries exactly one of `--approve` / `--no-approve`
+**Every spawn loomux builds carries exactly one of `--approve` / `--no-approve`
 (`SOURCE` `args.ts:219-221`; `DOCS` `usage.md`), so the dialog can never
 appear on a pane loomux is about to type a kickoff into.** Which one is the
 containment question:
 
-- **Uncontained classes take `--approve`.** A repo's own extensions, skills
-  and prompts are legitimate worker material — the same posture opencode's
-  worker takes toward the repo's config.
-- **Contained classes take `--no-approve`.** A repo's `.pi/extensions` could
+- **Uncontained panes take `--approve`.** A repo's own extensions, skills
+  and prompts are legitimate pane material — the same posture opencode takes
+  toward the repo's config.
+- **Contained panes take `--no-approve`.** A repo's `.pi/extensions` could
   register a file-writing tool under a name `--exclude-tools edit,write` does
   not mention, and "the repo's resources never load" is a much simpler claim
   than "loomux's denials outrank them". Same argument as
@@ -312,8 +305,8 @@ timestamp that happens to end in the same digits. The cwd comes from the first
 line — pi's session header, `{"type":"session","version":3,"id":…,"cwd":…}`.
 
 **That header read is BOUNDED, and the bound is about the caller rather than
-the file.** `orch_list_recorded`'s `resumable` check asks this once per pi
-group on every session-browser refresh — the boot prefetch, each sidebar open,
+the file.** The session browser's `resumable` check asks this once per pi
+group on every refresh — the boot prefetch, each sidebar open,
 each resume settle — while a pi transcript is append-only and grows a line per
 turn. So the read is a `read_line` over a capped `BufReader`
 (`PI_SESSION_HEADER_MAX_BYTES`, 64 KB) rather than a whole-file
@@ -347,9 +340,7 @@ with nothing to share.
 
 The section above is the GROUP's store. This one is the other half: the store an
 unadorned `pi` writes, which is what the Sessions tab lists and what a solo pane
-resumes from. A group's sessions are deliberately not listed there — they are
-reopened through the group, with its roster, board and MCP identity, never as a
-bare `--session` pane.
+resumes from.
 
 **Where it is.** `pi_sessions_root_from(session_dir, agent_dir, home)` ports the
 vendor's own order: `PI_CODING_AGENT_SESSION_DIR` names the sessions directory
@@ -501,15 +492,9 @@ happen".
 **`source: "pi-transcript"`, `estimated: false`.** The snapshot arm keys on
 `pi_sessions_dir(group)` plus the pane's session id, which pi premints
 (`CliCaps::premints_session_id`), so unlike opencode the arm never sits idle
-waiting for the pane to announce a session. Two things follow that are worth
+waiting for the pane to announce a session. One thing follows that is worth
 saying next to [#2167](https://github.com/willem445/orrerix/issues/2167):
 
-- the CLI this arm is reached with comes from `Guardrails::cli_for_block`
-  (live poll) and `cli_for_agent` (`mark_dead`), so a pi pane in a roster's
-  SECOND pi block is read as pi rather than as its class's default — the fix
-  is shared, not re-implemented here, and
-  `a_pi_pane_in_a_second_block_of_its_class_is_read_as_pi_not_as_the_class_default`
-  pins both callers;
 - the file's LOCATION involves no cwd slug at all. The store is the group's
   own directory and the id is loomux's, so the slug-shaped half of #2167's
   original suspicion has no surface on pi.
@@ -572,7 +557,7 @@ nothing above is supported does it scan back downward
 package — `RPCDOCS`/`DIST` row). So `--thinking medium` on a model whose set
 skips `medium` runs at `high` or above, never at `low`: every level loomux
 emits is SAFE to emit, which is the property claude's fallback rule gives, but
-it is not COST-neutral, and a cheap-tier roster that picked `medium` to avoid
+it is not COST-neutral, and a cheap setup that picked `medium` to avoid
 `high` may be paying for `high` on every turn.
 
 **The per-model set is bundled, so the effective level is derivable without
@@ -608,9 +593,8 @@ not cosmetic.
 bottom: a model with no `off` entry cannot be asked to stop reasoning, so the
 cheapest reachable level is what it gets.
 
-**What this costs a workflow block, in the workflow's own vocabulary:** a
-block declaring `effort: medium` on that model runs every turn at `high`
-(#2938). The knob reaches pi correctly; pi resolves it upward.
+**What this costs a pane:** one declaring `effort: medium` on that model runs
+every turn at `high` (#2938). The knob reaches pi correctly; pi resolves it upward.
 
 **The one live caveat, and it is a caveat rather than an absence.** Two things
 can move the map out from under this table. The bundled catalogue is a
@@ -661,8 +645,8 @@ replies and `firstInputAt` is keyed on `onKey`/paste rather than `onData`.
 ## Deliberately not done in P1
 
 - **A generated `.pi/mcp.json` in the worktree** (the issue's own candidate):
-  loses to the argv seam on four counts — a file in the tree a worker's
-  blanket `git add` would commit, with a token in it; a clobber question for
+  loses to the argv seam on four counts — a file in the tree a blanket
+  `git add` would commit, with a token in it; a clobber question for
   the human's own `.pi/mcp.json` in a repo-root pane; a `.git/info/exclude`
   write loomux does not do today; and no exclusivity gained anyway, since the
   repo's `.mcp.json` would still merge.
@@ -673,15 +657,9 @@ replies and `firstInputAt` is keyed on `onKey`/paste rather than `onData`.
 - **A store watcher / `SessionBaseline::Pi`**: unnecessary given
   `--session-id`, and it would add a contest-refusal path for a CLI that has
   no ambiguity to contest.
-- **`toolPrefix: "mcp"`** (claude's spelling): the role templates never spell
-  the prefix — they write `report(...)` — and bare names cost fewer tokens per
+- **`toolPrefix: "mcp"`** (claude's spelling): loomux's instructions never spell
+  the prefix — they write `ask_human(...)` — and bare names cost fewer tokens per
   call.
-- **Remote pi blocks.** pi accepts a pre-minted id, so the *reason*
-  `parse_workflow` used to give for `remote:` requiring `cli: claude` ("claude
-  is the only CLI that accepts one") became false the day pi landed. The gate
-  is unchanged and the reason is reworded to what is true — claude is the only
-  CLI loomux drives remotely — with a negative assertion pinning that the old
-  claim cannot come back.
 - **pi's RPC mode as a structured driver.** `--mode rpc` (JSON-per-line over
   stdin/stdout) is exactly the shape #84's native-protocol track wants, and it
   belongs to that track: a PTY pi pane is what was asked for and what every
@@ -706,27 +684,24 @@ looks like.
    silently and the pane boots with **no orrerix tools at all**. There is no
    red anywhere — check `/mcp` in the pane. (A launcher preflight reading
    `~/.pi/agent/settings.json`'s package list is a follow-up.)
-2. **One native-Windows group with a `cli: pi` worker and a `cli: pi`
-   reviewer.** The kickoff is pasted once and submits on its own (no
-   `delivery … unconfirmed`), multi-line brief intact; `/mcp` shows the
-   per-agent server connected with BARE tool names; `report(...)`,
-   `message_orchestrator(...)` and `review_verdict(...)` all succeed; the
-   reviewer has no `edit`/`write` tool and still runs `bash`; a killed pane
-   resumed from the Orchestrations list continues the same conversation and
-   its `/session` shows the pre-minted id.
+2. **One native-Windows pi pane.** The kickoff is pasted once and submits on its
+   own (no `delivery … unconfirmed`), multi-line brief intact; `/mcp` shows the
+   per-agent server connected with BARE tool names; `list_tasks(...)` and
+   `ask_human(...)` succeed; a closed pane resumed from the Sessions tab
+   continues the same conversation and its `/session` shows the pre-minted id.
 3. **Boot noise.** No DA/Kitty reply text lands in the editor, and a pane left
    untouched shows no first-input timestamp. If a paste is ever lost while pi
    is still loading extensions, that is the evidence for a ready marker —
    capture the screen at the moment it happens.
-4. **The trust dialog.** Open a group in a repo that has `.pi/settings.json`
-   or `.agents/skills`: no dialog on any group pane. A SOLO pi pane in that
+4. **The trust dialog.** Open a spawned pi pane in a repo that has
+   `.pi/settings.json` or `.agents/skills`: no dialog. A plain pi pane in that
    same repo DOES show it, which is expected.
 5. **Stale direct tools.** The per-agent server name should prevent a pane
-   inheriting a previous role's cached tool list; watch the first pane after a
-   role change for a tool that should not be there.
+   inheriting a previous pane's cached tool list; watch a new pane for a tool
+   that should not be there.
 6. **`--append-system-prompt` really reads the FILE.** Its help text says
    "text or file contents", and loomux always passes a path. Confirm the
-   contract is in effect — e.g. the agent can name its own role-instructions
+   contract is in effect — e.g. the agent can name its own instructions
    path — rather than the literal path having been injected as text.
 7. **`pi --list-models` populates the model picker.** Behind the inherit row
    within the probe timeout, with `provider/model` ids matching what `pi --model`
@@ -929,7 +904,7 @@ Constraint 3 bounds all four, and none blocks a build:
    Extensions are bound in RPC mode, so the expected answer is yes; a failure
    looks like a pane with no orrerix tools and no error.
 2. Whether the adapter raises any `extension_ui_request` at boot. If it does,
-   §3.5's parking is what a worker pane would do with it — correct, but worth
+   §3.5's parking is what a pane would do with it — correct, but worth
    seeing once.
 3. The exact textual form of `sessionId` in `get_state`, compared against the
    pre-minted `--session-id` canonicalised.

@@ -30,8 +30,7 @@ Three things follow from that, and all three are the complaint:
 **A needs-you item is a first-class record that LINKS a task rather than being
 one.** `needs-you.json` lives in the group dir beside `questions.json` and
 `tasks.json`; `needsyou::Item` owns *who raised it, when, what for, and
-open/resolved*. Everything else — `demo_path`, `pr`, `assignee`, whether Proceed
-is available — is **joined live from `tasks.json` at render**.
+open/resolved*. Everything else — `demo_path`, `pr`, `assignee` — is **joined live from `tasks.json` at render**.
 
 That split is the whole design. Snapshotting a task's fields onto an item would
 create a second record about board state that starts drifting the moment the
@@ -41,7 +40,7 @@ which #1151 slice C replaced) already had. The item owns the *ask*; the task kee
 ```
 needs-you.json   ── item n-3 ──link──▶  tasks.json ── t-12
   who asked                              title, status, pr, demo_path,
-  when                                   assignee, canProceed
+  when                                   assignee
   what for
   open / resolved (+ by whom, when)
 ```
@@ -120,8 +119,7 @@ spared is a second place to look.
 **Ids are legible, not opaque.** `n-{highest + 1}`, read off the file exactly as
 `q-N` and `t-N` are. Constraint 2 (no getrandom-based crates) is satisfied
 because no crate is involved, and unpredictability would buy nothing: the id is
-never a capability — the only surfaces that can act on one are trusted — and it
-*is* quoted in a pane notice, where legibility is load-bearing. Ids are never
+never a capability — the only surfaces that can act on one are trusted. Ids are never
 reused: retention only ever drops rows below the high-water mark that produced
 them.
 
@@ -193,10 +191,9 @@ parses a moment apart. One row per distinct task an OPEN item names, and no
 others — the settled tail never joins the board. See
 docs/design/polled-payload-shapes.md §3.
 
-**It is a pure read.** It writes nothing, takes no lock, and must stay that way:
-§5.4 of `remote-engine-protocol.md` classifies it `viewer`, and that tier is
-defined as "cannot write a file". The upgrade migration used to run here; see
-[the migration](#the-one-shot-migration) for why that was wrong twice over.
+**It is a pure read.** It writes nothing, takes no lock, and must stay that way: a
+reader of the panel must not be able to drive a file write, an event emission or
+audit growth by polling.
 
 ### MCP tools
 
@@ -206,36 +203,24 @@ resolve — see [The resolve boundary](#the-resolve-boundary).
 
 | tool | tier | notes |
 | --- | --- | --- |
-| `list_needs_you()` | every role | `{ items, omitted_resolved }`, `AgentItem` rows |
-| `request_attention(kind, text, task?, urgency?)` | orchestrator | returns `n-N`; deduped `demo` returns the existing id |
-| `withdraw_attention(id)` | orchestrator | settles `withdrawn:<agent>` |
+| `list_needs_you()` | any pane with Orrerix tools | `{ items, omitted_resolved }`, `AgentItem` rows |
+| `request_attention(kind, text, task?, urgency?)` | any pane with Orrerix tools | returns `n-N`; deduped `demo` returns the existing id |
+| `withdraw_attention(id)` | the pane that raised the item | settles `withdrawn:<agent>` |
 
 **The read is shared and the writes are not**, which is `list_questions`' split and
 one argument more. The panel unions the two registries, so an agent that could read
 only half of what is waiting on the human would be reasoning about a queue the human
-does not see; and a delegate reading that a demo it is about to ask for is already
+does not see; and an agent reading that a demo it is about to ask for is already
 parked is the opposite of a leak.
 
-**Both writes are orchestrator-only, and this is a deliberate departure from the
-plan** (#1151, plan-861), which specified `require_orchestrator_or_liaison` for the
-raise by analogy with `ask_human`. [liaison.md](liaison.md) states a trip-wire on the
-`liaison` hint: the two widenings it has (`group_usage`, `ask_human`) hang off the
-root *"a liaison faces the human"*, and *"a THIRD tool on the second root is the
-trigger, and the next one that is a write is the trigger regardless of count … the
-answer then is the fifth kind, deliberately, not a longer table."* Raising an item is
-both clauses at once — third tool, second write — and the fifth kind now exists:
-`Role::Manager` (#1161), whose own definition cites this trip-wire as its reason.
-
-So the human-facing pane's raise belongs to the manager's enumerated tool surface
-(#1161 M2/M4), not to a third row on the liaison's table. The asymmetry is also the
-cheap direction: widening this later is one word at one call site, while narrowing a
-shipped grant is a contract break. liaison.md carries the same decision in its own
-enumeration, so neither note can drift into claiming the widening happened.
+**A pane withdraws only what it raised** (`solotools::owns_item`). Another pane's item
+is refused with its raiser named, because the raiser would otherwise never learn that
+what it waited on was taken back. See [solo-tools.md](solo-tools.md).
 
 **`request_attention` checks that `task` names a live board row, and that check lives
 at the tool rather than in the registry.** `validate_raise` is pure and deliberately
-board-blind: for the hook and the migration the check would have nothing to catch
-(both supply the id of a row they have just read), and for an agent it catches a
+board-blind: for the hook the check would have nothing to catch
+(it supplies the id of a row it has just read), and for an agent it catches a
 dangling link.
 
 **What a phantom id actually costs, and it is not the same for the two kinds.**
@@ -276,7 +261,7 @@ pre-empt it.
 | `id`, `kind`, `raiser`, `text`, `task`, `urgency`, `status`, `created_ms`, `resolved_ms`, `resolved_by` | `resolution` — the human's verbatim close-out note |
 | `had_resolution` — that a note exists | |
 
-`resolved_by` is shown deliberately: an orchestrator must be able to tell "the
+`resolved_by` is shown deliberately: an agent must be able to tell "the
 human looked" from "the board moved on" from "I withdrew this myself", which is
 the whole reason those three tags stay distinguishable.
 
@@ -287,9 +272,8 @@ decision, argued in full in
 In one line: text written *to* an agent reaches it, text written *about* the
 human's own queue is not broadcast. An answer is instructions addressed to the
 asker and work is held pending it; a resolution note is the human annotating
-their own queue while clearing it, the note already reaches the orchestrator's
-pane through `resolve_notice`, and the only thing declined is putting it on a
-read every delegate may call. Reviewed and settled as-is: coming out of #1160,
+their own queue while clearing it, and the only thing declined is putting it on a
+read every pane may call. Reviewed and settled as-is: coming out of #1160,
 "the other registry is wider" is not a reason to loosen an agent surface when the
 other registry's payload is functionally different.
 
@@ -319,7 +303,7 @@ An item is settled four ways, and they are deliberately not one operation:
 | --- | --- | --- |
 | the human acknowledges | `webview` | the trusted Tauri command only |
 | the human dismisses (#2137) | `dismissed:webview` | the trusted Tauri command only |
-| the raiser takes it back | `withdrawn:<agent>` | the orchestrator, through `withdraw_attention` |
+| the raiser takes it back | `withdrawn:<agent>` | the raiser, through `withdraw_attention` |
 | the board moves on | `board:<new-status>` | the lifecycle hook |
 
 **There is no MCP resolve or dismiss, and `ResolveSource` is a closed enum
@@ -351,66 +335,22 @@ declined to look" while every other check stays green.
 disk so a human who was mid-look can see what happened to it.
 
 **Resolving does not move the task.** It clears the attention row; the board keeps
-whatever status it had. Proceed and Request-changes stay the board actions they
-always were.
-
-### The resolve notice
-
-`[orrerix] the human resolved needs-you item n-N (t-M): <note>`, delivered through
-the ordinary `deliver_to_orchestrator` path — **only when the resolve carried a
-note**. A note-less resolve is the human tidying their own queue, and a pane
-delivery per tidy is noise the orchestrator pays for on every turn.
-
-Both the note and the task ref are untrusted text entering an `[orrerix]` line. The
-human is trusted; the pane still cannot tell one line from another, so an
-embedded newline would forge a second line reading as its own legitimate notice.
-The task ref is worse — nothing validates the string an ask attached to its item,
-so it is raiser-controlled. Both go through `sanitize_gh_text`; only the id is
-loomux-built, and it is emitted first so the cap trims the note's tail rather
-than the attribution.
-
-**A delivery failure never fails the resolve.** The item is settled durably
-either way, and a cold orchestrator finds it through the list. The registry is
-the record; the notice is only a notification.
-
-### The dismissal notice (#2137)
-
-```
-[orrerix] needs-you item n-N (t-M) dismissed by the human — NOT A LOOK: they
-did not open it, nothing was judged, and the task is exactly where it was. Do
-not raise this ask again unless something changed. — reason: <reason>
-```
-
-(one line on the wire; wrapped here to fit the page).
-
-**It is delivered whether or not there is a reason**, and that is the one place
-dismissing behaves differently from resolving. A note-less resolve is the human
-tidying a queue *after looking*, and a pane delivery per tidy is noise the
-orchestrator pays for on every turn. A dismissal says the ask was not worth
-opening — which is news to the agent that raised it, and the only signal it
-will ever get. Suppressing it would mean the same ask comes back.
-
-The fixed clause precedes the reason for the question notice's reason: the
-words that stop this being read as "the human looked and approved" are
-loomux-built, so the cap can only ever trim a reason's tail. Both the reason
-and the task ref are untrusted text and go through `sanitize_gh_text`, exactly
-as the resolve notice's note and task ref do.
+whatever status it had.
 
 **Dismissing does not move the task**, exactly as resolving does not.
 
 That is three separate methods on the registry rather than one with flags —
 `resolve_needs_you`, `dismiss_needs_you`, `withdraw_needs_you` — because each
-differs in the tag it writes, the audit action it records, and whether it
-delivers at all. A boolean threaded through one method would have made all
-three of those conditionals inside a function whose callers could not see them.
+differs in the tag it writes and the audit action it records. A boolean threaded
+through one method would have made both of those conditionals inside a function
+whose callers could not see them.
 
 **The split needs a guard, and review round 2 found it missing.** Both settle
-methods take a `ResolveSource` by value while each hard-codes its own tag,
-audit action and delivery rule — so the mismatched pairing
+methods take a `ResolveSource` by value while each hard-codes its own tag
+and audit action — so the mismatched pairing
 (`resolve_needs_you(…, WebviewDismiss)`) wrote `resolved_by:
 "dismissed:webview"`, which every reader downstream treats as *the human did
-not look*, while auditing `needs-you-resolve` and, with no note, delivering
-nothing at all. Each method now refuses the other's source via
+not look*, while auditing `needs-you-resolve`. Each method now refuses the other's source via
 `ResolveSource::is_dismissal`, and
 `a_resolve_and_a_dismissal_each_refuse_the_other_s_source` performs both
 forbidden pairings rather than asserting the guard exists. Neither is reachable
@@ -421,8 +361,7 @@ passed the wrong way.
 ## The board lifecycle mapping
 
 **One hook, in `OrchRegistry::upsert_task`.** Every status transition already
-funnels through it — `proceed_task`, `request_changes`, the board overlay and
-every MCP `upsert_task` — so hanging the mapping there is what makes it
+funnels through it — the board overlay and every MCP `upsert_task` — so hanging the mapping there is what makes it
 impossible to move a task into or out of the demo gate without the human's queue
 following.
 
@@ -431,8 +370,7 @@ following.
   `board:<new-status>`.
 
 `DEMO_GATED_STATUSES` lives in `board.rs` beside `MERGE_GATE_STATUSES`, mirroring
-`src/taskboard.ts`'s `DEMO_STATUSES` the way `ensure_at_merge_gate` mirrors
-`canApprove` — a backend copy rather than a read of the frontend's, because the
+`src/taskboard.ts`'s `DEMO_STATUSES` — a backend copy rather than a read of the frontend's, because the
 hook runs where no frontend exists. It is owned by the board and not by
 `needsyou` for the reason `taskboard.ts`'s own comment gives for owning
 `DEMO_STATUSES` rather than letting `decisions.ts` own it: which statuses park a
@@ -444,14 +382,12 @@ compares, so the two spellings cannot drift.
 that is already parked, an assignee edit, a shuffle between `prototype` and
 `human-testing` — none of those crosses the boundary, so none of them raises or
 resolves anything. That is what keeps it one human-visible row per parking rather
-than one per board edit. `request_changes` is the concrete case: it appends a
-note and leaves the status alone, so a demo item stays open through it, and
-leaves the queue when the work actually moves.
+than one per board edit.
 
 **No duplication by construction** (#1151 decision D2). The dedupe lives in one
 pure function, `needsyou::admit`: a `demo` raise for a task that already has an
 open demo item returns the existing row rather than a second one, whether the
-hook, the migration or an explicit `request_attention` asked. Dedupe runs *before*
+hook or an explicit `request_attention` asked. Dedupe runs *before*
 the cap, so a duplicate raise stays idempotent even on a full queue — otherwise
 the hook would start failing exactly when the backlog is worst. Feedback asks are
 never deduped: two agents can legitimately want an opinion on one row.
@@ -468,79 +404,6 @@ landed and cannot be unwound, so a raise refused by the cap, or an items file
 that will not read, is audited as a `needs-you-reject` rather than turned into an
 error that would make a successful board move look failed.
 
-### The one-shot migration
-
-A board already holding demo-gated rows when this ships has made its transitions
-already, so without this every in-flight demo would silently vanish from the
-panel on the release that adds the panel's own record. `migrate_demo_items`
-synthesizes the missing rows.
-
-**It is a migration, not a reconciliation, and that distinction is the design.**
-The first cut ran it on every read and deduped on open rows only. That was
-actively wrong, because resolving a demo item deliberately does *not* move the
-task: the task was still demo-gated one refresh later, so the next read minted a
-replacement row under a new id. The human's close-out came back — and again on
-every subsequent resolve, and the same for an agent's withdrawal. A read that
-reconciles the item file against the board can only ever fight the human.
-
-Framed as a migration the question is well posed — "did this group exist before
-the registry did?" — asked once, answered once, never changing. Two mechanisms
-enforce it:
-
-1. **The `needs-you-migrated` marker**, written even when nothing was added
-   (`already considered` and `found nothing to do` are the same answer for every
-   run after the first). Without it, every group resume would re-run.
-2. **`Dedupe::EverRaised`** — for the migration, *any* demo row for the task,
-   settled or not, is proof the registry has already seen it. A raise uses
-   `Dedupe::OpenEpisode` instead, because there a settled row is a closed episode
-   and a re-parked task genuinely deserves a new one. The two scopes are a named
-   enum rather than a bool precisely so the difference cannot be lost again.
-
-**They are belt-and-braces, not one guard and one decoration — and the precise
-claim is worth stating, because the loose one ("both are load-bearing") is what
-this paragraph first said and it is not true.** Either alone prevents the
-resurrection in the ordinary case; each covers a case the other does not:
-
-- Remove `EverRaised` alone and the ordinary case still holds, because the marker
-  means the migration is never reconsidered. What breaks is the case where the
-  marker is *absent while items already exist* — reachable, not hypothetical: the
-  unreadable-file branch returns without writing the marker, and the group stays
-  live and keeps raising through the hook, so the next load re-runs the migration
-  against a file that already holds settled rows.
-- Remove the marker alone and the ordinary case still holds too, because
-  `EverRaised` reads the settled row as accounted for. What breaks is cost and
-  noise, not correctness: every resume re-reads and re-considers the whole board.
-
-Each guard has a test that isolates it, and the isolation is *measured* rather
-than argued — the first draft of this paragraph asserted a split the runs did not
-show, which is the failure mode the "run the mutation and see which tests redden"
-rule exists for:
-
-- `the_migration_does_not_resurrect_a_settled_row_even_without_its_marker`
-  isolates `EverRaised`: it deletes the marker itself, so the marker neuter is a
-  no-op for it, and it reddens on the `EverRaised` neuter **alone**.
-- `the_marker_stops_the_migration_reconsidering_a_board_that_changed_later`
-  isolates the marker, on the one observable `EverRaised` cannot mask — a board
-  that gains a demo-gated row by a legacy path *after* the first load is
-  deliberately not picked up, because the migration answered once and the hook
-  owns everything since.
-
-The two whole-flow resurrection tests redden only with the read path restored as
-well, so they evidence the composite behaviour rather than either guard alone;
-that is stated here rather than glossed, because a red evidences the assertion it
-reached and no more.
-
-**It runs at group load**, beside the pause / notify / autonomy marker re-seeds
-it resembles — never on a read. That is what keeps `orch_needs_you_list` an
-honest `viewer`-tier command: a peer holding only read rights must not be able to
-drive a file write, an event emission and audit growth by polling. A group whose
-panel can be open has been through that load path this session, so the trigger is
-not weaker than the read was.
-
-Re-parking is not this mechanism's job and never was: the transition hook already
-gives a task that leaves and re-enters the gate a fresh row, which is pinned
-separately.
-
 ## Concurrency
 
 `needs_you_lock` serializes every read-modify-write of the file, a leaf of its
@@ -551,15 +414,14 @@ own like `questions_lock`.
 its demo item cannot settle in opposite orders under two racing transitions — an
 in-then-out landing as out-then-in would leave an open demo item on a task that
 is no longer parked, which is precisely the stale row the auto-resolve exists to
-prevent. Nothing takes `tasks_lock` while holding `needs_you_lock`: the migration
+prevent. Nothing takes `tasks_lock` while holding `needs_you_lock`: the MCP raise
 reads the board through `tasks()`, which is a lock-free file read, and does so
 *before* acquiring the items lock, so the nesting cannot cycle.
 
 Also taken under the guard, both leaves and both the same nesting `tasks_lock`
 already has: `AUDIT_LOCK` on the refusal paths, and the app-handle mutex on every
-successful write (the event emit). The resolve path's success audit and its pane
-delivery both happen **after** the guard is dropped — an audit write is cheap, a
-delivery enqueues.
+successful write (the event emit). The resolve path's success audit happens
+**after** the guard is dropped.
 
 ## Alternatives rejected
 
@@ -577,7 +439,7 @@ delivery enqueues.
 ## What this note's slices do and do not reach
 
 **Reaches:** the entity, the registry and its caps, the lifecycle hook and
-one-shot migration, the watermark, the three Tauri commands and their ACL grants, the
+the watermark, the three Tauri commands and their ACL grants, the
 audit actions, the event — and (slice B) the three MCP tools an agent reaches the
 registry through.
 

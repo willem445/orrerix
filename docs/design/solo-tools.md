@@ -5,7 +5,7 @@ Issue #3968, part of #3967. User page: `docs/features/orrerix-tools.md`.
 ## Goal
 
 A single agent pane can use the task board, the decision inbox, the to-do list
-and channels. It needs no orchestrator, no workers and no workflow file. The
+and channels. It needs no other agent and no workflow file. The
 launcher checkbox that used to be "Channel tools" is now "Orrerix tools".
 
 ## The group is the repository
@@ -48,7 +48,7 @@ cannot carry a token.
 `solo_prepare` registers the group in memory only (`GroupInfo.repo` is the main
 root, so `todo_workspace` works unchanged) and creates its `configs`
 directory. It never writes `group.json` or `agents.json`. A directory with
-`group.json` is listed as a restorable orchestration, and this is not one.
+`group.json` is a group the app persists, and this is not one.
 
 Panes that adopt (`solo_adopt`) stay in `__solo__`. They have no token and
 no tools.
@@ -63,19 +63,12 @@ the list `solotools::tool_defs` builds (`orchestration/mcp/solotools.rs`): the c
 
 - The listing is BUILT from `mcp/boardtools.rs`, the one place the board,
   inbox, needs-you and to-do definitions live, plus the channel pair. It is not
-  filtered out of the orchestrator's tier, so a tool added to that tier does
-  not reach a solo pane, and removing that tier removes nothing here. Both
-  tiers read the same input schemas; each picks its own prose.
+  filtered out of a wider list, so a tool added elsewhere in the MCP server
+  does not reach a solo pane.
 - The dispatch gate spells the same names again. A test asserts both are one
-  set, in both directions. This is the pattern of `Role::Manager`, `Role::Lead`
-  and `Role::Quick`.
+  set, in both directions.
 - A pane in the shared `__solo__` group has no board. Its listing and gate stay
   `channel_send` and `channel_status`. The group, not the role, decides this.
-- `require_orchestrator` is not widened. It gates about twenty tools. A new
-  `require_board_owner`, which does not call it, admits `Role::Solo` on four
-  arms only: `upsert_task`, `remove_task`, `withdraw_question` and
-  `withdraw_attention`. `ask_human` and `request_attention` carry their own
-  checks, widened by one name each.
 - The group is shared by every pane started with Orrerix tools in the
   repository, so a solo pane has neighbours. Listing is shared; withdrawing is
   not. A solo pane may withdraw only the questions it asked and the needs-you
@@ -84,19 +77,15 @@ the list `solotools::tool_defs` builds (`orchestration/mcp/solotools.rs`): the c
   the owner would otherwise never learn that what it waited on was taken back.
   The board itself (`upsert_task`, `remove_task`) stays shared, as it is for
   the human.
-- Some descriptions talk to an orchestrator ("your workers", "mark the task
-  blocked"). `solotools::describe` replaces the prose of those tools. The input
-  schema stays shared, so the arguments cannot drift from the arm that parses
-  them.
+- `solotools::describe` gives the tools their solo wording. The input
+  schema stays shared with `boardtools.rs`, so the arguments cannot drift from
+  the arm that parses them.
 
 ### Side effects for a solo caller
 
-A board write starts no work. `upsert_task` reads the WIP policy only when the
-group turns on the advanced orchestrator, which a solo group never does. The
-only notice it can send goes to an orchestrator, and there is none. The answer
+A board write starts no work and notifies no one. The answer
 to a question is delivered to the pane that asked it (`deliver_question_notice`),
-found by the asker id the question recorded. An orchestration group still gets it
-at its orchestrator. **If the asking pane has closed, the answer is not re-routed
+found by the asker id the question recorded. **If the asking pane has closed, the answer is not re-routed
 to another live pane in the repository.** That pane did not ask, and typing the
 answer into it would put a decision in front of an agent that is not waiting on
 it. The question is settled on disk, and the next pane to ask `list_questions`
@@ -110,14 +99,13 @@ Channels key their members by `(group, agent id)`. Moving a pane from `__solo__`
 to a repository group changes the key, so the webview names the group
 `orch_solo_prepare` returned wherever it names the pane (`channelAgent.group`).
 Two panes of one repository can connect, and a repository pane connects to a
-worker or to another repository, as before.
+pane of another repository, as before.
 
 ## Additive MCP
 
 `--strict-mcp-config` made Claude Code ignore the human's own MCP servers. The
 solo claude line no longer has it. Copilot's `--additional-mcp-config` and pi's
-`--mcp-config` already add. A codex profile overlays the base config. Lead and
-worker lines keep strict mode, because they need containment.
+`--mcp-config` already add. A codex profile overlays the base config.
 `stripSoloMcpFlags` takes a line with or without the flag, so a command recorded
 before this change still restores.
 
@@ -132,12 +120,8 @@ next launch only. No second field can disagree with the command.
 
 `src/soloboard.ts` is the pure core: `soloBoardGroup` names the group a pane's
 Tasks and Decisions views open on, from the pane's channel identity. The
-orchestration build is gone from the frontend, so the Tasks and Decisions views
-are solo-only. The controls that told an orchestrator to act — **Start**,
-**Approve** (single and bulk), **Proceed**, **Request changes**, the WIP chips
-and the merge-gate state — are deleted from the views, not hidden by a flag. The
-board's agent-activity state reads only the assignee, because no live-agent
-roster exists to ask.
+Tasks and Decisions views are solo-only. The board's agent-activity state reads
+only the assignee, because no live-agent roster exists to ask.
 
 ## Residuals
 

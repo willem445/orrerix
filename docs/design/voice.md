@@ -23,14 +23,14 @@ this note is the architecture and the decisions behind it.
                                              ├─ spawn whisper-cli.exe (killable)
                                              └─ parse stdout → transcript
    deliver to target ◀── transcript ─────────┘
-     compose box → insert at caret   |   terminal → xterm paste (bracketed, no \n)
+     terminal → xterm paste (bracketed, no \n)
 ```
 
 ## Frontend
 
 - **`src/voice.ts`** — pure, DOM-free, unit-tested (`test/voice.test.ts`):
-  - `resolveVoiceTargetKind` — the insertion-target decision: a focused compose
-    box wins; otherwise the active pane's terminal; otherwise nothing.
+  - `resolveVoiceTargetKind` — the insertion-target decision: the active pane's
+    terminal when it has one open; otherwise nothing.
   - `nextVoiceState` — the push-to-talk state machine
     (`idle → starting → recording → transcribing → idle`). `starting` and
     `transcribing` swallow stray toggles so a double-tap can't double-start or
@@ -39,17 +39,14 @@ this note is the architecture and the decisions behind it.
   invariant is "one controller, one state, one target"). It owns the state
   machine, calls the backend, routes the transcript, drives the phase indicator,
   and installs a capture-phase `Esc` handler while recording *or transcribing*
-  (so Esc cancels without otherwise stealing Esc from the shell/compose box). A
+  (so Esc cancels without otherwise stealing Esc from the shell). A
   **generation counter** invalidates a late `voiceStart`/`voiceStop` result when
   the user cancelled or closed the pane mid-flight, so a stale transcript never
   lands. Depends on panes only through the `VoiceTargetPane` interface — no
   import cycle.
-- **`src/pane.ts`** implements `VoiceTargetPane` (the bodies live in `src/panecompose.ts`): `isComposeFocused()`,
-  `insertTranscript()` (caret insert), `pasteToTerminal()` (`xterm.paste`, which
-  applies bracketed-paste semantics and adds no newline), plus `setVoicePhase()`
-  (mic-button pulse/spin for compose targets, overlay badge for terminal
-  targets). The mic button (orchestrator strip only) and the `Alt+S` hotkey (any
-  pane) both go through the controller.
+- **`src/pane.ts`** implements `VoiceTargetPane` (the bodies live in `src/panecompose.ts`): `pasteToTerminal()`
+  (`xterm.paste`, which applies bracketed-paste semantics and adds no newline),
+  plus `setVoicePhase()` (an overlay badge). The `Alt+S` hotkey (any pane) goes through the controller.
 
 **Transcribing phase & responsiveness.** Stopping a recording enters
 `transcribing`, which shows a "Transcribing…" spinner (amber) distinct from the

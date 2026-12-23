@@ -1,6 +1,6 @@
 # Embedded panels: up to three floating views docked beside the terminal (#361)
 
-The ask (#361): dock UI items — the task board, the group lifecycle panel,
+The ask (#361): dock UI items — the task board,
 git, GitHub issues, etc. — *beside or below* the agent CLI, resizing the
 terminal so both the full CLI and the panel are fully visible at once, and
 (the demoed follow-up) dock *several at once* — one to the left, one to the
@@ -9,9 +9,8 @@ Every one of these views is today a **floating overlay**: it covers part of
 the terminal rather than sharing space with it, precisely because
 CLAUDE.md's hard constraint 1 says *never resize the PTY for a UI feature*.
 This note works out the boundary that constraint actually draws, lands the
-task board on the legitimate side of it, generalizes the mechanism to four
-more views (git, GitHub issues, the audit log, the group lifecycle panel —
-the file-editor overlay is deliberately excluded, see *What's embeddable*),
+task board on the legitimate side of it, generalizes the mechanism to more
+views (git, GitHub issues, the file editor, the NEEDS-YOU panel, the file transfer view),
 and then generalizes AGAIN from one shared slot to three independent ones —
 left, right, bottom.
 
@@ -46,54 +45,26 @@ edge. So:
   the SAME way a grid split's own divider already does**, for all THREE
   possible dividers alike — see *Divider mechanics* below for exactly what
   that means, because "one resize on release" turns out not to be it.
-- **A docked panel's own internal changes never reach the PTY — with one
-  narrow, bounded, and named exception.** For seven of the eight views (task
-  board, git, issues, audit, the file editor, the progress timeline, the
-  NEEDS-YOU panel),
-  refreshing a list, expanding a row, typing in a filter — none of it
-  changes the panel's MINIMUM size, so none of it touches `termEl`.
-  Verified per view below, not assumed. (The timeline is the one whose
-  content is geometry-dependent, and it still holds: it re-lays its chart
-  out INSIDE whatever box it is given, and its floor is the generic
-  `EMBED_MIN_PANEL_PX` — the chart shrinks, the panel's minimum does not
-  move, so the terminal never hears about it. #608.)
-  **The group panel
-  is the one view whose own fixed chrome can genuinely grow after it opens**
-  (the suspended-budget banner appearing) — `reclampViewFloor`, generalized
-  from the pre-#361 `reclampGroupOverlay` that has always done the
-  equivalent for the overlay. When the group panel is DOCKED and its floor
-  grows, `reclampViewFloor` DOES write to a divider's `flex` to keep the
-  growing chrome from clipping — a real, content-triggered PTY resize, not a
-  click. This is an honest exception, not swept under "internal changes
-  never reach the PTY" — it survives scrutiny on three grounds, not by
-  definition: it is **rare** (one specific state transition, not every
-  render or refresh), it is **bounded** (only ever grows the panel to the
-  minimum ITS OWN fixed controls need, never runaway or unbounded), and it
-  drives the exact same `ResizeObserver` → debounced `applyFit()` →
-  same-size-skip path every other resize in this design already does — a
-  new TRIGGER for an existing, already-safe mechanism, not a second one. No
-  other view has an equivalent path today; if one needed it, the same
-  three-part bar (rare, bounded, same mechanism) is what it would have to
-  clear.
+- **A docked panel's own internal changes never reach the PTY.** Refreshing a
+  list, expanding a row, typing in a filter — none of it changes the panel's
+  MINIMUM size, so none of it touches `termEl`. Verified per view below, not
+  assumed. No view's fixed chrome grows after it opens. A view that needed that
+  would owe its own argument for a content-triggered PTY resize: it would have
+  to be rare, bounded, and drive the same `ResizeObserver` → debounced
+  `applyFit()` → same-size-skip path every other resize here uses.
 - **The floating overlay is untouched and stays available, for every view,
   independent of what else is docked.** Docking is an alternative
   presentation the human opts into, not a replacement; every overlay's
   no-resize mechanics (`overlaysize.ts`, `PaneEmbeds.overlayClamp`,
   `updateTermShift`) are byte-for-byte what they were before this note. (The
-  overlay's OWN pre-#361 `reclampGroupOverlay` equivalent never touched the
-  PTY at all — only the overlay's own CSS height — precisely because the
-  overlay never shares real layout space with the terminal in the first
-  place. The docked case above only exists BECAUSE docking is a real split
-  with genuinely shared space; it has no overlay-mode counterpart.)
+  overlay never touches the PTY at all — only its own CSS height — because
+  it never shares real layout space with the terminal. The docked case above
+  only exists BECAUSE docking is a real split with genuinely shared space.)
 
 If a future docked view ever needed CONTINUOUS resizing driven by something
 other than a direct drag or an explicit menu pick, that would cross back
 onto the wrong side of the line above and this design would need
-revisiting. The group panel's floor-grow above does NOT cross that line —
-it is occasional and self-terminating, never continuous — but it is the one
-case today where "driven by something other than a direct drag or an
-explicit pick" is literally true, so it is named here rather than left for
-a reader to discover by tracing `onResize` themselves.
+revisiting.
 
 ## Layout: three independent slots, not a shared one
 
@@ -101,7 +72,7 @@ a reader to discover by tracing `onResize` themselves.
 No `"top"`: the pane header already owns that edge, and nothing has asked
 for it. Each edge is its own independent slot (`PaneEmbeds.embedSlots: Record<
 EmbedSide, EmbedSlotState>`), holding at most one view, with its own divider
-and its own persisted share.
+and its own share.
 
 **Corner layout: bottom spans the full width, rather than sitting only
 beside the terminal.** The alternative — bottom nested between left and
@@ -192,10 +163,7 @@ HEIGHT floor and the overlay's height clamp, both unchanged from the
 pre-multi-slot design. It does not transfer to "how narrow can this same
 vertical stack go," so left/right deliberately do NOT route through it at
 all: every view's width floor when docked to an edge is the same
-`EMBED_MIN_PANEL_PX` (180px), full stop, never overridden — including the
-group panel, whose only source of floor VARIATION (the suspended-budget
-banner) is a vertical concern that doesn't change how narrow its own layout
-can go. This is a deliberate v1 simplification, not an oversight: correctly
+`EMBED_MIN_PANEL_PX` (180px), full stop, never overridden. This is a deliberate v1 simplification, not an oversight: correctly
 measuring a view's *minimum width* would need each view to report a second,
 width-specific floor, and nothing today needs that precision.
 
@@ -224,7 +192,7 @@ debounced `applyFit()` → same-size-skip chain fires on the *same* schedule,
 regardless of which edge is being dragged or how many other edges are
 currently occupied. There is no second resize discipline to audit — there
 is one. What IS fired once per drag (mirroring `grid.ts`'s own `up()`
-handler) is **persistence**: the settled fraction is written to that slot's
+handler) is the **record**: the settled fraction is written to that slot's
 own `frac` and reported via `onRecordChanged` only on `mouseup`, never per
 `mousemove`.
 
@@ -237,7 +205,7 @@ always "the PANEL's own share of its pair," regardless of whether the panel
 happens to be the "before" or "after" element (`PaneEmbeds.applySlotGrow`/the
 `fracFromGrow(counterpart, panel)` extraction in `wireEmbedDivider`'s `up`
 handler) — left's panel is physically BEFORE its divider, right's and
-bottom's are AFTER, and neither `pane.ts` nor a human reading a persisted
+bottom's are AFTER, and neither `pane.ts` nor a human reading a
 `share` needs to remember which.
 
 **Why the floors are duplicated, not imported.** The panel-side and
@@ -266,8 +234,8 @@ Calling the new feature "dock" too would collide with that vocabulary in the
 UI copy (a "Dock" button living a few pixels from "Minimize to the dock")
 and in the code (`dockSyncListener`, `renderDock`, `.dock-chip` already mean
 the OTHER thing). So this is **embed** internally — `.pane-embed-host`,
-`.pane-embed-panel`, `.pane-embed-divider`, `PaneEmbeds.embedViewAtSide()`, the
-persisted `embeds` field — while the human-facing copy says "docked" /
+`.pane-embed-panel`, `.pane-embed-divider`, `PaneEmbeds.embedViewAtSide()` —
+while the human-facing copy says "docked" /
 "docking" freely (the side-picker menu literally reads "Embed left" /
 "Embed right" / "Embed bottom" / "Un-embed," but the surrounding prose in
 this note and the README says "dock" where that's the more natural word —
@@ -281,7 +249,7 @@ rather than an overlay?). That is a *different concept* from this feature
 (a view sharing space with a terminal that's still right there), and the
 two are easy to conflate on the same class. So every embeddable view's
 runtime toggle method is named **`setPanelActive(active: boolean)`**, not
-`setEmbedded` — applied uniformly to all eight views (including `TasksView`
+`setEmbedded` — applied uniformly to every embeddable view (including `TasksView`
 and `FileEditView`, neither of which has a collision of its own, for one
 consistent interface across the set) so a reader never has to remember
 which view's method means what. `FileEditView` in particular already had
@@ -291,31 +259,15 @@ trap `GitView` hit, avoided the same way.
 
 ## What's embeddable, and what isn't
 
-**Eight** views are embeddable: the **task board**, **git**, **GitHub
-issues**, the **audit log**, the **group lifecycle panel** ("lifecycle
-status" in the issue — the panel behind `GroupView`'s overlay toggle), the
-**file editor** overlay (`Alt+F`), the **progress timeline** (`Alt+W`,
-#608), and the **NEEDS-YOU panel** (`Alt+Q`, #1091). All eight are wired
-through one generic engine in `paneembeds.ts`
+**Six** views are embeddable: the **task board**, **git**, **GitHub
+issues**, the **file editor** overlay (`Alt+F`), the **NEEDS-YOU panel**
+(`Alt+Q`, #1091; embed kind `decisions`) and the **file transfer view**
+(#3962). All six are wired through one generic engine in `paneembeds.ts`
 (`EmbedKind`, `EmbedEntry`, `embedRegistry`,
 `openView`/`closeView`/`toggleView`/`embedViewAtSide`/`unembedView`) — see
-*The generic engine*, below. Any THREE of the eight may be docked at once,
+*The generic engine*, below. Any THREE of the six may be docked at once,
 one per edge; the rest (however many aren't docked) stay available as
 floating overlays.
-
-**The progress timeline (#608) is the cheap case this note predicted.** It
-needed no engine change at all: one `EmbedKind`, one `ensureTimelineView`
-registering an `EmbedEntry`, and the generic open/close/toggle/dock paths
-carried it. It is gated exactly like the audit log (every orchestration
-pane, not orchestrator-only — the data is the group's and the view is
-read-only), and it is restorable on the same terms as `audit`: the DOCK
-preference survives a restart, its window preset and category chips do not,
-the same way a restored audit log does not restore its filters. The one
-thing worth noting for a future view: it is the first embeddable view whose
-CONTENT is geometry-dependent, so it observes **its own container's** width
-(a `ResizeObserver` on the chart div) and re-lays out from that. It never
-reads the terminal's box, which is what keeps the PTY-resize boundary above
-untouched — see `docs/design/progress-timeline.md`.
 
 **Git was part of the generic engine from the same round that generalized
 past the task board** — it needed nothing new for this round beyond
@@ -340,7 +292,7 @@ colliding or one spawning a duplicate of the other). What the exclusion
 argument didn't account for is a DIFFERENT use case every other docked
 view already serves: a quick, SAME-PANE edit while continuing to watch the
 terminal, without giving up a whole separate pane's width for it — exactly
-what "dock it beside the agent" already means for git/tasks/audit/issues.
+what "dock it beside the agent" already means for git/tasks/issues.
 The user asked for it directly, having used the other five; that is a
 refinement on work already in flight, not drift, and folds into this PR
 per this repo's own policy on user-directed scope increases.
@@ -359,7 +311,7 @@ re-checked against "now it can also be docked," not assumed safe.
 
 **Unaffected, by construction: pane-kill, tab-close, and app-quit.** All
 three go through `Pane.unsavedHolder()` — `this.editorPaneView ??
-this.workflowPaneView ?? this.fileEditView` — which returns the SAME
+this.views.fileEditView` — which returns the SAME
 `FileEditView` INSTANCE regardless of whether it's currently an overlay,
 docked to an edge, or hidden. `canDiscard()` (called from there) only ever
 asks `isDirtyNow()` — never the display mode — so `confirmClose()`
@@ -436,8 +388,8 @@ interface EmbedEntry {
 table — there is no per-view branching left in the open/close/toggle path
 itself, only in each view's own `ensureXView()` (which still differs, on
 purpose: `GitView` and `FileEditView` gate on `refuseOverlay` — a content
-pane has no terminal to share space with at all — while the orchestration
-family gates on `orchGroup`/the header button's own `hidden`).
+pane has no terminal to share space with at all — while the task board and the NEEDS-YOU
+panel gate on the pane's own board).
 
 **A SEPARATE `PaneEmbeds.embedSlots: Record<EmbedSide, EmbedSlotState>` holds
 which kind (if any) occupies each of the three edges**, plus that edge's own
@@ -473,11 +425,8 @@ same division of responsibility the rest of this engine already keeps
 
 **Side memory: real for a currently-docked view, not built as a separate
 preference for an un-docked one.** While a view stays docked, "which side"
-IS its own memory — the persisted `embeds` array (below) already carries
-`{view, side, share}` for exactly the views that are docked when a snapshot
-is captured, so quitting and relaunching (for the orchestration-family
-views that survive a restart) brings each one back on the SAME edge it was
-on. What this does NOT do: remember which side a view was on AFTER it's
+IS its own memory — closing a docked view and opening it again brings it
+back on the SAME edge. What this does NOT do: remember which side a view was on AFTER it's
 been un-docked back to a floating overlay, so a later re-dock defaults to
 last time's edge. Building that would mean a second, independent
 preference — persisted per view, updated on every dock/un-dock regardless
@@ -494,27 +443,6 @@ from the pre-multi-slot design. Left/right instead use the fixed
 explanation above of why a view's vertical-chrome floor doesn't transfer to
 a width concern.
 
-**Floor-GROW protection (`reclampViewFloor`, below) is bottom-only, by the
-same logic — a deliberate scope boundary, not a gap (#361 rev-58 NB3).** A
-view whose fixed chrome grows after it opens (today, only the group
-panel's suspended-budget banner) only ever gets a divider nudged to make
-room when it's hosted as the floating overlay or docked BOTTOM — both route
-through the view's own live `floorPx()`. Docked LEFT or RIGHT, the floor is
-the fixed width constant above, which has no HEIGHT component to grow at
-all — there is nothing for a height-wise content growth to widen. So a
-short pane with a lot of fixed-row chrome stacked in the group panel
-(header, summary, max-agents, workflow row, autonomy row, and then a
-banner) can still, in principle, overflow the box vertically while docked
-to a side. The fix is `overflow-y: auto` on `.group-view` when its ancestor
-is `.pane-embed-panel.side-left`/`.side-right` (styles.css) — scroll rather
-than clip. This is intentionally the SMALLER of two possible fixes: the
-alternative, growing a SECOND floor dimension (how much HEIGHT a left/right
-panel needs) and threading it through `dividerFloors`'s width-axis math,
-would need every left/right divider's clamp to reason about two axes for a
-case that, in practice, only the group panel's fixed chrome can even
-trigger. Scroll-not-clip is the honest, bounded answer until something
-actually needs the second axis.
-
 **Reclamping when a floor changes after a panel is already docked.**
 `PaneEmbeds.reclampViewFloor(kind)` looks up which side `kind` occupies (if any)
 and delegates to `reclampSlotDivider(side)`, which re-applies that side's
@@ -522,8 +450,7 @@ CURRENT `dividerFloors` to its CURRENT sizes (a zero-delta "drag" — passing
 zero still produces a real corrective nudge, because a size already below
 the new floor makes the relevant `sizeX - minX` term negative in
 `embedDragGrow`'s own clamp; see embedsplit.ts). Two triggers use this
-today: `GroupView.onResize` (its floor growing from content, unchanged
-concept from the single-slot design), and `embedViewAtSide`/`unembedView`
+today: opening a docked view (below), and `embedViewAtSide`/`unembedView`
 explicitly reclamping LEFT whenever RIGHT's occupancy changes (per *Layout*
 above — left's composed far-side floor depends on it). **`reclampSlotDivider`
 itself cascades LEFT's own reclamp into a follow-up reclamp of RIGHT (#361
@@ -537,9 +464,7 @@ nothing correcting it, since nothing had directly touched right's divider.
 The cascade only ever runs right-ward from left (never the reverse: dragging
 right's own divider only trades space *inside* `embedCenterEl`, never
 resizing it, so it can't affect left) and is a no-op whenever right isn't
-occupied or wasn't actually pushed under its floor. No other view's
-floor changes after it opens, so no other view wires `onResize`; the hook
-stays optional on the interface for any future view that needs it.
+occupied or wasn't actually pushed under its floor.
 
 **The single-occupant invariant, enforced per SLOT, not just intended
 (#361 rev-38 blocker, generalized).** The original single-slot bug: swapping
@@ -566,11 +491,10 @@ it's structurally impossible here: each slot's panel/divider pair is a
 wholly separate DOM subtree, so `replaceChildren` on the left slot can never
 affect the right or bottom slot's contents.
 
-**A restored (or merely stale) share is floor-clamped on open.**
+**A stale share is floor-clamped on open.**
 `openView`'s docked branch calls `reclampViewFloor(kind)` immediately after
 applying the initial `growFromFrac`/`applySlotGrow` split, on every docked
-open — restore included, since `restoreEmbeds` opens through this same
-path. Cheap and idempotent (a no-op when the current share already clears
+open. Cheap and idempotent (a no-op when the current share already clears
 the floor).
 
 **Error recovery, generalized.** `openView` wraps every kind's `show()` in
@@ -583,7 +507,7 @@ shows a banner).
 
 A live demo surfaced a real bug: with a view docked, clicking its OWN
 overlay toggle — the pane header's button, the matching keybinding
-(Alt+G/T/A/O/I), or the view's own internal ✕/Escape (`onClose`, wired
+(Alt+G/T/Q/I/F), or the view's own internal ✕/Escape (`onClose`, wired
 straight back to the same `toggleXView`) — closed/reparented the view but
 left the SLOT's own panel+divider sitting there visible and empty: a black,
 dead rectangle where the view used to be. Root cause: `toggleView`'s
@@ -644,7 +568,7 @@ else — the only thing a floating overlay's OWN open still closes is OTHER
 floating overlays, never a docked one, on any edge. The file-editor overlay
 participates on exactly the same terms as every other kind: it closes every
 OTHER floating overlay when IT opens, and is closed by any of the other
-seven opening as an overlay, same as before #361. (It was described here as
+five opening as an overlay, same as before #361. (It was described here as
 "never embeddable" when this section was written, which stopped being true
 once the #361 scope increase made it an `EmbedKind` like the rest — the
 behaviour described is unchanged, only the aside was stale.)
@@ -683,27 +607,6 @@ survives the move untouched. Verified per view, not assumed:
 - **`IssuesView`** — no internal ResizeObserver at all (a plain list; its
   CSS is `flex: 1`, filling whichever host it's in). `hide()` closes any
   open create-issue form or detail pane first, preserved the same way.
-- **`AuditView`** — a live-follow poll timer (`followTimer`), armed by an
-  explicit toggle button and unaffected by which host or edge it's in.
-  `dispose()` has always stopped it; a CLOSE did not, until #1318 gave it the
-  same `hide()` the timeline has (`stopFollow()` plus resetting the toggle).
-  It is the third instance of the one rule below and the one that reads least
-  like it: the poll is opt-in and it is cleared on dispose, but neither of
-  those is the panel being closed, and `PollGate` only pauses it while the
-  whole WINDOW is hidden — so a panel closed with follow on kept polling
-  `orch_audit` every 1.5 s, behind a fully visible window, for the rest of the
-  session.
-- **`GroupView`** — see *Layout* above for its one real piece of mode-aware
-  logic (the floor). Its own poll timer (`pollTimer`, started in `show()`)
-  had a pre-existing quirk: `show()` fires on every open in ANY mode, but
-  nothing cleared `pollTimer` on close — only `dispose()` did. Rarely hit
-  before #361 (closing/reopening the overlay repeatedly was the only
-  trigger); the single-slot generalization already made swapping a
-  one-click, repeatable action, which is what made it worth fixing rather
-  than continuing to note-and-defer: `GroupView.hide()` clears the timer,
-  wired into the registry's `hide` callback so `closeView` stops it on
-  every close, from every edge, in either mode. `show()` also defensively
-  clears any stray timer before arming a new one.
 - **`FileEditView`** (#361 scope increase) — the most STATEFUL view here:
   an open file's buffer, dirty tracking, tree/search state, an in-flight
   content-search enumeration. None of it is display-mode-aware; `show()`/
@@ -712,52 +615,26 @@ survives the move untouched. Verified per view, not assumed:
   search timer pre-#361 (the overlay-vs-#217-content-pane duality this view
   already had); nothing new needed there for docking. The one addition is
   `setPanelActive`, matching every other view's shape exactly — disables +
-  retitles its own ✕ while docked, same as the other seven.
+  retitles its own ✕ while docked, same as the other views.
 
 ### What `hide` is actually for (#1318)
 
-Two things were wrong, and the second is the one worth remembering.
-
-`EmbedEntry.hide`'s own doc comment carried **no rule**. In full, at every
-commit before #1318:
-
-> Called every time the view is about to become hidden, in either mode — extra
-> per-view cleanup beyond hiding its host (e.g. `GitView.hide()` dismisses an
-> open context menu). Optional: most views need nothing beyond the generic hide.
-
-That last sentence is an invitation to skip the hook, and it is what an author
-adding a new view actually read.
-
-The rule did exist — but as a comment on **one view's registration**, three
-thousand lines below the interface, introduced with the progress timeline in
-#648:
-
-> Stops the follow poll on close/eviction — the leak #361 rev-38 found on the
-> group panel, which every **polling** view has to answer for.
-
-Nobody adding a *new* view has any reason to read another view's
-`embedRegistry.set` call, so that sentence never reached the two views added
-after it; and had it reached them it would have read as not applying, since it
-names a mechanism (a poll) rather than the question. Both failure modes fired.
-The task board and the NEEDS-YOU panel are woken by Tauri event streams and
-registered no `hide` at all; the audit log, which *does* poll, was missed anyway
-because its `setInterval` is armed by a follow toggle rather than by `show()`.
-
-The cost was not a leaked interval but a standing one: every `write_tasks` by
-every agent drove up to four backend reads and a full `replaceChildren` rebuild
-in **every board and every NEEDS-YOU panel that had ever been opened**, on any
-pane, for the life of the session — and `TasksView.render` is super-linear in
-the board (`unmetDeps`, `blockingAncestor`, `siblingPosition`, `childCounts`,
-`subtreeAllDone`, `hasMissingParent` each rescan the whole board once per row).
-
-The rule, restated in terms of what wakes the view:
+`EmbedEntry.hide` carries one rule:
 
 > **If something outside a view can make that view do work, its `hide` hook is
 > where it says what happens when nobody is looking at it.** Whether the waker
 > is a `setInterval` or a `listen()` is an implementation detail of the waking.
 
-`test/embedwake.test.ts` enforces it rather than leaving it as prose a second
-time: it parses every `embedRegistry.set` entry out of `pane.ts`/`paneembeds.ts`/`paneviews.ts` and requires a
+A view that registers no `hide` keeps working behind a closed panel. The task
+board and the NEEDS-YOU panel are woken by Tauri event streams. Without a `hide`,
+every `write_tasks` by every agent would drive up to four backend reads and a full
+`replaceChildren` rebuild in **every board and every NEEDS-YOU panel that had ever
+been opened**, on any pane, for the life of the session — and `TasksView.render`
+is super-linear in the board (`unmetDeps`, `blockingAncestor`, `siblingPosition`,
+`childCounts`, `subtreeAllDone`, `hasMissingParent` each rescan the whole board
+once per row).
+
+`test/embedwake.test.ts` enforces the rule: it parses every `embedRegistry.set` entry out of `pane.ts`/`paneembeds.ts`/`paneviews.ts` and requires a
 `hide` key on every kind its manifest declares woken, with the declaration
 itself kept honest by a scan of each view's own source — the scan may only ever
 ADD to the woken set, so a view that grows a `listen()` or a `setInterval` while
@@ -808,10 +685,9 @@ load-bearing:
 **What is pinned, and what is not.** The policy is a pure module and its whole
 state machine is unit-tested; `test/embedwake.test.ts` pins that every woken kind
 *registers* a `hide`; the `isVisible` option is required, so the compiler pins
-that the pane supplies it. Not pinned by anything: the bodies of the three
+that the pane supplies it. Not pinned by anything: the bodies of the
 `hide()` methods themselves, and the two `accepts()` call sites inside the views.
-Neutering `AuditView.hide()` — the whole substance of that view's fix — leaves
-the suite green. Those are DOM, this repo validates DOM wiring by hand rather
+Neutering a `hide()` body leaves the suite green. Those are DOM, this repo validates DOM wiring by hand rather
 than by simulating a document, and this paragraph is where that residue is
 recorded rather than left to be rediscovered.
 
@@ -828,50 +704,26 @@ Docking makes a panel's OWN scrollable list a real flex sibling that
 resizes continuously while a divider is dragged — that's the whole point
 (*The PTY-resize boundary*, above). It also surfaced a cost overlay mode
 mostly hid: a floating overlay's HEIGHT rarely got dragged past a screenful,
-but a docked panel is now resized as casually as a grid split, and a demo
-with a long-running group's audit log — 2735 entries, one live DOM row
-each — was measurably laggy to drag once docked. The lag isn't from any
-`render()` call during the drag (nothing calls it — no view has a
+but a docked panel is now resized as casually as a grid split, and a list
+with thousands of live DOM rows was measurably laggy to drag. The lag isn't
+from any `render()` call during the drag (nothing calls it — no view has a
 `ResizeObserver` reacting to its own container size, `GitView` included);
 it's the browser's OWN layout engine, forced to re-lay-out thousands of DOM
 nodes on every single `mousemove` frame just because their SHARED
 ANCESTOR's cross-axis size changed, even though nothing about any
-individual row's own content did. Two independent fixes, addressing two
-different halves of that cost:
+individual row's own content did.
 
-**1. Bound the row count, don't just tolerate it — `auditwindow.ts`.** The
-audit log is the one view in this set with a genuinely unbounded growth
-path: `audit.jsonl` is append-only for the life of a group, unlike the task
-board (curated — done items get cleared) or the issues list (bounded by
-whatever the repo actually has open). Rather than ever holding the full log
-in the DOM, `AuditView` renders only the newest `AUDIT_WINDOW_SIZE` (300)
-MATCHING (post-filter) entries by default; scrolling near the top of the
-list backfills another `AUDIT_WINDOW_STEP` (300) further back
-(`maybeBackfill`), preserving the human's scroll position across the
-rebuild (`scrollTop` is restored by the height DELTA the newly-prepended
-rows added, not reset to 0). The pure decision, `nextWindowStart`, is
-DOM-free and covers the three cases that matter: a filter change
-invalidates the old window index outright (reset to the newest slice); new
-entries arriving while the human is AT THE TAIL (`nearBottom`, following)
-slide the window forward to stay capped, so a long follow session never
-re-grows past the cap; new entries arriving while the human has scrolled up
-to read history leave the window exactly where it is — a follow poll must
-never yank someone's place in the backlog out from under them just because
-new entries landed at a tail they aren't looking at. `test/auditwindow.test.ts`
-pins all three, plus the backfill step and its floor at 0.
-
-**2. Suspend layout of a docked panel's content for the DURATION of a
-drag, not just bound its steady-state size — the `.resizing` class.** Even
-at 300 rows, dragging fires `mousemove` at display refresh rate, and every
-tick still forces a reflow that has nothing to do with what the human is
-actually watching (the DIVIDER's position, not the list's internal
-layout). `PaneEmbeds.wireEmbedDivider`'s mousedown adds `resizing` to the SLOT's
-own `panelEl` (never to `beforeEl`/`counterpartEl` — the terminal side of
-any divider is never touched by this); `makeOverlayDivider` does the same
-to the overlay host for the identical cost during a plain (non-docked)
-overlay height-drag. `styles.css` scopes `content-visibility: hidden` to
-each heavy view's own list class under `.resizing`
-(`.audit-list`/`.tasks-list`/`.issues-list`/`.group-list`) — the browser
+**Suspend layout of a docked panel's content for the DURATION of a
+drag — the `.resizing` class.** Dragging fires `mousemove` at display refresh
+rate, and every tick would otherwise force a reflow that has nothing to do
+with what the human is actually watching (the DIVIDER's position, not the
+list's internal layout). `PaneEmbeds.wireEmbedDivider`'s mousedown adds
+`resizing` to the SLOT's own `panelEl` (never to `beforeEl`/`counterpartEl` —
+the terminal side of any divider is never touched by this);
+`makeOverlayDivider` does the same to the overlay host for the identical
+cost during a plain (non-docked) overlay height-drag. `styles.css` scopes
+`content-visibility: hidden` to each heavy view's own list class under
+`.resizing` (`.tasks-list`/`.issues-list`/`.fileedit-tree`) — the browser
 skips layout AND paint of the rows entirely while the class is present, and
 lays them out ONCE, normally, the instant it's removed on release. This is
 safe specifically because every one of those list elements sizes itself via
@@ -909,27 +761,17 @@ guarantee against a plain fake event target (mirrors `domutil.ts`'s
 narrow-interface testability pattern — `startDragSession` takes an
 injectable target, defaulting to `window`, precisely so this is
 unit-testable without a real DOM); the Alt-Tab-away scenario itself is
-manual-validation step 21, since nothing short of a real window losing
+manual-validation step 15, since nothing short of a real window losing
 focus can confirm the browser-level behavior the pure test assumes.
 
-**Task board, issues, and the file editor's tree: the same discipline where
-it's free, not the same windowing.** `.resizing`'s `content-visibility`
-rule (fix 2) costs nothing extra to extend to `.tasks-list`/`.issues-list`/
-`.fileedit-tree` (added alongside the #361 scope increase that made the
-editor dockable — its tree can genuinely hold as many rows as a large
-repo has files) and is applied to all three. Row-windowing (fix 1) is NOT
-extended to any of them, on purpose: the task board is actively curated by
-the orchestrator/human (done items get cleared, #120) rather than growing
-forever, the issues list is bounded by whatever GitHub actually returns
-for the repo, and the file tree only ever renders the CURRENTLY EXPANDED
-folders (the tree itself is not a flat unbounded list the way the audit
-log is) — none of the three has audit's specific "genuinely unbounded,
-append-only, thousands over a long session" shape, and windowing any of
-them would trade away seeing the full board/list/tree for a problem that
-(today) doesn't reproduce there. If a repo's issue count, a board's task
-count, or a single folder's file count ever grows large enough to
-reproduce the same symptom, `auditwindow.ts`'s pattern is the one to reach
-for — it isn't audit-specific in its logic, only in its current wiring.
+**No row windowing.** The `.resizing` rule costs nothing extra on the task
+board, the issues list and the file editor's tree, and applies to all three.
+None of them has an append-only, unbounded shape: the task board is curated
+(done items get cleared, #120), the issues list is bounded by whatever GitHub
+returns for the repo, and the file tree only renders the CURRENTLY EXPANDED
+folders. Windowing any of them would trade away seeing the full board, list
+or tree for a problem that does not reproduce there. If a list ever grows large
+enough to reproduce the symptom, windowing its rows is the next step.
 
 ## Right-dock expand-left lag (#361 user-demo finding) — `embedTermWrapEl`
 
@@ -941,7 +783,7 @@ reading the code, not by guessing: `.resizing` (the drag-perf fix, above)
 is applied to `slot.panelEl` from the SAME unconditional line in
 `wireEmbedDivider` regardless of `side` — no per-side branch skips it. And
 the `content-visibility` CSS selectors (`.pane-embed-panel.resizing
-.audit-list`, etc.) match on the PANEL'S class, not the SIDE — a docked
+.tasks-list`, etc.) match on the PANEL'S class, not the SIDE — a docked
 view's list sits in the identical wrapper shape whichever edge it's on.
 Both were confirmed false, not assumed false.
 
@@ -987,128 +829,12 @@ that would mean the asymmetry above, though real, wasn't the (or the only)
 cause — worth a follow-up with an actual profiler trace at that point,
 which this session's tooling couldn't produce.
 
-## Persisted shape
-
-`PersistedPane.embeds: PersistedEmbed[]` (`tabstore.ts`) — an array of up to
-three `{ view: PersistedEmbedView; side: "left" | "right" | "bottom"; share:
-number }` records, one per currently-docked edge. Empty = nothing docked,
-every view opens as its floating overlay (the pre-#361 default). `share` is
-in the same units a split node's own `weight` already persists (a flex-grow
-ratio, not a pixel size). Additive: an old tabs.json simply never carries
-the key, and `decodePane` treats a missing or malformed value as `[]` — no
-schema bump, the same pattern `role` and the files/git root used when they
-were added. Malformed individual entries are dropped, not the whole array;
-two entries claiming the SAME side are also de-duplicated (first wins) —
-`test/tabstore.test.ts` pins both.
-
-**`PersistedEmbedView` is every `EmbedKind` except `"issues"`** — today
-`"tasks" | "decisions" | "audit" | "group" | "git" | "editor" | "timeline"`. `git` and `editor` joined this
-round (#361 scope increase) once it became clear the thing that actually
-gated restorability was never "is this an orchestration-family view" — it
-was "is this docked on an ORCHESTRATOR pane," which `git`/`editor` satisfy
-exactly as well as `tasks`/`audit`/`group` do. `issues` remains the one
-excluded kind, for a reason that has nothing to do with what kind of view
-it is — see *Why these kinds survive a whole-group resume*, below.
-
-**`transfer` (the SSH pane's file transfer view, #3962) is not restorable either.** It exists on an SSH
-pane only, which restores dormant and reconnects on a human's click. A docked transfer view is
-therefore not part of `PersistedEmbedView`; its jobs are not saved either.
-
-**Migrated from BOTH earlier shapes, neither of which ever shipped in a
-release.** This PR generalized twice within the same review cycle — first
-task-board-only (`taskEmbed: number`), then any-of-five-but-one-slot
-(`embed: {view, share}`), then this multi-slot shape — and `decodePane`
-stays lenient across all three, newest-present-shape-wins:
-
-```
-embeds: [{view, side, share}, …]     ← current
-embed:  {view, share}                ← pre-multi-slot; migrates to side: "bottom"
-taskEmbed: number                    ← pre-generalization; migrates to {view: "tasks", side: "bottom"}
-```
-
-The cost of tolerating two extra shapes is a few lines; the cost of not is a
-silently dropped preference on the next boot after a stray hand-edited or
-pre-rebase tabs.json. `test/tabstore.test.ts` pins every migration path and
-the precedence between them.
-
-**Why these kinds survive a whole-group resume, and `issues` doesn't.**
-Orchestration panes are never auto-resumed on app restart (`panerestore.ts`'s
-`dormant-group` — the human clicks Resume, deliberately, to avoid a
-credit/process-storm on every boot). That dormancy is what gives a docked
-view a natural restore hook, and it has NOTHING to do with which view it
-is: the docked-view preferences ride the SAME path `role` and `sessionId`
-already ride — captured into the dormant placeholder's record (`main.ts`'s
-`case "dormant-group"`), read back off it in `resumeDormantGroup`, and
-matched — by session id, the same key `planGroupResume` itself matches on
-— to the pane that comes back once `resumeOrchSession` actually resolves
-(`Pane.restoreEmbeds`, plural — it iterates every entry and re-docks each
-to its own recorded edge). `Pane.capture()` writes an `embeds` entry for a
-currently-docked kind that is BOTH in `RESTORABLE_EMBED_KINDS` AND on a
-pane where `kind === "orch"` — the FIRST half is what `tasks`/`audit`/
-`group`/`git`/`editor` all satisfy and `issues` doesn't; the SECOND half
-(an orch pane specifically) is what every one of them needs regardless.
-
-`git`, `editor`, and `issues` are ALL embeddable on EVERY pane kind
-(including a plain terminal), not just orchestrator panes — but only an
-ORCHESTRATOR pane has the dormant-placeholder indirection above at all; a
-plain terminal/agent pane restore has none of it — it re-spawns directly,
-immediately, with nothing "captured, then reapplied later" to hook a
-preference onto. Threading that through would mean adding an embeds field
-to every other `RestoreAction` variant (`spawn-terminal`/`fresh-agent`/
-`dormant-agent`/…) and a matching apply-call at each of `main.ts`'s several
-live-pane-creation sites — real additional plumbing, a materially bigger
-lift than widening `RESTORABLE_EMBED_KINDS` was. So docking `git`/`editor`/
-`issues` on a PLAIN pane is fully functional for the pane's live lifetime
-(including moving between tabs) but does not survive a full app quit +
-relaunch, regardless of which of the three it is — that limitation is
-about the PANE, not the view. Docking any of the three on an ORCHESTRATOR
-pane specifically DOES now survive, except `issues` — which was left out
-of `RESTORABLE_EMBED_KINDS` simply because this round's ask was `git` and
-`editor`, not because there's a technical reason it couldn't join them:
-the exact same one-line widening that added `git`/`editor` would add it
-too, whenever that's actually wanted.
-
-A restored `git`/`editor` never restores its OWN content (which commit was
-selected; which file was open) — only the DOCK preference (side + share),
-identical to how a restored `group`/`tasks`/`audit` never restores its own
-scroll position or filter either. For the editor specifically: this is the
-SAME rule #217's own `openPathRel` doc comment already states for the
-content-pane case ("the buffer is deliberately never persisted... the
-file is re-read from disk on restore") — nothing new needed here, the
-dockable overlay's restore simply never carries a file path at all, so a
-restored docked editor comes back the same way it does after ANY session
-restart today: root-less, showing "Pick a folder to browse," exactly
-where a freshly-docked one starts.
-
-**This is the one place today a captured per-pane UI preference is threaded
-through a whole-group resume** — every OTHER overlay's open/closed state has
-never needed to be, because none of them was ever meant to be a station kept
-open across a restart. `embedsBySession` in `main.ts` is deliberately built
-as a plain `sessionId → PersistedEmbed[]` map rather than folded into the
-resume plan itself (`planGroupResume`'s `GroupMember` intentionally stays
-`{sessionId, role}` — a scheduling/matching plan, not a preference bag).
-
-**Known gap: a respawn-fresh fallback loses the preference.** The match
-above is keyed on the CAPTURED session id — the one `resumeOrchSession` was
-asked to `--resume`. If that resume attempt fails at runtime (a deleted
-transcript, any other resume-time CLI failure) and `shouldRespawnFresh`
-(`panerestore.ts`) fires its one-shot fresh-in-place respawn, the pane ends
-up carrying a NEW session id that was never in `embedsBySession`. The
-lookup then misses, `Pane.restoreEmbeds` is never called for that member,
-and every view it had docked simply opens as the floating overlay next
-time — a silent fallback to the pre-#361 default, not a crash or a stuck
-state. Accepted: the member's *conversation* is already gone in this
-scenario (that is what triggered the respawn), so losing a UI layout
-preference alongside it is the smaller loss on the same bad path, and
-re-docking after the fact is one click per view.
-
 ## Manual validation (the human)
 
 The production app can't be launched from this session (#394) — these are
 the steps for the human to run.
 
-**Per-view basics (repeat for task board, git, issues, audit, and the group
-lifecycle panel):**
+**Per-view basics (repeat for task board, git, issues and the file editor):**
 
 1. Open the view as the overlay (unchanged). Click its embed button (⬒) —
    a small menu should open: Left / Right / Bottom, no checkmarks yet (not
@@ -1120,16 +846,7 @@ lifecycle panel):**
    itself.
 3. Drag the divider — the terminal and the panel should resize smoothly,
    respecting a minimum size on each side (dragging hard in either
-   direction should stop short of collapsing the other one's chrome). For
-   the group lifecycle panel specifically: trigger the suspended-budget
-   banner (or any state that grows its fixed chrome) while docked bottom —
-   the divider should nudge to make room on its own rather than letting the
-   footer clip. Now dock the group panel LEFT or RIGHT instead, shrink the
-   pane's overall height so the panel is short, and trigger the same banner
-   — floor-grow protection doesn't apply on a side dock (#361 rev-58 NB3,
-   deliberate scope boundary — see the design note), so the panel should
-   SCROLL to keep the footer reachable rather than clip it under
-   `overflow: hidden`.
+   direction should stop short of collapsing the other one's chrome).
 4. Reopen the embed menu — **Bottom** should now show a checkmark. Pick
    **Left** — the SAME view should move from bottom to the left edge in one
    step (not close-then-reopen-visibly): **the bottom slot's panel AND its
@@ -1193,60 +910,23 @@ lifecycle panel):**
     closing anything docked. Confirm the reverse too: with a floating
     overlay open, dock a different view to a free edge — the floating one
     should stay put.
-11. On a content pane (a `files`/`editor`/`git`/`workflow` pane, #214/#217):
+11. On a content pane (a `files`/`editor`/`git`/`todo` pane, #214/#217/#3263):
     confirm neither the embed button nor the overlay is offered for
     git/issues/file-editor there (`refuseOverlay`, unchanged) — there is no
     terminal on a content pane to share space with.
 
-**Restart survival (`tasks`/`decisions`/`audit`/`group`/`git`/`editor`/
-`timeline`, on an ORCHESTRATOR pane specifically — not `issues`, and not any
-of the seven on a plain terminal/agent pane):**
-
-12. Dock the task board left and the group panel bottom, quit and relaunch
-    loomux with that group's tab still around — it should restore dormant
-    (unchanged). Click **Resume**: BOTH should come back docked, on their
-    original edges, at roughly the sizes they were left at. Do this on a
-    group with at least one worker/reviewer pane open alongside the
-    orchestrator — the dormant-shadow exclusion `findResumedPaneIndex`
-    guards (a stale placeholder carrying the same captured session id as
-    the pane actually being resumed) is only unit-tested against synthetic
-    candidates; this is the one path that exercises it against the real
-    grid/DOM, and with more than one member in flight it's the scenario
-    most likely to surface an ordering assumption the synthetic test can't
-    see. Also try it with the group panel specifically resized very small
-    before quitting (near its floor) — on Resume it should come back at
-    least as tall as the group panel's CURRENT measured chrome, not
-    clipped, even if that floor grew between sessions.
-13. Dock git RIGHT and the file editor BOTTOM on an orchestrator pane (#361
-    scope increase), quit and relaunch, Resume — both should come back
-    docked on their original edges, same as step 12. The editor should come
-    back with NO file open (root-less, "Pick a folder to browse") — it
-    never persists which file was open, matching the #217 content-pane
-    editor's own documented behavior; only the dock side/share round-trips.
-14. Embed git, the file editor, or issues on a PLAIN terminal or agent pane
-    (not an orchestrator pane), then quit and relaunch — confirm all three
-    come back as the floating overlay (the documented, deliberate scope
-    boundary above: no dormant-placeholder hook exists for a non-orch pane
-    at all), not docked and not missing entirely.
-15. Embed issues on an ORCHESTRATOR pane specifically, quit and relaunch —
-    confirm it ALSO comes back as the floating overlay, not docked. This is
-    the one case in this list that's expected to NOT survive even on an orch
-    pane — `issues` was deliberately left out of `RESTORABLE_EMBED_KINDS`
-    this round (see the design note's persistence section for why that's a
-    scoping choice, not a technical limitation).
-
 **Overlay toggle vs. dock (#361 user-demo finding):**
 
-16. Dock a view (any of the eight) to any edge and leave it open. Click the
+12. Dock a view (any of the six) to any edge and leave it open. Click the
     PANE HEADER's own toggle button for that view (not its embed button —
-    the plain header icon, e.g. the git/task-board/audit/group/issues/
+    the plain header icon, e.g. the git/task-board/issues/
     file-editor button) — nothing should happen: no black/empty area where
     the panel was, the button should already read as visibly
     dimmer/disabled, and hovering it should show a tooltip like "…is docked
     — un-embed it (its side menu) to use this". This is the exact bug:
     before the fix, this click closed/reparented the view but left the
     slot's own panel+divider sitting there empty.
-17. Same setup — press the matching KEYBINDING (Alt+G/T/A/O/I/F) instead of
+13. Same setup — press the matching KEYBINDING (Alt+G/T/I/F/Q) instead of
     clicking the button. A toast should appear ("… is docked — un-embed it
     …") and nothing else should change. Repeat via the view's own internal
     ✕ button (should be visibly disabled with a matching tooltip) and, for
@@ -1258,7 +938,7 @@ of the seven on a plain terminal/agent pane):**
     other docked view's toggle (toast/no-op), never popping "discard unsaved
     changes?" for a click that wouldn't actually close anything (#361
     scope-increase finding — `shouldConfirmDiscardBeforeClose`).
-18. Open the embed menu and click **Un-embed** — the view returns to the
+14. Open the embed menu and click **Un-embed** — the view returns to the
     floating overlay, and the SAME header button / keybinding / internal ✕
     that just no-op'd should now close it normally; re-toggling should
     reopen it normally. Confirm this for at least two different views, not
@@ -1268,34 +948,11 @@ of the seven on a plain terminal/agent pane):**
     SHOULD appear now (undocked behaves exactly as it always has), and
     declining should leave it open with the edits intact.
 
-**Audit log performance while docked (#361 user-demo finding):**
+**A drag that ends without a mouse-up:**
 
-19. On a group with a large audit log (a long-running session, or grep
-    `audit.jsonl`'s line count directly to confirm it's in the hundreds or
-    thousands), dock the audit log to any edge. Drag its divider hard, back
-    and forth, repeatedly — it should feel as smooth as dragging any other
-    docked view's divider, with no visible stutter tied to the log's size.
-    Compare against dragging the SAME divider before this fix (or against
-    another, smaller view's divider) if you want a direct before/after
-    feel.
-20. While docked and open, scroll the audit list to the very top — a small
-    italic line ("N earlier entries — scroll up to load more") should
-    appear, and scrolling further should load more of the backlog, keeping
-    your place (the view should NOT jump back to the top or bottom when
-    older entries are prepended).
-21. Turn on live-follow (▶ follow) while scrolled up reading old entries —
-    new entries arriving must NOT yank your scroll position back to the
-    tail. Scroll back down to the bottom yourself — follow should resume
-    normal live-tailing (auto-scroll to newest) from there, same as before
-    this change.
-22. Drag the divider while the audit log is actively following (new entries
-    arriving during the drag) — should stay smooth; no correctness issue
-    expected (follow's own poll is on a 1.5s timer, independent of the
-    drag), but worth a look since it's the one path that combines both
-    fixes.
-23. With the audit log (or any docked view) open, start dragging its
+15. With any docked view open, start dragging its
     divider, then Alt-Tab away to a different application WITHOUT releasing
-    the mouse button (or otherwise blur the loomux window mid-drag) — then
+    the mouse button (or otherwise blur the window mid-drag) — then
     Alt-Tab back. The list must be fully visible and interactive, not a
     blank/empty panel (the `.resizing` class — `content-visibility: hidden`
     — must have been removed on the window `blur`, not left stranded
@@ -1310,7 +967,7 @@ of the seven on a plain terminal/agent pane):**
 **Right-dock expand-left smoothness (#361 user-demo finding — no automated
 test possible; this environment has no live-app measurement tool):**
 
-24. Dock any view RIGHT. Drag its divider LEFT (growing the panel,
+16. Dock any view RIGHT. Drag its divider LEFT (growing the panel,
     shrinking the terminal), then RIGHT (shrinking the panel back) — both
     directions should feel exactly as smooth as dragging a LEFT-docked or
     BOTTOM-docked view's divider in either direction. This is the specific
@@ -1323,28 +980,28 @@ test possible; this environment has no live-app measurement tool):**
 
 **Git view and file editor as newly-dockable views (#361 scope increase):**
 
-25. Dock git to any edge — should behave identically to every other view in
+17. Dock git to any edge — should behave identically to every other view in
     every respect already covered above (side-picker menu, single-occupant
-    swap, divider math, restart survival on an orch pane). Nothing new to
+    swap, divider math). Nothing new to
     verify here beyond confirming it: git was already wired into this
     engine from an earlier round.
-26. Dock the file editor to any edge. Open a file, edit it (don't save) so
+18. Dock the file editor to any edge. Open a file, edit it (don't save) so
     the dirty dot appears — the pane should resize and the divider should
     drag exactly like any other docked view's, with no PTY-resize
     irregularity tied to having an unsaved buffer open.
-27. With the SAME dirty, docked editor: kill the PANE itself (its ✕, or a
+19. With the SAME dirty, docked editor: kill the PANE itself (its ✕, or a
     dock-chip ✕ if minimized, or Ctrl+Shift+W) — the #219 discard-confirm
     dialog MUST appear (this is the real data-loss risk the toggle-no-op
     change above deliberately does NOT touch — see the design note's "#219
     interaction" section). Decline it — the pane must stay open, edits
     intact, still docked. Confirm it — the pane (and the docked editor with
     it) closes.
-28. Same setup once more: quit the WHOLE APP with a dirty, docked editor
+20. Same setup once more: quit the WHOLE APP with a dirty, docked editor
     open somewhere — the app-quit guard's consolidated dirty-buffer prompt
     must list it (labelled the same way an Alt+F overlay's buffer always
     has been — "pane" vs "overlay" labelling is unchanged by docking).
     Cancelling the quit must leave the buffer exactly as it was.
-29. Open a SECOND file while the editor is docked (via the tree, or "Go to
+21. Open a SECOND file while the editor is docked (via the tree, or "Go to
     file") — should behave identically to overlay mode: if the current
     buffer is dirty, the SAME #219 discard-confirm gates the switch (this
     path was never routed through the toggle at all, so it was never at

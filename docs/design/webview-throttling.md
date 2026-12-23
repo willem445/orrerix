@@ -3,7 +3,7 @@
 ## The symptom, and the wrong first reading of it
 
 During an unattended run with the monitors off, deliveries landed in a pane's
-input box and were never submitted. A report to the orchestrator sat for about
+input box and were never submitted. A message to an agent pane sat for about
 3.5 hours, and the whole backlog went through the moment someone woke the
 display. The first reading was that the delivery loop runs on a webview clock
 (`setInterval` or `requestAnimationFrame`), and Chromium throttles a hidden
@@ -18,7 +18,6 @@ Delivery already runs on the backend:
 | Paste, echo verification, Enter, submit confirmation | `deliver_now`, on that same thread, writing through the pane's own writer thread (`pty.rs`, `spawn_pane_writer`) |
 | Hold re-checks (the question gate, box occupancy) | the drainer's polls, reading the backend's own terminal grid (`loomux_engine::termgrid`) built from the output ring |
 | The output ring every one of those reads | teed on the PTY reader thread in `pty.rs`, *before* the coalescing pump emits anything to the webview |
-| CI-watch notices, the idle tick | `start_gh_poller` and `start_idle_tick`, backend `spawn_tick_loop` threads |
 
 Nothing on that path waits on a frontend tick. `docs/design/pane-render-throttle.md`
 already says so in its #813 section: "the backend never reads xterm". So moving
@@ -102,8 +101,7 @@ itself visible while occluded, in which case the polled views gated by
 `src/pollgate.ts` keep polling too. Which of the two happens under a display-off
 is part of the live check. The cost is some CPU and power for as long as the app is
 open with the display off. It scales with pane output, and a quiet group costs
-little. The user page (`docs/autonomous-mode.md`, *Leaving it running with the
-display off*) states this. No figure is claimed, because none was measured
+little. No figure is claimed, because none was measured
 here: this repo cannot turn a monitor off in CI.
 
 The #813 sync-parse hint in `panelifecycle.ts` (`hintXtermSyncParse`) stays, as a
@@ -121,15 +119,3 @@ check below.
   off for an hour. Nothing in CI can reproduce display power-off or occlusion.
   The same check with the window **minimized** settles the unverified
   minimized case under *What it costs*.
-- **A spawn while the window is hidden.** Opening an agent pane is
-  webview-driven: `orch-spawn-request` → `openAgentPane` in `src/orchestration.ts`.
-  The backend cancels a spawn that is not bound within `BIND_TIMEOUT` (20 s,
-  #106). Event dispatch itself is not a timer, so these switches should cover
-  it, but no one has checked whether pane creation runs to completion within
-  20 s in a page that stays hidden. This is tracked on #1141, pending the live
-  hour, rather than as its own issue.
-- **Launch-time policy or environment arguments.** WebView2 also reads
-  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` and the `AdditionalBrowserArguments`
-  policy, and the E2E job sets the policy. How they combine with this config
-  value is not established here. Either way the E2E suite is unaffected: it
-  never hides the window.

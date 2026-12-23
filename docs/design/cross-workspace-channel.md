@@ -8,7 +8,7 @@ revise the undirected `channel_send`/`connect_agents` contract W1 shipped.
 
 ## Problem
 
-An orchestration group is isolated per repo/tab by design — that isolation is what keeps
+A group is isolated per repo/tab by design — that isolation is what keeps
 one group's agents from stepping on another's context. But the human sometimes has two
 related repos open (a library and its consumer, a backend and its frontend) and wants a
 narrow, explicit way to let one agent tell another "the API changed" or "I'm blocked on
@@ -19,20 +19,19 @@ your PR" without relaying the message through themselves.
 Loomux is **one OS window, one process, one `OrchRegistry`, one MCP server** —
 `mcp::serve()` binds a single `127.0.0.1:0` port; every group's agents hit the same `/mcp`
 and are told apart only by their `X-Orrerix-Agent` token (`Caller{agent_id, group, role}`).
-A "workspace" is a **project tab**, and each tab owns at most one orchestration group. So
+A "workspace" is a **project tab**, and each tab owns at most one group. So
 "cross-workspace" means **cross-group inside this one process**, not cross-OS-process. That
 rules out a shared-broker-file/poller design (the obvious "two processes talking" shape):
 there is no second process to bridge to. A channel is simply shared in-memory state in
-`OrchRegistry` — a `channels`/`agent_channel` map beside `watches` (#243) — and a message is
+`OrchRegistry` — a `channels`/`agent_channel` map — and a message is
 delivered through the **same** `deliver_prompt(..., Delivery::MidSession)` visible-prompt
-path every other agent-to-pane delivery already uses (`report`, `send_prompt`, a fired
-watch notice). No new transport, no polling loop, no filesystem watcher.
+path every other agent-to-pane delivery already uses. No new transport, no polling loop, no filesystem watcher.
 
 ## Scope of this PR (W1 — backend)
 
 In: the `channels` registry, human-only connect/disconnect/list Tauri commands, the two
 agent-facing MCP tools (`channel_send`, `channel_status`), delivery + sanitization + audit,
-role templates, and typed frontend command wrappers (`src/orchestration.ts`) so the UI slice
+and typed frontend command wrappers (`src/channels.ts`) so the UI slice
 has a frozen contract to build against.
 
 Out (follow-up PR, stacked on this branch): the pane context-menu connect/disconnect
@@ -42,7 +41,7 @@ wires them up. The wrapper functions and the event payload shape are already def
 
 Out of v1 entirely, each with a reason (unchanged from the issue's plan):
 
-- ~~**Standalone launcher panes** (not part of an orchestration group) have no MCP
+- ~~**Standalone launcher panes** (not part of a group) have no MCP
   identity — `write_mcp_config` only runs for group agents.~~ **Superseded by W3** (see
   "W3: standalone panes as first-class members" below) — the human's two follow-up hard
   requirements (any pane can connect; sender/receiver direction) required lifting this
@@ -50,9 +49,8 @@ Out of v1 entirely, each with a reason (unchanged from the issue's plan):
   stays visible instead of silently vanishing.
 - **Cross-OS-process channels.** Single-window/single-process app; nothing to bridge. A
   broker-file extension point is the natural follow-up if loomux ever goes multi-process.
-- **Persistence across an app restart.** In-memory only, the `watches` (#243) precedent —
-  see **Persistence** below. Unaffected by W3: a solo pane's identity is exactly as
-  ephemeral as an orchestration agent's.
+- **Persistence across an app restart.** In-memory only — see **Persistence**
+  below. Unaffected by W3: a solo pane's identity is as ephemeral as any agent's.
 - **A pull-based `channel_read()` inbox.** Rejected: breaks the "visible prompt" delivery
   principle, adds polling, and the pane transcript already is the inbox.
 - **Per-CLI full-membership seams for codex/gemini/opencode** (W3): their own MCP
@@ -79,8 +77,8 @@ only from the trusted webview (constraint 5), never MCP tools. There is no `chan
   `notify::sanitize_pane_text` since #891, which is what `sanitize_gh_text` has always
   been: one rule, with a `Lines` policy for the one boundary — a recorded verdict's
   summary — whose multi-line structure is content rather than an injection vector.)
-- The identity line prefixed to every delivered message (`[orrerix] channel chan-3 - w-2
-  (worker, C:/repo): <text>`) is built by loomux from the **caller's own backend-resolved**
+- The identity line prefixed to every delivered message (`[orrerix] channel chan-3 - solo-2
+  (solo, C:/repo): <text>`) is built by loomux from the **caller's own backend-resolved**
   identity (`OrchRegistry::channel_member_label`) — name, role, and repo — never from
   agent-supplied text. A peer can neutralize/garble its own message with hostile input, but
   it can never forge who sent it (see `channel_message_text`, a pure function pinned
@@ -106,24 +104,19 @@ only from the trusted webview (constraint 5), never MCP tools. There is no `chan
   - both already in the **same** channel → idempotent no-op.
   - both already in **different** channels → rejected (`"already connected — to different
     channels"`) — joining would silently bridge two otherwise-isolated sessions.
-- **Planners are never members.** A planner's pane closes the instant it reports `done`
-  (#203); a channel member that can vanish mid-session mid-conversation is a liability, and
-  it mirrors the #243 notification-tools exclusion. Enforced in `connect_agents` (both
-  sides) and `require_not_planner` (mcp.rs) for the two MCP tools — the same double-gate
-  pattern (cosmetic listing filter + real dispatch check) #243 established.
 - **Pane-only CLIs are never members (#3939).** An agy pane is an agent pane only.
   `connect_agents` refuses it on either side. The refusal holds for a pane prepared at
   launch and for one adopted on connect, and it reports the one sentence that
   `pane_only_refusal` gives. The pane menu disables Connect on such a pane for the same
   reason. A claude pane on either side is not affected.
-- **Death tears a channel down like a disconnect.** `mark_dead` (idle-kill, `kill_agent`, a
-  crash, planner auto-close — all four funnel through it) calls `cleanup_agent_channel`,
+- **Death tears a channel down like a disconnect.** `mark_dead` (a pane close or a
+  crash — both funnel through it) calls `cleanup_agent_channel`,
   which reuses `disconnect_agent`'s below-2-members teardown so a channel down to one live
   member closes exactly as it would from a human gesture, and the stranded peer is notified.
 
 ## Data model
 
-`OrchRegistry` gains, beside `watches`:
+`OrchRegistry` gains:
 
     channels: Mutex<HashMap<String, Channel>>       // chan_id -> channel
     agent_channel: Mutex<HashMap<String, String>>    // agent_id -> chan_id (the invariant)
@@ -138,9 +131,7 @@ display-number follow-up at the end of this doc.)
 `name`/`role` are cached on the member at connect/join time (not re-looked-up per read) so
 `channel_status`/notices still work sensibly if a member's agent entry later changes.
 
-## MCP tools (agent-facing) — mcp.rs, listed beside the #243 notification tools
-
-Both denied to a planner (`require_not_planner`, the exact function #243 added):
+## MCP tools (agent-facing) — mcp.rs
 
 - **`channel_send(text)`** — errors if the caller isn't connected. Otherwise, for every
   other member: sanitize `text`, format `channel_message_text(chan_id, sender_label,
@@ -157,7 +148,7 @@ Both denied to a planner (`require_not_planner`, the exact function #243 added):
 `orch_channel_disconnect(group, agent)`, `orch_channel_list()`,
 `orch_channel_for_pane(group, agent)`. Connect/disconnect emit an `orch-channel` event
 (`{kind: "connected"|"disconnected"|"closed", channel_id, display_number, members}`) so
-cross-tab UI can update without polling — payload shape frozen in `src/orchestration.ts`'s
+cross-tab UI can update without polling — payload shape frozen in `src/channels.ts`'s
 `OrchChannelEvent`, consumed by the follow-up UI PR. (`display_number` added by the
 display-number follow-up at the end of this doc — W1 originally shipped without it.)
 
@@ -168,38 +159,34 @@ where they differ:
 
 - `channel-connect` — `{channel_id, members: [{group, agent_id, name, role}]}`
 - `channel-message` — `{channel_id, from, to, text}` (text already sanitized) — same shape
-  as the existing `prompt` audit record, so the Alt+A viewer renders it with no changes.
+  as the existing `prompt` audit record.
 - `channel-disconnect` — `{channel_id, agent, remaining}`
 
-Human-sentence rendering for the audit/summary viewer is out of scope for this PR (the UI
-slice's job, per the issue's worker split) — the field shapes above are the frozen contract.
+The field shapes above are the frozen contract.
 
 ## Persistence: in-memory only, deliberately
 
-Same rationale as #243's watches: a channel is a live, in-session connection, not durable
-state the way `state.json`/the task board/the PR itself are. Persisting membership across a
-restart would mean rebinding it across a group-resume that spawns *new* agents with new ids
+A channel is a live, in-session connection, not durable
+state the way the task board or the PR itself are. Persisting membership across a
+restart would mean rebinding it to *new* panes with new ids
 rather than reviving the old ones — real complexity for a feature the issue itself frames as
 brief, explicit sharing. (#524 made ids durable in the sense that one is never handed out
 twice; it did not make a dead agent's id resolve to a live pane, which is what a rebind would
 need.) After
 a restart the human re-connects; `channel_status()` on session start tells an agent whether
-it's still connected to anything (mirroring the notification backend's `list_notifications()`
-re-sync convention, now in the orchestrator/worker/reviewer templates).
+it's still connected to anything.
 
 ## Test strategy
 
 `src-tauri/tests/orchestration/`, driving real `mcp::dispatch()` for the two MCP tools
-(exercising authz for real, exactly like `register_notify`) and the registry methods
-directly for connect/disconnect (Tauri-command-backed, exactly like `pause_group`/
-`mark_dead` elsewhere in that file):
+(exercising authz for real) and the registry methods
+directly for connect/disconnect (Tauri-command-backed):
 
 - cross-group connect + `channel_send` delivery, with a hostile payload (embedded newline +
   literal `[orrerix]` marker + raw ESC byte) pinning that the delivered text is sanitized and
   the sender line cannot be forged.
 - the one-channel-per-pane invariant: join vs. reject-different-channels vs. idempotent
   same-channel.
-- planner denial, both at `connect_agents` and at the two MCP tools (listing + dispatch).
 - pane-only denial at `connect_agents`, on either side, for both an adopted and a
   prepared agy pane (#3939). The control is a claude pair on the same registry.
 - no MCP tool reaches connect/disconnect/open/close/join under any name.
@@ -212,22 +199,16 @@ directly for connect/disconnect (Tauri-command-backed, exactly like `pause_group
 `channel_message_text` (the sender-line formatter) is a pure function, pinned directly —
 mirrors how `notify.rs`'s notice-text functions are unit tested. The sanitization pin was
 mutation-verified by hand (temporarily bypassing `sanitize_gh_text` in `channel_send` and
-confirming the hostile-payload test fails for the expected reason) under an isolated
-`CARGO_TARGET_DIR`, so it never collides with concurrent workers' own builds in this repo's
-worktrees.
+confirming the hostile-payload test fails for the expected reason).
 
 ## Known interactions (stated, not fixed here)
 
-- **The watchdog does not know about channels**, exactly as it doesn't know about live
-  notification watches (#243's own stated limitation). A worker idle because it's waiting on
-  a channel peer will still trip the stall notice after `watchdog_stall_minutes`. Acceptable
-  for v1; teaching the watchdog about channels is a follow-up.
 - **Delivery reuses `deliver_prompt` as-is**, so it inherits that path's existing
   weaknesses/guarantees unchanged: the per-pty serialized delivery lock, the pause
   suppression, the #111 human-typing hold, and the #112 false-confirm caveat (a fired message
   landing unsubmitted in a peer's input box can still be recorded as delivered). No new
   delivery semantics are introduced by this feature.
-- **Security**: no new execution capability (no subprocess at all, unlike #243's `gh`); no
+- **Security**: no new execution capability (no subprocess at all); no
   `group_id`-as-path-segment exposure (channel ids are backend-minted and never used as a
   path); the membership graph is the sole capability boundary, and it can only be edited from
   the trusted webview.
@@ -243,21 +224,20 @@ already reflected in the contract this PR builds against).
 CLAUDE.md convention):
 
 - `src/panemenu.ts` — `buildPaneMenu(pane, pending)`: the menu SHAPE for a pane's current
-  state (free / connected / planner / pane-only / non-capable) crossed with the global pending-arm
+  state (free / connected / pane-only / non-capable) crossed with the global pending-arm
   state. Arming is only ever offered on a FREE pane; an ALREADY-CONNECTED pane is still a
   valid completion target for a pending arm elsewhere — that asymmetry is how a free third
   pane joins an existing channel (multi-party), matching `connect_agents`' join rules
   without the frontend needing to special-case it.
 - `src/channel.ts` — `reduceConnect(action, pending)`: the pure state-transition function
   (arm/complete/cancel/self-click) plus the per-channel color/number/chip derivation.
-  Channel ids are backend-minted `chan-N` (a monotonic counter), so — unlike
-  `orchbadge.ts`'s per-group palette (arbitrary ids, needs an insertion-order cache) — a
-  channel's color/number is a pure function of its own id: no cache, nothing to reset
+  Channel ids are backend-minted `chan-N` (a monotonic counter), so a channel's
+  color/number is a pure function of its own id: no cache, nothing to reset
   between tests.
 
 **Where the state actually lives.** There is at most one armed connect source live at a
 time, globally, across every tab — a module-level `pending`/`pendingPane` pair in
-`orchestration.ts`, mirroring how `cancelledSpawns` already lives there (DOM/backend glue
+`channels.ts` (DOM/backend glue
 state that doesn't belong in a pure module). `reduceConnect` is the pure core;
 `handlePaneMenuAction` is the thin shell that calls it, makes the resulting backend call
 (`channelConnect`/`channelDisconnect`), and toasts on failure.
@@ -279,12 +259,11 @@ gets a separate pulsing dashed outline (`.connect-pending`), satisfying the "vis
 pending state" requirement without a transient toast being the only cue — a toast fires
 once at arm time for the immediate confirmation, but the outline persists until the
 gesture resolves. All of this is header/chip chrome only — never a PTY resize (constraint
-1; see `groupview.ts`'s watch-line precedent).
+1).
 
-Cross-tab: the `orch-channel` listener (added to the existing `initOrchestration`) matches
-each event's members against every pane in every grid by `orchAgentId` — the same
-cross-tab match `orch-spawn-cancelled` already uses, valid because agent ids are globally
-unique in the registry (orchbadge.ts's `agentSeq` comment). A minimized pane's chip mirrors
+Cross-tab: the `orch-channel` listener matches
+each event's members against every pane in every grid by the pane's channel-agent id —
+valid because agent ids are globally unique in the registry. A minimized pane's chip mirrors
 to its dock chip (`Pane.channelBadge` getter, read in `grid.ts`'s `renderDock`, exactly
 paralleling `pane.attention`/`dockChipAttention`). A tab holding a connected pane gets a
 small `⇄` dot on the tab strip even while hidden — implemented for free by extending
@@ -294,9 +273,9 @@ alongside `TabManager`'s existing `attn`; `TabManager.touch()` forces the one re
 channel-only mutation wouldn't otherwise trigger (the existing 4s status poll only
 re-renders on agent/cost/paused deltas).
 
-**Rehydration.** `orch-channel` only fires on live mutations, so a pane that reopens (a
-respawn/rejoin) while its channel is still live in the registry needs a separate read:
-`openAgentPane` calls `channelForPane(group, agent)` right after a successful `bind_agent`
+**Rehydration.** `orch-channel` only fires on live mutations, so a pane that reopens
+while its channel is still live in the registry needs a separate read:
+`channelForPane(group, agent)` runs right after a successful bind
 and sets the chip if one comes back. Best-effort (a failed read just leaves the chip off
 until the next mutation) — not worth surfacing to the human.
 
@@ -306,22 +285,17 @@ both routed through the same `handlePaneMenuAction({kind: "disconnect", …})` p
 there is exactly one disconnect behavior, not two to keep in sync. There is no separate
 "leave vs. close" choice for the human to make: a channel is structurally never left with
 one member (the backend tears it down below 2), so disconnecting IS closing once only two
-remain, and the audit sentence (`auditsummary.ts`) says which happened.
+remain.
 
 **Tests.** `test/panemenu.test.ts` and `test/channel.test.ts` pin the menu shape across
-every pane/pending state and the reducer's four transitions; `test/auditsummary.test.ts`
-gained three new exact-equality pins (`channel-connect`/`channel-message`/
-`channel-disconnect`) mutation-verified by hand (temporarily deleting each `summarize()`
-arm and confirming its pin reddens against the raw-JSON fallback, not a silent pass — the
-same discipline the existing watch-* pins established, PR #252). DOM wiring (the
+every pane/pending state and the reducer's four transitions. DOM wiring (the
 `contextmenu` listener on the pane header, `setConnected`/`setPendingConnect`, the dock/tab
 mirrors) is validated by hand — see the PR description's checklist.
 
 ## W3: standalone panes as first-class members
 
-*Folds in the human's follow-up hard requirement: any agent pane — orchestrator, worker,
-reviewer, or a plain standalone launcher pane — can be a channel member, not just
-orchestration-group roles.*
+*Folds in the human's follow-up hard requirement: any agent pane — a plain standalone
+launcher pane included — can be a channel member.*
 
 **The core consequence.** Delivery is hard-keyed to an `AgentEntry` with a `pty_id`
 (`deliver_prompt: self.agent(id)?; a.pty_id.ok_or("agent has no terminal yet")?`), so
@@ -351,14 +325,12 @@ neither listed nor dispatchable for anything else (pinned in
 
 *Rejected alternatives:* pane/pty-id-keyed membership (a second key scheme — forces
 `ChannelMember` into an enum, branches every channel method, rewrites the just-approved
-#285 core for no gain); reusing `Role::Worker` (its tool surface — `report`,
-`list_agents`, `get_state`, `list_tasks` — all imply a group with an orchestrator/board/
+#285 core for no gain); reusing a group role (its tool surface implies a group with a board and
 state a solo pane doesn't have; a dedicated two-tool role is the honest scoping).
 
 **MCP injection at spawn — per-CLI seam.** loomux cannot inject an MCP server into an
 already-*running* CLI, but it fully controls a *newly launching* pane's command line.
-Human-only Tauri commands (constraint 5), mirroring the orchestration group's spawn round
-trip but launcher-initiated with no orchestrator involved:
+Human-only Tauri commands (constraint 5), launcher-initiated:
 
 - **`orch_solo_prepare(cli, cwd, name) -> {agent_id, mcp_args, delivery_only}`** —
   lazily ensures `__solo__`, mints `solo-N`. For claude/copilot (`CliCaps::mcp_argv_seam`
@@ -370,8 +342,7 @@ trip but launcher-initiated with no orchestrator involved:
   mcp__orrerix`; copilot: `--additional-mcp-config "@<cfg>" --allow-tool orrerix`) — one
   place per-CLI knowledge lives, next to `write_mcp_config`. For any other CLI it mints NO
   token and returns `delivery_only: true, mcp_args: ""` — the `AgentEntry` still exists.
-- **`orch_solo_bind(agent_id, pty_id)`** — binds the pty (mirrors `bind_agent`, but direct
-  bookkeeping rather than the async rendezvous `spawn_agent_ex` blocks on, since
+- **`orch_solo_bind(agent_id, pty_id)`** — binds the pty (direct bookkeeping, since
   `solo_prepare` already returned synchronously): sets `pty_id`, `status: Running`, and
   registers `by_pty[pty_id] = agent_id` so the **existing** pty-exit path (`by_pty ->
   mark_dead -> cleanup_agent_channel`) tears the member down on pane close with **no new
@@ -410,8 +381,7 @@ codex/gemini pane until upgraded.
 So a default-ON toggle made every normal agent pane lose the user's own servers. The
 default is now OFF, under a new storage key (the old key holds the "1" every launch wrote
 while the default was ON), and a restore re-mints a solo identity only while the toggle is
-on (`remintSoloIdentity`). Lead panes and orchestration agents are not affected: they need
-the Orrerix MCP and keep it.
+on (`remintSoloIdentity`).
 
 **Already-running / pre-feature panes — adopt-on-connect.** loomux owns the pty for any
 live pane today, so inbound delivery works regardless of when the pane was launched;
@@ -419,7 +389,7 @@ refusing to connect a pane the human is looking at, when delivery would work fin
 worse UX than the alternative. **`orch_solo_adopt(pty_id, name, cwd) -> {agent_id}`**
 registers a delivery-only `AgentEntry` (no token) and binds the pty — idempotent by pty, so
 re-adopting the same pane returns its existing id rather than minting a second one.
-`src/orchestration.ts`'s `showPaneConnectMenu` calls this on the first Connect gesture
+`src/channels.ts`'s `showPaneConnectMenu` calls this on the first Connect gesture
 against any **agent** pane (`pane.isAgentPane`, never a shell/content pane — those stay
 `NOT_CAPABLE_REASON`) that has no channel identity yet.
 
@@ -443,7 +413,7 @@ target) but no token:
 | CLI | membership | how |
 |---|---|---|
 | claude, copilot | full (token, `channel_send`) | `orch_solo_prepare` injects MCP flags at spawn |
-| gemini, opencode | delivery-only **as a decision, not a gap** | both are full MCP members as *group* agents — their config is a generated document delivered by an environment variable (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, `OPENCODE_CONFIG_CONTENT`). A solo launch only appends a flag string to a command line the human owns, so it cannot set environment, and neither CLI has an MCP flag to append. Closing this needs a different mechanism than #288 imagined, not a per-CLI config format. See `docs/design/opencode.md`. |
+| gemini, opencode | delivery-only **as a decision, not a gap** | their config is a generated document delivered by an environment variable (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`, `OPENCODE_CONFIG_CONTENT`). A solo launch only appends a flag string to a command line the human owns, so it cannot set environment, and neither CLI has an MCP flag to append. Closing this needs a different mechanism than #288 imagined, not a per-CLI config format. See `docs/design/opencode.md`. |
 | codex | full (token, `channel_send`) | since [#2515](https://github.com/willem445/orrerix/issues/2515) C1. codex has no MCP *config* flag — its servers are `[mcp_servers.*]` tables in a TOML file — but `-p/--profile <name>` SELECTS which file is layered on, and `orch_solo_prepare` writes that file into `CODEX_HOME` and appends the flag. The seam is one indirection further out than claude's, and it is still a flag string on a command line the human owns, which is the question this column asks. Its solo profile carries the token literally rather than naming an environment variable, precisely because a solo launch sets no environment — see `docs/design/codex.md`. |
 | hermes, ante | delivery-only | no spawn-flag seam today — tracked in [#288](https://github.com/willem445/orrerix/issues/288). Ante's MCP config is file-based only (`~/.ante/settings.json`, no CLI flag) — see #292. Ante also runs on macOS/Linux hosts only (no Windows binary upstream). |
 | custom launcher command | delivery-only, permanently | no CLI identity to target a config format at |
@@ -530,7 +500,7 @@ true; receiver: true only while holding the credit) so an agent can check before
 the existing channel color/number.
 
 **Composition with standalone panes — one rule.** Sender requires a token, full stop:
-**sender** (must hold a token: an orchestration agent, or a claude/copilot solo pane) may
+**sender** (must hold a token: a claude/copilot/codex solo pane) may
 broadcast any time; **full receiver** (token) may reply under the credit; **delivery-only
 receiver** (no token — an adopted pane, or a codex/gemini/opencode/custom solo pane)
 receives only, never replies — exactly the "a delivery-only standalone member is naturally
@@ -580,8 +550,8 @@ re-derives one from the other. Restart hydration (`channelForPane`) round-trips 
 backend's `display_number` rather than recomputing anything client-side, since it is state,
 not a pure function of `id` any more.
 
-**Audit sentences are unaffected.** `auditsummary.ts`'s `channel-connect`/
-`channel-disconnect`/`channel-direction` arms render the immutable `channel_id` (`chan-N`)
-they always have — that id is exactly what makes two disconnect records for the "same
-numbered" channel unambiguous, which is the whole reason `id` and `display_number` are two
-fields instead of one.
+**Audit records are unaffected.** `channel-connect`/`channel-disconnect`/
+`channel-direction` carry the immutable `channel_id` (`chan-N`) they always have —
+that id is exactly what makes two disconnect records for the "same numbered" channel
+unambiguous, which is the whole reason `id` and `display_number` are two fields
+instead of one.

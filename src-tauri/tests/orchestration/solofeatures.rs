@@ -426,12 +426,14 @@ fn the_startup_sweep_reclaims_orphaned_generated_files_and_nothing_else() {
     // codex pane that never reached `mark_dead`.
     let orphans = [
         claude.join("loomux-app-1a2b3c4d-w-1.md"),
-        copilot.join("orrerix-app-1a2b3c4d-rev-2.md"),
+        copilot.join("loomux-app-1a2b3c4d-rev-2.md"),
         codex.join("orrerix-solo-7.config.toml"),
     ];
     // The user's own files, which carry no brand prefix.
     let theirs = [
         claude.join("my-reviewer.md"),
+        claude.join("orrerix-mine.md"),
+        copilot.join("loomux.md"),
         copilot.join("notes.txt"),
         codex.join("config.toml"),
         codex.join("other-tool.config.toml"),
@@ -459,7 +461,11 @@ fn the_startup_sweep_leaves_the_profile_of_a_pane_this_process_holds() {
     fs::create_dir_all(&codex).unwrap();
     let held = codex.join(format!("orrerix-{id}.config.toml"));
     fs::write(&held, "x").unwrap();
-    reg.sweep_orphaned_agent_files();
+    let orphan = codex.join("orrerix-solo-999.config.toml");
+    fs::write(&orphan, "x").unwrap();
+    let report = reg.sweep_orphaned_agent_files();
+    assert!(!orphan.exists(), "control: the sweep did reach this directory and removed the orphan");
+    assert_eq!(report["reclaimed"].as_array().unwrap().len(), 1, "{report}");
     assert!(held.exists(), "a live pane's profile is not an orphan");
 }
 

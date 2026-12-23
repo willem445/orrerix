@@ -319,7 +319,7 @@ fn solo_prepare_joins_the_repositorys_group_and_registers_it_in_memory_only() {
 
     // Nothing on disk says "orchestration": a `group.json` would list it as a
     // restorable group, and `agents.json` as a roster.
-    let dir = reg.group_dir(&group);
+    let dir = d.path().join(group.as_str());
     assert!(dir.join("configs").is_dir(), "the per-agent MCP configs live in the group dir");
     assert!(!dir.join("group.json").exists(), "no group.json");
     assert!(!dir.join("agents.json").exists(), "no agents.json");

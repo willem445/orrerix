@@ -1100,3 +1100,155 @@ impl Drop for LockOrderPanics {
     }
 }
 
+
+// ---------- L5 table guards: the rank table is distinct, live and applied ----------
+
+/// A fresh registry in its own temp dir, plus a taken `audit` lock.
+///
+/// `AUDIT_LOCK` is a lazily-initialised static rather than a registry field, so
+/// it is only live once something has taken it. One audit append takes it.
+fn l5_registry_with_audit_lock() -> (OrchRegistry, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(dir.path().to_path_buf());
+    let group = GroupId::parse("l5-table").expect("a valid group id");
+    reg.audit(&group, "test", "l5-table-guard", json!({}));
+    (reg, dir)
+}
+
+#[test]
+fn l5_every_lockorder_rank_is_distinct() {
+    // Load-bearing rather than tidy. Distinct ranks are what make "two held
+    // locks share a rank" mean "the same field from two different registries" —
+    // which this very binary builds, several times per test — instead of "two
+    // peers that must never nest". Collapse two consts onto one value and the
+    // checker starts refusing nestings that are fine.
+    let mut seen: Vec<(u32, &str)> = Vec::new();
+    for (name, rank) in lockorder::ALL {
+        if let Some((_, other)) = seen.iter().find(|(v, _)| *v == rank.get()) {
+            panic!("`{name}` and `{other}` share rank {rank}; ranks must be distinct");
+        }
+        seen.push((rank.get(), *name));
+    }
+    // Vacuity control: an "every pair differs" over an empty list is true.
+    assert_eq!(seen.len(), lockorder::ALL.len());
+    assert!(lockorder::ALL.len() >= 16, "the table shrank: {}", lockorder::ALL.len());
+}
+
+/// Separate from the distinctness row on purpose: two properties in one test
+/// means whichever assertion runs first masks the other, and a guard nobody can
+/// redden alone is a guard nobody has checked.
+#[test]
+fn l5_every_lockorder_const_names_a_lock_that_still_exists() {
+    // A const that names a field which has been renamed away ranks nothing at
+    // all, silently. `tracked_lock_names()` is every LIVE tracked lock in this
+    // process, so a fresh registry puts all of them there.
+    let (_reg, _dir) = l5_registry_with_audit_lock();
+    let live = tracked_lock_names();
+    for (name, _) in lockorder::ALL {
+        assert!(
+            live.contains(name),
+            "`lockorder` ranks `{name}`, which is not a live tracked lock — the field was \
+             renamed and the const now ranks nothing"
+        );
+    }
+    // Vacuity control: the assertion above is an "every" over a list, and it
+    // passes trivially if the list is empty or the scan found nothing.
+    assert!(lockorder::ALL.len() >= 16, "the table shrank: {}", lockorder::ALL.len());
+    assert!(live.len() >= 30, "the live-lock scan found only {} locks", live.len());
+}
+
+/// The rank table is only a table if it is APPLIED (#1610 review B1).
+///
+/// "This field carries this rank" is a claim of the same shape as the doc
+/// comments the table replaced, and three other guards do not cover it:
+///
+/// - the const-names-a-live-lock row reads `tracked_lock_names()`, which is
+///   names only, and a field built with plain `new` registers the same name;
+/// - the distinctness row reads `lockorder::ALL` and never touches a lock;
+/// - `selfwatch.rs`'s named-construction scan floors `named + ranked`, and
+///   reverting a field moves it from one bucket to the other, leaving the sum
+///   and both floors intact.
+///
+/// The suite itself is structurally blind to it: removing a rank can only
+/// remove violations, never create one, so no green run is evidence that a rank
+/// is still applied.
+///
+/// Both directions are checked: a rank written inline (`LockRank::new(520)` at
+/// a construction site) is invisible to a guard that only reads `ALL`, and a
+/// duplicate rank means those two locks nest freely in both directions.
+/// Mismatches are COLLECTED rather than asserted one at a time, so a reader
+/// fixing one row sees the others in the same run.
+#[test]
+fn l5_every_lockorder_const_is_applied_to_its_field() {
+    let (_reg, _dir) = l5_registry_with_audit_lock();
+
+    // Normalised to owned scalars so the comparisons below are between a
+    // `&str` and a `u32` rather than between four layers of reference.
+    let live: Vec<(String, Option<u32>)> = tracked_lock_ranks()
+        .into_iter()
+        .map(|(name, rank)| (name.to_string(), rank.map(|r| r.get())))
+        .collect();
+
+    let mut wrong: Vec<String> = Vec::new();
+
+    // Direction 1: every const in the table is applied, to a live lock, at the
+    // rank the table says.
+    for (name, rank) in lockorder::ALL {
+        let want = rank.get();
+        let seen: Vec<Option<u32>> =
+            live.iter().filter(|(n, _)| n.as_str() == *name).map(|(_, r)| *r).collect();
+        if seen.is_empty() {
+            wrong.push(format!(
+                "`{name}`: the table ranks it {want}, but no live tracked lock carries that name"
+            ));
+            continue;
+        }
+        for got in seen {
+            match got {
+                Some(actual) if actual == want => {}
+                Some(actual) => wrong.push(format!(
+                    "`{name}`: the table says rank {want}, the live lock carries {actual}"
+                )),
+                None => wrong.push(format!(
+                    "`{name}`: the table says rank {want}, the live lock is UNRANKED — the const \
+                     enforces nothing and the checker cannot see this field at all"
+                )),
+            }
+        }
+    }
+
+    // Direction 2: no live lock carries a rank the table does not know.
+    for (name, rank) in &live {
+        let Some(rank) = *rank else { continue };
+        if !lockorder::ALL.iter().any(|(n, r)| *n == name.as_str() && r.get() == rank) {
+            wrong.push(format!(
+                "`{name}` is live at rank {rank}, which `lockorder::ALL` does not carry — a rank \
+                 written at a construction site is invisible to the distinctness guard, and two \
+                 locks sharing a rank nest freely in BOTH directions"
+            ));
+        }
+    }
+
+    // De-duplicated: a mismatch is a fact about a FIELD, the scan sees one entry
+    // per LIVE lock of that name, and this binary runs its tests concurrently, so
+    // the raw repeat count depends on how many other tests hold a registry.
+    wrong.sort();
+    wrong.dedup();
+    assert!(
+        wrong.is_empty(),
+        "the rank table and the live locks disagree:\n  {}",
+        wrong.join("\n  ")
+    );
+
+    // Vacuity controls. Both assertions above are "every" over a list, and both
+    // pass trivially against an empty table or an empty scan.
+    assert!(lockorder::ALL.len() >= 16, "the table shrank: {}", lockorder::ALL.len());
+    let ranked = live.iter().filter(|(_, r)| r.is_some()).count();
+    assert!(
+        ranked >= lockorder::ALL.len(),
+        "only {ranked} live locks carry a rank at all, against {} consts — the scan is not \
+         seeing the registry",
+        lockorder::ALL.len()
+    );
+    assert!(live.len() >= 30, "the live-lock scan found only {} locks", live.len());
+}

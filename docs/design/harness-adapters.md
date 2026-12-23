@@ -295,9 +295,8 @@ questions and demos; the answer arrives through a trusted Tauri command whose
 source is a property of the entry point, not an argument. **Every agent may be
 prompted. No agent may ever answer a prompt** — the `questions.json` trust
 boundary, verbatim, for the same reason: an agent that could answer its own
-permission request has a gate that is theatre. R2 owes the boundary test
-(`no_agent_token_can_answer_a_permission_request_through_the_mcp_surface`, ending
-in a positive control that settles one through the trusted path).
+permission request has a gate that is theatre. The boundary test (modelled on `no_tool_on_the_surface_can_answer_a_question`) must end
+in a positive control that settles one through the trusted path.
 
 **Why not a dialog in the pane:** INVARIANT 2. A dialog on a pane's screen stops
 that pane taking *any* delivery — the #946 incident. A structured pane has no

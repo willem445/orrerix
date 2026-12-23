@@ -352,8 +352,8 @@ and audit action — so the mismatched pairing
 "dismissed:webview"`, which every reader downstream treats as *the human did
 not look*, while auditing `needs-you-resolve`. Each method now refuses the other's source via
 `ResolveSource::is_dismissal`, and
-`a_resolve_and_a_dismissal_each_refuse_the_other_s_source` performs both
-forbidden pairings rather than asserting the guard exists. Neither is reachable
+the registry methods
+check it on entry, so a caller cannot pass the wrong source. Neither is reachable
 from the two Tauri commands, each of which hard-codes one variant; the guard is
 for the second dismissing surface, which is where an unguarded parameter gets
 passed the wrong way.

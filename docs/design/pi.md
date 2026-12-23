@@ -331,7 +331,7 @@ error rather than a best-effort mkdir because an unwritable group dir is a
 real fault worth failing the spawn on, beside the config write that would fail
 for the same cause — not because anything downstream needs it.
 
-`group_local_session_store` is the predicate that keeps this store off
+Pi's group-local store is kept off
 `StoreIndex` (#1592): that index amortises ONE enumeration of a big per-user
 store across many groups, and a group-local store is already O(1) per group
 with nothing to share.

@@ -62,8 +62,8 @@ Three layers hold it, and none of them is a convention a caller can opt out of:
 Two tests keep this true as the code grows, and each carries a deliberate
 guard against proving nothing:
 
-- `no_agent_token_can_answer_a_question_through_the_mcp_surface` drives every
-  tool both roles are offered, plus the names a future slice might plausibly
+- `no_tool_on_the_surface_can_answer_a_question` drives every
+  tool the surface offers, plus the names a future slice might plausibly
   give an answer tool, and asserts the question still carries no answer. It
   ends with a **positive control**: an answer entered through the trusted path,
   asserted to land. Without it the sweep would pass for two indistinguishable
@@ -268,7 +268,7 @@ two slots, and neither readable as the other.
 are entry-point-supplied closed sets, never caller-supplied strings, and
 neither has an agent-shaped variant — the trust boundary at the top of this
 note applies to dismissal unchanged, with its own behavioural sweep
-(`no_agent_token_can_answer_a_question_through_the_mcp_surface` asserts the
+(`no_tool_on_the_surface_can_answer_a_question` asserts the
 row is not `Dismissed` either) and its own source scan
 (`the_mcp_surface_has_no_path_to_the_dismiss_entry_point`). What they do not
 share is the LIST. Answering is a strictly greater power: an answer is a

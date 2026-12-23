@@ -1209,3 +1209,77 @@ That is safe only while the backend refuses to emit an unchanged set. A future e
 that pushes unconditionally would silently make the handler O(panes) per tick. A frontend
 setter that is idempotent on the whole reading is the second line of defence, not the
 first.
+
+## Exit initiator: recorded, not inferred (#533-B)
+
+### Problem
+
+An exit notice is only worth a prompt when the reader could not have known about the exit. A kill the reader asked for, or an idle reap, tells the reader nothing new. The roster already carries liveness, so such a notice would re-state durable state through the most expensive channel.
+
+### Why `expected` is not the signal
+
+`on_pty_exit` receives an `expected` flag. It is a property of the PTY: `PtyManager::kill` inserts the id into `expected_exits`. It says "Orrerix closed the pane". It never says who decided to. A human closing a pane, a group teardown and an agent's own kill request all arrive as `expected: true`. Routing on it would demote exits that nobody asked for.
+
+The related gate in `exit_cause` has the same root. `PtyManager::kill` removes the pty handle before the waiter thread snapshots its output. So an expected exit always arrives with an empty tail and zero bytes, whatever the agent did. The cause clause therefore says "stopped by Orrerix" for an expected exit. It does not feed `exit_diagnostic` an empty tail, which would blame a corrupt session file.
+
+### Decision
+
+The initiator is a recorded fact (`ExitInitiator`, stored in `AgentEntry::killed_by`), not a guess made at the exit site. `exit_notice_route` is pure. It reads only that field:
+
+| Recorded initiator | Route |
+| --- | --- |
+| any `ExitInitiator` variant | `AuditOnly`: the notice goes to the audit log only |
+| `None` (crash, watchdog death, an agent that quit, a human closing the pane) | `Prompt` |
+
+The variants and the case for each live on `ExitInitiator`. A list in prose goes stale; the enum is the source. Variant names serialize as kebab-case and stay stable as compatibility names.
+
+### Rules for any code that records an initiator
+
+- **Record before the kill.** The waiter thread can enter `on_pty_exit` before the kill call returns. A record written afterwards can lose that race and send the notice to a prompt.
+- **First writer wins.** The code that really caused the exit got there first.
+- **A kill that kills nothing records nothing.** An agent between registry insert and bind has no pty. If the code stamps `killed_by` and then kills nothing, the stamp stays. Every later exit of that pane, a real crash included, then routes `AuditOnly`. Check for a pty first and return an `Err`, not a silent `Ok(())`.
+- **No persistence needed.** The routing decision runs on the waiter thread milliseconds after the kill, in the same process. A restart in that window leaves nothing to route. The point of "recorded" is provenance, not longevity.
+- **A reaper mode that kills agents with work in flight must prompt.** `IdleTimeout` is demoted only because the reaper takes idle agents: no task, nothing lost. Give a stalled-agent kill its own variant routed to `Prompt`. Do not reuse `IdleTimeout`. This rule is stated in `exit_notice_route`'s doc, where the next variant author will read it.
+- **Audit the demoted notice in full**, with the initiator and the complete text. Then "the reader looks it up on demand" is a real path.
+
+### What this does not close
+
+`exit_notice_route` has no caller in product code today. `on_pty_exit` marks the agent dead, keeps the output tail and notifies nobody. Solo panes set `killed_by: None`. Nothing stamps the field. The enum, the field and the pure router are the contract a future notice must go through.
+
+## Agent ids that are minted once and never again (#524)
+
+### Problem
+
+The agent-id counter (`OrchRegistry::seq`) started at 0 on every launch. The first agent of every launch was therefore `solo-1`, whether or not an earlier `solo-1` still had artifacts. Many persisted things are keyed by an agent id: a board `assignee`, audit attribution, channel identity and the default branch or worktree name `agent/<id>`.
+
+Two collisions were observed. A spawn collided with a stale `agent/rev-8` branch after a restart reset the counter (#227). Queue-orphan recovery had to re-key onto the session id because an `agent_id` could point at the wrong live agent after a restart (#523). That recovery stays keyed on the session (`rebinds_to` in `queue.rs`).
+
+### Decision
+
+`mint_agent_seq` is the only way a value leaves the counter. The two mint sites are `solo_prepare` and `solo_adopt`. Under one lock (`agent_seq_persist`) it does three things:
+
+1. Seed the counter once per process from `agent-seq.json`. The seed uses `fetch_max`, so a seed can never move the counter backwards.
+2. Increment the counter.
+3. Write the new high-water mark with `atomic_write`.
+
+Mints happen at spawn, a few per session, so the lock costs nothing measurable. For the lock rationale, the write-before-return rule, the root placement of the file and the failed-write audit (`agent-seq-persist-failed`), see [durability-and-disk.md](durability-and-disk.md). Lock rank: [lock-order.md](lock-order.md).
+
+Decisions that file does not carry:
+
+- **The counter saturates, it does not wrap.** A stored `high_water` at `u32::MAX` is the one input where the parse-side clamp does not fail safe. A wrap to 0 would reissue from 1 and collide with every live id at once. The release profile has no `overflow-checks`, so the shipped binary would do it silently. The mint uses `saturating_add` under its lock. If the value did not move, it audits `agent-seq-exhausted`. The state is still broken, but it reuses nothing and says so.
+- **A launch that mints and then fails keeps its id spent.** The sequence has gaps. Returning an id to the pool is the reuse this closes.
+- **`new()` stays free of I/O.** The seed is lazy, at the first mint, so the many registries a test suite builds and never uses do no disk work.
+
+### Residuals
+
+The seed reads only `agent-seq.json`. Three cases can still reuse an id:
+
+- **A failed write and then a restart.** The id was returned and its artifacts exist, but the mark never reached disk. Disk-full is the likely cause (three recorded disk-exhaustion incidents: #134, #320, #488). So this pairing is close to the common failure, not an exotic one. A second source for the seed would cover it: the highest suffix in each group's `agents.json`, taking the maximum of the two. The seed does not do that today.
+- **A deleted orchestration root.** Ids restart while `agent/<id>` branches in the human's repository survive. The mark file is the only record of spent ids.
+- **A git branch left in the human's repository** is never consulted.
+
+The fully honest model is to treat `agent_id` as ephemeral and key every persisted layer on the session id. The counter narrows the collision; it does not remove the cause.
+
+### Pin the tests so the collision stays visible
+
+A test that pinned "ids repeat after a restart" would hide the regression it was written to catch. With colliding ids, an id-keyed rebind matches by coincidence and still passes. Assert that ids differ across a restart. Then an id-keyed rebind returns nothing and the recovery assertion fails at once. `id_suffix` in `src-tauri/tests/orchestration/registry.rs` re-derives the numeric tail without importing mint code, so an expectation does not move with the code it checks.

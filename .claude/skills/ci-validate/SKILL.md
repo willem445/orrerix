@@ -11,8 +11,8 @@ description: Why agent workers never build or test Rust locally (hard ban — CI
 > no `cargo check`, no single-test iteration, nothing that invokes
 > `rustc` (human hard directive, #488; a cargo-intercepting shim is not
 > the answer either — #318/#322). A fresh worktree's first compile costs
-> **5-8 GB** of `target/` per worker, and a fleet building locally
-> exhausts the disk. Scope caps don't cap the first compile; only not
+> **5-8 GB** of `target/` per worktree, and many agents building locally
+> exhaust the disk. Scope caps don't cap the first compile; only not
 > compiling does.
 >
 > **Everything Rust goes to CI**: push early, open the draft PR
@@ -46,7 +46,7 @@ both mean *you never installed*. Install once per worktree, then re-run —
 and never report a missing-package error as a suite failure.
 
 **Why this is absolute:** a full disk takes the whole machine down with it
-— the live task board, the app, and every worker in the fleet at once
+— the live task board, the app, and every agent on the machine at once
 (#488, #133, #464). CI spends GitHub's disk, not this machine's. If your
 worktree has a `target/`, `cargo clean` it now.
 
@@ -66,12 +66,6 @@ now live in more than one crate):
 rustfmt --check --edition 2021 <changed .rs files> >/dev/null
 ```
 
-Before running rustfmt, call `acquire_lock("rustfmt")` and wait for an explicit
-**granted** response. If the response is queued, end your turn; resume only when the
-grant notice arrives. Do not poll or sleep while queued. After rustfmt finishes,
-call `release_lock("rustfmt")`. The lock is cooperative and serializes workers
-that follow this procedure.
-
 ### The size cap: never on a file over 5,000 lines (#3469)
 
 **Never run rustfmt on a `.rs` file over 5,000 lines (`wc -l`), nor on any
@@ -80,18 +74,11 @@ into those. Why: rustfmt needs 16–23 GB of RAM on a file that size (#3469),
 enough to exhaust the machine's memory.
 Those files get their syntax check from CI, like everything else.
 
-The known cases are the file over 5,000 lines itself (`orchestration/mcp.rs`)
-and, by the recursion rule,
-`src-tauri/src/orchestration/mod.rs` (its `mod mcp;`),
-`src-tauri/tests/orchestration/main.rs` (~70k with its modules),
-`src-tauri/tests/reviewdrive/main.rs` (~16k) and `src-tauri/tests/workflow/main.rs`
-(~12k), `crates/loomux-engine/src/reviewdrive/mod.rs` (~10.6k with its modules),
-`crates/loomux-engine/src/workflow/mod.rs` (~7.2k with its modules),
-`src-tauri/src/lib.rs`
-and `crates/loomux-engine/src/lib.rs`. An entry given with a size is listed by
-its module tree's total, which is the conservative reading of the recursion
-rule; each child file of one is still under 5,000 lines and has no `mod x;` of
-its own, so check those children one file at a time instead. The
+No `.rs` file is over 5,000 lines today. The recursion rule still reaches the
+module roots that declare large trees: `src-tauri/src/lib.rs`,
+`src-tauri/src/orchestration/mod.rs`, `src-tauri/tests/orchestration/main.rs`
+and `crates/loomux-engine/src/lib.rs`. Sum a root's module tree before you
+run it, and check the child files of a large tree one file at a time instead. The
 list moves as files grow, so measure rather than trust it:
 
 ```sh
@@ -107,7 +94,7 @@ dropped:
   where `async fn` is a hard parse error — without the flag you get
   confident, wrong `error[E0670]`s on perfectly good code. Every crate in the
   workspace is edition 2021 (`src-tauri/Cargo.toml`,
-  `crates/loomux-engine/Cargo.toml`, `crates/loomux-server/Cargo.toml`).
+  `crates/loomux-engine/Cargo.toml`).
 - **`>/dev/null` is deliberate — discard stdout, and the redirect is not
   optional.** `--check` prints a *formatting* diff (`Diff in …`) for anything
   not rustfmt-shaped, and this repo is deliberately not rustfmt-formatted:
@@ -140,57 +127,6 @@ what `>/dev/null` is for). So:
   writes nothing; plain `rustfmt` rewrites in place.
 - Never commit a reformatting, and never "fix" a `Diff in …` line.
 - Match the surrounding style.
-
-### rustfmt parses the *Rust* — not the shell or jq inside it
-
-`src-tauri/src/orchestration/ghshim.rs` holds **three** generated shell scripts, each
-in a `const TPL: &str = r#"…"#`: `gh_shim_sh` (1007 lines, the merge gate),
-`git_shim_sh` (106, the release/tag-push gate) and `loomux_shim_sh` (25, the
-self-launch refusal). `workflow/gate.rs`'s `BASE_*_JQ` consts hold jq programs the gh
-shim interpolates. To rustfmt all of these are one string literal: it reports
-nothing, and **no local check parses them at all**. A dropped `;;` or an
-unbalanced quote therefore reaches CI intact, where it does not fail as one
-test — the script stops parsing and every test of that shim dies at once, so a
-mutation round taken on that push is unattributable and has to be discarded
-(#1181).
-
-Extract the literal and run the parser the language has, before pushing:
-
-```sh
-node .scratch/xtpl.cjs src-tauri/src/orchestration/ghshim.rs 'pub fn gh_shim_sh' \
-  > .scratch/gh-shim.sh && sh -n .scratch/gh-shim.sh
-```
-
-**Anchor on the function name, never on `const TPL`.** All three shims spell the
-literal identically and the extractor takes the *first* match, so a `const TPL`
-marker returns the **gh** shim whichever one you were editing — you get `sh -n`
-exit 0 on a script you never touched. That is the false green this whole section
-exists to prevent, and on `git_shim_sh` it is a security gate. Use `pub fn
-gh_shim_sh` / `pub fn git_shim_sh` / `pub fn loomux_shim_sh`; all three extract
-clean (1007 / 106 / 25 lines, `sh -n` exit 0 each).
-
-(`.cjs`, not `.js` — the root `package.json` is `"type": "module"`. The extractor
-is four lines: read the file, slice between the `r#"` after the marker and the
-next `"#`.) The `__PLACEHOLDER__` tokens are ordinary words and parse fine, so
-the un-substituted template is checkable as-is. `sh -n` is a parse, not a run —
-nothing in the script executes.
-
-**Read the exit code, not the line number.** Dropping the ` ;;` from one inline
-`case` arm in the extracted gh shim was reported **12 lines downstream** of the
-edit when measured — a parser tells you where it gave up, not where you broke
-it, the same way Git Bash reports a quoting error far from the real line.
-Nonzero exit plus `syntax error near unexpected token` is the signal; the line
-is a starting hint. (A three-line synthetic reproducer will point straight at
-the bug and mislead you about this — measure on the real artifact.)
-
-**The jq consts have no local check** — there is no `jq` on this machine, and
-gh's is `gojq`, reachable only through a network call. Their parser of record is
-the CI fixture test (`the_base_green_reductions_reduce_real_payloads_to_the_right_word`),
-which pipes committed payloads through real `jq`. It opens with a `have_jq()`
-guard that prints `SKIP …` and returns, so it is green on a runner without `jq`
-having parsed nothing — grep the job log for that `SKIP` line before treating it
-as evidence. Add a fixture there rather than reasoning about what a reduction
-returns.
 
 ### Why this is permitted under the ban
 
@@ -354,7 +290,7 @@ The fold is a position, not a discount — the human layer above it is a summary
 what happened, never a substitute for a receipt.
 
 Two consequences worth stating once. A **squash message is cut at the marker line**
-(the orchestrator's playbook carries the `sed`), so a body with no marker puts the
+(`sed '/<!-- agent-layer -->/,$d'` does it), so a body with no marker puts the
 whole agent layer into `git log`, where nothing folds. And GitHub's **closing-keyword
 scan reads the whole body**, fold included — sweep the posted body, not the cut.
 
@@ -382,8 +318,8 @@ anything inside a fenced block for the figure checks (quoted machine output).
 **It is also a required CI check now** (`prbodycheck.yml`, #3367 item 3): the `pr-body-check`
 job runs it on every `pull_request` `opened`/`synchronize`/`reopened`/`edited` event — a
 body-only fix re-runs it with no push — and fails the run on any MISMATCH, printing every
-CHECK row. That moves the receipt round into your own loop *before* the reviewer or the
-orchestrator spends a wake: read the rows in the failed run's log the way you read this
+CHECK row. That moves the receipt round into your own loop *before* a reviewer
+spends a wake: read the rows in the failed run's log the way you read this
 section, fix the figures, and push or edit the body. `[scratch]`-titled PRs run the
 job REPORT-ONLY (both steps execute and print their rows; `continue-on-error` keyed
 on the title keeps their MISMATCH rows from failing the run — a scratch body is
@@ -720,7 +656,7 @@ Worked instance, re-runnable at `b6c1beae`: CLAUDE.md's #1229 doc-splice signatu
 the **same two hits** under `git diff` (the squashed range diff; `git log -p` over the
 same ranges yields four on each side — the identity is form-invariant, but a receipt
 that does not name its form reads as a contradiction to whoever reproduces it in the
-other one), neither of them the defect — the whole `has_live_manager` doc
+other one), neither of them the defect — the whole new function's doc
 block is `+` lines, so no context `///` sits above the bad insert. The signature is
 recognisable in the FILE and not in the diff, so reading the blob finds it and the
 sweep never fires.
@@ -1025,8 +961,7 @@ A decision welded into an I/O seam — inside a function taking `AppHandle`, or 
 drainer — has no surface a test here can call, so no round is cut for it, no zero-red row
 appears, and the counts reconcile exactly. Enumerate the decisions the diff makes BEFORE
 cutting the wave and check each has a callable surface; extract the ones that do not into a
-pure function (the `worker-deep.md` §3 convention — a precondition of this evidence, not only
-a readability one) and give each its own round. Signature: a complete, reconciling N-round
+pure function (a precondition of this evidence, not only a readability one) and give each its own round. Signature: a complete, reconciling N-round
 table in which no row names a decision the diff plainly makes (#1501 — a coverage regression
 shipped under TWELVE green rounds, `record_contributions_for` then extracted pure, round 13
 and `j16` following).
@@ -1103,9 +1038,8 @@ to evidence produces no output, and the round is wasted. Split by target:
 member moves it — never infer it, and never carry a remembered one. Observed
 order of a `cargo test --locked --workspace` run:
 
-    loomux_engine unit → loomux_server lib unit → loomux_server bin unit
-      → loomux_lib unit → orrerix bin → every src-tauri/tests/* integration
-      binary → doc-tests
+    loomux_engine unit → loomux_lib unit → orrerix bin → every
+      src-tauri/tests/* integration binary → doc-tests
 
 Re-derive it rather than trusting this line: take the newest green `CI` run on
 your branch and grep the ubuntu leg's *Test backend* step for `Running`. No run
@@ -1114,20 +1048,18 @@ would cite it, so any id written on this surface is one commit stale the moment
 it lands, and a stale id is what makes the whole line look untrustworthy.
 
 - To redden a **unit test in `crates/loomux-engine/src/`** (e.g.
-  `workflow/parse.rs`) **or in `crates/loomux-server/src/`**, neuter the pure
-  function. Both `crates/` members run **first**, so the plant is reached
-  before anything in `src-tauri` can stop the run. The cost is at the other
+  `queue.rs`), neuter the pure function. The engine crate runs **first**, so
+  the plant is reached before anything in `src-tauri` can stop the run. The cost is at the other
   end: everything in `src-tauri` runs after them, so a plant here stops the run
   before the `src-tauri` lib and every integration binary — those are exactly
   the targets you would otherwise quote as "the rest of the suite passed in the
   same run", and they did not execute. Read which targets actually ran.
 - To redden a **unit test in `src-tauri`'s own lib** (e.g.
-  `src/orchestration/digest.rs`), neuter the pure function. `loomux_lib` runs
-  after both `crates/` members and before every integration binary, so a plant
-  there is reached, and the two `crates/` members passing in the same run are
-  readable evidence. Check where the file lives before picking it: #888 is
-  moving `orchestration/` modules into the engine crate one batch at a time,
-  and a file that moved is governed by the bullet above, not this one.
+  `src/usage.rs`), neuter the pure function. `loomux_lib` runs after the
+  engine crate and before every integration binary, so a plant there is reached,
+  and the engine crate passing in the same run is readable evidence. Check where
+  the file lives before picking it: a file in the engine crate is governed by the
+  bullet above, not this one.
 - To redden an **integration test in `src-tauri/tests/`**, neuter the
   **wiring** instead — the call site, or the gate's consumption of the value —
   and leave the lib function intact, so the lib suite stays green and the

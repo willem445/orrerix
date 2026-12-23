@@ -5,7 +5,7 @@ description: When a change depends on Claude Code, GitHub Copilot CLI, or any ot
 
 # Agent-CLI facts come from reference docs, not inference
 
-Orrerix orchestrates other vendors' agent CLIs. Their capabilities change
+Orrerix hosts other vendors' agent CLIs. Their capabilities change
 under us, their flags have precise semantics we don't control, and a wrong
 assumption about them ships as an orrerix bug (#417/#418, #329). The rule that
 replaces guessing:

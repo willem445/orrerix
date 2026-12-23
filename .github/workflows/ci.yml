@@ -118,8 +118,6 @@ jobs:
       # `npm run build` above is a typecheck, not a test run — the frontend suite
       # (node:test over `test/**/*.test.ts`) was never gated by CI at all, so a
       # regression in a pure module merged green as long as it still typechecked.
-      # That includes the pin on the repo's OWN `.orrerix/workflow.yml` (#222), which
-      # is only worth having if it runs on every PR.
       - name: Test frontend
         run: npm test
 
@@ -192,7 +190,7 @@ jobs:
       # leaves a git-worktree fixture behind" — the harness runs tests in
       # parallel with no defined "runs after everything else" hook, and this
       # repo has several separate integration-test BINARIES (orchestration,
-      # workflow, lessonsfile, prompts, ...), each its own process, so an
+      # liveness, groupid, pathseg, ...), each its own process, so an
       # in-suite check can only ever see its own binary. A before/after
       # count at the JOB level sees all of them in one shot, on the same
       # isolated runner filesystem this job already owns exclusively.

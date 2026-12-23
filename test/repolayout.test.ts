@@ -98,13 +98,13 @@ const ROOT_ALLOWLIST: ReadonlyArray<{ entry: string; reason: string }> = [
   // Tooling and agent configuration: each is read from the root by a tool that
   // takes no path argument, so none of them can be relocated.
   { entry: ".claude", reason: "Claude Code reads skills, agents and settings from `<repo>/.claude` — the path is the tool's, not ours." },
-  { entry: ".github", reason: "GitHub reads workflows, issue templates and agent definitions from `<repo>/.github`." },
-  { entry: ".orrerix", reason: "orrerix reads a repo's workflow, personas and lessons from `<repo>/.orrerix` — see `docs/design/lessons.md`." },
+  { entry: ".github", reason: "GitHub reads workflows and issue templates from `<repo>/.github`." },
+  { entry: ".orrerix", reason: "orrerix reads a repo's lessons from `<repo>/.orrerix`" },
   { entry: ".gitattributes", reason: "git reads it from the root; it carries the `eol=lf` rules CLAUDE.md's worktree section depends on." },
   { entry: ".gitignore", reason: "git reads a repository's ignore rules from `<repo>/.gitignore`; a nested one only narrows." },
 
   // Source roots — one per language surface, mapped in `docs/design/architecture.md`.
-  { entry: "crates", reason: "the Tauri-free workspace member (`loomux-engine`) — see `docs/design/engine-extraction.md`." },
+  { entry: "crates", reason: "the Tauri-free workspace member (`loomux-engine`) — see `docs/design/architecture.md`." },
   { entry: "src", reason: "the frontend (vanilla TypeScript); `index.html` below is its entry document." },
   { entry: "src-tauri", reason: "the desktop app crate — the one workspace member that links Tauri." },
   { entry: "test", reason: "the frontend unit suite; `package.json`'s test script globs `test/**/*.test.ts`, a sibling of `src/`." },

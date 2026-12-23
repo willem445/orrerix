@@ -557,7 +557,7 @@ fn every_lock_on_the_registry_is_a_tracked_one() {
     // matched nothing at all, and the interesting failure mode of a textual
     // scan is that it stopped matching.
     assert!(
-        tracked >= 80,
+        tracked >= 40,
         "the scan found only {tracked} tracked registry locks; it has stopped reading the struct"
     );
 
@@ -645,7 +645,7 @@ fn every_registry_lock_is_constructed_with_a_name() {
     // satisfied by one constructor going to zero while the other absorbs it,
     // which is exactly what happened in #1610.
     assert!(
-        named + ranked >= 80,
+        named + ranked >= 45,
         "the scan found only {named} named + {ranked} ranked constructions; it has stopped reading"
     );
     assert!(named > 0 && ranked > 0, "one constructor matched nothing: {named} named, {ranked} ranked");

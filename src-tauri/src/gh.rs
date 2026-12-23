@@ -103,8 +103,8 @@ pub fn allowed_labels() -> Vec<String> {
 /// a spec).
 fn label_spec(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
-        "agent-managed" => Some(("5319e7", "Managed by a loomux orchestrator")),
-        "agent-ready" => Some(("0e8a16", "Groomed and ready for a loomux agent to build")),
+        "agent-managed" => Some(("5319e7", "Worked on by an agent")),
+        "agent-ready" => Some(("0e8a16", "Groomed and ready for an agent to build")),
         "agent-investigation" => Some((
             "fbca04",
             "Research only — findings as an issue comment; no code",
@@ -119,7 +119,7 @@ pub fn label_spec_for(name: &str) -> Option<(&'static str, &'static str)> {
     }
     (name == hold_label()).then_some((
         "b60205",
-        "Held by the human — full-autonomy agents must not start this",
+        "Held by the human — agents must not start this",
     ))
 }
 
@@ -1254,12 +1254,12 @@ mod tests {
         // agent-managed keeps its exact color and description.
         assert_eq!(
             label_spec("agent-managed"),
-            Some(("5319e7", "Managed by a loomux orchestrator"))
+            Some(("5319e7", "Worked on by an agent"))
         );
         // The veto (#778) is created RED, and its description states the rule it
         // enforces: a repo that has never seen the label gets one whose meaning is
         // legible on GitHub without any other context.
-        let red = Some(("b60205", "Held by the human — full-autonomy agents must not start this"));
+        let red = Some(("b60205", "Held by the human — agents must not start this"));
         assert_eq!(label_spec_for("agent-hold"), red);
         // Non-allow-listed names have no spec (defense in depth vs. arbitrary
         // label creation) — including a would-be hold spelling, which is what
@@ -1464,7 +1464,7 @@ mod tests {
         let spec = |name: &str| {
             label_spec(name).or_else(|| {
                 (name == "do-not-touch")
-                    .then_some(("b60205", "Held by the human — full-autonomy agents must not start this"))
+                    .then_some(("b60205", "Held by the human — agents must not start this"))
             })
         };
         ensure_labels_with(&["do-not-touch".into()], spec, run).unwrap();

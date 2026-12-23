@@ -471,9 +471,9 @@ pub enum HarnessEvent {
     // ── additive (#2850) ───────────────────────────────────────────
     //
     // Each carries something a harness REPORTS, so none of them is spelled
-    // `Observed(..)` and §1.3's rule is unchanged. Additive means what it means
-    // in `remote-engine-protocol.md` §4.4: a consumer that does not match them
-    // keeps compiling and keeps working, minus what it does not read.
+    // `Observed(..)` and §1.3's rule is unchanged. Additive means that a consumer
+    // that does not match them keeps compiling and keeps working, minus what it
+    // does not read.
     /// Streamed reasoning, which is **not** assistant text.
     ///
     /// A separate variant rather than a `Text` with a flag, because a renderer
@@ -655,8 +655,7 @@ pub type EventRx = std::sync::mpsc::Receiver<HarnessEvent>;
 /// One agent pane, whatever drives it.
 ///
 /// A pane spawn hands one of these back instead of a byte pipe
-/// (#888 A4-18′, and the paragraph this slice added to
-/// `docs/design/engine-extraction.md` §2). That is what keeps one spawn path, one
+/// (#888 A4-18′). That is what keeps one spawn path, one
 /// delivery front door and one idle model across both pane kinds, and it is what
 /// a daemon-side pane host implements once instead of twice.
 pub trait AgentPane: Send + Sync {

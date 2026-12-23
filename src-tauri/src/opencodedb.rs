@@ -236,8 +236,8 @@ pub fn session_usage_on(
         .map_err(drift)?;
     let Some(model) = model else { return Ok(None) };
     // #993 S2c: the column is JSON at the pin, so it is decoded rather than
-    // handed on as text — a usage row labelled `{"id":…}` was the display
-    // defect `docs/design/token-charts.md` named.
+    // handed on as text — a usage row labelled `{"id":…}` was a display
+    // defect.
     let model = model.as_deref().map(parse_model_column).and_then(|m| m.model);
 
     let (cost, input, output, reasoning, cache_read, cache_write) = conn

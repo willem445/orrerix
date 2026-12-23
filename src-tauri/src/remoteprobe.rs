@@ -61,9 +61,7 @@
 //! ## What this does not do
 //!
 //! The ssh arguments are the caller's, so `-o ProxyCommand=…` and friends run
-//! local commands, as for `ssh_test_connection`. The webview is trusted, and the
-//! three commands are **disabled on the remote-engine roster**
-//! (`docs/design/remote-engine-protocol.md` §5.4). Nothing is logged but a
+//! local commands, as for `ssh_test_connection`. The webview is trusted. Nothing is logged but a
 //! variant name: not an argument, not a path, not a reply.
 
 use crate::obs::LockExt;

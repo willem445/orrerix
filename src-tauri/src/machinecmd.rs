@@ -37,10 +37,9 @@
 //!
 //! The program and its arguments come from the caller. In the app they come from the
 //! machine's profile, which the human typed in the dialog (or filled from a preset).
-//! The webview is trusted, which is the posture of a profile's `extraArgs`. The
-//! command is **disabled on the remote-engine roster**: a remote peer must never
-//! choose a program that runs on the machine holding the panes. See
-//! `docs/design/remote-engine-protocol.md` §5.4.
+//! The webview is trusted, which is the posture of a profile's `extraArgs`. Nothing
+//! but the local webview may choose a program that runs on the machine holding the
+//! panes.
 
 use crate::sshtest::{drain_tail, enrol, no_console, release, tail, POLL_STEP, READER_GRACE};
 use std::path::{Path, PathBuf};

@@ -559,7 +559,7 @@ fn context_a_plain_string_model_column_keeps_working() {
 
 #[test]
 fn context_the_usage_row_names_the_model_not_the_columns_json_text() {
-    // The display defect `docs/design/token-charts.md` named: the usage reader
+    // The display defect: the usage reader
     // handed the JSON column on as text, so a chart legend read
     // `{"id":"deepseek-v4-flash",…}`.
     let s = Scratch::new("ctx-usage-model");

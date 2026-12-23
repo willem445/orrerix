@@ -115,8 +115,7 @@ fn quarantine_path(path: &Path) -> PathBuf {
 ///
 /// **WITHIN ONE PROCESS**, and the qualifier is load-bearing rather than
 /// pedantic. `TODO_WRITE_LOCK` is a process-local `Mutex`, so a second app
-/// instance — or the `loomux-server` daemon (`docs/design/remote-engine-daemon.md`)
-/// — against the same data root can still interleave exactly as described
+/// instance against the same data root can still interleave exactly as described
 /// above, and nothing here or in the suite can see it. That is pre-existing
 /// and not something this guard introduced; it is named because a doc that
 /// said "the race is closed" full stop would be the next false claim

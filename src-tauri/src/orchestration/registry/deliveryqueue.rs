@@ -3,8 +3,7 @@
 //! notifying, persisting and recovering the queues, and the unconfirmed
 //! deliveries, as an `impl OrchRegistry` block (#3498), plus the
 //! `QueueSnapshotWriter` forward to `persist_queues`. The read side and the
-//! delivery path are `delivery.rs`. The queue's design is #445 in
-//! `docs/design/orchestration.md`; its locking is
+//! delivery path are `delivery.rs`. The queue is #445; its locking is in
 //! `docs/design/pty-input-path.md`.
 
 use super::*;
@@ -31,8 +30,7 @@ impl OrchRegistry {
     /// wins the right to kick off processing (`deliver_prompt`'s front
     /// door); every other admission, no matter how it got here, lands
     /// behind whatever's already there. This is what closes the 3+-contender
-    /// ordering gap (see `docs/design/orchestration.md`'s Ordering
-    /// subsection): there is no longer a separate "race a raw mutex for an
+    /// ordering gap (#470): there is no longer a separate "race a raw mutex for an
     /// empty queue" path for a later arrival to bypass.
     #[doc(hidden)] // pub for integration tests
     pub fn enqueue_text(
@@ -102,8 +100,7 @@ impl OrchRegistry {
             match queue::admit(q, text, reason) {
                 queue::AdmitDecision::RejectFull => {
                     // Nothing mutated `queues` on this arm, so no snapshot
-                    // is owed (see docs/design/orchestration.md's
-                    // persistence table). The `entry().or_default()` above
+                    // is owed (#468). The `entry().or_default()` above
                     // can INTERN an empty deque, which is a mutation of the
                     // map but not of anything the file carries:
                     // `group_queue_entries` iterates each pane's

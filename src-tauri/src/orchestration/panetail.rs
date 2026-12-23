@@ -1,6 +1,5 @@
 //! A pane's output tail: ANSI stripping, spinner-frame collapsing and the
 //! capped tail text, and the attention tail signals.
-//! Design note: `docs/design/orchestration.md`.
 
 use super::*;
 /// How many RAW bytes of a pane's output ring one attention tick reads (#717).

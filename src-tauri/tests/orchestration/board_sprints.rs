@@ -5,8 +5,6 @@
 
 use super::*;
 
-// #1161 slice M2 — the manager mailbox and the structural no-injection
-// guarantee. See `docs/design/manager.md`.
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

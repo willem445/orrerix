@@ -435,6 +435,10 @@ fn the_orchestration_root_is_joined_with_a_group_in_exactly_one_place() {
         // sequence counter. Literal or `format!`-built, never a caller's id.
         "Some(self.root.join(format!(\"{}-{sub}\", cli_dir.trim_start_matches('.'))))",
         "return Some(self.root.join(\"copilot-home\"));",
+        // The startup sweep's stand-ins for the user's agent directories, for a
+        // registry that is not the live one (#502 containment, as above). Literal
+        // segments, never a caller's id.
+        "return vec![self.root.join(\"claude-agents\"), self.root.join(\"copilot-agents\")];",
         // #2515 C1: codex's home, and the same #502 containment rule its
         // copilot neighbour above is here for — a registry that is not the
         // user's live one gets a stand-in INSIDE its own root rather than

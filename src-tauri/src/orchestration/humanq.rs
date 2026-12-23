@@ -3,11 +3,11 @@
 //!
 //! # Why the engine owns this, and not a liaison agent
 //!
-//! A blocking orchestrator question halts the whole fleet: while a CLI's own
-//! interactive dialog is on screen that pane cannot take a delivery, so every
-//! worker report queues behind it. One human-absent question is an overnight
-//! outage. The fix is to make asking *asynchronous* — the orchestrator
-//! registers a question, gets an id back immediately, and keeps orchestrating.
+//! A blocking question halts the pane: while a CLI's own interactive dialog is
+//! on screen that pane cannot take a delivery, so every message queues behind
+//! it. One human-absent question is an overnight stall. The fix is to make
+//! asking *asynchronous* — the pane registers a question, gets an id back
+//! immediately, and keeps working.
 //!
 //! The obvious shape is a dedicated liaison agent that holds the pending
 //! question and relays it. That re-creates the incident one level up: an agent

@@ -236,6 +236,22 @@ fn a_dismissed_question_reads_as_dismissed_not_answered() {
 }
 
 #[test]
+fn the_pending_limit_refusal_tells_a_pane_what_it_can_do_and_names_no_removed_role() {
+    let (reg, _d, _t, _id, group, c) = one_pane(926);
+    for i in 0..humanq::PENDING_MAX {
+        solo_ok(&reg, &c, "ask_human", json!({ "text": format!("Question {i}?") }));
+    }
+    assert_eq!(reg.questions(&group).unwrap().len(), humanq::PENDING_MAX, "the inbox is exactly full");
+    let (err, text) = solo_call(&reg, &c, "ask_human", json!({ "text": "One too many?" }));
+    assert!(err, "a full inbox refuses: {text}");
+    assert!(text.contains("questions are already pending"), "{text}");
+    assert!(text.contains("withdraw_question") && text.contains("tell the human"), "{text}");
+    assert!(!text.contains("orchestrator"), "the refusal names a role that no longer exists: {text}");
+    assert!(!text.contains('\n') && !text.contains("          "), "one paragraph: {text:?}");
+    assert_eq!(reg.questions(&group).unwrap().len(), humanq::PENDING_MAX, "the refused ask left no row");
+}
+
+#[test]
 fn no_tool_on_the_surface_can_answer_a_question() {
     let (reg, _d, _t, _id, _g, c) = one_pane(924);
     solo_ok(&reg, &c, "ask_human", json!({ "text": "Which way?" }));

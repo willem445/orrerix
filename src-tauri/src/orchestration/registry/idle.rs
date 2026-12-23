@@ -8,12 +8,7 @@
 use super::*;
 
 impl OrchRegistry {
-    // ---------- pause check and tick gate ----------
-
-    /// Whether a group is currently paused (prompt delivery suppressed).
-    pub fn is_paused(&self, group: &GroupId) -> bool {
-        self.paused.lock_safe().contains(group)
-    }
+    // ---------- tick gate ----------
 
     /// Gate one cadenced backend tick (#1609, plan §3 Phase 2.1 item 3).
     ///
@@ -257,9 +252,7 @@ impl OrchRegistry {
 
     /// One attention pass: compute the current set of panes that need the human
     /// from live agent state plus the supplied pty snapshots. Reasons, in
-    /// priority order, are `held-dialog` (#946 Q4 / #1091 slice H — a live
-    /// interactive dialog is holding this pane's own delivery pipe; see
-    /// `attn_question_held`'s doc), `dialog` (a structured pane is parked on a
+    /// priority order, are `dialog` (a structured pane is parked on a
     /// dialog), `stranded` (a delivered prompt never submitted), `waiting`
     /// (parked on a prompt: output quiet past `ATTENTION_QUIET_MS`, a
     /// prompt-shaped tail, and no recent human keystroke), `question` (#1091
@@ -458,13 +451,6 @@ impl OrchRegistry {
         // monitor's actuation (`actuate_stranded`). Taken here, once, in the
         // same lock order as the other attention maps.
         let mut stranded = self.attn_stranded.lock_safe();
-        // #946 Q4 / #1091 slice H: the latched-attention belt's own map,
-        // taken in the same lock order (after `attn_stranded`) for the same
-        // reason every other attention map is taken here rather than re-locked
-        // per agent. It used to read "before `agents`"; `agents` is not taken
-        // in this phase at all any more (#1702), and describing an order that
-        // no longer exists is how the next reader re-creates it.
-        let mut question_held = self.attn_question_held.lock_safe();
 
         let mut out = Vec::new();
         for a in &roster {
@@ -475,7 +461,6 @@ impl OrchRegistry {
                 // any more, and its note would otherwise outlive it (the map
                 // is latched — nothing else prunes it).
                 stranded.remove(&a.id);
-                question_held.remove(&a.id);
                 continue;
             }
             // Track how long the pane's output has been stable.
@@ -511,18 +496,7 @@ impl OrchRegistry {
                 // means this agent had no tail this tick.
                 && signals.get(&a.id).map(|s| s.shaped).unwrap_or(false);
 
-            let (reason, detail): (&'static str, String) = if question_held.contains(a.id.as_str()) {
-                // #946 Q4 / #1091 slice H: outranks every other reason,
-                // because a live dialog holding this pane's delivery pipe
-                // stalls every prompt queued behind it. Disjoint from
-                // #1091 slice D's `question` reason (a pending `ask_human`
-                // question, engine-registry state, no pane involved) — see
-                // `attn_question_held`'s doc.
-                ("held-dialog", format!(
-                    "{} is holding on a blocking dialog — every report queued behind it is stuck too",
-                    a.name
-                ))
-            } else if self
+            let (reason, detail): (&'static str, String) = if self
                 .structured_pane(&a.id)
                 .is_some_and(|p| p.awaiting_human())
             {

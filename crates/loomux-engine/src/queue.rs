@@ -43,7 +43,8 @@
 //! fsync, rename — a disk-full or a crash mid-write leaves the previous
 //! good snapshot, never a truncated file), and a restart reads it back:
 //! `parse_snapshot` → `split_recovered` here, `OrchRegistry::
-//! recover_persisted_queue`/`readmit_recovered` in `registry/deliveryqueue.rs`. What that buys,
+//! recover_persisted_queue` in `registry/deliveryqueue.rs`. Recovered entries
+//! are staged, kept and archived; they are never re-admitted. What that buys,
 //! stated exactly, because the honest limits are the point (see this
 //! module's `PersistedEntry` doc and `docs/design/orchestration.md`'s
 //! "Durability (#468/#467)" subsection):
@@ -451,34 +452,18 @@ pub struct QueuedDelivery {
     /// drainer's first pass as `FreshFirstAttempt` (boot wait, copilot
     /// autopilot consent, #517's late-kickoff recovery).
     ///
-    /// **Why it has to live on the entry.** A pause holds a delivery for as
-    /// long as the human is away, and `deliver_prompt`'s pause branch returns
-    /// immediately — so by the time `flush_paused_queues` starts a drainer at
-    /// resume, the only thing that still knows this was a kickoff is the entry
-    /// itself. Without it the resume flushed every held delivery as a plain
-    /// prompt: a `FreshKickoff` for a copilot pane under `--autopilot` then
-    /// pasted its brief and pressed Enter with nobody watching for the consent
-    /// dialog that appears AFTER that Enter, wedging the agent at an
-    /// unanswered dialog with its brief already submitted and #517's recovery
-    /// unarmed (#620; the shape #569 surfaced by making the payload survive a
-    /// pause at all).
+    /// **Why it lives on the entry.** The entry is the only thing that
+    /// outlives the `deliver_prompt` call, so a later drain can still tell a
+    /// kickoff from a plain prompt.
     ///
     /// **After a RESTART it means nothing, on purpose.** The field persists
-    /// like every other one here, but `readmit_recovered` re-admits a
-    /// recovered payload through `enqueue_text` — i.e. as `MidSession` —
-    /// rather than reinstating whatever kind is on disk. That is deliberate,
-    /// not an oversight: the boot this kind describes belongs to a pane that
-    /// no longer exists (`pty_id` is re-minted at restore and `agent_id` names
-    /// nothing live — see `session_id` above), the pane it re-binds to
-    /// gets its OWN `ResumeKickoff` delivery for the boot it really did just
-    /// perform, and re-arming `confirm_autopilot` across a restart would fire
-    /// a stray Enter at a dialog nobody is waiting on — the same reasoning
-    /// `redelivery_treatment` gives for not copying those flags onto a
-    /// re-delivery. So a restart mid-pause resumes its held payloads as plain
-    /// prompts, which is exactly what a record written before this field
-    /// existed does via `#[serde(default)]` (`Delivery::MidSession`): old
-    /// snapshots and restarts land on one behavior, and it is the one that
-    /// takes no action against a live pane.
+    /// like every other one here, but a recovered entry is staged and never
+    /// replayed, so the kind is never acted on. The boot it describes belongs
+    /// to a pane that no longer exists (`pty_id` is re-minted at restore and
+    /// `agent_id` names nothing live — see `session_id` above). A record
+    /// written before this field existed reads as `Delivery::MidSession` via
+    /// `#[serde(default)]`: old snapshots and new ones land on one behavior,
+    /// and it is the one that takes no action against a live pane.
     #[serde(default)]
     pub delivery_kind: crate::model::Delivery,
 }
@@ -512,8 +497,7 @@ pub enum AdmitDecision {
     /// This is the one outcome that leaves NO queue entry and therefore no id
     /// (`enqueue_text` returns before it mints one), so nothing in this module
     /// can report it: `orphaned_queue_entries` and `merge_orphans` both key on
-    /// an id. #579 surfaces it from `audit.jsonl` instead, as the orphan
-    /// report's second list — see `registry/deliveryqueue.rs`'s `front_door_refusals`.
+    /// an id. The `delivery-dropped` audit line is its only record.
     RejectFull,
 }
 
@@ -568,9 +552,8 @@ pub fn queued_notice(agent_id: &str, reason: EnqueueReason) -> String {
         EnqueueReason::BehindQueue => "another delivery to this pane was already queued",
         EnqueueReason::Arrival => "just arrived",
         EnqueueReason::KickoffRecovery => "a lost kickoff is being re-delivered",
-        // Unreachable in real code (`readmit_recovered` announces through
-        // `recovered_notice`, which can say how old the backlog is — this
-        // wording cannot). Spelled out rather than folded into a `_` arm so
+        // Unreachable in real code (a recovered entry is staged, never
+        // re-admitted). Spelled out rather than folded into a `_` arm so
         // that a FUTURE reason added to this enum is a compile error here,
         // which is what has kept every notice string in this module honest.
         EnqueueReason::Recovered => "it was queued before a loomux restart",
@@ -1505,9 +1488,8 @@ pub fn split_recovered(entries: Vec<PersistedEntry>) -> RecoverySplit {
 /// — so every restart permanently adds that restart's unbindable backlog,
 /// and the per-delivery write cost grows without bound. Rolling the tail into
 /// `queue-orphans-archive.jsonl` moves those bytes off the write path
-/// *without moving them off the recovery path*: the orphan report reads the
-/// archive, `readmit_archived` re-binds out of it, and every roll is audited
-/// per entry. Nothing is dropped, capped away, or inferred to have been
+/// *without moving them off the recovery path*: the archive file keeps every
+/// entry, and every roll is audited per entry. Nothing is dropped, capped away, or inferred to have been
 /// acknowledged — which is what #547 explicitly rules out and what #468's
 /// "no age cutoff" bullet is about. This is a change of *file*, not of
 /// disposition.
@@ -1998,15 +1980,11 @@ pub struct QueueAuditLine<'a> {
 /// own id is what to check.
 ///
 /// `delivery-recovered` (#467) is terminal here, and **only ever written at
-/// the moment an entry actually leaves staging** — `readmit_recovered`, once
-/// a FRESH `delivery-queued` id is tracking the same payload. Closing it any
-/// earlier is a real defect, caught in review round 1: the first version
-/// wrote it when an entry was merely STAGED, which made this derivation —
-/// the one view that needs no snapshot to work — blind to exactly the
-/// entries that had not been re-bound. Paired with a snapshot that then held
-/// live queues only, a second restart lost them with no trace in either
-/// channel: strictly worse than never having persisted at all, since
-/// pre-#468 this scan would at least have kept reporting the ids forever.
+/// the moment an entry actually leaves staging**, once a FRESH
+/// `delivery-queued` id is tracking the same payload. Closing it any earlier
+/// would blind this derivation — the one view that needs no snapshot to work
+/// — to entries that were only STAGED, and a second restart would then lose
+/// them with no trace in either channel.
 ///
 /// So the rule this encodes: **an id is closed here only once its
 /// disposition is durable somewhere else.** Until then both views report it

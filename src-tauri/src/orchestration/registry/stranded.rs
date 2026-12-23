@@ -532,16 +532,6 @@ impl OrchRegistry {
         }
     }
 
-    /// Releases the question latch in `attn_question_held`. Called
-    /// unconditionally from `deliver_now`'s `emit_held_cleared` closure
-    /// whenever ANY hold in that function clears (Typing/BoxOccupied included)
-    /// — safe because removing an id the latch was never holding for is a
-    /// no-op; see `attn_question_held`'s doc for why that can't race a
-    /// different hold.
-    pub fn unlatch_question_held(&self, agent_id: &str) {
-        self.attn_question_held.lock_safe().remove(agent_id);
-    }
-
     /// #560: record one drainer observation against `pty_id`'s hold episode,
     /// returning when the (possibly just-opened) episode began, or `None` when
     /// no episode is open.
@@ -902,15 +892,8 @@ impl OrchRegistry {
             "cause": cause.as_str(),
             "blocked_on": admission.enqueue_reason().as_str(),
         }));
-        // Through `notify_queue`, which sends no pane notice. Nothing is
-        // enqueued for the blocked pane on any path, so the notice cannot queue
-        // behind the block it reports — and it cannot re-trigger this either,
-        // since it creates no queue entry and the one-shot above is already
-        // spent.
-        self.notify_queue(
-            group,
-            agent_id,
-            &undeliverable_notice(agent_id, notices, entries.len(), minutes, cause),
-        );
+        // No pane notice is sent. Nothing is enqueued for the blocked pane on
+        // any path, so this cannot queue behind the block it reports, and it
+        // cannot re-trigger itself: the one-shot above is already spent.
     }
 }

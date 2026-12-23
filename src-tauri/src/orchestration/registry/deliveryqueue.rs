@@ -45,12 +45,10 @@ impl OrchRegistry {
         reason: queue::EnqueueReason,
     ) -> Result<AdmitOutcome, String> {
         // #620: every caller but the front door admits a payload that is a
-        // plain prompt by the time it gets here — a recovery re-admission
-        // (`readmit_recovered`, whose entry's original kind describes a pane
-        // that no longer exists), #517's own bounded re-delivery
-        // (`redeliver_lost_kickoff`, which must NOT re-arm the kickoff flags —
-        // see `redelivery_treatment`), and the integration tests that seed
-        // arbitrary queue states. Those callers say so by construction here
+        // plain prompt by the time it gets here — #517's own bounded
+        // re-delivery (`redeliver_lost_kickoff`, which must NOT re-arm the
+        // kickoff flags — see `redelivery_treatment`), and the integration
+        // tests that seed arbitrary queue states. Those callers say so by construction here
         // rather than each passing a kind they would all pass the same.
         self.enqueue_text_as(group, agent_id, from, text, pty_id, reason, Delivery::MidSession)
     }
@@ -59,11 +57,9 @@ impl OrchRegistry {
     /// recorded on the entry (#620) — `deliver_prompt`'s front door is the
     /// only caller, because it is the only one that knows.
     ///
-    /// The kind is stamped on BOTH of that function's admission paths, paused
-    /// and not, so the entry's record of what it is does not depend on which
-    /// branch happened to admit it. Only `flush_paused_queues` reads it back
-    /// (see `paused_flush_treatment`); an unpaused admission threads the same
-    /// facts to its drainer directly, on the stack, as it always has.
+    /// The kind is stamped on the entry so its record of what it is does not
+    /// depend on which branch admitted it. Nothing reads it back today; the
+    /// drainer is handed the same facts directly, on the stack.
     ///
     /// A COALESCE keeps the surviving (older) entry's kind rather than
     /// overwriting it: the treatment belongs to the entry that will actually
@@ -270,8 +266,7 @@ impl OrchRegistry {
             // queued entry had been resolved — turning a silent gap into a
             // false all-clear, which is worse. This action closes nothing, the
             // entry keeps being reported as an orphan by id (correctly: it is
-            // still there), and `front_door_refusals` skips it for that same
-            // reason — one loss, one row.
+            // still there) — one loss, one row.
             self.audit(group, brand::AUDIT_ACTOR, "delivery-withdraw-missed", json!({
                 "queued_id": id, "reason": reason, "to": agent_id, "from": from,
                 "pty": pty_id,
@@ -591,24 +586,6 @@ impl OrchRegistry {
             self.audit(group, brand::AUDIT_ACTOR, "delivery-dropped",
                 json!({ "to": e.agent_id, "id": e.id, "reason": reason.as_str() }));
         }
-        // In practice every entry in one pane's queue shares the same
-        // target — named from the last (most recent) entry.
-        if let Some(last) = entries.last() {
-            self.notify_queue(group, &last.agent_id,
-                &queue::dropped_notice(&last.agent_id, entries.len(), reason));
-        }
-    }
-
-    /// Best-effort notice for a queue event (#445). No pane receives it. The
-    /// one trace left is the `notice-suppressed` audit line for a paused
-    /// group, so a notice that would have been held back is still
-    /// discoverable after the fact.
-    #[doc(hidden)] // pub for integration tests
-    pub fn notify_queue(&self, group: &GroupId, agent_id: &str, _text: &str) {
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "queue", "to": agent_id, "reason": "group-paused" }));
-        }
     }
 
     /// #563: re-read `pty_id`'s queue depth and, if its capacity state has
@@ -710,26 +687,17 @@ impl OrchRegistry {
                 self.clear_stranded(group, &agent_id, "queue-pressure-released");
             }
         } else {
-            let (blocker, text) = if state == queue::CapacityState::Full {
-                (
-                    // NOT `QueueFull` — that one's wording
-                    // asserts a refused re-send and stranded text in the box,
-                    // neither of which a depth reading establishes.
-                    StrandedBlocker::QueueAtCapacity,
-                    queue::at_capacity_notice(&agent_id, queue::QUEUE_MAX_PER_PANE),
-                )
+            let blocker = if state == queue::CapacityState::Full {
+                // NOT `QueueFull` — that one's wording asserts a refused
+                // re-send and stranded text in the box, neither of which a
+                // depth reading establishes.
+                StrandedBlocker::QueueAtCapacity
             } else {
-                (
-                    StrandedBlocker::QueueNearFull,
-                    queue::pressure_notice(&agent_id, depth, queue::QUEUE_MAX_PER_PANE),
-                )
+                StrandedBlocker::QueueNearFull
             };
             if existing.is_none() || ours {
                 self.mark_stranded(group, &agent_id, Some(blocker));
             }
-            // The badge above is raised first and unconditionally; the notice
-            // has no recipient.
-            self.notify_queue(group, &agent_id, &text);
         }
     }
 
@@ -924,15 +892,9 @@ impl OrchRegistry {
     /// holding the persist lock across read-then-write is what stops a
     /// stale snapshot landing after a fresh one.
     ///
-    /// **#562: "called after EVERY mutation" is no longer a sentence asking
-    /// to be believed.** This is what `QueueMap::mutate` runs, through the
-    /// `QueueSnapshotWriter` impl below, the moment it releases the queue
-    /// lock — so the only remaining direct callers are the ones with no
-    /// mutation of their own (`readmit_recovered`'s `put_back`, which makes
-    /// a `recovered_queue` change durable). The old arrangement — a table
-    /// in `docs/design/orchestration.md` listing who owed this call — is
-    /// what let #533's two new mutators merge clean while owing a write
-    /// nobody knew about.
+    /// **Called after EVERY mutation (#562).** `QueueMap::mutate` runs it,
+    /// through the `QueueSnapshotWriter` impl below, the moment it releases
+    /// the queue lock, so no mutator owes a separate write.
     ///
     /// Best-effort by construction: a failed write leaves the previous good
     /// snapshot (that is `atomic_write`'s whole contract) and is audited
@@ -942,8 +904,8 @@ impl OrchRegistry {
     fn persist_queues(&self, group: &GroupId) {
         // **Never overwrite a snapshot nobody has read yet.** Recovery is
         // lazy (see `recover_persisted_queue`), and the first thing that
-        // touches a group after a restart is not guaranteed to be a bind or
-        // a `queue_orphans` call — it can be an admission, which would
+        // touches a group after a restart is not guaranteed to be a bind —
+        // it can be an admission, which would
         // rewrite the file with live state and destroy the previous
         // process's backlog before anything looked at it. Hanging the
         // read off the WRITE closes that by construction rather than by
@@ -963,7 +925,7 @@ impl OrchRegistry {
         // the snapshot must carry, so this write pays for what is still
         // live-ish rather than for every orphan the install has accumulated.
         // Under `queue_persist`, which is what serializes it against the
-        // archive's other writer (`readmit_archived`'s rewrite).
+        // any other writer of the archive file.
         self.archive_staged_overflow(group);
         let entries = self.group_queue_entries(group);
         let body = queue::serialize_snapshot(now_ms(), entries);
@@ -988,17 +950,14 @@ impl OrchRegistry {
     /// design.** #547 rules out a cap and rules out an audited eviction: the
     /// staged set exists to report work nobody received, so dropping from it
     /// reintroduces one level down the silent loss #523 exists to eliminate.
-    /// Everything rolled here is still on disk, still surfaced by
-    /// `queue_orphans` (with `source: "archive"`), still re-admitted by
-    /// `readmit_archived` when its pane comes back, and named individually in
-    /// the audit. The only thing that changes is which file it is fsynced from.
+    /// Everything rolled here is still on disk and named individually in the
+    /// audit. The only thing that changes is which file it is fsynced from.
     ///
     /// **Ordering: append, then remove — never the reverse.** The archive
     /// append is fsynced first and staging is only edited once it returned
     /// `Ok`. A crash or a failed append therefore leaves the entry in BOTH
     /// stores (or in staging alone), never in neither; `queue::parse_archive`
-    /// dedupes an id that ended up twice, and `queue_orphans` skips an
-    /// archived id that is still staged. The opposite order buys nothing and
+    /// dedupes an id that ended up twice. The opposite order buys nothing and
     /// costs a lost payload in exactly the failure this file exists for.
     ///
     /// **Its audit lines are deliberately NOT terminal for the orphan scan**,
@@ -1112,13 +1071,10 @@ impl OrchRegistry {
     /// copy with it. Restarts cluster (a crash loop, or a
     /// fleet restart followed by another), and the exposed set was precisely
     /// the case this feature exists for: entries whose pane did not come
-    /// back. Re-admitted entries leave staging and reappear here as LIVE
-    /// under fresh ids, so nothing is written twice.
+    /// back. Staged entries are kept and archived (`archive_staged_overflow`),
+    /// never re-admitted.
     ///
-    /// Lock order is `queues` → `recovered_queue` → `recovered_markers`. The
-    /// only other site touching staging (`readmit_recovered`) takes and
-    /// releases `recovered_queue` before it ever calls into `queues`, so the
-    /// two never overlap in the opposite order.
+    /// Lock order is `queues` → `recovered_queue` → `recovered_markers`.
     fn group_queue_entries(&self, group: &GroupId) -> Vec<queue::PersistedEntry> {
         let mut out = Vec::new();
         {
@@ -1176,12 +1132,10 @@ impl OrchRegistry {
     /// per process.
     ///
     /// **Lazy, not startup-wired, and that is deliberate.** There is no
-    /// single "a group was restored" callback in this registry — a group
-    /// comes back through one of several paths — so recovery hangs off first
-    /// touch instead: a pane binding (`readmit_recovered`) or an admission
-    /// (`persist_queues` runs it before it can overwrite the file). `recovered_groups` makes it
-    /// idempotent: a second pass would re-stage entries the first already
-    /// re-admitted, and deliver them twice.
+    /// single "a group was restored" callback in this registry, so recovery
+    /// hangs off first touch instead: an admission (`persist_queues` runs it
+    /// before it can overwrite the file). `recovered_groups` makes it
+    /// idempotent: a second pass would stage the same entries twice.
     ///
     /// **The `recovered_groups` guard is held across the whole critical
     /// phase, not just the check.** It used to
@@ -1193,8 +1147,8 @@ impl OrchRegistry {
     /// restart is exactly when every pane in a group calls in at once (what
     /// #524's fleet restart produced). Holding the guard makes a concurrent
     /// first touch WAIT for the seed instead of racing it, and closes the
-    /// same window for `readmit_recovered`, which would otherwise see empty
-    /// staging mid-recovery and deliver a fresh prompt ahead of the backlog.
+    /// same window for any reader of staging, which would otherwise see it
+    /// empty mid-recovery.
     ///
     /// **Hard invariant for anything added inside that critical section: it
     /// may not deliver, enqueue, or otherwise re-enter recovery.**
@@ -1232,7 +1186,7 @@ impl OrchRegistry {
             // counter is in-memory and restarts at zero, so without this a
             // fresh admission after a restart gets id 1 — the same id a
             // recovered entry already carries. Two live consequences, both
-            // silent: `queue_orphans`'s live-id filter would hide a real
+            // silent: the orphan report's live-id filter would hide a real
             // orphan behind an unrelated fresh delivery that happened to
             // reuse its number, and the audit scan would see the NEW id's
             // `delivery-dequeued` close out the OLD id's `delivery-queued`.
@@ -1335,13 +1289,6 @@ impl OrchRegistry {
                 "kind": "unconfirmed-delivery", "to": agent_id, "delivery_id": delivery_id,
                 "eaten": eaten,
                 "reason": "already-confirmed",
-            }));
-            return;
-        }
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
-                "kind": "unconfirmed-delivery", "to": agent_id, "delivery_id": delivery_id,
-                "eaten": eaten, "reason": "group-paused",
             }));
             return;
         }
@@ -1502,13 +1449,6 @@ impl OrchRegistry {
         if ids.is_empty() {
             return;
         }
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed", json!({
-                "kind": "unconfirmed-delivery", "to": agent_id, "delivery_ids": ids,
-                "eaten": eaten, "reason": "group-paused",
-            }));
-            return;
-        }
         // The notice has no recipient. The audit line stays, so the alarm is still
         // discoverable. It keeps `eaten`, so "how often is a delivery actually
         // eaten?" stays greppable apart from "how often is one merely
@@ -1524,19 +1464,10 @@ impl OrchRegistry {
     /// untouched by this function's existence). Records that a delivery
     /// reported as unconfirmed has since been proven to have landed — see
     /// `delivery_confirmed_late_notice`'s doc for why this is framed as a
-    /// correction. No pane receives it. Same suppression posture as
-    /// `notify_unconfirmed_delivery`: a paused group is skipped, and the
-    /// suppression is audited (#445), because a silent suppression is
-    /// structurally the same class of defect as the one that issue closed.
-    /// Called at most once per delivery, from the late-confirmation monitor,
+    /// correction. No pane receives it; the audit line is the record. Called at most once per delivery, from the late-confirmation monitor,
     /// only when a `failed` alarm had actually fired for this exact delivery.
     #[doc(hidden)] // pub for integration tests
     pub fn notify_delivery_confirmed_late(&self, group: &GroupId, agent_id: &str) {
-        if self.is_paused(group) {
-            self.audit(group, brand::AUDIT_ACTOR, "notice-suppressed",
-                json!({ "kind": "delivery-confirmed-late", "to": agent_id, "reason": "group-paused" }));
-            return;
-        }
         self.audit(group, brand::AUDIT_ACTOR, "delivery-confirmed-late-notice", json!({ "to": agent_id }));
     }
 }

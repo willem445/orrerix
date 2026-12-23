@@ -31,7 +31,7 @@ pub enum Role {
     /// or no token) its surface is `channel_send` + `channel_status`. A pane
     /// started with Orrerix tools lives in a per-repository group and also
     /// holds that repository's task board, decision inbox and to-do tools
-    /// (`mcp/solotools.rs`). It never traverses `build_agent_command`.
+    /// (`mcp/solotools.rs`).
     Solo,
 }
 
@@ -66,8 +66,7 @@ impl Role {
 }
 
 /// How hard loomux clamps an agent's CLI at spawn — the **deny tier**, selected
-/// per capability class by [`Role::containment`] and consumed by
-/// `OrchRegistry::build_agent_command` / `OrchRegistry::build_agent_argv`.
+/// per capability class by [`Role::containment`].
 ///
 /// An ordered ladder, not a bag of independent switches: each tier is the one
 /// below it plus more. Spelling it as an enum rather than a pair of bools is
@@ -124,9 +123,9 @@ impl Containment {
     }
 }
 
-/// Which agent CLIs loomux can spawn. Each needs an adapter in
-/// `build_agent_command` + `write_mcp_config`; anything unknown falls back
-/// to Claude (explicitly, never silently at spawn time).
+/// Which agent CLIs loomux supports. Each needs an adapter in
+/// `write_mcp_config`; anything unknown falls back to Claude (explicitly,
+/// never silently at spawn time).
 ///
 /// Kept as a flat list because ~10 call sites read it as one (`contains`,
 /// `join(", ")` in error messages). The *reasons* a CLI is or isn't in it —
@@ -334,8 +333,7 @@ pub struct CliCaps {
     pub context_reader: ContextReader,
     /// The CLI's program name.
     pub cli: &'static str,
-    /// loomux has a spawn adapter for it (`build_agent_command` /
-    /// `build_agent_argv` / `write_mcp_config`) — i.e. it is in
+    /// loomux has an adapter for it (`write_mcp_config`) — i.e. it is in
     /// [`SUPPORTED_CLIS`].
     pub orchestration: bool,
     /// The CLI runs only as a plain agent pane (#3939). It may not join a
@@ -572,10 +570,8 @@ impl ForkSeam {
 /// **Every reader selects its arm from this constant**, rather than from what
 /// a caller happened to pass — which is what makes the flip below a real
 /// one-line edit instead of a documented intention. claude's row carries it as
-/// its seam's `premints_child`, which `build_agent_command_ex` and
-/// `build_agent_argv_ex` (`src-tauri`) read inside their claude fork arm and
-/// which `fork_agent` reads to decide whether to mint the child an id (#3318
-/// F2); `src/panerestore.ts`'s `agentForkCommand` reads its mirror.
+/// its seam's `premints_child`; `src/panerestore.ts`'s `agentForkCommand`
+/// reads its mirror.
 ///
 /// `true` (shipped default) selects the PRE-MINT line, which keeps the exact-id
 /// property every claude pane already has: the child's id is known before it
@@ -736,8 +732,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // resuming, create a new session ID instead of reusing the original"
         // (CLI reference, checked 2026-09-21 per the `agent-cli-reference`
         // skill). It rides the resume line loomux already builds, so a fork is
-        // that line plus one token — see `build_agent_command_ex`'s claude
-        // arm. Whether the child is ALSO pre-minted is live check L1, and the
+        // that line plus one token. Whether the child is ALSO pre-minted is live check L1, and the
         // constant is the one place that answer is written.
         // Anthropic's prompt-caching docs (checked 2026-09-23): "By default, the
         // cache has a 5-minute lifetime", measured "from the start of the request
@@ -1127,10 +1122,10 @@ pub fn pane_only_refusal(cli: &str) -> String {
 /// readiness wait AND the one-time copilot autopilot-consent confirm (#101).
 ///
 /// **#620: also a PERSISTED fact** (`queue::QueuedDelivery::delivery_kind`).
-/// A delivery held through a pause is drained minutes or hours later by
-/// `flush_paused_queues`, long after the `deliver_prompt` call that knew what
-/// kind it was returned — so the kind rides on the queue entry rather than
-/// living only on the calling thread's stack. Serialized kebab-case
+/// A queued delivery is drained minutes or hours later by
+/// the drainer, long after the `deliver_prompt` call that knew what kind it
+/// was returned — so the kind rides on the queue entry rather than living
+/// only on the calling thread's stack. Serialized kebab-case
 /// (`"fresh-kickoff"`) for the reason `QueuedPayload` spells its own tag out:
 /// a human reading a group's `queue.json` after a crash should not need
 /// serde's conventions to know what an entry is. `MidSession` is the `Default`

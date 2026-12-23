@@ -396,13 +396,13 @@ claim belongs to the final round, which is green on all three platforms plus
 E2E and therefore ran every target on each: in a debug build, where an inversion
 or a re-entrant acquisition panics, it reported neither. (The run ids are in
 #1698, which is the dated surface for them; a design note that cites one is a
-note that goes stale on the next push.) So the eighteen ranks are not a guess
-that happened to survive: they are the thirteen documented claims, and every
+note that goes stale on the next push.) So the sixteen ranks are not a guess
+that happened to survive: they are the documented claims, and every
 acquisition order the suite exercises agrees with them. That green suite *is*
 the plan's L5c row.
 
 That is a stronger result than the method expected, and it is worth saying why
-it is plausible rather than suspicious. Most of the thirteen claims are *leaf*
+it is plausible rather than suspicious. Most of the claims are *leaf*
 claims — "takes no other registry lock while held" — and a leaf claim is
 satisfied by a lock that nests under things and takes nothing, which is what the
 ranks at 600-900 encode. The two claims with real nesting in them
@@ -420,10 +420,10 @@ there for the site that stops doing that.
 
 **What the derivation did find was a blind GUARD, not a wrong rank.**
 `every_registry_lock_is_constructed_with_a_name` (`src-tauri/tests/selfwatch.rs`)
-matched the literal `TrackedMutex::new(`. Seventeen of the eighteen ranked
-fields are constructed in the scanned file (the eighteenth, `queues`, is built
+matched the literal `TrackedMutex::new(`. Fifteen of the sixteen ranked
+fields are constructed in the scanned file (the sixteenth, `queues`, is built
 in `crates/loomux-engine/src/queuestate.rs` through `QueueMap::new_ranked`), and
-moving those seventeen to `new_ranked` dropped its count from 85 to 68 while
+moving those fifteen to `new_ranked` dropped its count while
 every one of them still passed a literal name — a guard blind to a fifth of the struct, which only its own vacuity floor
 could say. It now classifies what FOLLOWS every `TrackedMutex::new` occurrence
 and default-denies a constructor it has not been taught, with the vacuity

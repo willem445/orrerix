@@ -1448,3 +1448,906 @@ fixture really is the wedge), `the_incidents_prose_match_is_released_by_a_sugges
 `a_line_the_human_typed_still_holds` (three shapes, including a typed line beside faint text),
 `a_real_dialog_still_holds_with_a_faint_prompt_row_above_it` and the residual pin above. The SGR
 parse is pinned inline in `termgrid`.
+
+## Stranded prompts: self-heal and the attention badge (#496)
+
+**The guarantee.** A delivery ends `Confirmed`, or a bounded self-heal fires, or a human-visible
+attention badge is raised. No path ends silent and wedged.
+
+The three delivery states and the queue ("queued, never destroyed") are in
+[delivery-confirmation-and-paste-guards.md](delivery-confirmation-and-paste-guards.md) and
+[delivery-queue.md](delivery-queue.md). Those notes do not say what *acts* on a `Failed`
+delivery. This section does.
+
+### Problem
+
+A pasted prompt can sit in a pane's input box with its Enter withheld or dropped. Nothing acted
+on that state. The recovery that did exist was the next delivery's own pre-paste
+`flush_stranded_text`. That needs a next delivery, and an idle pane may never get one. A human
+had to notice the stuck prompt and press Enter by hand. The root cause does not depend on the
+CLI. A CLI that drops Enter and a CLI that queues it differ only in how often a prompt strands.
+
+### Trigger: the ledger first, the pane second
+
+Actuation hangs off the one point where a delivery is declared `Failed`: the `DeclareFailed`
+action of `late_monitor_tick` (60 s of output quiet, no question on screen, nothing confirmed).
+`stranded_selfheal_action` is the pure decision. It reads its inputs in this order:
+
+| Order | Input | Why it sits here |
+| --- | --- | --- |
+| 1 | The delivery ledger: this pane's recorded `DeliveryOutcome` is still this delivery's and still unconfirmed | A pane reading must never override what the durable record says about whether a delivery is outstanding. |
+| 2 | `human_typed_since`: a human keystroke after our submit | Loomux never submits over human-typed content (#81/#84). This outranks the heal budget. |
+| 3 | `question_on_screen` | A live question owns the Enter key (#420). |
+| 4 | `BoxReading` from Tier 1: does our pasted text still sit at the box tail | `Holds` allows a heal. `NotHolding` and `Unverifiable` badge only, and each says its own thing (see below). |
+| 5 | The heal budget | Last, so it never hides a more specific blocker. |
+
+The precedence is pure and table-tested on purpose. A reorder is how this code would type Enter
+over someone's half-written line.
+
+`StrandedBlocker` carries the reason into the badge text, so the badge says what the human must
+clear. `NotHolding` ("its text is gone") and `Unverifiable` (#559: "we could not read enough of
+the box") are separate variants. Both refuse to heal. Only the badge wording differs. Without
+that split, a read that was arithmetic would claim an observation.
+
+### The heal goes through the queue, never around it
+
+The re-submit is a `StrandedSubmit` marker. `admit_stranded_selfheal` pushes it to the front of
+the pane's queue, and the drainer presses it through `drain_stranded_submit` and
+`flush_stranded_text`. This is the same single-consumer path that every write to a pane takes.
+Three consequences are deliberate:
+
+- **Front, not back.** The text is already in the box. Anything queued behind must not paste on
+  top of it.
+- **Not a new delivery.** The marker is one Enter. Nothing is re-pasted. A raw `write_bytes` from
+  the monitor thread would race the drainer mid-paste and re-open the ordering hole the unified
+  queue closed.
+- **The guards run again at the press.** `flush_stranded_text` re-derives `human_typed_since`
+  from the ledger and re-reads the live question state. The decision above is only the trigger
+  gate. It is never the last word on whether the Enter is safe.
+
+### Admission gate: never cut in front of a drainer that owns an entry
+
+A marker may go to the front only while no drainer owns the front entry. A drainer inside
+`deliver_now` has already peeked its entry. It ends by calling `pop_front_dequeued(id)`, and that
+pops only on an id match. A marker slipped in front makes the pop match nothing. The delivered
+entry then stays queued and is delivered a second time.
+
+`stranded_admission_gate` is the predicate. It answers `drainer-active` or
+`submit-already-queued`, else go.
+
+**The check and the push must be one critical section.** A gate that peeks `queues`, releases,
+reads `queue_draining`, releases, and then re-takes `queues` to push has a window. A drainer can
+register in that window. The likeliest arrival is the idle tick's nudge to the same wedged pane,
+and it keys off the same quiet condition as the failure, so it is correlated, not independent.
+The fix fuses the check and the push in one section on `queues`. It reads `queue_draining` while
+holding `queues`, which is the lock order `commit_exit` already uses, so there is no new
+deadlock edge.
+
+This is sufficient because any drainer that could peek this front must register before it peeks
+and must take `queues` to peek. Relative to the fused section it is either already registered
+(the gate declines) or it peeks after the push (it finds the marker at the front and drains it
+first). In `crates/loomux-engine/src/queue.rs`,
+`fused_admission_never_duplicates_a_delivery` checks every interleaving. Its mutation control,
+`unfused_admission_reproduces_the_duplicate_delivery`, keeps the fused test from passing
+vacuously.
+
+Declining loses nothing. A live drainer means a delivery is already queued, and that delivery's
+own pre-paste flush presses the Enter the heal wanted. The self-heal exists for the idle case,
+where no drainer runs. The badge is raised either way.
+
+### Bounds
+
+- `STRANDED_SELFHEAL_MAX_HEALS = 1` per stranded delivery, counted explicitly in the monitor. The
+  bound also holds structurally today (`DeclareFailed` fires once per monitor), but that is the
+  caller's precedence. An explicit count survives an edit to it and is testable.
+- A second bound sits at admission. `admit_stranded_selfheal` refuses to stack a marker behind
+  one already at the front, so no caller can produce two unfired Enters. A refused admission
+  does not spend budget.
+- Every attempt, refusal and clear is audited: `stranded-selfheal-submit`,
+  `stranded-selfheal-skipped`, `stranded-attention`, `stranded-cleared`.
+
+### The badge is chrome, never a resize
+
+The badge reuses the `orch-attention` event with the reason `stranded`. It is an urgent (red)
+reason, ranked with `blocked`. A wedged pane will not un-wedge itself. A `waiting` pane asks a
+question and is happy to keep asking. It renders on the pane-header chip and dock chip that
+already exist. It is overlay chrome, with no PTY resize and no new notification channel.
+
+The badge is raised for a self-heal too, not only for blocked cases. A delivery that needed
+healing already spent its whole confirm window plus `PENDING_IDLE_QUIET`, and the human should
+know the pane wedged even if loomux recovered it.
+
+### The badge stays honest while it is up
+
+An admitted marker has not fired. `flush_stranded_text` decides again at press time and can
+decline indefinitely. The likeliest cause is that the human starts typing after admission.
+Safety holds, but a badge that says "loomux is re-sending it" while the press never fires is a
+claim the code does not honor.
+
+So each `KeepWaiting` tick with a badge up runs the same pure decision against live state and
+re-words the note when a real blocker has appeared. It reads the box tail once, shared with the
+clear check below, and only when a badge is raised. It re-marks once, so the audit log shows a
+state transition, not a line per tick.
+
+### Clearing: on evidence, and it must be able to clear
+
+A badge that never comes down trains the human to ignore it. Three clear paths exist, all driven
+by the ledger or by evidence:
+
+- The monitor's `Confirm`: the prompt landed after all.
+- `Superseded` where the newer recorded outcome is confirmed. This includes our own heal,
+  because `drain_stranded_submit` records a successful press as a fresh confirmed outcome.
+- A present-to-absent transition of our text in the box (`text-left-the-box`). This covers a
+  human who rescues a pane on a CLI that writes no `promptsubmit` hook. Without it the badge
+  would stay up until the monitor's four-hour cap.
+
+Only a real transition clears. A `NotHolding` badge, raised because the text was already gone,
+is never un-raised by the same reading that raised it. The badge map is latched. Nothing about a
+wedged pane changes on its own. `attention_tick` prunes an entry when its agent stops running.
+
+A chip is never cleared by a timer, and never by pane focus. Focus is something the human does
+all day to type. A timed expiry on an unattended machine clears the notice exactly when nobody
+saw it.
+
+### Residual
+
+`drain_stranded_submit` records a successful write as confirmed. It does not check that the CLI
+accepted the healed Enter. If the CLI drops the healed Enter too, the badge clears on the
+optimistic record, and the prompt is recovered only by the next delivery's own flush. Making the
+heal's landing verifiable needs processing evidence, which this mechanism does not claim.
+
+## A `StrandedSubmit` marker is a repair, not a payload (#813)
+
+The marker sits at the front of the queue. The drainer only drains the front. The marker's press
+was gated on "no human has typed since our own submit". Each part was deliberate. Together they
+deadlock.
+
+The human-input block (#518) re-arms for `HUMAN_INPUT_BLOCK_BOUND_MS` from the human's *last*
+keystroke. So the marker's release condition is anti-correlated with the human's own recovery.
+The human clicks into the wedged pane, presses Enter to submit the stranded prompt, and keeps
+typing. The marker stays pinned at the head for as long as they stay engaged. Everything queued
+behind it never delivers. The `stranded` chip clears only on a confirmed delivery to that pane,
+so it cannot come down either. A restart was the only recovery.
+
+Every other queue entry carries text that exists nowhere else. A marker carries one Enter. It
+was the one entry whose failure to fire blocked *other* work, and nothing bounded it.
+`stranded_marker_action` now makes the precedence a value, with three retire cells and three
+retry cells.
+
+### What a retirement may rest on
+
+A retirement must rest on where our text is, not on who typed.
+
+- A keystroke stamp cannot tell a person from a phantom. #518 exists because a terminal
+  auto-reply can be misclassified as a keystroke. Retiring on "stamp present, no characters
+  pending" would also fire before #518's bound could release, and would write `human-resolved`
+  for a pane no human touched.
+- An empty occupancy counter is not an empty box. `input_box_len` counts only characters the
+  human typed. Loomux's own paste goes out through `write_bytes` and never touches it. A
+  retirement there can happen while our own prompt still sits in the box. `deliver_now` does not
+  abort when the flush declines, so the next entry would paste on top, and the pre-Enter wait
+  would submit both prompts merged. That is the #81/#84/#111 collision. The marker's
+  head-of-line block had been preventing it by accident.
+
+So a retirement needs a positive `BoxReading::NotHolding` on our own recorded text. The tail
+must have been long enough to contain our paste, and it does not. Only then does the keystroke
+record choose the *name*, which is all it is fit to decide. `Holds`, `Unverifiable`, and "no
+text on record" fall through to the ordinary gates. Nothing retires on an absence of evidence.
+
+| Reading | Result |
+| --- | --- |
+| Ledger is not `Some(false)`: nothing stranded | `Retire(NothingStranded)` |
+| `NotHolding` and a keystroke since our submit | `Retire(HumanResolved)` |
+| `NotHolding` with no keystroke on record | `Retire(TextGone)` |
+| `box_pending`: human characters outstanding | `Retry(BoxOccupied)` |
+| Human-input block holds | `Retry(BoxOccupied)` |
+| Live question | `Retry(Question)` |
+| Clear | `Press` |
+
+This needs the ledger to carry the text. `DeliveryOutcome::stranded_text` is written by the two
+paths that know it: the ownership publish before the first Enter, and
+`record_aborted_preenter_outcome`. The marker itself carries no text.
+`a_human_who_submits_the_stranded_prompt_retires_the_marker` (`tests/orchestration/boxscan.rs`)
+covers the main cell.
+
+### What retiring cannot lose
+
+A retirement means our text is not in the box. No Enter is left that could have submitted it,
+and nothing is left for a later paste to collide with. The case where our Enter is still right
+is `Holds`, and the marker keeps retrying there. The suppression is then bounded by evidence,
+not by a timer. The same event that makes the press possible ends the hold.
+
+The residual is a pane whose text `Holds` behind a gate that never clears. The queue stays held,
+correctly, because the alternative is merging two prompts. The #496 badge and
+`QUESTION_HOLD_STALE_AFTER`'s escalation tell the human. #813 removes only the hold that
+survived the human fixing it.
+
+### The badge
+
+Only `HumanResolved` clears the chip (reason `human-resolved`): a person demonstrably acted on
+the pane and our text is gone. `TextGone` does not clear it. Our text left the box with nobody
+at the keyboard, which is the `NotHolding` blocker's own situation, and loomux cannot answer it.
+`NothingStranded` establishes nothing about the pane.
+
+That decision must be the only one. Ending a hold episode used to drop a badged pane's stranded
+note. #813 added a second episode ender, `Retired`, which then inherited a clear the retire arm
+had decided against. The clear is now limited to `HoldObservation::Delivered`. A delivery proves
+the pane can accept a write. A retirement, by construction, proves nothing. That is why
+`Retired` is a different observation from `Delivered`.
+
+## A stuck-prompt chip is released on evidence (#825)
+
+The `stranded` chip map is latched on purpose. A chip that drops while a pane is still wedged is
+worse than one that overstays. Of the blockers, `NotHolding`, `Unverifiable`, `Exhausted` and
+`QueueFull` had no release except a later confirmed delivery to the same pane. An idle pane may
+never get one, so a finished pane could wear a stuck-prompt chip forever. A chip nobody can take
+down teaches people to ignore chips.
+
+### The badge check outlives the monitor
+
+The late monitor's `KeepWaiting` arm already kept a raised chip honest every 5 s: it reads the
+box against our own stranded text, clears on a real transition, and re-derives the wording. The
+logic was not missing. It **dies with the monitor** at `LATE_MONITOR_MAX_LIFETIME` (four hours),
+and on an idle pane nothing looks again. The fix hoists the check out of the monitor instead of
+writing a second one.
+
+- `stranded_badge_release` is the decision: `Clear(why) | Reword(blocker) | Keep`.
+- `OrchRegistry::apply_stranded_verdict` is the one writer.
+- The monitor's `KeepWaiting` arm and `OrchRegistry::stranded_janitor_pass` are two observers
+  that ask the same question.
+
+Two checks that could drift would give a chip that clears under a live monitor and re-latches an
+hour later, or the reverse. A chip must not mean one thing while a monitor is alive and another
+after it exits. `DeliveryOutcome::stranded_text` (#813) already outlives the monitor, so no new
+bookkeeping is needed.
+
+### The bar for a clear
+
+`NotHolding`, `Unverifiable` and `Exhausted` are each a claim about where our text is, so a later
+reading of the same box is evidence about the same question.
+
+| Reading | Keystroke since our submit | Result |
+| --- | --- | --- |
+| Not `NotHolding` (`Holds`, `Unverifiable`, no recorded text) | any | Keep. Nothing is released on an absence of evidence. |
+| `NotHolding`, observer saw the text there earlier | any | Clear `text-left-the-box`. It outranks the next row, because where the text went is a stronger claim than who was at the keyboard. |
+| `NotHolding` | yes | Clear, with the reason string taken from `StrandedRetireReason::HumanResolved`. |
+| `NotHolding` on a chip that says `Unverifiable` or `Exhausted` | no | Keep, re-worded to `NotHolding`. |
+| `NotHolding` on a `NotHolding` chip | no | Keep. It is already the truest wording. |
+
+Each half of the human-resolved bar is load-bearing:
+
+- `NotHolding` alone is `TextGone`, which #813 declined to clear on.
+- A keystroke alone is #518's phantom. A stamp only names a release that a box reading already
+  licensed.
+
+Requiring both contains the inherited residual. A false `NotHolding` from a hard mid-word wrap
+can then only change a chip's wording. A false clear needs two independent failures: a misread
+box and a phantom keystroke. The re-word matters because `Unverifiable` and `Exhausted` become
+stale sentences about a box loomux can now read. A chip that overstates what loomux knows is the
+same honesty failure as one that overstays. Using the `HumanResolved` string keeps the drainer's
+retirement and the janitor's clear from meaning two things in one log.
+
+Hold, queue-depth and capacity chips are not released by a box reading. Each has its own release
+condition.
+
+### Why the two observers differ
+
+`saw_text_in_box` is a fact about the observer, and it is the only input they differ on. The
+monitor watches one delivery continuously and can see a real present-to-absent transition. The
+janitor starts on panes whose monitor is already gone. It has no such memory and always passes
+`false`, so it clears on the stricter human-resolved bar.
+
+### A re-word is never a raise
+
+Every badge-honesty write reads the note at the top of a pass and writes it back at the bottom.
+The chip may be cleared in between, by a confirmed delivery or the agent stopping. `mark_stranded`
+inserts, so a re-word through it can bring back a chip another path just took down.
+`reword_stranded` updates in place or does nothing. It also takes the blocker the caller judged
+and compares before writing, so a verdict about a chip another mechanism has since re-raised
+cannot overwrite the fresher diagnosis.
+
+### Cadence and cost
+
+The janitor rides the 3 s attention loop every tenth tick (about 30 s,
+`STRANDED_JANITOR_EVERY_N_TICKS`). It does not own a thread. The answer only changes when a human
+touches the pane, and the work reads a pty ring. The 30 s figure is a choice, not a finding. The
+cost bound is stated at the call site in `start_attention`:
+
+- No pty read at all unless a chip is up in one of the three classes. On a healthy session the
+  map is empty and the pass returns after one uncontended lock.
+- Per badged pane: one `Tier1Scan::for_paste` normalize, the scan's own capped ring reads, and
+  one keystroke-stamp read.
+- One sixth the rate at which the late monitor already takes the same read.
+- A worst case bounded by the number of badged panes.
+
+It is self-limiting: the reading takes the chip down, so the work ends the condition that
+schedules it.
+
+### What it writes, and what it never writes
+
+The janitor clears or re-words a chip. It releases no hold, admits no queue entry, presses no
+Enter and writes no byte to a pane. A clear by inference owes its evidence. A `stranded-janitor`
+audit line (blocker, reading, `human_since_submit`) goes before the `stranded-cleared` line,
+because `human-resolved` alone is also what the drainer's own retirement writes. The line is
+written only on an actual clear, never per pass.
+`the_janitor_clears_a_stuck_chip_only_on_819s_human_resolved_bar` (`tests/orchestration/stuck_prompt.rs`)
+covers the bar.
+
+### The refused re-send is retried, not reasoned about (M3)
+
+`QueueFull` is the one blocker whose chip is not a claim about where our text is. It says loomux
+could not even queue the re-send `actuate_stranded` had decided on, because the pane's queue was
+at `QUEUE_MAX_PER_PANE`. No box reading answers "was the marker admitted". The answer is to
+admit it once there is room.
+
+This clears nothing. A successful re-admission **re-words** the chip to the in-flight wording
+and hands the pane back to the machinery that owns every marker: the press-time gates, a
+confirmed delivery's clear in `deliver_now`, and #813's retire reasons. The one audit line is
+`stranded-readmit`. It is also a repair gap, not only a badge gap. Before it, an Enter loomux
+decided to press and could not queue was never pressed, however much room opened later.
+
+**Why not a hook on the drain edge.** The obvious trigger is the queue's full-to-not-full
+transition in `note_queue_capacity`. That hook can never admit anything. Every production caller
+that produces the edge (`pop_front_dequeued`, `pop_batch_dequeued`, `drop_superseded`) runs on
+the drainer thread. That thread holds its `queue_draining` registration from `ensure_drainer`
+through to `commit_exit`, so `stranded_admission_gate` answers `drainer-active` every time. It
+is also the wrong moment on the merits. A live drainer means a delivery is queued, and its
+pre-paste flush presses the Enter. The marker is only needed once the queue has gone quiet and
+the drainer has exited, which is also the only moment it can be admitted. So the retry observes
+the pane after the drain.
+
+*Rejected:* letting the drainer admit its own marker between a pop and its next peek. It re-opens
+the fused-gate hazard above. It would also replace a fused check-and-push with a parameter every
+future caller of `note_queue_capacity` must get right, to buy a repair the next delivery's flush
+already performs.
+
+`queuefull_readmit_gate(blocker, depth, drainer_active)` is pure and total. It answers
+`not-queue-full`, `still-full` or `drainer-active`, else go. It is only a pre-check. It keeps a
+declined pass silent instead of writing a refusal line every 30 s. Its depth test mirrors
+`push_stranded_front_locked`'s own `>=` refusal, not `queue::capacity_state`'s badge
+classification, because it must ask the question the push will ask. The real check is still the
+fused one inside `admit_stranded_selfheal`.
+`queuefull_readmit_gate_admits_one_class_and_only_with_room_and_no_drainer`
+(`tests/orchestration/stuck_prompt.rs`) covers the gate.
+
+The pass rides the same divided tick as the janitor and is cheaper: no pty read, one uncontended
+`attn_stranded` lock on a healthy session, two map reads per badged pane, and one `queues`
+section for a pane that passes. Two orderings are load-bearing:
+
+- The re-word happens **after** the admission. `admit_stranded_selfheal` calls
+  `note_queue_capacity`, which treats a chip with blocker `None` as nobody's badge and would put
+  a depth badge over the in-flight wording.
+- The write goes through `reword_stranded`, so a chip cleared in the gap stays cleared. The
+  marker is still the right thing to have queued, because clearing a warning does not un-strand
+  a prompt.
+
+The pass never presses Enter and never decides that pressing is safe. Every gate on the press is
+re-derived by `drain_stranded_submit` against the pane as it is then. Nothing about when loomux
+presses Enter changes, which keeps #825 outside #813's blast radius.
+
+## The boot wait and a lost first prompt (#517)
+
+A prompt sent to a freshly started CLI can be eaten. The first prompt to a pane takes the normal
+front door (`deliver_prompt`). It gets the same ordered admission, coalescing and three-state
+confirmation as any delivery. It was never outside the machinery. Only its *failure* handling
+was missing.
+
+### The boot wait must read a counter that does not freeze
+
+`deliver_now` holds a first-prompt paste until the CLI has painted and its output has been stable
+for `READY_QUIET`. It first measured stability from the length of the output ring. The ring is
+capped at `OUTPUT_RING_CAP` (256 KB), and past the cap its length stops changing while output
+keeps arriving. A CLI with a boot paint larger than 256 KB froze the length at saturation. The
+quiet bar was met `READY_QUIET` later while the CLI was still booting, and loomux pasted into a
+reader that had not attached. Below saturation the two readings are equal, which is why it
+looked like a race: one boot in three was fine.
+
+`cli_ready` and `await_cli_ready` now sample `output_total`, the monotonic counter the other
+progress loops use. `quiet_for` must come from the same counter. `ready_observed` is audited.
+"We pasted into a CLI we never saw become ready" is the most useful fact about a first prompt
+that then fails to confirm.
+
+Painted-and-quiet is still a proxy. It asks whether the CLI stopped *writing*. The paste needs
+to know whether it started *reading*. A CLI can paint its chrome, go quiet, and attach its input
+loop afterwards. So a CLI row may declare a `ReadyMarker` that `await_cli_ready` requires *in
+addition to* the base test, never instead of it. A marker can only delay a paste. A marker that
+misreads its CLI is never worse than having none. The mechanism is generic, and the table is
+where a CLI opts in.
+
+### Re-delivery of a lost first prompt
+
+A swallowed paste leaves nothing in the box, so `stranded_selfheal_action` correctly returns
+`Attention(NotHolding)`. Pressing Enter into a pane loomux cannot account for would be a guess.
+For a prompt with a sender still around, a badge is the right end. For `Delivery::FreshKickoff`
+alone, the code goes one step further. `kickoff_recovery_action` runs inside that one
+`NotHolding` outcome. `redeliver_lost_kickoff` re-admits the brief through `enqueue_text` with
+`EnqueueReason::KickoffRecovery`. It does not write from the monitor thread.
+
+**Scope.** `Delivery::recovers_lost_kickoff()` is true for `FreshKickoff` only. A
+`ResumeKickoff` payload is a re-sync notice re-derived from durable state. A `MidSession` prompt
+has a sender. Both keep badge-and-stop. The session-fork command is typed through
+`ResumeKickoff` on purpose, so one gesture types at most one fork. At head no production path
+sends `FreshKickoff`. A solo pane receives no programmatic first prompt, because the human types
+it. The re-delivery path is therefore dormant until a pane kind sends one. It is kept because it
+is generic and safe by construction.
+
+**Why it cannot double-deliver a prompt that landed.** Four independent layers:
+
+1. A landed prompt never reaches `DeclareFailed`. `late_monitor_tick` returns `Confirm` on the
+   `promptsubmit` hook record and the monitor exits.
+2. The ledger is checked first (`ledger_outstanding`), before any pane reading.
+3. `output_since_submit` must stay under `KICKOFF_TURN_EVIDENCE_BYTES` (4 KiB). A landed prompt
+   runs a whole first turn, and the monitor only looks after `PENDING_IDLE_QUIET` of total
+   silence, so a real turn has painted kilobytes. An eaten one leaves the pane as boot left it.
+   The bar is high on purpose. Too high only declines a needed recovery and falls back to the
+   badge. Too low re-sends a prompt that landed. When the paste went in blind
+   (`ready_observed: false`), growth is reported as `OutputUnattributable`, not `TurnStarted`,
+   because the boot paint explains the bytes equally well. Bias toward the reversible mistake.
+4. `queue::admit`'s byte-identical coalesce, reported from the same critical section that
+   decided it (`AdmitOutcome::coalesced`), so a brief still waiting cannot take two slots. A
+   collapsed attempt counts as not sent and does not spend budget.
+
+The budget is one (`KICKOFF_REDELIVERY_MAX`), for the same reason the heal budget is one.
+
+**Other bounds.** The re-delivery gets the same boot wait (`redelivery_treatment`, +`READY_MIN_WAIT`
+of 1.5 s on a ready pane), because a reader that had not attached would eat it too. Two flags
+are deliberately not copied. `confirm_autopilot` stays false, because a second consent watcher
+would put a stray Enter into the pane. `fresh_kickoff` stays false, so a re-delivery that is
+itself eaten degrades to the badge. There is no re-send loop even with every budget check
+removed. The treatment is a named struct, not a `(bool, bool, bool)`, because the fields share
+a type and have opposite meanings.
+
+**Badge honesty.** Once a re-delivery is admitted, the chip is re-worded to the in-flight form.
+That re-word must survive the next tick. For an eaten prompt the live re-check reads
+`NotHolding` permanently, since the text is gone. `stranded_reword` is the single decision for
+what a live re-check may say. It spares `Exhausted` (the budget arm firing on our own queued
+marker *is* the in-flight state). It spares `NotHolding` and `Unverifiable` while a
+re-delivery is outstanding. Blockers the human can clear (`HumanInput`, `Question`,
+`QueueFull`) still outrank it and are said out loud.
+
+**Supersession (#454).** `deliver_now` records its in-flight delivery before its confirm window.
+When the drainer runs the re-delivery, the old monitor reads `superseded` and exits without
+writing, so it cannot race the recovery it triggered.
+
+**Residual.** The recovery runs from `run_late_confirmation_monitor`, which needs a live
+`AppHandle`. The tests compose the real functions in the monitor's order with only the pane
+readings faked. The wiring line is covered by inspection, not by an end-to-end driver. Verifying
+that a re-delivered brief was *processed* needs processing evidence, which this mechanism does
+not claim.
+
+## The typing hold: a human mid-sentence in the box (#43)
+
+The CLI's input box is a shared resource. A delivery pastes into the pane and presses Enter. If a human is mid-sentence, the paste lands inside their line and the Enter submits the merged text. Two points corrupt input: the first paste and the first Enter. A guard for the retry Enters alone is not enough.
+
+### The hold
+
+`deliver_prompt` holds delivery in two places:
+
+- Before the paste.
+- Again right before the first Enter.
+
+Each hold waits while the pane has seen a keystroke within `USER_QUIET_HOLD` (4 s). The wait has a cap, `USER_QUIET_MAX_HOLD` (90 s), so a long compose session cannot starve the queue. After the cap, delivery goes ahead. The held time is audited as `delivery-held-for-user`. The record carries the `stage` (`pre-paste` or `pre-enter`) and a `capped` flag.
+
+This hold waits out *active* typing only. It releases the moment the human stops. A line the human typed and left sitting is a different case. The box-occupancy gate covers it (#111, see [Delivery confirmation and the paste guards](delivery-confirmation-and-paste-guards.md)).
+
+### Pure decision, exercised loop
+
+`should_hold_for_user(last_input_ms, now_ms, held, quiet_window, max_hold)` is the pure decision. It covers recent typing, quiet, never-typed (`0`), the cap override, the window boundary and clock skew (no underflow).
+
+`hold_until_quiet` is the poll loop that calls it. It is generic over the keystroke source and the timings. `wait_for_user_quiet` is the thin production wrapper. It binds the loop to `PtyManager::last_user_input_ms` and the shipped timings. A test of the pure decision alone is not enough (#40): the loop that calls it must run too. The integration tests in `src-tauri/tests/orchestration/paste_hold.rs` run it. They cover proceed-when-quiet, the starvation cap, and release once the human goes quiet.
+
+### Why not move or steal the human's text
+
+A hold needs no cooperation from the CLI. The alternative is to stash and restore the human's partial input. No portable primitive exists for that. It is also destructive and fragile in a TUI. So the delivery waits instead.
+
+### Limits
+
+- The hold reads keystroke recency, not box content. It does not see a line left sitting after typing stops.
+- Live paste and Enter behavior against a real CLI is validated by hand. Test mode has no real PTY.
+
+## The human-input signal: a sourced bit and a bounded block (#518, #522)
+
+### Problem
+
+A copilot pane showed a badge that claimed a human was typing. Nobody was. The stranded-text self-heal (#510) declined, correctly by its own rule. A false signal became an indefinite hold. Only a physical Enter cleared it.
+
+One writer owns the keystroke-recency clock: `PtyManager::note_user_input`. Every delivery-path consumer reads it back through `last_user_input_ms`. The #499 gate already stopped most phantom stamps. The defect was two other things: some consumers had no bound, and the signal could still be wrong.
+
+### Consumers of the clock
+
+| Consumer | Bounded? |
+| --- | --- |
+| Pre-paste and pre-Enter typing holds (`HeldReason::Typing`) | Yes: `USER_QUIET_MAX_HOLD` |
+| `input_pending` (`HeldReason::BoxOccupied`) | Yes: `HUMAN_INPUT_HOLD_MAX` |
+| Idle tick's quiet clock | Yes (#500) |
+| `human_typed_since` in `flush_stranded_text` | No |
+| `human_typed_since` in `drain_stranded_submit` (the press) | No |
+| `stranded_selfheal_action` and `StrandedBlocker::HumanInput` | No: this was the symptom |
+| `tier1_trusted` (Tier 1 confirmation) | Not applicable: scoped to one delivery |
+
+Each unbounded consumer used the expression `last_user_input_ms > submit_sent_ms`. That expression is a latch. One stamp after our submit holds it true for the whole life of the delivery and its late monitor. The late monitor re-asserts the badge on every poll for up to `LATE_MONITOR_MAX_LIFETIME` (four hours). That is why a wrong signal became an indefinite one.
+
+### Fix 1: source the bit
+
+#499 classifies a write by byte shape. It skips anything that parses as CSI, OSC or DCS. The set of terminal auto-reply shapes is open, and nobody knows which copilot emission recurs mid-session. A better byte filter cannot close an open set. Bracketed paste itself starts with ESC, so a shape filter also misfires on real pastes.
+
+So the frontend states the origin. `src/humanorigin.ts` holds a short-lived latch. It is marked by exactly the call sites that count as a human:
+
+- `term.onKey`.
+- The two `term.paste()` sites.
+- The IME and `insertText` paths (below).
+
+xterm fires `onKey` synchronously before the `onData` it causes. `term.paste()` triggers its `onData` synchronously. So a human write reads the latch still open. A query reply is emitted while xterm parses program output, in a different turn. It reads the latch closed. This is a structural guarantee, not a pattern match against an open set.
+
+The frontend captures the flag at `write()` time. It carries the flag with the data through the ordered writer (`src/ptywrite.ts`). The IPC send lands turns later, and chunking must not make chunk 2 onward look foreign. `write_pty` takes `human: Option<bool>`. Absent means `true`. An unstated origin falls back to the older behavior. That is the safe direction: believing a human typed only makes delivery hold *more*.
+
+The bit is ANDed with the #499 shape gate. It never replaces it. An arrow key still defers nothing.
+
+`note_user_input` and the stamp rule are in the #111 section of the [paste-guards note](delivery-confirmation-and-paste-guards.md). Box occupancy (`input_box_len`, `input_pending`) is deliberately not gated on the origin bit. A query reply already adds a zero delta, so there is nothing to add. Under-counting occupancy is the one direction `box_occupancy_delta` never takes. Reading an occupied box as empty is the clobber #111 exists to prevent. The bound below reads `input_pending` as positive evidence, so that counter keeps the conservative rule alone.
+
+### Fix 1a: the two human paths `onKey` never sees
+
+Two human paths skip `onKey`. This was read from `@xterm/xterm` 6.0.0's own `lib/xterm.js`:
+
+- An **IME commit** is sent from a `setTimeout(..., 0)`. That is a later task than the `compositionend` that caused it.
+- The **`insertText`** path (dead keys, accents, soft keyboards) sends synchronously with no key event.
+
+Both are still structural signals. They are DOM events on the terminal's own textarea. xterm never routes a query auto-reply through that textarea. `panelifecycle.ts` marks from both, in the capture phase on `termEl`, an ancestor of the textarea. Ancestor-capture listeners run before listeners on the target. That order is required for the synchronous path.
+
+It also makes the deferred path subtle. Our listener runs first, so a timer it queues is queued first. Equal-delay timers fire in registration order. A one-hop close therefore beat xterm's send, and every IME commit read as non-human. That removed the protection from the users most likely to have an unfinished composition in the box (#528).
+
+`markDeferred()` therefore closes over **two** timer hops. It schedules the second only after the first has run. The second hop lands in a strictly later round than any send registered during the same dispatch, whichever timer was queued first. The ordering dependency is removed, not inverted. That matters because the order is a consequence of DOM capture semantics, and a later listener change could flip it. If the window is ever mis-sized, it fails toward "human": more holding, never a clobber.
+
+A test with manual timer queues cannot see this class of bug. The tests in `test/humanorigin.test.ts` pin the ordering with real timers and a racing timer registered after the mark.
+
+### Fix 1b: the input vectors are checked
+
+"One function marks every vector" is a convention. A tripwire makes it executable (#570). `test/inputvectors.test.ts` scans `src/` for five call shapes: an explicit `.paste()`, an `onKey` handler, `writePty` going through the ordered writer, `writePty` carrying its origin argument, and `onData` consulting the latch. It names the offending `file:line` and what is unsafe about it. Comments and literals are stripped first. Most hits in `src/` are prose about these shapes.
+
+It is a tripwire, not a proof. It knows today's shapes. A new xterm API or a raw `invoke("write_pty")` is not in its table. The last test asserts that every rule still matches real code, so a rule that drifted from the code cannot report green about a file it no longer reads. No product assertion backs it. `createOrderedWriter`'s `write(data, human = true)` defaults to human on purpose, so an assertion there would fire on the documented safe default and not on the defect.
+
+### Fix 2: bound the block
+
+One pure function, `human_input_block(last_user_input_ms, submit_sent_ms, box_pending, now_ms, bound_ms)`, replaces every inline derivation. It returns three values: `None`, `Blocked` and `BoundedOut`. A release is then auditable and never silent. The audit record is `human-input-block-released`, with the reason `human-input-block-bound`.
+
+| Order | Condition | Result |
+| --- | --- | --- |
+| 1 | No stamp after our submit (`tier1_trusted`) | `None` |
+| 2 | `box_pending` is true | `Blocked`, however old the stamp |
+| 3 | `bound_ms == 0` | `Blocked` (a zero disables the bound) |
+| 4 | Stamp older than `bound_ms` | `BoundedOut` |
+| 5 | Otherwise | `Blocked` |
+
+`HUMAN_INPUT_BLOCK_BOUND_MS` is ten minutes. It is sized against the longest legitimate window in the delivery machinery. The whole worst-case hold chain is well under it, so the bound cannot elapse inside a live delivery attempt. It can only fire on a pane that has sat still.
+
+This is #500's rule applied a third time: a suppression driven by a fallible signal must be bounded, because nothing else will ever clear it. It differs from #500 in one way. #500 releases on elapsed time alone. This bound releases only on **positive evidence**. `box_pending` outranks the bound, so the block never times out while a single human-typed character is outstanding. That ordering is the safety contract. Row 2 above row 4 is table-tested, because reordering them is how this becomes a bug that presses Enter over someone's half-written line.
+
+The bound does not weaken #510, #451 or #420. Once the block releases, the decision falls into the existing `box_holds_paste` arm of `stranded_selfheal_action`. That arm already means "deliver if the box is unchanged". If our text is still at the tail, there is nothing of the human's to merge with. Any other reading ends in a badge (`NotHolding`, or `Unverifiable` where the box could not be read), never a blind Enter. `drain_stranded_submit` derives the block through the same helper. A marker admitted under one rule and pressed under another would never fire.
+
+**No per-group setting.** The bound cannot release without evidence that nothing is left to clobber. No setup has a more correct second value. A knob with no correct second setting only ever gets set wrong.
+
+### Test seam
+
+`PtyManager::set_user_input_ms_for_test` back-dates the real field the real readers read. Tests then drive the production path with the production clock and the shipped bound. Without it, the only way to reach a stale block is to wait ten minutes.
+
+### Residual
+
+- The copilot-specific OSC 10/11/4 reply shapes cannot be reproduced headless. `@xterm/headless` has no renderer or theme service to answer them, and no `onKey`. That is also why `onKey` is safe. `test/xterm-humaninput.test.ts` pins the general form with a Device Attributes query. The copilot shapes stay a live hand check.
+- The bit is only as good as the frontend's own vectors. A future input path that reaches `writePty` without going through `markFirstInput()` would arrive marked non-human. That is the unsafe direction for this one signal. This is why both marks hang off that one function.
+
+## An idle pane is not a stranded one (#522)
+
+The late monitor announced "the prompt may be sitting unsubmitted in its pane" about a pane that had finished its turn and gone idle. The monitor knew only that no `PromptSubmit` hook record had appeared. Copilot never produces one, and a claude pane can miss it. The monitor read that absence as a strand. Each false alarm sends the reader to `get_output` (the #520 token flood on an animated pane). It also invites a duplicate re-send, the loop #451 and #510 exist to prevent.
+
+`unconfirmed_disposition` samples structural state before the notice. It reuses existing seams and infers nothing from output bytes. "Sitting unsubmitted" means one of two things: our text is still identifiable at the box's tail, or the human's characters are outstanding. Neither one means the pane is done.
+
+- **A reading, not a bool (#559).** The first input is a `BoxReading`. Silence is justified only by a box Orrerix actually read. A tail shorter than the paste it looked for (`BoxReading::Unverifiable`) notifies. Only an observed `NotHolding` can reach `IdleAuditOnly`.
+- **"CLI at rest" is a precondition, not an input.** `late_monitor_tick` returns `DeclareFailed` only when the pane has been quiet long enough. A pane mid-turn keeps `output_total` creeping, spinner and statusline frames included (#480). Taking "at rest" as a parameter would let a caller assert a state the code around it cannot produce.
+- **It does not mark the delivery confirmed.** An idle reading is good enough to withhold an alarm. It is not good enough to assert a landing. Leaving the ledger unconfirmed keeps every downstream behavior the same, including the residual that `should_flush_before_paste` already accepts. A false "unconfirmed" there is safe: the flush Enter lands on an empty box and does nothing.
+- **Nothing survives a restart.** The decision reads live pane state. A restart destroys the pty, so there is no delivery left to judge.
+- **Coalescing.** An idle pane writes a `delivery-unconfirmed-idle-pane` audit record and no actionable notice. A burst of 17 false alarms in one day collapsed to zero at the source. Genuine strands notify once per pane. The notices are also coalesced per pane (#539): the first alarm after a flush re-arms.
+
+Test seams are the same back-dating idea as above. They set the real fields the real readers use.
+
+## An empty box is two panes, and silence needs evidence (#585)
+
+### Problem
+
+`BoxReading::NotHolding` on a quiet pane means our text is not at the box's tail and no human characters are outstanding. Two different panes produce that reading:
+
+- The CLI **consumed** our text, ran its turn and returned to rest. An alarm here is noise (#522).
+- The paste was **never accepted**. Either the CLI's stdin reader had not attached, or an Enter landed while the CLI was busy and was dropped. The box is equally empty. This one is a *lost message*.
+
+#522 modelled only the first case. Its `DeclareFailed` return sat about ninety lines above the `NotHolding` test that gates the lost-kickoff recovery (#517). The recovery was reachable only on a coincidence unrelated to whether a brief had been lost.
+
+### It never fired
+
+Across the whole recorded audit history of the group that filed #585, `kickoff_recovery_action` produced zero `kickoff-redelivered` rows and zero `kickoff-redelivery-skipped` rows. The same history held 13 `delivery-unconfirmed-idle-pane` records and 3 fresh kickoffs whose submit was never confirmed. The feature was dead code from the day it shipped, and nothing in the log said so.
+
+| Measure (one live session) | Value |
+| --- | --- |
+| Deliveries that failed submit-confirm | 420 of 2070 (20.3%) |
+| Fresh kickoffs that failed submit-confirm | 3 of 12 (25%) |
+| One agent idle after a lost kickoff | 11 minutes |
+
+Two other agents had a follow-up brief eaten with no badge, notice or recovery. #559 had fixed only the `Unverifiable` half. The early return still swallowed `NotHolding` plus idle, the common case.
+
+### The fix: one evidence bar for the silence
+
+`unconfirmed_disposition` takes a `turn_evidence` input. It means the pane produced `KICKOFF_TURN_EVIDENCE_BYTES` (4 KiB) of output since this delivery's own Enter. The `NotHolding` cells now split on it:
+
+| `reading` | `box_pending` | `turn_evidence` | Result |
+| --- | --- | --- | --- |
+| `Holds` | any | any | `Notify` |
+| `Unverifiable` | any | any | `Notify` (#559) |
+| `NotHolding` | true | any | `Notify` (but see below) |
+| `NotHolding` | false | true | `IdleAuditOnly` (#522's silence) |
+| `NotHolding` | false | false | `EatenNotify` (#585) |
+
+`EatenNotify` does not return early. It falls through to the notice, the attention badge and `kickoff_recovery_action`. That recovery stays bounded at `KICKOFF_REDELIVERY_MAX = 1` and keeps every one of its declines, `NotAKickoff` included.
+
+**Same bar, safer use.** This is the bar that already gated the far more dangerous decision, re-sending text into a live pane. Authorizing a *notice* is strictly safer than authorizing a *re-delivery*. So the argument runs one way only. Nothing here loosens the re-delivery condition, adds a blind re-send or widens who may be re-delivered to. A lost non-kickoff delivery still declines as `NotAKickoff` and goes back to its sender.
+
+Both call sites read one `turn_evidence` binding, computed once per tick. The two decisions cannot disagree about the same question.
+
+**What this does not re-open.** An agent that finished a turn and went idle has turn evidence by construction. The monitor looks only after `PENDING_IDLE_QUIET` (60 s) of silence, and a turn that happened has painted kilobytes by then. It still takes `IdleAuditOnly`. Only deliveries with less than a turn's output since our Enter, and no text in the box, newly speak up. That is not a finished pane under any reading.
+
+**An agent-activity input (#539).** The `box_pending` cell also takes an `agent_acted` input: the agent's own tool call reached Orrerix after the delivery settled. It is stronger than output bytes, because it proves the agent's own code ran. It reaches only the `box_pending` cell, where it also needs `turn_evidence` and a delivery that is not a recoverable kickoff. It never reaches the two empty-box cells. An agent that calls a tool while our paste is missing is a symptom of the eaten delivery, not evidence against it. The two signals combine as evidence-OR in that one cell. Their records stay apart: `delivery-unconfirmed-agent-active` for activity and `delivery-unconfirmed-idle-pane` for an idle pane.
+
+### An honest notice
+
+The older notice says the prompt "may be sitting unsubmitted in its pane". For an eaten delivery that is false. We looked, and the text is gone. A reader who follows it runs `get_output`, sees an idle pane and concludes nothing is wrong. That is how #585's two live losses were misread. The pre-emptive re-sends such a misreading invites are the #455 duplicate-kickoff class. So an eaten delivery has its own wording (`delivery_eaten_notice`). It says what was observed. It names the idle pane the reader is about to see, so the idle pane is not read as a refutation.
+
+### The audit records the evidence with the silence
+
+- `delivery-unconfirmed-idle-pane` carries `output_since_submit` and `turn_evidence_bytes`.
+- The eaten case has its own `delivery-eaten` action. `delivery-unconfirmed-notice` carries an `eaten` discriminator.
+
+"How often is a delivery eaten?" is now a question for the log, not for the code.
+
+### The precedence is a value
+
+Every decision involved was correct and tested on its own: `unconfirmed_disposition`, `stranded_selfheal_action` and `kickoff_recovery_action`. What failed was the *order* they ran in. The order existed only as control flow inside the late monitor, which no test can run (it needs a live `AppHandle` and a real `PtyManager`).
+
+The wiring test for #517 hand-composed the two decisions in the order its author believed the monitor used. It passed for two releases while the shipped monitor returned before the second step. A test that *is* the composition cannot see that the real composition differs.
+
+The arm's precedence is therefore a pure function: `failed_arm_route(UnconfirmedDisposition) -> FailedArmRoute`. It is total over the disposition enum. Adding a variant without deciding its route is a compile error. "An eaten paste reaches the recovery; an idle pane does not" is now a property a test reads off a function.
+
+This does not make the late monitor executable in a test. The arm could still ignore the route it computes. The change closes the one hole that opened: an ordering that nothing could assert.
+
+No queue mutation is involved. The recovery reaches the queue only through `enqueue_text`'s front door, which owns its own persistence.
+
+## Evidence about the agent in the unconfirmed-delivery detector (#539, #546)
+
+### Problem
+
+The unconfirmed-delivery detector (`unconfirmed_disposition`) once read only the box. #522 let it see an idle pane. #559 let it admit that it could not read the box. Nothing in the decision knew whether the *agent* had done anything.
+
+A pane whose agent had reported and pushed within the same minute could still draw "the prompt may be sitting unsubmitted in its pane". The cause was `input_pending`. That counter is known to stay above zero over an empty box (a bare ESC, a TUI line-clear, a CLI that consumed the line). It had no second opinion. One observed session drew about 28 such alarms. Each cost a reader a turn plus a read of the pane.
+
+The second opinion is `agent_acted_since`. It reads the **agent activity clock**.
+
+### What the activity clock is
+
+- One call site stamps it: the `tools/call` arm of `mcp::dispatch`, through `note_agent_ack`. Every Orrerix MCP tool call counts, with no per-tool opt-in. A solo pane's Orrerix tools (board, questions, to-do, channels) go through the same funnel.
+- It stamps before the tool runs. A call that fails with `permission denied` still proves the agent is alive.
+- It is monotone (`max`, never a bare assignment). No later caller can rewind it and erase another consumer's evidence.
+- `0` means "never called". A zero stamp can never satisfy a real `since_ms`.
+- **It means: the agent's own code path ran.** A live process authenticated with that pane's token and called a tool. It does not mean the pane painted. Terminal output is deliberately not part of it, because Orrerix's own paste echoes back and status-line and spinner frames never stop (#480).
+- A pane that has no Orrerix tools enabled never stamps the clock. For such a pane the detector keeps its box-only behaviour.
+
+### Precedence table
+
+#585 split the `NotHolding` row by turn evidence. #539 split it again by box state. The merged table is below. Each row states the answer for `NotHolding`. `Holds` and `Unverifiable` always give `Notify`.
+
+| `box_pending` | `turn_evidence` | `agent_acted` | `kickoff_recoverable` | result |
+| --- | --- | --- | --- | --- |
+| `true` | `true` | `true` | `false` | `ActiveAuditOnly` (#539) |
+| `true` | `true` | `true` | `true` | `Notify` (first-brief veto) |
+| `true` | otherwise | | | `Notify` |
+| `false` | `true` | not read | not read | `IdleAuditOnly` (#585) |
+| `false` | `false` | not read | not read | `EatenNotify` (#585) |
+
+`agent_acted` is **structurally absent** from the `box_pending: false` rows. That absence is the load-bearing half of the merge.
+
+- `Holds` is a direct observation that our text sits unsubmitted. An agent that is busy for some other reason must not silence a strand Orrerix can see.
+- `Unverifiable` stays untouched. Activity is evidence about the agent, never a reading of the box. Silence drawn from it would repeat the #559 defect: silence drawn from a pane that was never consulted.
+
+### Why AND, not OR
+
+#585 predicted that #539 would compose as "any independent sign that the agent acted justifies silence". That is wrong, and the difference sits in the cell #585 protects. A tool call is a sign that the agent's process is alive. It is not a sign that the agent acted on *our delivery*. An agent whose paste was eaten still calls Orrerix tools, for example to report that it has no task yet. Under OR, that report would silence the alarm for the very paste the agent never received.
+
+So both rules are restrictions:
+
+- `agent_acted` is read **only** in the `box_pending` cell. The `IdleAuditOnly`/`EatenNotify` split is #585's alone.
+- Inside that cell it needs `turn_evidence` too. Silence requires two independent post-submit observations: the pane painted a turn since our Enter, and the agent reached Orrerix after the settling floor. Neither can manufacture the other.
+
+### A first brief vetoes the silence
+
+A fresh pane's first brief can be recovered by re-delivery when it is lost (#517). An agent whose brief never arrived is the agent that calls an Orrerix tool anyway, to announce that it is idle. On that delivery an activity stamp fits "the brief was eaten" as well as "the brief landed". It points at nothing. So `kickoff_recoverable` always takes the unchanged `Notify` path.
+
+### The settling floor
+
+`UNCONFIRMED_ACK_SETTLE_MS` is measured from `submit_sent_ms`. That stamp is taken just before the first Enter. The floor is the sum of `SUBMIT_CONFIRM_WINDOW` and the `SUBMIT_RETRY_DELAYS` tail (7.6 s). It charges only for the part of the submit machinery that can still press Enter. The earlier stages (typing, the paste-to-Enter gap, the wait for quiet) are already spent.
+
+An integration test asserts the shipped value against its own stage-by-stage derivation, so drift shows.
+
+**What no constant bounds.** An agent in the middle of a turn when our Enter lands can make calls that belong to its *previous* turn for as long as that turn runs. This is minutes, not milliseconds. It is why the activity input governs only the one arm where the box was independently seen to be clear.
+
+### The suppression has a bound
+
+A suppression driven by a fallible signal must be bounded. This one has no state to bound. It is a one-shot decision taken against a **positive** stamp that must already exist. It is not a hold waiting for a condition to clear. No stamp means no suppression. Nothing here can wedge, because nothing waits.
+
+`failed_arm_route` is total over the disposition. A new variant must be routed on purpose (`ActiveAuditOnly` gives `QuietStop`) and cannot fall through a wildcard into an escalation. Two reasons to be silent write two audit actions, `delivery-unconfirmed-idle-pane` and `delivery-unconfirmed-agent-active`. Which evidence silenced the alarm stays greppable.
+
+### Coalescing the alarms that remain
+
+Two deliveries to one pane can each declare failure within one `LATE_MONITOR_POLL` of each other. Supersession retires the older monitor only at its next tick. Each used to be its own alarm asking the same question.
+
+`notify_unconfirmed_delivery` now buffers into a bucket keyed by `(group, agent, eaten)`. The alarm that *creates* the bucket arms one `UNCONFIRMED_NOTICE_COALESCE_WINDOW` timer (15 s, three poll periods). Joiners never re-arm it. A pane that keeps failing cannot extend the window one delivery at a time. The flush writes one `delivery-unconfirmed-notice` line that names every constituent.
+
+| Rule | Reason |
+| --- | --- |
+| `eaten` is part of the **key**, not a field on the batch | "was LOST, re-send it" and "may be sitting unsubmitted" are different claims. One line cannot be true of both. A pane that raises both kinds pays two lines. |
+| Delivery id = `submit_sent_ms` | It is the identity the ledger and the supersession check already use. Every delivery has one, queued or not. The same value is `delivery_id` on `delivery-failed-idle`, `delivery-unconfirmed-idle-pane`, `delivery-unconfirmed-agent-active` and `delivery-unconfirmed-buffered`. |
+| The id list is capped (`UNCONFIRMED_NOTICE_IDS_MAX`, 8) | A notice is itself text. The audit record keeps every id. |
+| `should_notify_unconfirmed` (confirmed or not) is checked when the alarm is raised | It is a per-delivery fact. |
+| The paused-group gate is checked again at flush (#532) | A window is 15 s in which the human can pause. The suppression audit names every id it swallowed (#445). |
+| The audit line is written even though no pane reads the notice | The notice has no recipient pane. The audit line is the record. It carries `eaten`, so "how often is a delivery eaten?" stays greppable. |
+| The coalescer adds no queue mutation | The mutation-site table in `delivery-queue.md` does not change. |
+
+### The window must be able to give an alarm back
+
+A delay creates an ordering that did not exist before it. `late_monitor_tick` checks the hook match *before* `already_failed`. A late `promptsubmit` record after a failure is a first-class outcome (`Confirm { correction: true }`). The monitor keeps polling, so two or three such ticks fall inside one 15 s window. Without a fix, the correction ("it landed") would overtake the alarm ("unconfirmed"), and a reader would see them backwards. That is a new false alarm made by the mechanism that removes false alarms.
+
+`MonitorAction::Confirm` therefore **retracts** the id from the bucket (`retract_unconfirmed_delivery`). It retracts and does not re-read at flush time, because `last_delivery` keeps one outcome per pty, not one per delivery id. For a multi-id batch no ledger can answer "is id N still unconfirmed". The path that learns an id resolved is the only path that knows which one.
+
+- A flush removes the whole bucket. An id still in it has provably not been announced. "Withdrawn" and "never announced" are the same fact. A withdrawn id therefore also skips its correction notice. A correction refers to an alarm the reader has seen.
+- An id whose notice already went out cannot be withdrawn. It still gets its correction.
+- Emptying a bucket drops the key. The armed timer then fires into nothing. A later alarm opens a fresh bucket. The worst case is an alarm sooner than a full window. It is never a lost or false alarm, and never permanent silence.
+
+### Two residuals, accepted
+
+- **A restart inside the window drops the buffered alarms.** The bucket is in memory and the timer is a detached thread. A startup sweep that re-announces every `delivery-failed-idle` would be wrong, not only costly. A restart destroys the pty, so there is no pane left to read and nothing left stranded. The same argument is why `StrandedSubmit` markers are never replayed. What the lost buffer owes is a record, and `delivery-unconfirmed-buffered` already writes one per id, with `delivery_id` and `window_ms`.
+- **A pause-suppressed batch is not folded into the resume notice for suppressed payloads (#569).** That notice covers payloads the sender was told `Ok` about that then ceased to exist. An unconfirmed alarm is Orrerix's own observation, not lost work. It was taken when the pane looked idle with our text at the tail. After an arbitrary pause that reading is stale in the way #532 forbids acting on. The standing net is right: the pane's next delivery re-derives the box state and flushes stranded text that is really there. The `notice-suppressed` audit line names every swallowed id meanwhile. A re-alarm at resume would need its own decision, and it must re-observe the pane, never replay the old reading.
+
+### Liveness is not a read (#546)
+
+A surface that reports a resolved re-grounding names what was proven, never what was hoped. The code keeps this vocabulary in `ReinjectAck`:
+
+| Evidence | What it is | What it proves | What it does not prove |
+| --- | --- | --- | --- |
+| `Delivered` (wire `"delivery"`) | Our submit sampler watched the Enter land | The text reached the input box and was submitted | That the agent read it |
+| `LivenessOnly` (wire `"activity"`) | The agent's own tool call after the settling floor | The agent is alive and executing | That the paste arrived, or that it was read |
+
+Neither proves a read. #546 weighed three ways to prove it and declined all three under standing constraints. An acknowledgment marker makes the feature a two-party protocol that every agent CLI must join. Correlating the stamp with the paste content is the heuristic inference that #112 removed. The honest close is the one an audit record can support: say what was observed.
+
+Decisions that still hold:
+
+- The wire values name the evidence *source*, which was always true. What was wrong was the claim wrapped around them. Keep the values so saved audit queries still work.
+- Two audit actions, not one action with a field. "We watched our Enter land" and "the agent is alive" are different observations. An action name is what a reader greps, counts and alerts on. Counting `-confirmed` lines must not count liveness closes.
+- No label may use "ack" for the liveness arm. On that arm the agent acknowledged nothing.
+- An under-report is deliberate. When liveness resolves a phase, a later confirmation is never observed, so the record says `activity`. The record errs toward the weaker claim, the only direction an honest record can err.
+- A negative control is load-bearing. A mutation that relabels every resolution as `LivenessOnly` leaves the liveness-arm tests green. Only the delivery-arm tests redden. Do not delete them as restatements.
+
+`ReinjectAck` has no production writer today. The type keeps the vocabulary and the wire values in one place for any future consumer.
+
+### Coverage
+
+- `a_pane_whose_agent_kept_working_is_busy_not_unconfirmed` pins the live shape. With no stamp the old behaviour holds exactly, so a fix that suppressed without a stamp fails.
+- `activity_never_outranks_evidence_that_points_the_other_way` walks every arm that activity must not govern, both `Unverifiable` cells included.
+- `activity_inside_the_settling_floor_is_the_previous_turn_talking` pins the floor from both sides, plus the never-called seed.
+- `boxscan.rs` pins that the eaten and the unconfirmed wordings differ. The coalescer and the retraction have no dedicated integration test at head. The `delivery-unconfirmed-buffered` and `delivery-unconfirmed-retracted` audit lines are their record.
+- The notice wording still names a `get_output` read of the pane. No Orrerix tool of that name is offered to a solo pane. The audit line is the only reader of these notices.
+
+## A notice the pane cannot take is a fact Orrerix can see (#590)
+
+### Problem
+
+A queued `[orrerix]` notice is delivered by typing into a pane. A pane in the middle of a turn cannot take a delivery. A turn can therefore wait on a resolution that is queued behind the turn itself.
+
+Observed case (PR #577): an agent registered a CI watch, which was right. It also blocked its turn on a shell wait for checks on its new head. Two merges had landed underneath it, so the PR was `CONFLICTING`. GitHub makes no check suites for a PR with no clean merge ref, so the shell wait was on an event that could not happen. The "watch conflicting" notice sat in the queue behind the blocked turn. The one channel that could break the deadlock was the one the deadlock blocked. It cost more than 20 minutes and ended when a human read the pane.
+
+**Layer 1** is a rule for the agent: register the watch, end the turn, act on the notice. **Layer 2** is the observation an agent cannot make about itself. From the host side the state is fully visible.
+
+### Why the earlier escalation did not cover it
+
+The hold was already detected. `hold_escalation_step` opens a per-pane hold episode (#560) and escalates at `QUESTION_HOLD_STALE_AFTER` (10 min). Its channels are the held chip and the attention badge. Both reach a human at the window. An unattended pane has no such reader. The other channel is `queue::still_queued_notice` at 30 minutes (`QUEUE_STILL_QUEUED_NOTICE_AFTER`). On this timeline it never fired. Had it fired, it would have said "nothing lost, delivers automatically once clear". That is true of a queue in general and wrong for a pane that cannot clear itself.
+
+### The gate: the held payload is Orrerix's own notice
+
+`queue::is_loomux_notice` needs **both** halves. Each covers the other's blind spot.
+
+| Half | Alone it | Why |
+| --- | --- | --- |
+| `from` is the host actor | over-matches | A kickoff brief has the same sender and is *work*. It has its own recovery (#517, #585). A stale hold on work is an ordinary busy pane, already served by the chip and the badge. |
+| Payload leads with the notice marker | under-guards | Agent text is relayed verbatim. A marker row is evidence that someone wrote a notice-shaped row, never proof that Orrerix wrote this one. |
+
+Together the answer rests on a field an agent cannot set and a prefix Orrerix always writes. The match accepts every spelling of the marker and the sender. A queue survives a restart, and a persisted entry from before the rename still carries the legacy forms. Those are the stuck notices this diagnosis is for. `a_notice_queued_before_the_rename_is_still_recognised_as_ours` pins both halves on one entry. `queued_notice_count` counts them. A `StrandedSubmit` marker carries no text and is never a notice.
+
+### The diagnosis: who is holding the pane
+
+The two hold reasons (`box-occupied`, `question`) do not separate cases that need opposite responses. A human's half-written line means wait, because a person is right there. A CLI's own turn state means do not wait, because the pane will not clear until that agent's turn ends. `undeliverable_cause` decides, in this order:
+
+1. **`QuestionOnScreen`** first. A rendered dialog is a direct observation, not an inference from absence. It also covers the keystroke signal's blind spot. `last_user_input_ms` is stamped only for keystroke-like input (#496). Arrow keys and menu navigation classify as `Neutral` and never stamp it. A keystroke-first order would report a human in a menu as a pane in a turn.
+2. **`HumanTyping`** when a keystroke landed at or after the hold episode opened. The test compares with the episode, not with a fresh window. "Has a human touched this pane at any point in the whole time it has refused our delivery" needs no new constant. "Recently" would need one.
+3. **`PaneMidTurn`** otherwise. This is negative evidence ("not a human") plus the box reading. It is not proof that a turn runs, because `input_pending` can stay above zero over an empty box. The notice states its evidence (no human keystroke since the hold began). Every response it invites is correct under both readings: read the pane, do not wait on it.
+4. **`Unknown`** when the pty is gone or no gate is attributed. It is named so a notice never claims a cause it did not observe.
+
+The notice is one marker-led line (`undeliverable_notice`), so the notice mask can claim it. `the_undeliverable_notice_is_one_marker_led_line_that_names_the_pane_and_the_cause` pins the shape.
+
+### One report per hold episode, with its own flag
+
+`HoldEpisode::notice_reported` is its own field. It does not read `badged`. The two come apart in both directions:
+
+- A badge raise sets `badged`, and `held_escalation` then returns `None` for the rest of the episode. Sharing the flag would mean no report after the bound is crossed.
+- A badge raise that is declined (another mechanism owns the badge) leaves `badged` false, and `Badge` returns on every poll. Sharing the flag would mean a repeat report every poll, on the pane with the most wrong with it.
+
+The badge is the human's channel. This report has another reader. They fail independently and need separate state.
+
+**The poll that reports claims the flag, never a poll that only looked.** An early version claimed the flag first and lived inside the `Badge` arm. Two defects followed. An episode that crossed the bound holding only *work* spent its only report. And in the usual configuration, where the raise succeeds, no later poll returns `Badge`, so nothing looked again. A notice that joined an already-held pane stayed silent for as long as the hold lasted.
+
+The rule now:
+
+- The call is keyed on `hold_bound_elapsed`, outside the `Badge` arm.
+- `note_undeliverable_notice` runs three steps in order. It reads the flag. It reads the queue snapshot, only while the episode is unreported. It claims the flag, and only when it is about to report.
+- Re-asking on every poll costs one flag read after a report. Before a report it costs one flag read plus a snapshot of at most `QUEUE_MAX_PER_PANE` entries, on a thread that already polls the pty.
+- The queue is resolved after the agents map and read through `queue_snapshot`, in the repo's lock order (agents first, then queues).
+
+### Channel and record
+
+- The `notice-undeliverable` audit line carries `to`, `pty`, `minutes`, `notices`, `depth`, `cause` and `blocked_on`. It is written first and unconditionally. The durable record never depends on a delivery that can itself be refused.
+- No pane notice is sent. Nothing is enqueued for the blocked pane on any path, so the report cannot queue behind the block it reports. It cannot re-trigger itself, because the one-shot is spent.
+- This is not a front-door refusal (#579). A refusal returns before the queue sequence number is taken, so it has no id and no queue entry. This case needs the opposite: a payload that is queued, holds an id and cannot land. A delivery is in exactly one of the two states.
+- Audit volume is small. It is one line per stuck-pane incident, because an episode ends only when the pane accepts a delivery. A pane stuck for an hour still writes one line.
+
+### Residual
+
+- A *second* notice that joins a pane whose episode has already reported gets no report of its own. One per episode is the bound.
+- `PaneMidTurn` stays an inference from absence. The wording states the evidence and claims no more.
+
+## Composed-screen capture: the token flood and the replay (#520)
+
+### Problem
+
+The raw pty ring was read by deleting the escape sequences (`strip_ansi`) and then collapsing *consecutive identical* lines. A CLI that redraws whole lines works with that. A modern TUI does not. Claude Code v2.1.x was the worst case seen live: a 30-line read returned about 12k tokens of animation residue. Two reads cost about 24k tokens, 15% of a fresh compact.
+
+The line collapse could never catch it. Three structural reasons:
+
+- The TUI repaints **partial lines** by cursor address. With the escapes gone, consecutive frames join into one growing string. There are no two lines to compare.
+- The status verb cycles and a token counter ticks. Even a full-line repaint is never byte-identical. A stable-core trick that strips one leading glyph and one trailing group finds no stable core.
+- The input box holds the delivered prompt and sits inside the repainted region. The prompt text multiplies 5 to 10 times in one capture.
+
+Tuning the dedup cannot fix this. The axis is wrong. Deleting escapes throws away the one fact that makes the stream readable: **where each write landed**.
+
+### Decision: replay, do not dedup
+
+`termgrid` (`crates/loomux-engine/src/termgrid.rs`) is a small VT replay with no dependencies. Feed it the raw ring and the pane's real geometry. It returns the composed screen. A redraw is noise only because it overwrites something. Replaying the writes makes the overwrite happen, as in the human's terminal. Three hundred spinner frames painted over each other become the one frame that is there.
+
+The module knows only ECMA-48. It knows no spinner, verb or CLI vocabulary, so a CLI Orrerix has never seen gets the same treatment. For that reason a similarity-based frame collapse was not added on top. It would bring back the over-collapse risk that an earlier review round spent its time closing, for output that is already one screen.
+
+### Deliberate limits
+
+- **Not a terminal emulator.** Colour, character sets, mouse and bracketed-paste modes are parsed only far enough to skip. Faint and inverse are the one exception. They are recorded per cell and read only through `render_visible_styled` (#3426). `render_screen` and `render_visible` are unchanged by them. A double-width glyph takes one cell here and two in the pane. That is cosmetic for a monitoring read.
+- **Replay starts blind.** The ring is a 256 KB tail, so replay begins mid-stream on a blank grid. Absolute-addressed paints land right. A relative move off the top edge clamps.
+- **A malformed UTF-8 byte costs exactly one byte, then replay resyncs.** The ring boundary often falls mid-codepoint. Skipping the width the lead byte claims would eat valid characters behind one bad byte, at the head of nearly every capture. `get_output_grid_resyncs_after_a_malformed_utf8_byte` pins this.
+- **Scrolled-off rows evict from a `VecDeque` at the oldest end.** A pane that spams bare newlines cannot cost O(cap) shifting per row. `MAX_HISTORY_ROWS` (4096) bounds the history.
+- **The grid has a hard ceiling** (`MAX_COLS`, `MAX_ROWS`). A resize races the read, and a nonsense size must degrade instead of allocating.
+- **The alternate screen is parked, not cleared.** A pager that exits leaves the pane as the human sees it. `render_screen` shows the parked screen on purpose, for a reader who wants context. It is by definition not displayed.
+- **Geometry.** `DEFAULT_COLS` and `DEFAULT_ROWS` (80x24) are the ANSI default for a reader that has no size. A wrong width only re-wraps prose. A guard that decides on the screen requires the real size and never defaults (#534).
+
+### Who reads what
+
+| Function | Returns | Used for |
+| --- | --- | --- |
+| `render_screen` | History rows, then on-screen rows | A reader who wants context. No production caller at head. Tests pin it (`output_grid.rs`). |
+| `render_visible` | Only the rows now on screen. History is dropped as it scrolls, never kept and filtered. | Guards that decide from "is X still rendered": the question guard (#534) and the ready-screen reading. |
+| `render_visible_styled` | The same rows with faint and inverse per cell | The placeholder reading of an empty input box (#3426). |
+
+Do not point a detector at `render_screen`. An answered question that scrolled off stays in its history half, and the detector would keep matching it. That is the raw-ring bug with extra steps. The two readings are separate functions so that no caller has to remember to slice history off. See [the question guard reads the composed screen](delivery-confirmation-and-paste-guards.md) for the release rule.
+
+### Blast radius
+
+`strip_ansi` is unchanged. It still serves the plain-text callers: the box-holds-paste check, the compact and menu detectors and the confirmation sampling. The replay changes what a reader sees. It never changes what the box checks decide.
+
+A reply that returns pane text to an agent must also be bounded in bytes, not only lines (#520). `lines` limits distinct content lines. A 200-column build log can put several KB on one line, and no redraw collapsing bounds that. At head no Orrerix tool returns a pane's output to an agent. The replay serves the guards above. The rationale holds for any future reader of the ring.

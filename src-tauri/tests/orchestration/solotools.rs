@@ -13,6 +13,13 @@ use loomux_lib::orchestration::{group_id_for_repo, solo_group_for_cwd, solo_repo
 /// its surface.
 const SOLO_GATE: &str = "is not on a standalone pane's surface";
 
+/// Tool names the removed orchestration tiers used to list; the gate refuses every one.
+const REMOVED_TOOLS: [&str; 15] = [
+    "spawn_agent", "send_prompt", "kill_agent", "report", "list_agents", "get_state", "set_state",
+    "queue_merge", "drive_review", "drive_plan", "message_orchestrator", "notify_when",
+    "post_issue_comment", "group_usage", "read_playbook",
+];
+
 /// The surface, spelled out in the test too: it is the contract, and a list
 /// read back out of the code under test would only agree with itself.
 const SOLO_SURFACE: [&str; 19] = [
@@ -39,7 +46,7 @@ const SOLO_SURFACE: [&str; 19] = [
 
 /// `<parent>/<name>` with a `.git` directory: a repository as far as the
 /// minter reads one.
-fn repo_dir(parent: &Path, name: &str) -> PathBuf {
+pub(crate) fn repo_dir(parent: &Path, name: &str) -> PathBuf {
     let p = parent.join(name);
     fs::create_dir_all(p.join(".git")).unwrap();
     p
@@ -81,7 +88,7 @@ fn id_of(dir: &Path) -> String {
 
 /// Mint a claude solo pane in `cwd` and bind it to a fake pty, as the
 /// launcher's round trip does. Returns `(agent id, group, caller)`.
-fn spawn_solo_in(reg: &OrchRegistry, cwd: &Path, pty: u32) -> (String, GroupId, Caller) {
+pub(crate) fn spawn_solo_in(reg: &OrchRegistry, cwd: &Path, pty: u32) -> (String, GroupId, Caller) {
     let prepared = reg.solo_prepare("claude", &cwd.to_string_lossy(), "solo pane").unwrap();
     let id = prepared["agent_id"].as_str().unwrap().to_string();
     let group = parse_gid(prepared["group"].as_str().unwrap());
@@ -92,19 +99,19 @@ fn spawn_solo_in(reg: &OrchRegistry, cwd: &Path, pty: u32) -> (String, GroupId, 
 }
 
 /// Call one tool through the REAL dispatch. Returns `(is_error, text)`.
-fn solo_call(reg: &OrchRegistry, c: &Caller, name: &str, args: Value) -> (bool, String) {
+pub(crate) fn solo_call(reg: &OrchRegistry, c: &Caller, name: &str, args: Value) -> (bool, String) {
     let out = dispatch(reg, c, "tools/call", &json!({ "name": name, "arguments": args })).unwrap();
     let text = out["content"][0]["text"].as_str().unwrap_or("").to_string();
     (out["isError"] == json!(true), text)
 }
 
-fn solo_ok(reg: &OrchRegistry, c: &Caller, name: &str, args: Value) -> String {
+pub(crate) fn solo_ok(reg: &OrchRegistry, c: &Caller, name: &str, args: Value) -> String {
     let (err, text) = solo_call(reg, c, name, args);
     assert!(!err, "{name} must succeed: {text}");
     text
 }
 
-fn solo_listing(reg: &OrchRegistry, c: &Caller) -> Vec<String> {
+pub(crate) fn solo_listing(reg: &OrchRegistry, c: &Caller) -> Vec<String> {
     dispatch(reg, c, "tools/list", &Value::Null).unwrap()["tools"]
         .as_array()
         .unwrap()
@@ -286,9 +293,326 @@ fn every_minted_id_is_one_the_validator_accepts_and_no_other_minter_makes() {
 
 // ---------- minting ----------
 
+#[test]
+fn solo_prepare_joins_the_repositorys_group_and_registers_it_in_memory_only() {
+    let (reg, d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo_dir(tmp.path(), "app");
+    assert!(reg.group(solo_group_id()).is_none(), "precondition");
+
+    let first = reg.solo_prepare("claude", &repo.to_string_lossy(), "one").unwrap();
+    fs::create_dir_all(repo.join("sub")).unwrap();
+    let third = reg.solo_prepare("claude", &repo.join("sub").to_string_lossy(), "three").unwrap();
+    assert_eq!(first["group"], third["group"], "two panes of one repository share a group");
+
+    let group = parse_gid(first["group"].as_str().unwrap());
+    assert_ne!(group.as_str(), SOLO_GROUP);
+    let info = reg.group(group.as_str()).expect("the group is registered in memory");
+    assert_eq!(
+        fs::canonicalize(&info.repo).unwrap(),
+        fs::canonicalize(&repo).unwrap(),
+        "the group's repo is the repository root, which is what the to-do workspace is keyed from"
+    );
+    for id in [first["agent_id"].as_str().unwrap(), third["agent_id"].as_str().unwrap()] {
+        assert_eq!(reg.agent(id).unwrap().group, group);
+    }
+
+    // Nothing on disk says "orchestration": a `group.json` would list it as a
+    // restorable group, and `agents.json` as a roster.
+    let dir = reg.group_dir(&group);
+    assert!(dir.join("configs").is_dir(), "the per-agent MCP configs live in the group dir");
+    assert!(!dir.join("group.json").exists(), "no group.json");
+    assert!(!dir.join("agents.json").exists(), "no agents.json");
+    drop(d);
+}
+
+#[test]
+fn a_pane_that_cannot_carry_a_token_stays_in_the_shared_group() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo_dir(tmp.path(), "app");
+    let gem = reg.solo_prepare("gemini", &repo.to_string_lossy(), "g").unwrap();
+    assert_eq!(gem["delivery_only"], json!(true));
+    assert_eq!(gem["group"], json!(SOLO_GROUP), "no token means no board: {gem}");
+    let nowhere = reg.solo_prepare("claude", "", "n").unwrap();
+    assert_eq!(nowhere["group"], json!(SOLO_GROUP), "{nowhere}");
+}
+
+#[test]
+fn the_claude_line_adds_the_orrerix_server_without_hiding_the_users_own() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo_dir(tmp.path(), "app");
+    let out = reg.solo_prepare("claude", &repo.to_string_lossy(), "c").unwrap();
+    let args = out["mcp_args"].as_str().unwrap();
+    assert!(args.contains("--mcp-config \""), "{args}");
+    assert!(args.contains("--allowedTools mcp__orrerix"), "{args}");
+    assert!(
+        !args.contains("--strict-mcp-config"),
+        "strict mode would hide every MCP server the human configured: {args}"
+    );
+}
+
 // ---------- the surface ----------
+
+#[test]
+fn a_pane_with_a_board_lists_exactly_the_solo_surface() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_id, group, solo) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "app"), 801);
+    assert_ne!(group.as_str(), SOLO_GROUP, "precondition: the pane has a board");
+    let mut listed = solo_listing(&reg, &solo);
+    listed.sort();
+    let mut want: Vec<String> = SOLO_SURFACE.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    assert_eq!(listed, want);
+}
+
+#[test]
+fn the_gate_and_the_listing_agree_for_a_solo_pane() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_id, _group, solo) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "app"), 802);
+    let listed = solo_listing(&reg, &solo);
+    // The universe: the solo surface plus names the orchestration tiers used to list.
+    let mut all: Vec<String> = SOLO_SURFACE.iter().map(|s| s.to_string()).collect();
+    all.extend(REMOVED_TOOLS.iter().map(|s| s.to_string()));
+
+    let (mut refused, mut admitted) = (0usize, 0usize);
+    for name in &all {
+        // `{}` fails every listed tool's own argument check, so nothing here
+        // writes — which is also why the answer's TEXT is what is read: a
+        // listed tool answers with its argument error, never with the gate's.
+        let (_is_error, text) = solo_call(&reg, &solo, name, json!({}));
+        let gated = text.contains(SOLO_GATE);
+        if listed.contains(name) {
+            assert!(!gated, "{name} is listed and the gate refused it: {text}");
+            admitted += 1;
+        } else {
+            assert!(gated, "{name} is not listed and the gate let it through: {text}");
+            refused += 1;
+        }
+    }
+    assert_eq!(admitted, SOLO_SURFACE.len(), "every listed tool exists in the universe");
+    assert_eq!(refused, REMOVED_TOOLS.len(), "and the gate was really asked about the rest");
+}
+
+#[test]
+fn a_pane_in_the_shared_group_keeps_the_channel_pair_alone() {
+    let (reg, _d) = test_registry();
+    let (_id, group, solo) = {
+        let prepared = reg.solo_prepare("claude", "C:/tmp/loomux-no-such-folder-3968", "x").unwrap();
+        let id = prepared["agent_id"].as_str().unwrap().to_string();
+        reg.solo_bind(&id, 803).unwrap();
+        let token = reg.agent(&id).unwrap().token;
+        let c = reg.resolve_token(&token).unwrap();
+        (id, c.group.clone(), c)
+    };
+    assert_eq!(group.as_str(), SOLO_GROUP);
+    assert_eq!(solo_listing(&reg, &solo), vec!["channel_send".to_string(), "channel_status".to_string()]);
+    let (err, text) = solo_call(&reg, &solo, "upsert_task", json!({ "title": "x" }));
+    assert!(err && text.contains("no group-scoped power"), "no board, no board tools: {text}");
+}
+
+#[test]
+fn a_pane_with_a_board_is_still_refused_every_orchestration_tool() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_id, _group, solo) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "app"), 804);
+    for (name, args) in [
+        ("spawn_agent", json!({ "task": "x", "kind": "worker" })),
+        ("send_prompt", json!({ "agent_id": "w-1", "text": "hi" })),
+        ("kill_agent", json!({ "agent_id": "w-1" })),
+        ("report", json!({ "outcome": "done", "note": "x" })),
+        ("list_agents", json!({})),
+        ("get_state", json!({})),
+        ("set_state", json!({ "state": "{}" })),
+        ("queue_merge", json!({ "pr": "1" })),
+        ("drive_review", json!({ "pr": "1", "worker_session": "s" })),
+        ("drive_plan", json!({ "issue": 1 })),
+        ("message_orchestrator", json!({ "text": "hi" })),
+        ("notify_when", json!({ "kind": "pr_checks", "pr": "1" })),
+        ("post_issue_comment", json!({ "issue": 1, "body": "x" })),
+        ("group_usage", json!({})),
+        ("read_playbook", json!({ "section": "x" })),
+    ] {
+        let (err, text) = solo_call(&reg, &solo, name, args);
+        assert!(err && text.contains(SOLO_GATE), "{name} must be refused by the solo gate: {text}");
+    }
+}
 
 // ---------- the board, the inbox, and who shares them ----------
 
+#[test]
+fn two_panes_of_one_repository_share_a_board_and_another_repository_does_not() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo_dir(tmp.path(), "app");
+    let (a_id, _, a) = spawn_solo_in(&reg, &app, 811);
+    let (b_id, _, b) = spawn_solo_in(&reg, &app, 812);
+    let (_c_id, _, c) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "other"), 813);
+
+    let made = solo_ok(&reg, &a, "upsert_task", json!({ "title": "wire the thing", "status": "queued" }));
+    assert!(made.contains("wire the thing"), "{made}");
+    let id = made.split_whitespace().next().unwrap().to_string();
+
+    let rows = |reg: &OrchRegistry, who: &Caller| -> Vec<Value> {
+        let out: Value = serde_json::from_str(&solo_ok(reg, who, "list_tasks", json!({}))).unwrap();
+        out["tasks"].as_array().unwrap().clone()
+    };
+    assert_eq!(rows(&reg, &b).len(), 1, "the second pane in the repository sees the first's row");
+    assert_eq!(rows(&reg, &b)[0]["title"], json!("wire the thing"));
+    assert!(rows(&reg, &c).is_empty(), "a pane in another repository sees none of it");
+
+    // Claiming takes the row for the caller, with no one else involved.
+    solo_ok(&reg, &b, "upsert_task", json!({ "id": id, "claim": true }));
+    let row = rows(&reg, &a).remove(0);
+    assert_eq!(row["assignee"], json!(b_id), "the claimant is the pane that claimed it");
+    assert_ne!(row["assignee"], json!(a_id));
+    assert_eq!(row["status"], json!("in-progress"));
+    let full = solo_ok(&reg, &a, "get_task", json!({ "id": id }));
+    assert!(full.contains("wire the thing"), "get_task reads the same row: {full}");
+
+    solo_ok(&reg, &a, "remove_task", json!({ "id": id }));
+    assert!(rows(&reg, &b).is_empty());
+}
+
+#[test]
+fn the_board_survives_a_restart_because_the_group_id_is_derived_not_remembered() {
+    let (reg, d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo_dir(tmp.path(), "app");
+    let (_i, _g, a) = spawn_solo_in(&reg, &app, 821);
+    solo_ok(&reg, &a, "upsert_task", json!({ "title": "outlives the process" }));
+    drop(reg);
+
+    let again = relaunch_registry(d.path());
+    let (_i2, _g2, a2) = spawn_solo_in(&again, &app, 822);
+    let out: Value = serde_json::from_str(&solo_ok(&again, &a2, "list_tasks", json!({}))).unwrap();
+    assert_eq!(out["tasks"][0]["title"], json!("outlives the process"), "{out}");
+}
+
+#[test]
+fn a_solo_pane_can_ask_withdraw_and_raise_in_its_repositorys_inbox() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo_dir(tmp.path(), "app");
+    let (a_id, group, a) = spawn_solo_in(&reg, &app, 831);
+    let (b_id, _, b) = spawn_solo_in(&reg, &app, 832);
+
+    let reply = solo_ok(&reg, &a, "ask_human", json!({ "text": "Ship it as one PR or two?", "options": ["one", "two"] }));
+    assert!(reply.starts_with("q-1 registered"), "{reply}");
+    assert!(reply.contains("DO NOT WAIT"), "{reply}");
+    assert!(
+        !reply.contains("task blocked") && !reply.contains("dispatching"),
+        "the orchestrator's instructions are not this pane's: {reply}"
+    );
+    let qs = reg.questions(&group).unwrap();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(qs[0].asker, a_id, "the asker is the pane, not a role");
+
+    let listed: Value = serde_json::from_str(&solo_ok(&reg, &b, "list_questions", json!({}))).unwrap();
+    assert_eq!(listed["questions"].as_array().unwrap().len(), 1, "the inbox is the repository's, not the pane's");
+    // Listing is shared, withdrawing is not: B is refused A's row, by name, and the row
+    // is untouched — A is never left waiting on something taken back behind its back.
+    let (err, text) = solo_call(&reg, &b, "withdraw_question", json!({ "id": "q-1" }));
+    assert!(err && text.contains("permission denied") && text.contains(&a_id), "{text}");
+    assert!(!reg.questions(&group).unwrap()[0].status.is_settled(), "the refused withdraw changed nothing");
+    // An unknown id is the registry's answer, the same one every caller gets.
+    let (err, text) = solo_call(&reg, &b, "withdraw_question", json!({ "id": "q-99" }));
+    assert!(err && text.contains("unknown question"), "{text}");
+    solo_ok(&reg, &a, "withdraw_question", json!({ "id": "q-1" }));
+    assert!(reg.questions(&group).unwrap()[0].status.is_settled(), "the asker may withdraw its own");
+
+    let raised = solo_ok(&reg, &a, "request_attention", json!({ "kind": "feedback", "text": "Is this the right shape?" }));
+    assert!(raised.starts_with("n-1 registered"), "{raised}");
+    let items: Value = serde_json::from_str(&solo_ok(&reg, &b, "list_needs_you", json!({}))).unwrap();
+    assert_eq!(items["items"].as_array().unwrap().len(), 1);
+    let (err, text) = solo_call(&reg, &b, "withdraw_attention", json!({ "id": "n-1" }));
+    assert!(err && text.contains("permission denied") && text.contains(&a_id), "{text}");
+    assert!(
+        !reg.needs_you(&group).unwrap()[0].status.is_resolved(),
+        "the refused withdraw changed nothing"
+    );
+    solo_ok(&reg, &a, "withdraw_attention", json!({ "id": "n-1" }));
+    assert!(reg.needs_you(&group).unwrap()[0].status.is_resolved(), "the raiser may withdraw its own");
+    assert_ne!(a_id, b_id, "control: two panes, so the refusal is about ownership");
+}
+
+#[test]
+fn the_humans_answer_is_typed_into_the_pane_that_asked() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo_dir(tmp.path(), "app");
+    let (a_id, group, a) = spawn_solo_in(&reg, &app, 841);
+    let (_b_id, _, _b) = spawn_solo_in(&reg, &app, 842);
+    // No app handle in a test, so nothing is typed; every delivery is still audited as a
+    // `prompt` row naming the pane it was addressed to.
+
+    solo_ok(&reg, &a, "ask_human", json!({ "text": "Which branch?" }));
+    reg.answer_question(&group, "q-1", "use main", humanq::AnswerSource::Webview).unwrap();
+
+    let sent: Vec<_> = reg
+        .audit_log_windowed(&group)
+        .0
+        .into_iter()
+        .filter(|e| e.action == "prompt" && e.detail["text"].as_str().is_some_and(|t| t.contains("use main")))
+        .collect();
+    assert_eq!(sent.len(), 1, "exactly one notice carries the answer");
+    assert_eq!(
+        sent[0].detail["to"].as_str(),
+        Some(a_id.as_str()),
+        "and it went to the ASKER, not to the other pane in the repository: {:?}",
+        sent[0].detail
+    );
+}
+
 // ---------- channels ----------
 
+#[test]
+fn two_panes_of_one_repository_can_still_talk_over_a_channel() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let app = repo_dir(tmp.path(), "app");
+    let (a_id, ga, a) = spawn_solo_in(&reg, &app, 851);
+    let (b_id, gb, b) = spawn_solo_in(&reg, &app, 852);
+    assert_eq!(ga, gb);
+
+    reg.connect_agents(&ga, &a_id, &gb, &b_id, &a_id).unwrap();
+    let sent = solo_ok(&reg, &a, "channel_send", json!({ "text": "hello neighbour" }));
+    assert!(sent.contains("1 peer"), "{sent}");
+    assert!(
+        reg.audit_log_windowed(&ga)
+            .0
+            .iter()
+            .any(|e| e.action == "channel-message" && e.detail["to"] == json!(b_id)),
+        "the message is audited as delivered to the other pane"
+    );
+    // The receiver holds a reply credit, as ever.
+    let replied = solo_ok(&reg, &b, "channel_send", json!({ "text": "hello back" }));
+    assert!(replied.contains("replied"), "{replied}");
+}
+
+#[test]
+fn a_pane_with_a_board_still_channels_with_another_repository() {
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let (a_id, ga, a) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "app"), 861);
+    let (b_id, gb, _b) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "other"), 862);
+    assert_ne!(ga, gb);
+    reg.connect_agents(&ga, &a_id, &gb, &b_id, &a_id).unwrap();
+    solo_ok(&reg, &a, "channel_send", json!({ "text": "across repositories" }));
+    assert!(reg
+        .audit_log_windowed(&gb)
+        .0
+        .iter()
+        .any(|e| e.action == "channel-message" && e.detail["to"] == json!(b_id)));
+
+    let status: Value = serde_json::from_str(&solo_ok(&reg, &a, "channel_status", json!({}))).unwrap();
+    let repo = status["peers"]
+        .as_array()
+        .and_then(|m| m.iter().find(|x| x["agent_id"] == json!(b_id)))
+        .map(|x| x["repo"].as_str().unwrap_or("").to_string())
+        .unwrap_or_default();
+    assert!(repo.ends_with("other"), "channel_status names the peer's real repository, not `(standalone)`: {repo}");
+}

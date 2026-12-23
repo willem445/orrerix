@@ -162,7 +162,7 @@ impl OrchRegistry {
     /// Startup sweep for generated files a crash left behind (#464). Run once
     /// before any pane exists, so no agent of this process holds a file yet:
     ///
-    /// - every `loomux-*.md` / `<brand>-*.md` in the two agent directories is
+    /// - every `loomux-<group>-<block>.md` in the two agent directories is
     ///   a file an earlier version generated for a group agent; no group can be
     ///   live, so all of them are orphans;
     /// - every `<brand>-<agent>.config.toml` in `CODEX_HOME` is a standalone codex
@@ -182,6 +182,7 @@ impl OrchRegistry {
             Err(e) => errors.push(json!({ "path": path.to_string_lossy(), "error": e.to_string() })),
         };
         let brand_prefix = format!("{}-", brand::NAME);
+        const GENERATED_AGENT_PREFIX: &str = "loomux-";
         for dir in self.generated_agent_dirs() {
             let Ok(entries) = fs::read_dir(&dir) else { continue };
             for entry in entries.flatten() {
@@ -190,7 +191,13 @@ impl OrchRegistry {
                 if !path.is_file() || !name.ends_with(".md") {
                     continue;
                 }
-                if name.starts_with("loomux-") || name.starts_with(&brand_prefix) {
+                // The one shape ever generated: `loomux-<group>-<block>.md`, with a valid
+                // group id after the prefix. Anything else is the user's own file.
+                let Some(rest) = name.strip_prefix(GENERATED_AGENT_PREFIX) else { continue };
+                let generated = rest.char_indices().any(|(i, c)| {
+                    (c == '-' || c == '.') && i > 0 && GroupId::parse(&rest[..i]).is_ok()
+                });
+                if generated {
                     remove(&path, "generated-agent file");
                 }
             }

@@ -322,12 +322,12 @@ fn a_second_open_demo_for_one_task_is_the_first_one() {
 }
 
 #[test]
-fn an_unknown_kind_is_refused_and_the_human_can_clear_the_list() {
+fn an_unknown_kind_is_refused_and_the_human_can_dismiss_an_item() {
     let (reg, _d, _t, _id, group, c) = one_pane(934);
     let (err, _) = solo_call(&reg, &c, "request_attention", json!({ "kind": "fyi", "text": "x" }));
     assert!(err, "only demo and feedback exist");
     solo_ok(&reg, &c, "request_attention", json!({ "kind": "feedback", "text": "one" }));
-    reg.dismiss_needs_you(&group, "n-1", Some("noise"), needsyou::ResolveSource::Webview).unwrap();
+    reg.dismiss_needs_you(&group, "n-1", Some("noise"), needsyou::ResolveSource::WebviewDismiss).unwrap();
     assert!(reg.needs_you(&group).unwrap()[0].status.is_resolved(), "a dismissal settles the row");
 }
 

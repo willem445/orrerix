@@ -2,8 +2,7 @@
 //! MCP config and repo MCP exposure.
 //! Design note: `docs/design/pi.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
+//! Outbound edges (#888): no `tauri`,
 //! `PtyManager`, `OrchRegistry` or other `src-tauri` module. IO: fs. Sibling
 //! files it calls: `clis/mod.rs`.
 
@@ -28,16 +27,13 @@ use super::*;
 /// `--approval-mode` and nothing for an autopilot toggle to turn on. An
 /// ATTENDED pi pane already runs every tool without asking, which makes the
 /// attended and unattended launch lines byte-identical (pinned by
-/// `pi_launch_flags_per_posture`) and makes the group's `auto_ops` toggle a
+/// `pi_launch_flags_per_posture`) and makes the launcher's autopilot toggle a
 /// genuine no-op on this CLI.
 ///
-/// Kept as a named atom anyway, for the #101 invariant the other three CLIs
-/// rest on: the launcher toggle and the group spawn must mean the same thing
-/// on every CLI loomux can spawn, and the only way to say "they agree on
-/// nothing" without two independent empty strings is one shared empty one.
-///
-/// NOT to be confused with [`PI_APPROVE_FLAG`], which is about the folder-trust
-/// dialog and rides EVERY group line regardless of posture.
+/// Kept as a named atom anyway, for the #101 invariant the other CLIs rest on:
+/// the launcher toggle must mean the same thing on every CLI loomux can spawn,
+/// and the only way to say "nothing to turn on" without a stray empty string is
+/// one named empty one.
 pub const PI_UNATTENDED_FLAGS: &str = "";
 
 /// Suppress pi's boot-time latest-version request to `pi.dev`.
@@ -45,7 +41,7 @@ pub const PI_UNATTENDED_FLAGS: &str = "";
 /// The narrow variable, not `PI_OFFLINE`: the broad one would also cut off
 /// whatever else pi reaches the network for, and the only thing loomux wants
 /// gone is a startup request whose failure or slowness sits between the pane
-/// appearing and the kickoff landing.
+/// appearing and the first prompt landing.
 pub const PI_SKIP_VERSION_CHECK_ENV: &str = "PI_SKIP_VERSION_CHECK";
 
 /// Where a group's pi sessions live, relative to the group's state dir — a
@@ -155,12 +151,12 @@ const PI_REPO_MCP_FILES: &[&str] = &[".mcp.json", ".pi/mcp.json"];
 /// argument is untouched: claude, copilot and gemini all SPELL the server name
 /// on argv (`--allowedTools mcp__<server>`, `--allow-tool <server>`,
 /// `--allowed-mcp-server-names <server>`), and pi spells it nowhere. With
-/// `toolPrefix: "none"` the name does not reach a tool name either, so the
-/// role templates' bare `report(...)` is unaffected.
+/// with `toolPrefix: "none"` the name does not reach a tool name either, so the
+/// tool names stay bare.
 ///
 /// Side effect worth naming: the adapter's direct-tool metadata cache is keyed
 /// by server name, so a per-agent name also means a pane never inherits the
-/// tool list a DIFFERENT role's pane cached under one shared name.
+/// tool list a DIFFERENT pane cached under one shared name.
 ///
 /// `agent` is a [`PathSegment`] (#925) — the same proof `write_mcp_config`
 /// already takes before the id becomes a file name — so the result cannot
@@ -188,15 +184,15 @@ pub fn pi_server_name(agent: &PathSegment) -> String {
 ///   re-`initialize`s with the same token, so it comes back as the same
 ///   `Caller` and the same pane identity.
 /// - `lifecycle: "keep-alive"` — connect at startup and stay connected,
-///   instead of the lazy default, so the kickoff's first `report` pays no
-///   connect latency and the direct-tool registry is reconciled from a live
+///   instead of the lazy default, so the first tool call pays no connect
+///   latency and the direct-tool registry is reconciled from a live
 ///   `tools/list` before the first status snapshot.
 /// - `directTools: true` — register every tool of this server individually,
-///   rather than behind the adapter's own proxy tool. loomux's largest role
-///   surface is well under the adapter's 75-tool advisory.
-/// - `toolPrefix: "none"` — bare tool names, which is what the role templates
-///   spell (`report(...)`, never a prefixed form). `brand::MCP_TOOL_PREFIX` is
-///   a claude ALLOWLIST fact, not a template fact.
+///   rather than behind the adapter's own proxy tool. loomux's tool surface is
+///   well under the adapter's 75-tool advisory.
+/// - `toolPrefix: "none"` — bare tool names, which is what the tool
+///   descriptions spell (never a prefixed form). `brand::MCP_TOOL_PREFIX` is
+///   a claude ALLOWLIST fact, not a fact about pi's tool names.
 /// - `settings.disableProxyTool` / `scriptMode` — drop the adapter's own two
 ///   tools once direct tools are up; nothing loomux does asks for them.
 ///
@@ -245,7 +241,7 @@ pub fn pi_mcp_config_json(port: u16, token: &str, server_name: &str) -> String {
 /// 8): a repo declaring its own MCP servers is a legitimate, common thing, and
 /// loomux is not in a position to adjudicate it. What loomux CAN do is say, in
 /// the audit trail, exactly what it saw — so a human debugging a pane whose
-/// `report` went somewhere strange has the row rather than a mystery.
+/// tool call went somewhere strange has the row rather than a mystery.
 ///
 /// **What it can and cannot see, stated because the gap matters.** A server
 /// NAME collision is fully detectable and is the sharp case: the later source

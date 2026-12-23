@@ -1,5 +1,4 @@
 //! Cross-workspace channels (#271): the human-only connect/disconnect side.
-//! Moved from `orchestration/mod.rs` by #3498 P2; see `commands/mod.rs`.
 
 use super::*;
 

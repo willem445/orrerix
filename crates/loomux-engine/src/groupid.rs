@@ -3,18 +3,11 @@
 //!
 //! # Why this type exists
 //!
-//! CLAUDE.md hard constraint 6 **used to say** orchestration commands trust
-//! `group_id` as a path segment; #904 is why it no longer does. That trust was
-//! never a credential: it was derived from
-//! **process locality** — the only caller able to invoke a `#[tauri::command]`
-//! is our own in-process webview. `group_dir()` was `self.root.join(group)`, no
-//! validation, no canonicalization, and the one membership guard on that path
-//! lived in `save_attachment` alone.
-//!
-//! #888 §0 layer 2 is what breaks it: reproduce the command surface over a
-//! socket and "the caller is our webview" stops being a fact about the process
-//! and becomes an assumption about the network. A peer that can send
-//! `group_id: "../../../../Users/me/.ssh"` gets a path join for free.
+//! A command that takes a `group_id` must not trust it as a path segment.
+//! "The caller is our own in-process webview" is a fact about the process, not
+//! a credential. #888 §0 layer 2 reproduces the command surface over a socket,
+//! and that fact then becomes an assumption about the network. A peer that can
+//! send `group_id: "../../../../Users/me/.ssh"` gets a path join for free.
 //!
 //! So the trust moves off the transport and onto a **type**. A `GroupId` can be
 //! built exactly one way — [`GroupId::parse`] — and that constructor refuses
@@ -53,12 +46,7 @@
 //! `AsRef<Path>` in the tree, a `GroupId` cannot reach a `join` as a value at
 //! all. The scan is defence in depth over the *string* inside one.
 //!
-//! It exists because this exact sentence was false for a whole slice: `#904`'s
-//! first half left `append_audit` and `promptsubmit_marker_path` each joining
-//! the root themselves, and only a reviewer noticed — then the first version of
-//! the guard was a fixed needle list that missed the very spelling the fix had
-//! deleted, and a reviewer noticed that too. See
-//! `docs/design/groupid-and-path-roots.md`.
+//! See `docs/design/groupid-and-path-roots.md`.
 //!
 //! # The alphabet, and why it is this one
 //!
@@ -73,12 +61,10 @@
 //! whitespace, and every non-ASCII byte (which is where Unicode
 //! normalization/homoglyph confusion would otherwise live).
 //!
-//! The rules themselves are no longer written here. #925 found four
-//! near-identical copies of them across the tree — this one,
-//! `mergeq::valid_id_component`, `orchestration::sanitize_session` and
-//! `digest::is_safe_session_id` — which were not four copies so much as four
-//! points on a slope, the weakest of them guarding a live `Path::join`. They now
-//! share one checker, [`pathseg::check_segment`](crate::pathseg::check_segment).
+//! The rules themselves are not written here. #925 moved them into one shared
+//! checker, [`pathseg::check_segment`](crate::pathseg::check_segment), so that
+//! this type, `orchestration::sanitize_session` and
+//! `digest::is_safe_session_id` cannot drift apart.
 //!
 //! `GroupId` nevertheless stays a distinct **type**, and that is the part worth
 //! keeping separate: a `bool` returned by a free function is a fact about a
@@ -166,7 +152,7 @@ impl From<SegmentError> for GroupIdError {
     }
 }
 
-/// A validated orchestration group identifier.
+/// A validated group identifier.
 ///
 /// The only constructor is [`GroupId::parse`]. Holding one is proof the string
 /// inside is a single path-safe segment — which is what

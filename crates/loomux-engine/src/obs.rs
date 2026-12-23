@@ -29,7 +29,7 @@
 //! stayed in `src-tauri/src/obs.rs`, which re-exports everything below so every
 //! `crate::obs::…` call site over there still resolves.
 //!
-//! Rotation mirrors the orchestration audit log (`rotate_audit_if_needed`): one
+//! Rotation mirrors the orchestration audit log (`rotate_audit_locked`): one
 //! kept generation, size-triggered, single-write `O_APPEND` lines. Breadcrumb
 //! writes stay lock-free — unlike the audit log they carry no rotation/append
 //! ordering contract, and a line that races a rollover lands in the rotated
@@ -168,12 +168,9 @@ fn platform_data_dir() -> PathBuf {
 /// `Migrate` — plus a doc edit, not a re-architecture.
 ///
 /// That revert works only because [`root_action`] gives `UseLegacy` its **own**
-/// dispatch arm. It did not, in this PR's first cut: `UseLegacy` was folded in
-/// with `Migrate` on the argument that `plan_default_root` "cannot return it",
-/// which made the documented revert **inert** — the edited arm still reached
-/// `migrate_default_root` and still renamed the user's data. A comment whose
-/// premise the documented next edit voids is not a guard, so the premise is
-/// gone and every variant is dispatched on its own (rev-lead round 1, B1).
+/// dispatch arm. Folding it in with `Migrate` would make the documented revert
+/// **inert**: the edited arm would still reach `migrate_default_root` and still
+/// rename the user's data. So every variant is dispatched on its own.
 /// `the_documented_revert_really_stops_the_migration` is the pin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootPlan {
@@ -336,8 +333,8 @@ fn resolve_default_root() -> PathBuf {
 /// Its failure is ignored: a signpost we could not write is a worse experience,
 /// not a failed migration.
 ///
-/// **A signpost-only directory is not a profile, and is never re-migrated**
-/// (rev-lead round 1). The signpost recreates `<data>/loomux`, so a user who
+/// **A signpost-only directory is not a profile, and is never re-migrated.**
+/// The signpost recreates `<data>/loomux`, so a user who
 /// later deletes `<data>/orrerix` — a reset, a partial uninstall — leaves the
 /// marker directory as the only one standing. Without this check the next
 /// launch would read that as "an unmigrated install", rename the marker into
@@ -511,8 +508,7 @@ pub fn init_webview_profile(identifier: &str) -> Option<PathBuf> {
 /// a directory that never was one. Nothing in this tree creates that directory
 /// today, so the claim held — but it held by that absence rather than by a
 /// guard, and an absence is not something the next person to add a
-/// `app_local_data_dir` caller would know they were relying on (rev-lead round
-/// 1, N1).
+/// `app_local_data_dir` caller would know they were relying on.
 const PROFILE_IS_TAURI_MANAGED: bool = cfg!(any(target_os = "linux", target_os = "windows"));
 
 /// [`init_webview_profile`] with its two environment readings as parameters —
@@ -943,7 +939,7 @@ pub const TICK_PANIC_LIMIT: u32 = 3;
 ///
 /// # Why this exists
 ///
-/// Every `start_*` loop in `orchestration/mod.rs` was a bare `loop { sleep;
+/// Every `start_*` loop in `orchestration/ticks.rs` was a bare `loop { sleep;
 /// body }` with no `catch_unwind` and no restart, so a panic anywhere in a body
 /// ended that loop permanently — badges frozen, snapshots frozen, no restart
 /// short of relaunching the app, and (for the view publisher) two whole UI
@@ -1871,14 +1867,10 @@ mod tests {
         assert_eq!(override_root(None), None);
     }
 
-    /// **The escape hatch, pinned.** The PR shipped this policy ahead of the
-    /// human's answer on the strength of "reverting is one arm of
-    /// `plan_default_root`" (since ratified — #1153 q-4 — which retires the
-    /// urgency, not the guarantee: a ratified policy is still one somebody may
-    /// need to undo). That claim is only true if the dispatch below it
-    /// honours `UseLegacy` — and in the first cut it did not: `UseLegacy` was
-    /// folded in with `Migrate`, so the documented edit still renamed the
-    /// user's data (rev-lead round 1, B1).
+    /// **The escape hatch, pinned.** The policy documents "reverting is one arm
+    /// of `plan_default_root`" (#1153 q-4). That claim is only true if the
+    /// dispatch below it honours `UseLegacy`; a dispatch that folded it in with
+    /// `Migrate` would still rename the user's data after the documented edit.
     ///
     /// This simulates the revert at its own seam: the edited arm's return
     /// value, fed to the real dispatch. If it ever reads `MoveThenUseNew`
@@ -1962,7 +1954,7 @@ mod tests {
     /// than adopting the marker directory. Without this, deleting
     /// `<data>/orrerix` (a reset, a partial uninstall) would move the stale
     /// marker into place and write a fresh signpost pointing at the directory
-    /// it now sits in (rev-lead round 1, non-blocking).
+    /// it now sits in.
     #[test]
     fn a_signpost_only_legacy_dir_is_never_re_migrated() {
         let tmp = std::env::temp_dir().join(format!("orrerix-signpost-{}", now_ms()));

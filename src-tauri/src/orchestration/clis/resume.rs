@@ -1,10 +1,8 @@
-//! Session identity and resume: minting and sanitising session ids, resolving
-//! a session reference, and finding a session's working directory across the
-//! CLI stores (`StoreIndex`).
+//! Session identity: validating a session id before it reaches a path or a
+//! command line.
 //! Design note: `docs/design/session-restore.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `crate::sessions`,
+//! Outbound edges (#888): `crate::sessions`,
 //! `crate::opencodedb`. Sibling files it calls: `agentmodel.rs`, `clis/mod.rs`,
 //! `clis/opencode.rs`, `clis/pi.rs`.
 
@@ -18,9 +16,8 @@ use super::*;
 /// is exactly a Claude UUID and nothing else — so every opencode id was
 /// rejected outright: opencode mints `ses_` + 12 hex + 14 base62
 /// (`ses_03bd2d53dffeiBvu9PvuCPjxT7`, `SOURCE`, `id.ts`), whose `_` and
-/// mixed-case letters both fell outside. `spawn_agent(resume_session = <an
-/// opencode id>)` failed as "invalid resume session id" with nothing malformed
-/// about the id.
+/// mixed-case letters both fell outside. Resuming an opencode session failed
+/// as "invalid resume session id" with nothing malformed about the id.
 ///
 /// **The size of the widening, stated accurately:** the alphabet goes from 23
 /// characters (`0-9a-fA-F` plus `-`) to 64 (`0-9A-Za-z` plus `-` and `_`), so
@@ -34,10 +31,8 @@ use super::*;
 /// whitespace, no quote, no shell or PowerShell metacharacter, no NUL. Every
 /// one of the 41 added characters is an ASCII letter, inert in a path
 /// component and inert on a command line, so everything downstream that treats
-/// a session id as a path component (the `Path::join` in
-/// `read_session_transcript_events`) or interpolates it into a command line
-/// keeps every guarantee it had. Same deliberate-widening shape as
-/// `sanitize_model`'s `/`, and pinned the same way.
+/// a session id as a path component (a transcript `Path::join`) or
+/// interpolates it into a command line keeps every guarantee it had.
 ///
 /// **The rules now live in `loomux_engine::pathseg` (#925), and two arrive with
 /// them.** This was one of four near-identical copies of the same check; the
@@ -65,8 +60,8 @@ use super::*;
 /// failure mode is refusing a *valid* session the day a vendor changes its id
 /// format. That is precisely the bug this slice just fixed for opencode, and
 /// it is not one to reintroduce for the others. Shape questions are answered
-/// by `is_full_session_id` and roster resolution, where being wrong yields a
-/// diagnosable "unknown session" rather than a flat refusal.
+/// by each CLI's own session lookup, where being wrong yields a diagnosable
+/// "unknown session" rather than a flat refusal.
 pub(in crate::orchestration) fn sanitize_session(s: &str) -> Option<String> {
     // The `trim()` is this function's own pre-existing contract, kept
     // deliberately across the #925 consolidation; only the checks are shared.

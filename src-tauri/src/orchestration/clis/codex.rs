@@ -2,8 +2,7 @@
 //! the worktree git access it grants.
 //! Design note: `docs/design/codex.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
+//! Outbound edges (#888): no `tauri`,
 //! `PtyManager`, `OrchRegistry` or other `src-tauri` module. IO: fs. It calls
 //! no sibling file.
 
@@ -25,8 +24,9 @@ use super::*;
 // not taken (`-c` on argv, a project `.codex/config.toml`, a per-agent
 // `CODEX_HOME`). What lives here is the mechanism.
 
-/// The environment variable a codex GROUP pane carries its agent token in —
-/// the value `env_http_headers` names, never the token itself (#2515 C1, D2).
+/// The environment variable a codex pane that has a pane environment carries
+/// its agent token in — the value `env_http_headers` names, never the token
+/// itself (#2515 C1, D2).
 ///
 /// A literal rather than a value built from [`brand::ENV_PREFIX`] for the
 /// reason [`brand::MCP_TOOL_PREFIX`] is one: a `const` cannot be assembled
@@ -35,7 +35,7 @@ use super::*;
 /// (`the_codex_token_env_var_is_the_brand_prefix_plus_agent_token`).
 ///
 /// **Deliberately NOT exported under the legacy prefix as well.** Every other
-/// `ORRERIX_`/`LOOMUX_` pair in `agent_pane_env` exists because something
+/// `ORRERIX_`/`LOOMUX_` pair in the pane environment exists because something
 /// already on disk — a shim, an operator's wrapper — reads the old name. This
 /// variable is read by exactly one thing, the profile file loomux wrote in the
 /// same call, so a second spelling would be a second copy of a secret in the
@@ -61,29 +61,21 @@ pub fn codex_profile_file_name(agent: &PathSegment) -> Result<String, String> {
     Ok(format!("{name}.config.toml"))
 }
 
-// **The generated profile deliberately sets NEITHER MCP timeout** (#2515 C1,
-// review round 1 finding 2), and the absence is the decision rather than an
-// omission — which is why it is written down where the keys would have been.
+// **The generated profile deliberately sets NEITHER MCP timeout** (#2515 C1),
+// and the absence is the decision rather than an omission — which is why it is
+// written down where the keys would have been.
 //
-// The first version of this file wrote `tool_timeout_sec = 30.0` and
-// `startup_timeout_sec = 20.0`, documented as RAISES over codex's "60s" and
-// "10s" defaults. Both defaults were wrong: they came from #2515's slice plan,
-// which took them from the published config reference, and I transcribed them
-// onto a permanent surface instead of reading the source. At the pin codex
-// resolves both keys in `codex-mcp/src/connection_manager.rs` with
-// `.unwrap_or(DEFAULT_…)` against `codex-mcp/src/rmcp_client.rs`:
+// At the pin codex resolves both keys in `codex-mcp/src/connection_manager.rs`
+// with `.unwrap_or(DEFAULT_…)` against `codex-mcp/src/rmcp_client.rs`:
 //
 //     pub(crate) const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 //     pub(crate) const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 //
-// So the shipped values were REDUCTIONS — the tool timeout by 10× — carrying a
-// rationale ("loomux's tools do real work behind a call, and one timing out
-// reads to an agent as the tool being broken") that argues for the exact
-// opposite. A `spawn_agent` behind a large group can legitimately run well past
-// 30 seconds; stock codex would have waited 300.
+// A loomux value of 30 seconds would REDUCE the tool timeout tenfold, and a
+// slow tool call can legitimately run well past 30 seconds.
 //
 // Writing a key whose only effect is to make the pane worse than the vendor's
-// own default is indefensible, so both keys are gone and codex's defaults
+// own default is indefensible, so both keys are absent and codex's defaults
 // stand. Nothing is lost that pi's `PI_MCP_TIMEOUT_MS` buys: that constant
 // raises the pi adapter's own shorter default TO 30s, and codex already gives
 // ten times that.
@@ -95,14 +87,11 @@ pub fn codex_profile_file_name(agent: &PathSegment) -> Result<String, String> {
 /// How a codex pane's profile presents this agent's token.
 ///
 /// Two shapes, because a pane can only carry a secret on a channel it HAS, and
-/// the two kinds of codex pane do not have the same one. This is an amendment
-/// to #2515's plan D2, agreed before it was written and recorded on the issue:
-/// D2 said the token rides the pane environment and is never in the file,
-/// which is right for the pane D2 was describing and impossible for the other.
+/// the two kinds of codex pane do not have the same one (#2515, D2).
 ///
-/// - [`Self::EnvVar`] — a GROUP pane. `write_mcp_config` returns the pane
-///   environment alongside the file and the spawn applies it, so the file
-///   names a variable and holds no token byte. D2 verbatim.
+/// - [`Self::EnvVar`] — a pane with a pane environment. `write_mcp_config`
+///   returns the pane environment alongside the file and the spawn applies it,
+///   so the file names a variable and holds no token byte.
 /// - [`Self::Literal`] — a SOLO pane. `solo_prepare` only ever appends a flag
 ///   string to a command line the human owns; it sets no environment at all
 ///   (its pi arm says so outright). A solo profile naming a variable nothing
@@ -135,8 +124,8 @@ enum TomlNewlines {
 /// **Why not the `'''` literal form #2515's plan named.** A TOML literal string
 /// admits no escapes at all: its content ends at the first closing run of three
 /// apostrophes, and there is nothing one can write instead. "Escaping" it
-/// therefore means REWRITING the role contract on its way to the agent — and a
-/// contract that reaches the model altered is worse than one that is encoded,
+/// therefore means REWRITING the instructions on their way to the agent — and
+/// text that reaches the model altered is worse than text that is encoded,
 /// because the alteration is invisible from both ends. The basic form encodes
 /// losslessly, and the encoding is total: every `"` becomes `\"`, so a run of
 /// three cannot appear in the body; every `\` becomes `\\`, so a trailing
@@ -144,7 +133,7 @@ enum TomlNewlines {
 /// character becomes `\uXXXX`, which the literal form forbids outright.
 ///
 /// `Keep` leaves real newlines in place, for a `"""` body: that is what makes a
-/// multi-KB contract readable when a human opens the file to debug a pane, and
+/// multi-KB body readable when a human opens the file to debug a pane, and
 /// it is safe precisely because the two characters that could close the
 /// delimiter early are already escaped.
 fn toml_basic_escape(s: &str, newlines: TomlNewlines) -> String {
@@ -158,8 +147,8 @@ fn toml_basic_escape(s: &str, newlines: TomlNewlines) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             // Every other C0 control, plus DEL. TOML permits none of them raw
-            // in a basic string, and a role contract folded together from repo
-            // prose is not guaranteed free of them.
+            // in a basic string, and instructions folded together from repo
+            // prose are not guaranteed free of them.
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
                 out.push_str(&format!("\\u{:04X}", c as u32));
             }
@@ -301,8 +290,7 @@ pub struct CodexGitAccess {
 
 /// The files in a linked worktree's gitdir that change what git — including
 /// the HUMAN'S unsandboxed git — does in that worktree, and that a codex pane
-/// therefore must not write even though the gitdir itself is writable (#3456,
-/// the human's call in review round 1):
+/// therefore must not write even though the gitdir itself is writable (#3456):
 ///
 /// - `commondir` — which `.git` is the common dir, and so which `config` and
 ///   `hooks/` apply. Rewritten, the next `git status` the human runs there can
@@ -410,7 +398,7 @@ fn codex_fold_path(p: &Path) -> PathBuf {
 ///
 /// Pure and `pub` so the document is assertable without a spawn, for the reason
 /// `gemini_settings_json`'s doc gives: this file IS a codex agent's trust, its
-/// posture, its identity and its contract, so "does it say what we think it
+/// posture, its identity and its instructions, so "does it say what we think it
 /// says" must be answerable directly.
 ///
 /// **Key order is load-bearing, not cosmetic.** In TOML every key after a table
@@ -433,10 +421,10 @@ fn codex_fold_path(p: &Path) -> PathBuf {
 ///   (see `CliCaps`' codex row), and the bypass rung is never emitted by loomux
 ///   at all.
 /// - `[sandbox_workspace_write] network_access = true` — off by default under
-///   `workspace-write`, and a worker that cannot reach GitHub is not a worker.
+///   `workspace-write`, and an agent that cannot reach GitHub cannot open a PR.
 /// - `default_permissions` + `[permissions.<name>]` INSTEAD of `sandbox_mode`
 ///   and `[sandbox_workspace_write]` — only when `git` grants something, which
-///   is a GROUP pane in a linked worktree (#3456): `:workspace` plus the git
+///   is a pane in a linked worktree (#3456): `:workspace` plus the git
 ///   metadata a commit writes (which lives outside the worktree) as `write`,
 ///   and the gitdir files that redirect git as `read`. The caller derives both
 ///   lists with [`codex_worktree_git_access`], where the argument for the exact
@@ -447,33 +435,32 @@ fn codex_fold_path(p: &Path) -> PathBuf {
 ///   contents of this directory?", and a fresh worktree is always a new project
 ///   root (its `.git` is a FILE, so `find_project_root` stops there rather than
 ///   walking on to the main clone). Without this line every pane would boot into
-///   that dialog and eat its kickoff. The profile layer reaches the decision
+///   that dialog and eat its first prompt. The profile layer reaches the decision
 ///   because the loader folds EVERY layer into `merged_so_far` before computing
 ///   the project trust context.
 /// - `[mcp_servers.<server>]` — loomux's own server over streamable HTTP,
 ///   carrying the same agent-token header every other CLI's config does. One
 ///   server contract, six spellings.
-/// - `developer_instructions` — the block's role contract, and a durable
+/// - `developer_instructions` — optional standing instructions, and a durable
 ///   carrier rather than a first-turn paste. codex reads it from CONFIG into
 ///   each `TurnContext` and re-inserts it through
 ///   `build_initial_context_with_world_state` on the COMPACTION path
 ///   (`start_new_context_window` → `replace_compacted_history`), so a compacted
-///   codex pane gets its contract back from this file without loomux doing
-///   anything. That is what makes `ContractCarrier::SystemLayerFull` honest
-///   here even though the key is documented as "inserted as a `developer` role
+///   codex pane gets its instructions back from this file without loomux doing
+///   anything. The key is documented as "inserted as a `developer` role
 ///   message" rather than as a system prompt.
 ///
 /// **Residual, stated because a reader will look for it:** the key is the
 /// pane's `cwd`, and codex looks the trust up under the PROJECT ROOT
 /// (`find_project_root` walks ancestors for a marker). Every pane loomux
-/// launches is AT a root — a worker's worktree, or the group's repo — so the
+/// launches is AT a root — a linked worktree, or the repo — so the
 /// two coincide today. A pane launched in a subdirectory of a repo would find
 /// no entry and see the dialog. Writing the ancestor chain instead would mean
 /// re-implementing the vendor's root discovery here; writing the repo root
 /// would trust more of the human's tree than this pane asked for.
 ///
 /// **Not written, deliberately:** `model` (the human's own `config.toml` key is
-/// the inherit row — see `default_model`), `[windows] sandbox` (elevated setup
+/// inherited), `[windows] sandbox` (elevated setup
 /// is the human's, and getting it wrong costs them a private desktop their
 /// credentials are not on), and `tui.alternate_screen` (a real key, settable
 /// here — a profile-v2 file is strict-validated as a whole `ConfigToml` — and a
@@ -569,10 +556,9 @@ pub fn codex_profile_toml(
     ));
     s.push_str(&format!("[mcp_servers.{MCP_SERVER}]\n"));
     s.push_str(&format!("url = \"http://127.0.0.1:{port}/mcp\"\n"));
-    // No `startup_timeout_sec`, no `tool_timeout_sec` — see the block where
-    // those constants used to be. codex's own defaults (30s and 300s) are more
-    // generous than anything loomux would set, and the first version of this
-    // function set both LOWER while claiming to raise them.
+    // No `startup_timeout_sec`, no `tool_timeout_sec` — see the comment block
+    // near the top of this file. codex's own defaults (30s and 300s) are more
+    // generous than anything loomux would set.
     // `approve` — NOT codex's default `auto`, which is what this line wrote
     // until #3405 on the false premise that `auto` means "never ask". It does
     // not: `requires_mcp_tool_approval_for_mode` (core/src/mcp_tool_call.rs,
@@ -581,10 +567,10 @@ pub fn codex_profile_toml(
     // closed-world", and an un-annotated tool counts as destructive — every
     // one of loomux's tools. Under `approval_policy = "never"` that ask is a
     // refusal ("MCP tool call requires approval, but approval policy is
-    // never"), so an unattended pane could not `report` at all. `Approve` is
+    // never"), so an unattended pane could call no loomux tool at all. `Approve` is
     // the one value `mcp_permission_prompt_is_auto_approved`
     // (codex-mcp/src/mcp/mod.rs) short-circuits on BEFORE it reads the policy,
-    // so it holds for both postures — an attended pane's `report` is no more
+    // so it holds for both postures — an attended pane's tool call is no more
     // the human's to click through than an unattended one's. It is scoped to
     // this one server, and the profile layer wins over the user layer, so a
     // human's own setting can neither re-impose a prompt here nor be widened
@@ -617,7 +603,7 @@ pub fn codex_profile_toml(
 /// **Measure and warn, never refuse** (constraint 8): a human declaring their
 /// own MCP servers is legitimate and common, and loomux is not in a position to
 /// adjudicate it. What loomux CAN do is put what it saw in the audit trail, so
-/// a human debugging a pane whose `report` went somewhere strange has a row
+/// a human debugging a pane whose tool call went somewhere strange has a row
 /// rather than a mystery.
 ///
 /// **What it can and cannot see, stated because the gap matters.** A NAME

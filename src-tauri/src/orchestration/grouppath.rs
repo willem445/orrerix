@@ -1,11 +1,6 @@
 //! Where a group lives on disk: `group_dir_at` (CLAUDE.md constraint 6), the
 //! group id for a repo, and the group-repo check.
 //! Design note: `docs/design/groupid-and-path-roots.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
 
 use super::*;
 
@@ -24,19 +19,17 @@ pub(crate) fn group_dir_at(root: &Path, group: &GroupId) -> PathBuf {
     root.join(group.as_str())
 }
 
-/// Stable, filesystem-safe group id for a repo path, so relaunching an
-/// orchestrator on the same repo reattaches to the same state directory.
+/// Stable, filesystem-safe group id for a repo path, so relaunching a pane
+/// on the same repo reattaches to the same state directory.
 ///
 /// #904: "filesystem-safe" is now a checkable claim rather than an assertion —
 /// the output of this function must always satisfy [`GroupId::parse`], which is
 /// what `the_minter_can_never_produce_an_id_its_own_validator_rejects` pins.
-/// The one shape that used to violate it was a repo *directory* whose name
-/// begins with `-`: the slug kept the dash and the id led with it, which
+/// The one shape that would violate it is a repo *directory* whose name
+/// begins with `-`: a slug that kept the dash would lead the id with it, which
 /// `GroupId::parse` refuses (a bare `-foo` is an option to any command line the
 /// id reaches). Leading dashes are stripped here so the minter cannot mint
-/// something the validator would reject. The delta is confined to repo
-/// directories named `-…`, which get a different state directory than they
-/// would have before.
+/// something the validator would reject.
 #[doc(hidden)] // pub for integration tests
 pub fn group_id_for_repo(repo: &str) -> String {
     let norm = repo.replace('\\', "/").to_lowercase();

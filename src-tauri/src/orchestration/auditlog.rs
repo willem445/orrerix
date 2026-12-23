@@ -1,11 +1,6 @@
 //! The audit log on disk: its rotation, `append_audit` and the durable append,
 //! the per-agent ledger and usage-series lines, and the `AuditEntry` parser.
 //! Design note: `docs/design/durability-and-disk.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `lock_safe`
-//! (`crate::obs`). IO: fs, threads/sleep. Sibling files it calls:
-//! `grouppath.rs`.
 
 use super::*;
 
@@ -19,7 +14,7 @@ const AUDIT_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 /// decide to rotate (the second rename would discard the generation the first
 /// just created). Uncontended in practice — an append is a few hundred bytes
 /// every few seconds — and held only for the open+write, never across
-/// orchestration work, so it can't meaningfully block a pane. `lock_safe`
+/// other registry work, so it can't meaningfully block a pane. `lock_safe`
 /// keeps a poisoned lock from turning best-effort auditing into a panic
 /// cascade (see `obs::LockExt`).
 static AUDIT_LOCK: std::sync::OnceLock<TrackedMutex<()>> = std::sync::OnceLock::new();

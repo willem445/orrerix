@@ -63,8 +63,7 @@ pub const NAME: &str = "orrerix";
 /// What it was called before #1153. Still read everywhere `NAME` is.
 pub const LEGACY_NAME: &str = "loomux";
 
-/// A repo's committed config dir — `<repo>/.orrerix/`, holding `workflow.yml`,
-/// `lessons.md` and the canvas's `workflow.layout.json`.
+/// A repo's committed config dir — `<repo>/.orrerix/`.
 pub const CONFIG_DIR: &str = ".orrerix";
 
 /// The pre-#1153 spelling of [`CONFIG_DIR`]. Read when `.orrerix/` is absent —
@@ -181,7 +180,7 @@ pub enum RepoPick {
 ///
 /// The tie-break matters more than it looks. A repo with *both* directories is
 /// mid-migration (a human copied the files, or a branch merged), and there the
-/// preferred name is the one to obey — otherwise adding `.orrerix/workflow.yml`
+/// preferred name is the one to obey — otherwise adding a file under `.orrerix/`
 /// to a repo would have no effect until the author also deleted `.loomux/`,
 /// which is precisely the "why is my edit being ignored" failure a fallback is
 /// supposed to prevent. And when *neither* exists we still answer `Preferred`,
@@ -200,9 +199,9 @@ pub fn pick_repo_path(preferred_exists: bool, legacy_exists: bool) -> RepoPick {
 ///
 /// Both candidates are `&'static str` because both are consts: the answer is a
 /// path that can be stored, compared and printed as cheaply as the constants it
-/// chooses between, which is what lets every display site ("this repo declares
-/// a workflow (`…`)") name the file that was *actually read* instead of a
-/// hard-coded guess that is wrong for half the world.
+/// chooses between, which is what lets every display site name the file that
+/// was *actually read* instead of a hard-coded guess that is wrong for half
+/// the world.
 pub fn resolve_repo_file(
     repo: &str,
     preferred: &'static str,
@@ -219,9 +218,9 @@ pub fn resolve_repo_file(
 /// *directory* paths — the same one rule, asked of directories.
 ///
 /// Separate from [`resolve_repo_file`] only because the existence test differs
-/// (`is_dir` vs `is_file`): a `.orrerix/workflows` FILE must not shadow a
-/// `.loomux/workflows` directory, and a `resolve_repo_file` reused here would
-/// say it did. The decision itself is still `pick_repo_path`'s, so the two
+/// (`is_dir` vs `is_file`): a `.orrerix/x` FILE must not shadow a
+/// `.loomux/x` directory, and a `resolve_repo_file` reused here would say it
+/// did. The decision itself is still `pick_repo_path`'s, so the two
 /// spellings cannot come to different conclusions about which era a repo is in
 /// (#1689).
 pub fn resolve_repo_dir(
@@ -250,11 +249,10 @@ pub fn resolve_repo_dir(
 
 /// The marker every notice this app types into a pane opens with.
 ///
-/// Protocol, not decoration. Three surfaces turn on it: the role templates
-/// teach an agent to recognise it, `mask_loomux_notices` (`orchestration`)
-/// finds notice rows in a pane tail by it, and [`notify::sanitize_pane_text`]
-/// neutralizes it in untrusted text so nothing outside this app can forge a
-/// notice-shaped row.
+/// Protocol, not decoration. Two surfaces turn on it:
+/// `mask_loomux_notices` (`orchestration`) finds notice rows in a pane tail by
+/// it, and [`notify::sanitize_pane_text`] neutralizes it in untrusted text so
+/// nothing outside this app can forge a notice-shaped row.
 ///
 /// Lowercase, and it must stay that way: the detector lowercases the row
 /// before comparing, so a capital letter here matches nothing — and fails
@@ -280,11 +278,11 @@ pub const NOTICE_MARKER: &str = "[orrerix]";
 /// convenience. Two independent reasons, either sufficient:
 ///
 /// - **Recorded transcripts are parsed for the rest of time.** Session restore
-///   scrapes a pane's *already-written* output for an orchestration signature
-///   ([`crate::sessions::detect_orch_signature`]). Every transcript recorded
-///   before this rename carries the old marker, and a reader that stopped
-///   accepting it would silently strip the orchestration identity off every
-///   session a user already has.
+///   scrapes a pane's *already-written* output for the signature of a
+///   pre-removal agent-group session ([`crate::sessions::detect_orch_signature`]).
+///   Every transcript recorded before this rename carries the old marker, and
+///   a reader that stopped accepting it would silently strip that identity off
+///   every session a user already has.
 /// - **Neutralizing it is a security control.** The forgery guard rewrites
 ///   `[`→`(` in untrusted text precisely so a hostile issue title cannot
 ///   produce a row an agent reads as a host notice. An agent briefed before
@@ -341,18 +339,14 @@ pub const LEGACY_MCP_SERVER: &str = LEGACY_NAME;
 
 /// Every server spelling a **repo-authored** `tools:` list may name, in the
 /// order a reader should try them. Same one-array discipline as
-/// [`NOTICE_MARKERS`], and it exists for the same reason: a persona file was
-/// written before the flag day and nobody is going to rewrite it for its
-/// author.
+/// [`NOTICE_MARKERS`], and it exists for the same reason: a file written before
+/// the flag day is not rewritten for its author.
 ///
 /// **This set answers "what did the author NAME", never "what may the agent
-/// HAVE"** — and the distinction is the whole of rev-967 B1. Reading a stale
-/// `loomux/*` as a live grant would leave a delegate holding a scope that
-/// matches no server this app declares; reading a stale `loomux/report` as
-/// *nothing* lets the repair path widen a deliberate one-tool scope into the
-/// whole server. Callers use it for the first question only, and
-/// `orchestration::ResolvedPersona` documents which of its two predicates
-/// takes it and why the other must not.
+/// HAVE".** Reading a stale `loomux/*` as a live grant would hand out a scope
+/// that matches no server this app declares; reading a stale
+/// `loomux/report` as *nothing* would widen a deliberate one-tool scope into
+/// the whole server. Callers use it for the first question only.
 pub const MCP_SERVERS: [&str; 2] = [MCP_SERVER, LEGACY_MCP_SERVER];
 
 /// The tool-name prefix an agent CLI builds out of [`MCP_SERVER`] — what
@@ -373,7 +367,7 @@ pub const MCP_TOOL_PREFIX: &str = "mcp__orrerix";
 pub const LEGACY_MCP_TOOL_PREFIX: &str = "mcp__loomux";
 
 /// The token header each agent CLI's generated MCP config presents to the
-/// orchestration server, and the one this server issues going forward.
+/// Orrerix MCP server, and the one this server issues going forward.
 pub const AGENT_TOKEN_HEADER: &str = "X-Orrerix-Agent";
 
 /// The pre-#1153 token header. **The server must keep accepting it**, and this

@@ -1,15 +1,14 @@
-//! The human's answering surfaces: human questions (#946), the manager
-//! mailbox (#1161 M2) and needs-you items (#1151). Each supplies its closed
-//! `*Source` enum at this entry point rather than taking one from the caller.
-//! Moved from `orchestration/mod.rs` by #3498 P2; see `commands/mod.rs`.
+//! The human's answering surfaces: human questions (#946) and needs-you items
+//! (#1151). Each supplies its closed `*Source` enum at this entry point rather
+//! than taking one from the caller.
 
 use super::*;
 
 // ---------- human questions (human side) ----------
-// The two TRUSTED surfaces onto the question registry (#946). Trusted in the
-// same sense as the merge-grant commands: the caller is loomux's own webview
-// and the gesture is a human's. No agent-reachable path exists to either — see
-// `humanq`'s module doc and `OrchRegistry::answer_question`.
+// The two TRUSTED surfaces onto the question registry (#946). Trusted because
+// the caller is loomux's own webview and the gesture is a human's. No
+// agent-reachable path exists to either — see `humanq`'s module doc and
+// `OrchRegistry::answer_question`.
 
 /// The group's questions, for the inbox panel — **the whole file, uncapped**.
 ///
@@ -79,8 +78,8 @@ pub async fn orch_question_answer(
 ///
 /// `reason` is optional, and an absent or blank one is the ordinary case — a
 /// dismissal is complete without an explanation. Either way the question is
-/// settled durably before anything is delivered, and the orchestrator always
-/// gets a notice, because a pending question is holding work.
+/// settled durably before anything is delivered, and the asking pane gets a
+/// notice when it is still live, because a pending question is holding work.
 #[tauri::command]
 pub async fn orch_question_dismiss(
     app: AppHandle,
@@ -97,11 +96,6 @@ pub async fn orch_question_dismiss(
     .await
 }
 
-// ---------- the manager mailbox (human side, #1161 M2) ----------
-// One read, for the pane's unread chip (M5). The WRITE side is an agent
-// surface only (`message_manager`), so there is no trusted-webview twin of it
-// here: a human does not post into the mailbox, they talk to the manager.
-
 // ---------- needs-you items (human side, #1151) ----------
 
 /// Everything the NEEDS-YOU panel renders from the item registry: the rows and
@@ -117,11 +111,7 @@ pub async fn orch_question_dismiss(
 /// lock**. That is a deliberate property rather than an accident of the
 /// implementation: this command is classified `viewer` in the remote-engine
 /// roster (`remote-engine-protocol.md` §5.4), and that tier is defined as
-/// "cannot write a file". An earlier revision ran the upgrade migration inline
-/// here, which made a viewer-tier poll drive a file write, an event emission and
-/// audit growth — and re-raised rows the human had just resolved. The migration
-/// now runs once ever at group load; see `OrchRegistry::migrate_demo_items`.
-/// **Do not put work back on this path.**
+/// "cannot write a file". **Do not put work that writes on this path.**
 ///
 /// **A read failure reads as empty here, and only here.** The registry method is
 /// deliberately loud about a malformed file — a read-modify-write that treats
@@ -130,6 +120,7 @@ pub async fn orch_question_dismiss(
 /// throwing, exactly as `orch_questions_list` and `orch_tasks` do. Nothing
 /// WRITES an item through this path, so the loud read that protects the file is
 /// untouched.
+///
 /// **It also carries the board rows its open items name (#1317)**, which is
 /// what lets the panel stop fetching the WHOLE board every tick to answer a
 /// handful of point lookups. That adds one `tasks.json` read to this path and
@@ -159,10 +150,8 @@ pub async fn orch_needs_you_list(app: AppHandle, group_id: String) -> NeedsYouRe
 /// for the same reason and with the same consequence: there is no MCP tool that
 /// reaches the resolve entry point at all.
 ///
-/// `note` is optional. With one, the orchestrator gets a sanitized best-effort
-/// pane notice; without one, event and audit only, because a delivery per tidy
-/// is noise. Either way the item is settled durably before anything is
-/// delivered, and a delivery failure never fails the resolve.
+/// `note` is optional and is stored on the row. No pane is told: the item is
+/// settled durably, audited, and the list shows it.
 #[tauri::command]
 pub async fn orch_needs_you_resolve(
     app: AppHandle,
@@ -182,10 +171,10 @@ pub async fn orch_needs_you_resolve(
 /// The human dismisses a needs-you item, from the app's own webview (#2137).
 ///
 /// `orch_needs_you_resolve`'s shape with one difference the caller can see:
-/// this settles the row as `dismissed:webview` rather than `webview`, and it
-/// ALWAYS delivers a pane notice — a resolve without a note deliberately
-/// delivers none. See `OrchRegistry::dismiss_needs_you` for why that is a
-/// separate command rather than a boolean on the one beside it.
+/// this settles the row as `dismissed:webview` rather than `webview`, which is
+/// what records that the ask no longer mattered. See
+/// `OrchRegistry::dismiss_needs_you` for why that is a separate command rather
+/// than a boolean on the one beside it.
 #[tauri::command]
 pub async fn orch_needs_you_dismiss(
     app: AppHandle,

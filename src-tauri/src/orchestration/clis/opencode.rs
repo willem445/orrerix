@@ -2,8 +2,7 @@
 //! location, and its session-id shape.
 //! Design note: `docs/design/opencode.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
+//! Outbound edges (#888): no `tauri`,
 //! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
 //! calls: `clis/mod.rs`.
 
@@ -25,11 +24,10 @@ use super::*;
 /// `plan` agent is built from exactly this one denial ("Plan mode. Disallows
 /// all edit tools.").
 ///
-/// The opencode sibling of [`CLAUDE_EDIT_DENY_TOOLS`] /
-/// [`COPILOT_EDIT_DENY_TOOLS`] / [`GEMINI_EDIT_DENY_TOOLS`], and singular for
-/// a real reason rather than an oversight: a list would invite exactly the
-/// #448 failure those constants' docs describe — a name that matches nothing
-/// reading like containment — and here there is no per-tool name to get wrong.
+/// The opencode sibling of [`GEMINI_EDIT_DENY_TOOLS`], and singular for a real
+/// reason rather than an oversight: a list would invite a name that matches
+/// nothing reading like containment (#448) — and here there is no per-tool
+/// name to get wrong.
 /// It is also why this tier is genuinely stronger than a name list: a
 /// file-modifying tool opencode ships *tomorrow* asks the same key, so it is
 /// denied with no loomux change (the fail-open direction #465 could only close
@@ -37,8 +35,8 @@ use super::*;
 pub const OPENCODE_EDIT_DENY_PERMISSION: &str = "edit";
 
 /// The git-mutation command patterns a [`Containment::ReadOnly`] opencode
-/// agent denies under the `bash` permission — a planner only, for the reason
-/// [`CLAUDE_READONLY_DENY_GIT`] gives.
+/// agent denies under the `bash` permission. The [`Containment::NoEdits`] tier
+/// keeps them.
 ///
 /// No space before the `*`: opencode's matcher treats `*` as zero-or-more
 /// characters against the whole command string, so `git commit*` covers a bare
@@ -57,8 +55,8 @@ pub const OPENCODE_READONLY_DENY_GIT: &[&str] = &["git commit*", "git push*"];
 /// restrictive default.
 pub const OPENCODE_ATTENDED_BASH_ALLOW: &[&str] = &["git *", "gh *"];
 
-/// opencode's unattended posture, as one atom shared by the group spawn path
-/// and [`single_pane_autopilot_flags`], so the two can't drift (#101).
+/// opencode's unattended posture, as one atom the single-pane launcher
+/// ([`single_pane_autopilot_flags`]) emits (#101).
 ///
 /// `--auto` is the documented spelling: "auto-approve permissions that are not
 /// explicitly denied". Its `--yolo` and `--dangerously-skip-permissions`
@@ -87,7 +85,7 @@ pub const OPENCODE_CONFIG_CONTENT_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 /// account/managed/MDM config outranking the inline one, and — the sharper
 /// case — an `--agent` that fails to resolve, which does **not** error but
 /// prints a warning and falls back to `build`, the most permissive agent
-/// there is. A reviewer degrading into a full-write agent over a typo, with
+/// there is. A contained pane degrading into a full-write agent over a typo, with
 /// only a scrollback line to show for it, is precisely the silent failure
 /// #462's guarantee cannot survive; this variable applies globally, so it
 /// survives that fallback.
@@ -95,7 +93,7 @@ pub const OPENCODE_PERMISSION_ENV: &str = "OPENCODE_PERMISSION";
 
 /// Suppress the CLI's boot-time self-update. The copilot `--no-auto-update`
 /// hazard exactly: a mid-boot update restarts the CLI and flushes anything
-/// typed into the first instance, i.e. the kickoff.
+/// typed into the first instance, such as the first prompt.
 ///
 /// The env var, not the config document's `autoupdate` key — an environment
 /// variable cannot be overridden by a config rank loomux does not control.
@@ -104,9 +102,9 @@ pub const OPENCODE_DISABLE_AUTOUPDATE_ENV: &str = "OPENCODE_DISABLE_AUTOUPDATE";
 /// Skip the repo's own `opencode.json` and `.opencode/` directories entirely
 /// — set for a CONTAINED pane only ([`Containment::denies_edits`]).
 ///
-/// For a worker the repo's config is legitimate material (its commands, its
-/// own MCP servers) and loomux's document already wins the merge, so it stays
-/// loaded. For a reviewer or a planner the calculus flips: "loomux's rules win
+/// For an uncontained pane the repo's config is legitimate material (its
+/// commands, its own MCP servers) and loomux's document already wins the merge,
+/// so it stays loaded. For a contained pane the calculus flips: "loomux's rules win
 /// the merge" is a claim about merge order, while "the repo's rules never load"
 /// is a claim about nothing at all — and a contained pane is the one place
 /// worth paying a repo's custom commands for the simpler story.
@@ -120,8 +118,7 @@ pub const OPENCODE_DISABLE_PROJECT_CONFIG_ENV: &str = "OPENCODE_DISABLE_PROJECT_
 /// opencode sessions stay out of a group's store — and a group's store stays
 /// out of theirs — and "the newest session in this database" becomes an
 /// unambiguous question, which is what session identification needs on a CLI
-/// that cannot be handed a session id up front. The reader itself is a later
-/// slice; this is the seam it lands on.
+/// that cannot be handed a session id up front.
 pub const OPENCODE_DB_ENV: &str = "OPENCODE_DB";
 
 /// Where [`OPENCODE_DB_ENV`] points, relative to a group's state dir. A
@@ -130,9 +127,9 @@ pub(in crate::orchestration) const OPENCODE_DB_SUBDIR: &str = "opencode";
 pub(in crate::orchestration) const OPENCODE_DB_FILE: &str = "opencode.db";
 
 /// Timeout (ms) on the loomux MCP entry, raised from the documented 5000ms
-/// default: loomux's own tools do real work behind a call (`report` writes
-/// state and audits, `notify_when` registers a watch), and a tool call timing
-/// out reads to an agent as the tool being broken.
+/// default: loomux's own tools do real work behind a call (`upsert_task` writes
+/// the board and audits), and a tool call timing out reads to an agent as the
+/// tool being broken.
 const OPENCODE_MCP_TIMEOUT_MS: u64 = 30_000;
 
 /// A path as opencode's config document must spell it: forward slashes.
@@ -191,9 +188,9 @@ pub fn opencode_permission_json(containment: Containment, unattended: bool) -> V
         OPENCODE_EDIT_DENY_PERMISSION.to_string(),
         if containment.denies_edits() { json!("deny") } else if unattended { json!("allow") } else { json!("ask") },
     );
-    // The group's state dir — where every agent's role-instruction file lives
+    // The group's state dir — where loomux writes the pane's generated files
     // — is outside the pane's worktree, and this key defaults to `ask`, so
-    // without it an unattended pane would stall on its own instructions.
+    // without it an unattended pane would stall on reading them.
     //
     // **The blanket form, not `{"*": "ask", "<group dir>/*": "allow"}`, and
     // the narrow one would be a REGRESSION rather than a tightening.** Rules
@@ -211,7 +208,7 @@ pub fn opencode_permission_json(containment: Containment, unattended: bool) -> V
     // Restore the `question` tool for a pane that HAS a human in it, and only
     // then. opencode's built-in defaults deny it and its default `build` agent
     // re-allows it — a config-declared agent (which is what every loomux pane
-    // runs) inherits the defaults, so without this an attended worker's
+    // runs) inherits the defaults, so without this an attended pane's
     // "should I do X?" would come back as a permission error instead of a
     // question. The other direction is just as deliberate: an unattended pane
     // has nobody to answer, and a question it cannot get an answer to is a
@@ -220,7 +217,7 @@ pub fn opencode_permission_json(containment: Containment, unattended: bool) -> V
     Value::Object(perm)
 }
 
-/// The **agent-level** denials for a contained class, or `None` for an
+/// The **agent-level** denials for a contained tier, or `None` for an
 /// uncontained one (there is nothing to deny).
 ///
 /// A separate, strictly-later ruleset than the global posture above — the
@@ -253,15 +250,15 @@ fn opencode_agent_permission_json(containment: Containment) -> Option<Value> {
 }
 
 /// The whole generated config document for one opencode pane: its loomux MCP
-/// server, its share posture, its permission posture, and — when the block's
-/// contract was written to a file — its persona as a native agent entry.
+/// server, its share posture, its permission posture, and — when a prompt file
+/// is given — that prompt as a native agent entry.
 ///
 /// Pure and `pub` so the document can be asserted directly: this file *is* an
 /// opencode agent's MCP identity and half of its containment, so "does it say
 /// what we think it says" must be answerable without a spawn.
 ///
-/// `agent` is `(handle, prompt_file)`. The handle is namespaced
-/// ([`generated_agent_handle`], `loomux-<group>-<block>`) because the merge
+/// `agent` is `(handle, prompt_file)`. The handle is namespaced (for example
+/// `loomux-<group>-<name>`) because the merge
 /// that lets loomux's entry win a same-name collision with a repo's own
 /// `.opencode/agents/*.md` is a DEEP merge: a colliding file would keep every
 /// key loomux left unset. A handle a repo cannot guess makes the collision
@@ -288,7 +285,7 @@ pub fn opencode_config_json(
             "oauth": false,
             "timeout": OPENCODE_MCP_TIMEOUT_MS,
         })),
-        // A group agent's session is never published to a share link.
+        // An agent pane's session is never published to a share link.
         "share": "disabled",
         "permission": opencode_permission_json(containment, unattended),
     });
@@ -299,9 +296,9 @@ pub fn opencode_config_json(
             // warning line — the same silent widening
             // `OPENCODE_PERMISSION_ENV` exists to survive.
             "mode": "primary",
-            // The contract by FILE, never on argv: it is many KB, and Windows
+            // The prompt by FILE, never on argv: it can be many KB, and Windows
             // CreateProcessW's 32,767-character command-line limit is a real,
-            // demo-blocking bug once a role contract rides a flag (#417).
+            // demo-blocking bug once a long prompt rides a flag (#417).
             "prompt": format!("{{file:{}}}", opencode_path(prompt)),
         });
         if let Some(perm) = opencode_agent_permission_json(containment) {
@@ -317,11 +314,10 @@ pub fn opencode_config_json(
 /// The pane environment that delivers everything above — opencode names none
 /// of it on argv.
 ///
-/// Pure, so the mapping is assertable without a spawn, and separate from
-/// [`OrchRegistry::agent_pane_env`] for the reason [`cli_extra_env`] is: that
-/// one returns nothing at all when the gh/git shims can't be written, and an
-/// opencode agent silently losing its MCP identity and its containment because
-/// git wasn't installed would be a confusing failure a long way from its cause.
+/// Pure, so the mapping is assertable without a spawn. It is kept apart from
+/// [`cli_extra_env`] so an opencode agent cannot silently lose its MCP identity
+/// and its containment through an unrelated failure — a confusing fault a long
+/// way from its cause.
 ///
 /// **Caller contract:** `containment`/`unattended` must be the same pair that
 /// produced `config_json`. The posture is deliberately restated here rather

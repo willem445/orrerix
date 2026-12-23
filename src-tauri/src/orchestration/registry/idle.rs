@@ -1,17 +1,16 @@
-//! Idleness and attention: pause and resume, the idle-kill reaper, the
-//! stalled-agent watchdog, the orchestrator idle tick and its budget
-//! enforcement, the low-disk backstop, and attention routing (which pane
-//! needs the human: `attention_*`, `ack_attention`), with each concern's
-//! `run_*` background loop, as an `impl OrchRegistry` block (#3498). The
-//! design is `docs/design/orchestration.md`; the loops' liveness is
+//! Tick gating and attention: the pause check, the gate for cadenced ticks,
+//! the agent acknowledgment clock, and attention routing (which pane needs the
+//! human: `attention_*`, `ack_attention_pty`) with its `run_attention`
+//! background loop, as an `impl OrchRegistry` block (#3498). The design is
+//! `docs/design/orchestration.md`; the loops' liveness is
 //! `docs/design/lock-liveness.md`.
 
 use super::*;
 
 impl OrchRegistry {
-    // ---------- cost containment: pause, idle-kill, spawn-rate, usage ----------
+    // ---------- pause check and tick gate ----------
 
-    /// Whether a group is currently paused (prompts/kickoffs suppressed).
+    /// Whether a group is currently paused (prompt delivery suppressed).
     pub fn is_paused(&self, group: &GroupId) -> bool {
         self.paused.lock_safe().contains(group)
     }
@@ -66,20 +65,16 @@ impl OrchRegistry {
         Some(budget::MutationScope::enter())
     }
 
-    // ---------- watchdog: stalled-agent detection ----------
+    // ---------- agent acknowledgment clock ----------
 
     /// Stamp the shared agent-acknowledgment clock: this agent's own process
     /// just reached loomux and invoked an MCP tool (#535).
     ///
     /// Called from exactly one place — the `tools/call` arm of `mcp::dispatch`,
-    /// before the tool runs — so it covers **every tool and every role** with
-    /// no per-tool opt-in to forget. Contrast `note_agent_activity` above,
-    /// which is the watchdog's silence clock: stamped from a single tool, and
-    /// a deliberate no-op for the orchestrator.
+    /// before the tool runs — so it covers **every tool** with no per-tool
+    /// opt-in to forget.
     ///
-    /// Three deliberate properties, each load-bearing for a consumer:
-    /// - **Role-agnostic.** An orchestrator compacts and gets re-grounded like
-    ///   anything else, so this must not skip it the way the watchdog does.
+    /// Two deliberate properties, each load-bearing for a consumer:
     /// - **Stamped before the tool runs, so a FAILED call still counts.** The
     ///   claim is "the agent is alive and executing its contract", and a call
     ///   that returns `permission denied` proves that exactly as well as one
@@ -87,8 +82,8 @@ impl OrchRegistry {
     /// - **Monotone.** `max`, never a bare assignment: a clock that a later
     ///   caller could rewind would let one consumer erase another's evidence.
     ///
-    /// A `Role::Solo` pane and any unknown id are simply absent from the
-    /// roster, so this is a no-op for them rather than a special case.
+    /// An unknown id is simply absent from the roster, so this is a no-op for
+    /// it rather than a special case.
     pub fn note_agent_ack(&self, agent_id: &str) {
         let mut agents = self.agents.lock_safe();
         if let Some(a) = agents.get_mut(agent_id) {
@@ -100,14 +95,12 @@ impl OrchRegistry {
     /// in the roster; `Some(0)` for an agent that has never called a tool —
     /// `agent_acted_since` treats that as "no ack", never as a fresh one.
     ///
-    /// Public so a consumer outside `compact_nudge_tick` (e.g. #539's
-    /// unconfirmed-delivery detector) can read the signal without reaching
-    /// into `AgentEntry` or taking the agents lock itself.
+    /// Public so a consumer (e.g. #539's unconfirmed-delivery detector) can
+    /// read the signal without reaching into `AgentEntry` or taking the agents
+    /// lock itself.
     pub fn last_mcp_activity_ms(&self, agent_id: &str) -> Option<u64> {
         self.agents.lock_safe().get(agent_id).map(|a| a.last_mcp_activity_ms)
     }
-
-    // ---------- autonomous mode (#83): idle-tick + budget enforcement ----------
 
     // ---------- attention routing: surface which pane needs the human ----------
 
@@ -119,7 +112,7 @@ impl OrchRegistry {
         self.attn_waiting_ack.lock_safe().insert(format!("pty:{pty_id}"));
     }
 
-    // ---------- low-disk backstop (#134) ----------
+    // ---------- attention inputs ----------
 
     /// Read every agent pane's output counter, last-lines tail, and last human
     /// keystroke time — the raw inputs `attention_tick` needs. Empty without an
@@ -265,18 +258,15 @@ impl OrchRegistry {
     /// One attention pass: compute the current set of panes that need the human
     /// from live agent state plus the supplied pty snapshots. Reasons, in
     /// priority order, are `held-dialog` (#946 Q4 / #1091 slice H — a live
-    /// interactive dialog is holding the ORCHESTRATOR's own delivery pipe;
-    /// see `attn_question_held`'s doc for why this outranks even `blocked`),
-    /// `blocked` (reported), `provider-limit` (#2811 S5a — the account behind
-    /// this pane's model is out of budget and its CLI is parked on the
-    /// provider's refusal; raised once per group per provider), `stranded` (a
-    /// delivered prompt never submitted),
-    /// `waiting` (parked on a prompt: output quiet past `ATTENTION_QUIET_MS`,
-    /// a prompt-shaped tail, and no recent human keystroke), `report`
-    /// (reported done), `question` (#1091 slice D — this agent has a pending
-    /// `ask_human` row nobody has answered yet), and `gate` (this agent's
-    /// board task sits at a `pr`/`human-testing`/`blocked`/`prototype` merge
-    /// gate). Pure w.r.t. the OS/pty — the pty reads live in
+    /// interactive dialog is holding this pane's own delivery pipe; see
+    /// `attn_question_held`'s doc), `dialog` (a structured pane is parked on a
+    /// dialog), `stranded` (a delivered prompt never submitted), `waiting`
+    /// (parked on a prompt: output quiet past `ATTENTION_QUIET_MS`, a
+    /// prompt-shaped tail, and no recent human keystroke), `question` (#1091
+    /// slice D — this agent has a pending `ask_human` row nobody has answered
+    /// yet), and `gate` (this agent's board task sits at a
+    /// `pr`/`human-testing`/`blocked`/`prototype` status that waits on the
+    /// human). Pure w.r.t. the OS/pty — the pty reads live in
     /// `attention_inputs` — so the whole policy is testable with synthetic
     /// maps and no real CLI.
     pub fn attention_tick(
@@ -320,6 +310,7 @@ impl OrchRegistry {
 
         // Board-derived gate map: agent id → gate status, across every live
         // group. Read once per group (a small fs read) rather than per agent.
+        // The assignee is the pane that claimed the task.
         let groups: HashSet<GroupId> = roster.iter().map(|a| a.group.clone()).collect();
         let mut gate_of: HashMap<String, String> = HashMap::new();
         // #1091 slice D: pending-question count per asker, across every live
@@ -334,9 +325,8 @@ impl OrchRegistry {
         // PROJECTION of the registry, not the registry itself: a question
         // pending against a stopped pane raises nothing here (no chip, no
         // toast) even though the registry still durably holds it and slice
-        // C's panel will still show it. `asker` is orchestrator-only today
-        // (`humanq::Question` doc), so in practice this keys the
-        // orchestrator's own pane. A malformed `questions.json` collapses to
+        // C's panel will still show it. `asker` is the pane that asked, so
+        // this keys that pane. A malformed `questions.json` collapses to
         // "no pending questions" here — the same posture `self.tasks` already
         // takes for `gate_of` above — rather than failing the whole scan;
         // `questions()` stays LOUD for its own read-modify-write callers
@@ -360,8 +350,8 @@ impl OrchRegistry {
         for g in &groups {
             for t in self.tasks(g) {
                 // `prototype` is a human gate too (#147): the assigned pane is
-                // where the pending demo-verdict work lives, so flag it like the
-                // merge gates and `blocked`.
+                // where the pending demo work lives, so flag it like the
+                // review statuses and `blocked`.
                 let is_gate = MERGE_GATE_STATUSES.contains(&t.status.as_str())
                     || t.status == "blocked"
                     || t.status == PROTOTYPE_STATUS;
@@ -411,16 +401,8 @@ impl OrchRegistry {
         // the truth rather than a gap — the same `unwrap_or_default` the old
         // in-loop expression had, kept here so an agent with a tail and no pty
         // is still masked against an empty record rather than skipped.
-        //
-        // #2811 S5a: the provider-limit read shares this phase and this masked
-        // text. It is the same subject (the pane's own tail) asked a second
-        // question, so computing it here costs one extra pass over ~100 rows
-        // and — the part that matters — inherits the MASK for free. Without it
-        // the orchestrator's own pane, which types a provider's refusal into
-        // `ask_human` while asking the human to top the account up, and any
-        // delegate whose kickoff quotes one, would raise the chip for a limit
-        // they are merely talking about (#576's self-latch, arriving at a
-        // third consumer).
+        // The same masked text feeds the quiet-pane `waiting` check below, so a
+        // notice loomux typed itself never raises a chip.
         let signals: HashMap<String, PaneTailSignals> = roster
             .iter()
             .filter(|a| a.status == AgentStatus::Running)
@@ -451,35 +433,6 @@ impl OrchRegistry {
                 (a.id.clone(), PaneTailSignals { shaped })
             })
             .collect();
-
-        // #2811 S5a, still lock-free — WHICH pane wears the chip.
-        //
-        // A provider limit stops every pane on that provider at once (four in
-        // this repo's own Sep-5 incident), and four identical red chips plus
-        // four toasts is worse than one: they say the same thing, they need
-        // the same single remedy, and dismissing three of them is busywork the
-        // human did not earn. So the item is raised ONCE per (group, provider)
-        // — the plan's rule — on the lowest-sorting affected agent id, which is
-        // deterministic where the roster's own iteration order is not
-        // (`agents` is a `HashMap`), and its `detail` carries how many panes
-        // are affected so the one chip still tells the truth about the blast
-        // radius.
-        //
-        // Keyed on the provider DETECTED IN THE TEXT rather than on the
-        // block's model prefix, which is the one place this deviates from
-        // plan-2504 §3 S5a — see `docs/design/attention-provider-limit.md`. pi
-        // and opencode surface OpenRouter's refusal verbatim, so a pane whose
-        // model reads `opencode/...` is stopped by OpenRouter's limit; keying
-        // on the prefix would file it under a third "provider" that has no
-        // remedy and would not merge with the OpenRouter panes it must be
-        // counted with.
-        // The selection itself is in PHASE 3, below, and that placement is the
-        // whole of #3178 review B1: choosing a carrier needs to know what would
-        // OUTRANK the chip on each candidate, and those are the latched maps
-        // phase 3 owns. Picking here — before `attn_reports` and
-        // `attn_question_held` are read — meant the group's only chip could
-        // land on a pane whose `blocked` latch then swallowed it, leaving ZERO
-        // provider-limit chips for a group where three panes were stopped.
 
         // #1702, phase 3 — decide and apply, under one short hold of the
         // attention maps. Nothing below reads a pty, a board file or a delivery
@@ -543,15 +496,12 @@ impl OrchRegistry {
             let waiting = !recently_typed
                 && !waiting_ack.contains(&a.id)
                 && quiet_for >= ATTENTION_QUIET_MS
-                // #576, rev-126: masked here too. This is the same self-latch
-                // the delivery gate has, arriving at a different consumer: a
-                // relayed `[orrerix] w-7 reports blocked: … (y/n)` sits in the
-                // tail, the pane is quiet BECAUSE it is idle, and the chip
-                // says "waiting on a prompt" about a question nobody asked.
-                // Worse here than at the gate, in one respect — the gate's
-                // latch is at least reported at ten minutes by
-                // `QuestionStale`, whereas a wrong chip just trains the human
-                // to ignore chips.
+                // #576: masked here too. This is the same self-latch the
+                // delivery gate has, arriving at a different consumer: a
+                // loomux notice ending in `(y/n)` sits in the tail, the pane
+                // is quiet BECAUSE it is idle, and the chip says "waiting on a
+                // prompt" about a question nobody asked. A wrong chip trains
+                // the human to ignore chips.
                 // #576 residual: with the pane's delivery record, so a notice
                 // that WRAPPED does not raise a chip either. A pane with no
                 // pty bound has taken no delivery, so an empty record is the
@@ -562,10 +512,9 @@ impl OrchRegistry {
                 && signals.get(&a.id).map(|s| s.shaped).unwrap_or(false);
 
             let (reason, detail): (&'static str, String) = if question_held.contains(a.id.as_str()) {
-                // #946 Q4 / #1091 slice H: outranks even `blocked`, because
-                // a live dialog holding this pane's delivery pipe stalls
-                // every OTHER agent's report behind it, not just this one's
-                // own status. Disjoint from
+                // #946 Q4 / #1091 slice H: outranks every other reason,
+                // because a live dialog holding this pane's delivery pipe
+                // stalls every prompt queued behind it. Disjoint from
                 // #1091 slice D's `question` reason (a pending `ask_human`
                 // question, engine-registry state, no pane involved) — see
                 // `attn_question_held`'s doc.
@@ -583,11 +532,9 @@ impl OrchRegistry {
                 // itself, and every delivery behind it waits too.
                 ("dialog", format!("{} is waiting on a dialog — answer it to unblock the pane", a.name))
             } else if let Some(note) = stranded.get(a.id.as_str()) {
-                // #496 PR-C: ranked directly under `blocked` and above
-                // `waiting` — a stranded prompt is a wedged pane that will
-                // not un-wedge itself, whereas `waiting` is the pane asking
-                // a question it is happy to keep asking. Only `blocked` (an
-                // agent that explicitly said it cannot proceed) outranks it.
+                // #496 PR-C: ranked above `waiting` — a stranded prompt is a
+                // wedged pane that will not un-wedge itself, whereas `waiting`
+                // is the pane asking a question it is happy to keep asking.
                 ("stranded", stranded_detail(&a.name, note.blocker))
             } else if waiting {
                 ("waiting", format!("{} is waiting on a prompt", a.name))
@@ -618,7 +565,7 @@ impl OrchRegistry {
     /// Attention scan for *plain* panes (#40): any pane with a live pty that is
     /// **not** a registered agent — the shells the human opens by hand to run a
     /// CLI. It only ever raises `waiting` (parked on an interactive prompt): the
-    /// agent-only reasons (`blocked`/`report`/`gate`) require a roster identity a
+    /// agent-only reasons (`question`/`gate`) require a roster identity a
     /// plain pane doesn't have. Same quiet + no-keystroke + prompt-tail gate and
     /// the same sticky-ack semantics as the agent path, keyed by a synthetic
     /// `pty:<id>` id in the shared `attn_quiet`/`attn_waiting_ack` maps (agent
@@ -688,7 +635,7 @@ impl OrchRegistry {
             let waiting = !recently_typed
                 && !waiting_ack.contains(&key)
                 && quiet_for >= ATTENTION_QUIET_MS
-                // #576, rev-126: masked for the same reason as the agent path
+                // #576: masked for the same reason as the agent path
                 // above. A plain pane is not delivered to, so it is the less
                 // likely of the two to hold a notice — but a human pasting one
                 // in to read it is enough, and the two readings must not

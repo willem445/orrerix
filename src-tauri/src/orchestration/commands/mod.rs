@@ -1,13 +1,12 @@
 //! The orchestration module's Tauri boundary: every `#[tauri::command]` the
-//! webview calls into the registry, one file per banner of what was the
-//! command tail of `orchestration/mod.rs` (#3498 P2, a pure move).
+//! webview calls into the registry, one file per concern.
 //!
 //! This file holds the boundary helpers every command shares — `run_blocking`,
 //! `reg_of`, `COMMAND_REFUSED` and `command_group` (CLAUDE.md constraint 6:
 //! parse the group id at the edge) — and re-exports each child whole, so
 //! `orchestration/mod.rs`'s `pub use commands::*` keeps every command at its
-//! old `orchestration::` path and `lib.rs`'s `generate_handler!` list is
-//! unchanged. The `#[tauri::command]` macro's hidden `__cmd__*` re-exports
+//! `orchestration::` path and `lib.rs`'s `generate_handler!` list names them
+//! plainly. The `#[tauri::command]` macro's hidden `__cmd__*` re-exports
 //! ride the same globs. Registry-taking SYNC commands still route through
 //! `OrchRegistry::mutating_command`/`read_command` (constraint 10;
 //! `tests/synccommands.rs` default-denies every file here). Layout rules:
@@ -35,7 +34,7 @@ pub use tasks::*;
 
 // ---------- tauri commands ----------
 
-/// Run an orchestration command's whole body off the webview main thread
+/// Run a command's whole body off the webview main thread
 /// (#743 S4c for the polled reads, #762 for the mutation and lifecycle
 /// commands — the shape #399 gave `git.rs`, #724 gave `gh.rs`, and #719 gave
 /// `write_pty`).
@@ -146,35 +145,20 @@ pub const COMMAND_REFUSED: &str = "loomux refused that to avoid deadlocking itse
 ///
 /// # Commands with no error channel
 ///
-/// Most commands return `Result` and simply propagate. Eleven do not — they
-/// return `Value`, `Vec<_>` or `bool` — and each has to answer a refused id
+/// Most commands return `Result` and simply propagate. A few do not — they
+/// return `Value`, `Vec<_>` or a struct — and each has to answer a refused id
 /// with a *value*. **The rule is: return the shape that command's own caller
 /// already handles as "absent", checked against the frontend rather than
-/// assumed.** Not one uniform sentinel.
-///
-/// The first version of this change used `json!({})` everywhere and justified it
-/// with "`{}.x` is `undefined` where `null.x` throws". rev-440 took that apart:
-/// the reads are *nested*, so the one-level argument never held, and
-/// `groupview.ts` calls `render()` **outside** `load()`'s `try/catch` — so the
-/// throw was uncaught and left the panel half-drawn, which is precisely what the
-/// comment claimed to prevent. Verified per site, the shapes are:
+/// assumed.** Not one uniform sentinel: `json!({})` everywhere would be wrong,
+/// because the reads are *nested* and a panel that renders outside its loader's
+/// `try/catch` would throw on the missing field. The shapes, verified per site:
 ///
 /// - `orch_channel_for_pane` -> `Value::Null`. Every consumer already guards
 ///   with `?.`/`??`/`if (!x)`, and `null` takes those guards where `{}` walks
-///   straight past them. `orch_channel_for_pane`'s own absent sentinel is
-///   already `Value::Null`, and `{}` is truthy, so `{}` answered "yes, there is
-///   a channel".
-///
-/// What `null` buys for `orch_autonomy` is narrower than an earlier version of
-/// this comment claimed, and rev-450 (N10) traced it: with `{}` returned across
-/// the board `render()` threw at `s.roles.orchestrator` first, so
-/// `renderAutonomy` was never reached — the crash came before the wrong toggle.
-/// And `null` does not distinguish unknown from off either, since `autoBtn` is
-/// constructed reading "off". What it does do is stop a later failed poll from
-/// clobbering a previously-correct render, which is a real improvement and the
-/// honest size of it.
-/// - `orch_tasks`, `orch_audit` -> `Vec::new()`; the three `bool` commands ->
-///   `false` (see the note at those sites).
+///   straight past them. `{}` is truthy, so `{}` would answer "yes, there is a
+///   channel".
+/// - `orch_tasks`, `orch_questions_list` -> `Vec::new()`;
+///   `orch_needs_you_list` -> the empty `NeedsYouRead`.
 ///
 /// None of this is reachable from today's webview, which only ever sends ids the
 /// backend minted. It is reachable from the caller this whole change exists for

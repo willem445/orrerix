@@ -5,7 +5,7 @@
 //! has one definition and one description.
 //!
 //! The to-do tools are the human's own list, so they are worded without
-//! "group" or "orchestrator".
+//! "group".
 
 use serde_json::{json, Value};
 
@@ -125,7 +125,7 @@ pub(super) fn withdraw_attention() -> Value {
                 &["id"])
 }
 
-/// The seven `todo_*` tools, in the order every tier lists them.
+/// The seven `todo_*` tools, in the order the listing shows them.
 pub(super) fn todo_tool_defs() -> [Value; 7] {
     [
         tool("todo_list",

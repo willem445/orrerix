@@ -1,7 +1,5 @@
 //! Pane lifecycle from the human side: standalone (solo) panes (#271 W3),
-//! lead panes (#2519), ending a group, binding/renaming agents, recorded
-//! sessions and resume, and forks. Moved from `orchestration/mod.rs` by
-//! #3498 P2; see `commands/mod.rs`.
+//! their session ids, and typed session forks.
 
 use super::*;
 
@@ -83,17 +81,15 @@ pub async fn orch_solo_adopt(
     run_blocking(move || reg.solo_adopt(pty_id, &name, &cwd, cli.as_deref(), session_id.as_deref())).await
 }
 
-/// Record the session id of a solo or lead pane (#3831): the cache-age chip
-/// reads that pane's usage through its own transcript, and the id arrives from
-/// the CLI after the pane is registered for some CLIs. See
-/// `OrchRegistry::human_pane_session`.
+/// Record the session id of a solo pane (#3831): the cache-age chip reads that
+/// pane's usage through its own transcript, and for some CLIs the id arrives
+/// after the pane is registered. See `OrchRegistry::human_pane_session`.
 ///
-/// Off-thread, like `todo_apply`: the audit append, and for a lead the roster
-/// write, are file I/O, and that write takes `tasks_lock`, which background
-/// board writers hold. Inside `run_blocking` it still goes through
-/// `mutating_command` (constraint 10), so it gets the same re-entrant-refusal
-/// frame a synchronous command gets. The perf guard (`perf_dispatch.rs`, INV-1)
-/// is why it is not a synchronous command with a debt row.
+/// Off-thread, like `todo_apply`: the audit append is file I/O. Inside
+/// `run_blocking` it still goes through `mutating_command` (constraint 10), so
+/// it gets the same re-entrant-refusal frame a synchronous command gets. The
+/// perf guard (`perf_dispatch.rs`, INV-1) is why it is not a synchronous command
+/// with a debt row.
 #[tauri::command]
 pub async fn orch_human_pane_session(
     app: AppHandle,
@@ -109,8 +105,7 @@ pub async fn orch_human_pane_session(
     .await
 }
 
-// ---------- lead panes (#2519): human-only, from the launcher's
-// "orrerix subagents" toggle on an agent-pane launch.
+// ---------- session forks (#3898): human-only ----------
 
 /// Type copilot's `/fork <marker>` into a just-opened Solo fork pane (#3898).
 /// See [`OrchRegistry::deliver_solo_fork`]. `async` through [`run_blocking`]:

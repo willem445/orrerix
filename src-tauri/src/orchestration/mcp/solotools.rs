@@ -1,10 +1,10 @@
 //! The **standalone pane's** MCP surface when it has Orrerix tools (#3968) —
 //! what the one agent in a human-driven pane may call, listed and re-checked.
 //!
-//! Design note: `docs/design/solo-tools.md`. This is a child of `mcp.rs` for
-//! `quickroot`'s reason: the list, the refusal sentences and the solo wording of
-//! the tool descriptions live in one small file a reader can hold, while
-//! `mcp.rs` — at its line budget already — carries only the call sites.
+//! Design note: `docs/design/solo-tools.md`. This is a child of `mcp.rs` so the
+//! list, the refusal sentences and the solo wording of the tool descriptions
+//! live in one small file a reader can hold, while `mcp.rs` carries only the
+//! call sites.
 //!
 //! # What the pane gets
 //!
@@ -12,14 +12,13 @@
 //! pair, all scoped to the pane's REPOSITORY: every pane started with the
 //! "Orrerix tools" box in one repository — a linked worktree of it included —
 //! shares one board and one inbox (`grouppath::solo_group_for_cwd`). Nothing
-//! else. There are no workers, no orchestrator and no merge queue behind a
-//! solo pane, so no tool that spawns, drives, reports to or gates anything is
-//! listed, and none is dispatched.
+//! else. There is no second agent behind a solo pane, so no tool that spawns,
+//! drives, reports to or gates another agent is listed, and none is
+//! dispatched.
 //!
 //! # The surface is built, and gated, from two spellings
 //!
-//! This is `Role::Quick`'s and `Role::Manager`'s pattern, for their reason:
-//! most arms of `call_tool` have no role check of their own, so a class that
+//! Most arms of `call_tool` have no role check of their own, so a class that
 //! is merely *not refused* reaches every one of them. [`tool_defs`] is what
 //! `tools/list` shows and [`gate`] is what `call_tool` asks before it
 //! dispatches anything, spelled twice on purpose.
@@ -29,9 +28,8 @@
 //! at once.
 //!
 //! The listing is BUILT from the definitions in `boardtools` and the channel
-//! pair, never filtered out of another tier's list. A tool added to the
-//! orchestrator tier later therefore does not reach a solo pane, and removing
-//! the orchestrator tier would not remove this one.
+//! pair, never filtered out of a wider list. A tool added elsewhere in the MCP
+//! server later therefore does not reach a solo pane.
 //!
 //! # Whose rows a solo pane may withdraw
 //!
@@ -43,7 +41,7 @@
 //! owner named, because the owner would otherwise never learn that what it
 //! was waiting on had been taken back.
 //!
-//! # A pane with no board keeps today's two tools
+//! # A pane with no board keeps the two channel tools
 //!
 //! A pane with no usable folder — or on a CLI that cannot carry a token — lives
 //! in the shared `__solo__` group, which has no repository and so no board
@@ -73,10 +71,8 @@ fn name_of(tool: &Value) -> &str {
 /// `withdraw_*` is how it takes its own back. The to-do tools are the human's
 /// own list, which any pane may add to.
 ///
-/// What is left out is everything that needs a second agent or a gate:
-/// `list_agents`, `report`, `send_prompt` and the rest of the fleet, the merge
-/// queue and the review and plan drivers, `notify_when`, the lock tools,
-/// `get_state`/`set_state`, `group_usage`, `post_issue_comment`.
+/// What is left out is everything that needs a second agent or a gate;
+/// [`gate`] refuses every other name.
 pub(super) fn tool_defs() -> Vec<Value> {
     let mut tools = channel_tool_defs().to_vec();
     tools.extend([
@@ -179,10 +175,9 @@ pub(super) fn owns_item(reg: &OrchRegistry, caller: &Caller, id: &str) -> Result
     }
 }
 
-/// What `ask_human` answers a solo pane with. The orchestrator's reply says to
-/// mark a board row blocked and to expect a notice "in this pane" — both true
-/// of an orchestrator and neither a promise this pane can keep, so it gets its
-/// own.
+/// What `ask_human` answers a solo pane with. It does not promise a notice the
+/// pane may not be alive to read, so it says to carry on and to read
+/// `list_questions` for the answer.
 pub(super) fn ask_reply(id: &str) -> String {
     format!(
         "{id} registered — it is in this repository's decision inbox now. DO NOT WAIT FOR \
@@ -192,7 +187,7 @@ pub(super) fn ask_reply(id: &str) -> String {
     )
 }
 
-/// The solo wording of a tool whose orchestrator description would mislead.
+/// The solo wording of a tool whose shared description would mislead.
 /// Only the prose is replaced; the input schema is the shared one, so the
 /// arguments cannot drift from what the arm parses.
 pub(super) fn describe(name: &str) -> Option<&'static str> {

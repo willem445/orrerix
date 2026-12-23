@@ -2,10 +2,6 @@
 //! are masked out of the screen before it is read, from the delivered-notice
 //! and delivered-prompt records.
 //! Design note: `docs/design/question-gate-authorship.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `OrchRegistry`.
-//! Sibling files it calls: `screen.rs`.
 
 use super::*;
 
@@ -226,7 +222,7 @@ fn collapsed_paste_row(row: &str) -> bool {
 /// 24 characters, the same figure and the same argument as
 /// [`R_TOP_MIN_ANCHOR_CHARS`]: it clears every stock menu option a CLI paints
 /// (`Yes`, `No`, `Overwrite`, `Keep both`, `1. Yes`) while sitting far below
-/// any line of an orchestrator brief or a steer. The cost is borne only by
+/// any line of a kickoff brief or a steer. The cost is borne only by
 /// short claims that were never good evidence.
 ///
 /// **Stated residual:** a delivery whose every line is shorter than this, sitting
@@ -360,13 +356,13 @@ fn dialog_header_above(rows: &[&str], norm: &[String], keep: &[bool], from: usiz
 /// detector ever sees them (#576).
 ///
 /// **The bug.** `prompt_wait_detected` asks "does this pane look parked on a
-/// question", and loomux's own notices are text *about* questions: a relayed
-/// `report` note or `message_orchestrator` text lands as
-/// `[orrerix] w-7 reports blocked: Copilot asked "do you want to run npm test?
+/// question", and loomux's own notices are text *about* questions: a notice
+/// that quotes a CLI's question lands as
+/// `[orrerix] solo-7 is blocked: Copilot asked "do you want to run npm test?
 /// (y/n)"`. That satisfies two of the detector's structured signals, so the
 /// gate latches — and because a held pane emits nothing new, no fresh output
-/// ever pushes it back out of the scan window. An orchestrator pane is the most
-/// exposed, since relayed worker prose is most of what gets written to it.
+/// ever pushes it back out of the scan window. A pane that receives relayed
+/// prose is the most exposed.
 ///
 /// #534 does not cover this and could not: it lets the *grid* release a hold
 /// the ring is still asserting, but our own text is genuinely **rendered**, so
@@ -504,8 +500,7 @@ fn reconstructs_to_end(rows: &[String], from: usize, line: &str, at: usize) -> O
 /// **What `delivered` is, and why it is the only thing allowed to widen the
 /// mask.** It is the marker-led lines loomux has actually written into THIS
 /// pane ([`DeliveredNotices`]) that a producer has ALSO promised the pane's own
-/// agent did not author any span of ([`OrchRegistry::mark_notice_maskable`]).
-/// A pane cannot add to it: the record is written on the delivery side, from
+/// agent did not author any span of. A pane cannot add to it: the record is written on the delivery side, from
 /// the text loomux pasted, so pane output — the direction
 /// [`NOTICE_MARKER`] is forgeable in — cannot reach it. That is the
 /// property #576 asked for and the reason the widening below is keyed off the
@@ -516,8 +511,8 @@ fn reconstructs_to_end(rows: &[String], from: usize, line: &str, at: usize) -> O
 /// The second half of that — the producer's promise — is what stops the
 /// unforgeability being hollow: a line loomux wrote can still be a line an
 /// agent CHOSE, and the record must not hand an agent the mask over its own
-/// pane. See the residual note at the bottom for the review finding that
-/// established this.
+/// pane. No producer makes that promise today, so the notice record stays
+/// empty and only the prompt record below widens the mask.
 ///
 /// **#903 widened what `delivered` may contain, and narrowed what a claim
 /// costs.** It now also carries the PROMPT bodies loomux delivered into this
@@ -529,24 +524,20 @@ fn reconstructs_to_end(rows: &[String], from: usize, line: &str, at: usize) -> O
 ///
 /// - **Admission is by provenance and excludes notice text.**
 ///   [`delivered_prompt_lines`] drops every marker-led line, so the one-party
-///   route [`OrchRegistry::mark_notice_maskable`] documents — an agent putting a
-///   line of its own choosing into its own pane's record via
-///   `notify_when(note:)` — stays exactly as closed as it is today. What is
-///   admitted is a kickoff brief or an orchestrator's `send_prompt` body, and no
-///   agent can address one of those to itself — and that is now ENFORCED rather
-///   than observed: `send_prompt` refuses `a.id == caller.agent_id` outright
-///   ("cannot send a prompt to yourself"), and a kickoff's target is an agent
-///   `spawn_agent` has just created, which the caller cannot be. The two routes
-///   that DID let an agent reach its own pane — the post-compact re-grounding
-///   notice and `resume_kickoff_notice`, both of which paste the agent's own
-///   directive ledger — are refused by [`prompt_record_admits_kind`] and by
+///   route — an agent putting a line of its own choosing into its own pane's
+///   record — stays closed. What is admitted is a kickoff brief or a
+///   mid-session prompt body that another party delivered, and no agent can
+///   address one of those to itself. The two routes that could let an agent
+///   reach its own pane — the post-compact re-grounding notice and
+///   `resume_kickoff_notice`, both of which paste the agent's own directive
+///   ledger — are refused by [`prompt_record_admits_kind`] and by
 ///   [`delivered_prompt_lines`]'s first-line rule respectively.
 /// - **Every record claim now owes `dialog_header_above`**, not only the
 ///   pointer-stripped ones. That is a strictly smaller set of claims than the
 ///   pre-#903 rule made, so the widening cannot reach a row the old rule would
 ///   have refused.
 ///
-/// The residual that remains — an orchestrator delivering rows that coincide
+/// The residual that remains — another party delivering rows that coincide
 /// with a real dialog's, a dialog with no question row of its own, a header
 /// whose text the same party controls — is argued in
 /// `docs/design/question-gate-authorship.md` and is bounded, not closed.
@@ -576,51 +567,21 @@ fn reconstructs_to_end(rows: &[String], from: usize, line: &str, at: usize) -> O
 /// ours. Reconstruction asks the safe question instead: not "where would this
 /// have wrapped" but "is this row, verbatim, the next thing we wrote".
 ///
-/// **The residual, restated accurately after review (rev-163 B1).** The record's
-/// CONTENT is partly agent-authored — a relayed `report` note is the worker's
-/// own words inside loomux's framing — so an agent that can (a) get a
-/// marker-led line delivered into a pane, (b) print that line's head into that
-/// same pane, and (c) have its CLI paint a live dialog whose rows are
-/// byte-identical to that line's remainder, in order, hides the dialog.
+/// **The residual.** The record's CONTENT can be partly agent-authored: an
+/// agent that can (a) get a marker-led line delivered into a pane, (b) print
+/// that line's head into that same pane, and (c) have its CLI paint a live
+/// dialog whose rows are byte-identical to that line's remainder, in order,
+/// hides the dialog. That is why entry to the record is an explicit producer
+/// promise: a line is claimable only where its producer has promised the
+/// pane's own occupant did not author any span of it.
 ///
-/// An earlier version of this paragraph called that "two parties and three
-/// coincidences". **That was wrong**, and the way it was wrong is the reason
-/// entry to the record is now an explicit producer promise: via `notify_when`'s
-/// agent-supplied `note`, all three are available to ONE agent in its OWN pane,
-/// deterministically — the note is a tool argument it writes itself, the
-/// delivered line is typed into its own pane so it knows the bytes, and the
-/// "coincidence" in (c) is a choice it makes when authoring the note. See
-/// [`OrchRegistry::mark_notice_maskable`], which is what closes it: a line is
-/// claimable only where its producer has promised the pane's own occupant did
-/// not author any span of it.
-///
-/// **What remains is PROXY-AUTHORSHIP by the recipient, and it is
-/// orchestrator-shaped (rev-163 B3).** An earlier version of this paragraph
-/// called the remainder a two-party case needing the author to induce the
-/// recipient. That is also too kind, for the same reason as before: the check
-/// [`OrchRegistry::deliver_relayed_to_root`] performs is CALLERSHIP
-/// (`from != root`), not authorship. An orchestrator that tells a worker
-/// "report with this exact note" gets its own chosen text marked — `from` is
-/// the worker, so the check passes — and delivered into its OWN pane. The
-/// worker complying is ordinary compliance, not a compromise, and the
-/// orchestrator then prints the head row into its own pane at will, needing no
-/// inducement at all.
-///
-/// The scope is the whole surface, not a corner: both marked call sites target
-/// the orchestrator, so **every claimable line in the system lands in the pane
-/// of the one agent best placed to dictate its content**. What it buys that
-/// agent is precisely the #420 harm — loomux pressing Enter on a permission
-/// dialog its own CLI was asking a HUMAN to answer.
-///
-/// **Accepted knowingly, not mitigated.** Authorship is not enforceable here:
-/// an orchestrator instructing a worker is loomux's ordinary traffic and has
-/// no attack signature to key on. The alternatives are the ones already
-/// rejected — refusing question-shaped rows is vacuous, and refusing
-/// agent-supplied fields deletes the motivating case. Two levers exist if this
-/// is judged too expensive, and both are subtractions rather than fixes: drop
-/// `R-top`'s mid-line anchor for marked lines (shrinks the surface, does not
-/// close it, and gives up #576's scrolled-off half), or stop marking
-/// altogether (the pre-record behaviour — the wrap residual simply stays open).
+/// Authorship by a PROXY is not enforceable: a peer instructing an agent to
+/// repeat exact text is ordinary traffic and has no attack signature to key
+/// on. Two levers exist if this is judged too expensive, and both are
+/// subtractions rather than fixes: drop `R-top`'s mid-line anchor for marked
+/// lines (shrinks the surface, does not close it, and gives up #576's
+/// scrolled-off half), or stop marking altogether (the marker rule alone — the
+/// wrap residual simply stays open).
 ///
 /// Under-masking stays the cheap error and this function keeps choosing it: any
 /// mismatch, any missing tail, any unmarked line, any lost record ends the run.
@@ -771,7 +732,7 @@ fn record_claim(
 /// part [`DeliveredNotices`] can ever hold.
 ///
 /// **Why the filter, rather than recording the whole payload.** Most of what
-/// `deliver_now` pastes is agent text: a kickoff brief, an orchestrator's
+/// `deliver_now` pastes is agent text: a kickoff brief, a peer's
 /// prompt, the verbatim constituent payloads of a coalesced flush. Recording
 /// those would give the record-aware mask the power to blind the gate to
 /// ordinary agent content — the exact blindness `e11` pins as deliberately NOT
@@ -780,19 +741,18 @@ fn record_claim(
 /// framing, so the record holds only what the mask was always allowed to claim,
 /// and the record's job is limited to the rows those lines WRAPPED onto.
 ///
-/// **A necessary condition, never a sufficient one (rev-163 B1).** A line
-/// passing this filter is still not recordable: it must ALSO have been marked
-/// by its producer through [`OrchRegistry::mark_notice_maskable`]. See that
-/// method for the attack this ordering exists to stop — a marker-led line is
-/// loomux's *framing*, and framing routinely carries a field some agent chose.
+/// **A necessary condition, never a sufficient one.** A line passing this
+/// filter is still not recordable: it must ALSO have been marked by its
+/// producer as free of agent-authored spans. A marker-led line is loomux's
+/// *framing*, and framing routinely carries a field some agent chose.
 ///
 /// De-framed on the way in, so what the record holds is what
 /// [`mask_loomux_notices_with_record`] compares against: the mask normalizes
 /// rows as `wrap_normalize(deframe(row))`, and a payload line that arrived
 /// framed would otherwise be recognised here (`leads_with_notice_marker` itself
-/// de-frames), stored WITH the frame, and then match nothing (rev-163 N2 — a
-/// fail-closed drift, but a drift, and `leads_with_notice_marker`'s doc claims
-/// there is none).
+/// de-frames), stored WITH the frame, and then match nothing (a fail-closed
+/// drift, but a drift, and `leads_with_notice_marker`'s doc claims there is
+/// none).
 pub fn loomux_authored_lines(text: &str) -> Vec<String> {
     text.lines()
         .filter(|l| leads_with_notice_marker(l))
@@ -800,52 +760,43 @@ pub fn loomux_authored_lines(text: &str) -> Vec<String> {
         .collect()
 }
 /// The lines of a delivery that are loomux-ORIGINATED **prompt** text — a
-/// kickoff brief or a `send_prompt` body — as opposed to a notice (#903).
+/// kickoff brief or a mid-session prompt body — as opposed to a notice (#903).
 ///
 /// The complement of [`loomux_authored_lines`], and the complement is the whole
 /// safety argument rather than a tidy split. A notice is text loomux *writes*,
-/// and the record of one is deliberately opt-in per producer, because
-/// `notify_when(kind, pr, note)` takes an agent-supplied `note` and delivers the
-/// fired notice into the **registering agent's own pane** — so admitting notice
-/// text by provenance alone would let one agent, with one tool call it makes
-/// itself, put a line of its choosing into its own pane's record, print that
-/// line's head, and have its CLI paint a dialog whose rows are that line's
-/// remainder. That is [`OrchRegistry::mark_notice_maskable`]'s documented
-/// one-party attack, and this filter is what keeps it closed: marker-led lines
-/// are excluded here and stay on the opt-in rule, unchanged.
+/// and the record of one is deliberately opt-in per producer, because a notice
+/// can carry an agent-supplied field and be delivered into that agent's own
+/// pane — so admitting notice text by provenance alone would let one agent put
+/// a line of its choosing into its own pane's record, print that line's head,
+/// and have its CLI paint a dialog whose rows are that line's remainder. This
+/// filter keeps that one-party attack closed: marker-led lines are excluded
+/// here and stay on the opt-in rule, unchanged.
 ///
 /// What is left is text that reached a pane because loomux was asked to deliver
-/// a PROMPT there — a kickoff brief, or an orchestrator's `send_prompt` body
+/// a PROMPT there — a kickoff brief, or a mid-session prompt body
 /// (a coalesced flush's constituent payloads arrive here ONE AT A TIME, as
 /// their own prompt bodies — the drainer splits the framing off before calling,
 /// which is why this function never has to parse a flush apart; see
 /// `record_contributions` on [`deliver_now`], and #632 for the split it reuses).
-/// No agent can address one of those to itself — `send_prompt` refuses
-/// a caller that names its own id, and a kickoff goes to an agent that did not
-/// exist when the caller asked for it. `send_prompt` is the
-/// orchestrator's tool, so the residual this admits is chiefly an orchestrator
-/// writing into somebody else's pane — a party that already holds spawn and prompt
-/// powers over that pane. The design note argues that asymmetry at length; it is
-/// bounded, not closed.
+/// No agent can address one of those to itself, so the residual this admits is
+/// chiefly another party writing into somebody else's pane. The design note
+/// argues that asymmetry at length; it is bounded, not closed.
 ///
 /// Lines longer than [`DELIVERED_PROMPT_CHARS`] are DROPPED, never truncated —
 /// see that constant for why a prefix would be a claim whose meaning depends on
 /// the pane's width.
 pub fn delivered_prompt_lines(text: &str) -> Vec<String> {
-    // #903 B1 — TERM 1, and the finding that forced it. Filtering marker-led
-    // lines ONE AT A TIME is not the same rule as excluding notices: a loomux
-    // notice is one marker-led first line followed by a body that is not, so
-    // every continuation row of a multi-line notice was entering this record.
+    // #903 B1 — TERM 1. Filtering marker-led lines ONE AT A TIME is not the
+    // same rule as excluding notices: a loomux notice is one marker-led first
+    // line followed by a body that is not, so every continuation row of a
+    // multi-line notice would enter this record.
     //
-    // That is a one-party hole, not a cosmetic one. `note_directive(text,
-    // replace: true)` writes the ledger RAW — no sanitize, no cap, no `[ts]`
-    // prefix, and it is self-scoped by construction — and both
-    // `compact_reinjection_notice` (via the self-callable `request_compact`) and
-    // `resume_kickoff_notice` paste that ledger VERBATIM into the SAME agent's
-    // pane, below their marker-led first line. So one agent, with two tool calls
-    // it makes itself, could put a line of its own choosing into its own
-    // session's record — exactly the capability
-    // [`OrchRegistry::mark_notice_maskable`] is default-closed to withhold.
+    // That is a one-party hole, not a cosmetic one. A notice that embeds the
+    // agent's own directive ledger (the post-compact re-grounding notice,
+    // `resume_kickoff_notice`) pastes that ledger VERBATIM into the SAME
+    // agent's pane, below its marker-led first line. So one agent could put a
+    // line of its own choosing into its own session's record — exactly the
+    // capability the notice record is default-closed to withhold.
     //
     // The rule is therefore about the authorship of the DELIVERY, not of each
     // line: if loomux wrote the first non-empty line as a notice, loomux is
@@ -855,9 +806,9 @@ pub fn delivered_prompt_lines(text: &str) -> Vec<String> {
     // blocklist would need editing for each new one.
     //
     // Unforgeable in the direction that matters: this text is what loomux
-    // pasted, and an agent controls only the block BELOW that first line. An
-    // orchestrator prefixing its own `send_prompt` with the marker only
-    // downgrades its own masking, which is the safe direction.
+    // pasted, and an agent controls only the block BELOW that first line. A
+    // sender prefixing its own prompt with the marker only downgrades its own
+    // masking, which is the safe direction.
     if text.lines().find(|l| !l.trim().is_empty()).is_some_and(leads_with_notice_marker) {
         return Vec::new();
     }
@@ -909,18 +860,18 @@ pub fn record_contributions_for(batch: &[queue::QueuedDelivery]) -> Vec<(String,
 /// compiler's insistence, instead of inheriting admission from a `_ => true`
 /// nobody re-reads.
 ///
-/// - `FreshKickoff` / `ResumeKickoff` — the brief an orchestrator wrote for a
-///   spawn. `ResumeKickoff` in particular is the incident's OWN payload: the
-///   `[orch] Round 3 (cap) re-record…` that wedged `rev-1277` reached `rev-1262`
-///   on this kind, so refusing it would close the door by regressing #903.
-/// - `MidSession` — a `send_prompt` body, orchestrator-authored. The accepted
-///   two-party residual, argued in `docs/design/question-gate-authorship.md`.
+/// - `FreshKickoff` / `ResumeKickoff` — the brief written for a pane's start.
+///   `ResumeKickoff` in particular is the #903 incident's OWN payload, so
+///   refusing it would close the door by regressing #903.
+/// - `MidSession` — a mid-session prompt body written by another party. The
+///   accepted two-party residual, argued in
+///   `docs/design/question-gate-authorship.md`.
 /// - `Regrounding` — REFUSED. Its entire payload is the post-compact notice
 ///   whose body is the agent's own directive ledger.
 ///
 /// This is the SECOND of two independent terms, and neither is redundant:
-/// `ResumeKickoff` carries both an orchestrator brief (admitted here) and, at
-/// the promoted-orchestrator call site, `resume_kickoff_notice`'s ledger embed —
+/// `ResumeKickoff` carries both a brief (admitted here) and, at the resume
+/// call site, `resume_kickoff_notice`'s ledger embed —
 /// which only TERM 1 refuses. Kind alone would let that through; content alone
 /// would let a future non-marker-led embed through.
 #[doc(hidden)] // pub for integration tests
@@ -975,7 +926,7 @@ pub const DELIVERED_NOTICE_CHARS: usize = 512;
 ///
 /// Four times [`DELIVERED_NOTICE_CHARS`], and the figure is measured rather
 /// than picked: the live wedge this record exists for replayed an
-/// **853-character** orchestrator prompt as ONE logical line, and
+/// **853-character** prompt as ONE logical line, and
 /// [`reconstructs_to_end`] can only claim a run that accounts for a recorded
 /// line *to its end*. A cap sized for a notice's one sentence would therefore
 /// record a prefix that reconstructs against nothing, and the gate would keep
@@ -999,8 +950,7 @@ pub const DELIVERED_PROMPT_LINES_PER_SESSION: usize = 16;
 /// #903: sessions tracked at once, evicting the least-recently-written.
 ///
 /// The ceiling this and the two constants above fix is
-/// 2048 x 16 x 32 = 1 MiB, argued the same way [`DELIVERED_NOTICE_PANES`]
-/// argues its own: a group is a handful of agents and a long session resumes
+/// 2048 x 16 x 32 = 1 MiB: a group is a handful of agents and a long session resumes
 /// some of them, so this is generous for the live fleet while bounding a map
 /// that would otherwise grow with every session id a run ever saw.
 pub const DELIVERED_PROMPT_SESSIONS: usize = 32;
@@ -1018,9 +968,9 @@ pub const DELIVERED_PROMPT_SESSIONS: usize = 32;
 /// the marker rule alone, so a wrapped notice latches the gate until the
 /// ten-minute `QuestionStale` badge surfaces it — which is the cheap error, and
 /// the same one every other failure path here chooses.
-/// **Two phases, and both are required (rev-163 B1).** A line becomes
-/// claimable only if its PRODUCER marked it ([`OrchRegistry::mark_notice_maskable`],
-/// which is the authorship promise) and a WRITE then delivered it
+/// **Two phases, and both are required.** A line becomes
+/// claimable only if its PRODUCER marked it (the authorship promise) and a
+/// WRITE then delivered it
 /// ([`OrchRegistry::record_delivered_text`], which is the "it really is on that
 /// screen" half). Marking without a write claims text nobody painted; writing
 /// without a mark claims text an agent may have chosen. Neither alone is
@@ -1120,10 +1070,9 @@ impl DeliveredPrompts {
 /// [`mask_loomux_notices`] claims exactly one row per marker, so a notice that
 /// occupies several rows is only fully maskable if *every* row it emits leads
 /// with the marker once `deframe`d. #624 established that convention for
-/// single-line notices and enforced it at `OrchNoticeInbox::park`; the two
-/// pre-existing multi-row producers (`pause_suppression_notice` and
-/// `queue::coalesced_flush_text`) build their own blocks, so their door is
-/// their own last line. Both call this, and so do their tests — written
+/// single-line notices and enforced it at `OrchNoticeInbox::park`; the
+/// multi-row producer `queue::coalesced_flush_text` builds its own block, so
+/// its door is its own last line. It calls this, and so do its tests — written
 /// *through* `mask_loomux_notices` rather than re-deriving its rule, so the
 /// check cannot drift from what it stands in for (the `park` precedent).
 ///

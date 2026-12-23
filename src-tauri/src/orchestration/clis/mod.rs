@@ -1,13 +1,10 @@
-//! The per-CLI adapters (#3498 P4): one file per agent CLI, plus what they
-//! share here — the MCP server name and token headers, `cli_extra_env`,
-//! `AgentCliConfig`, the single-pane autopilot flags, the agent token, and the
-//! session-learning polls (`SessionBaseline`, `SessionSearch`).
+//! The per-CLI adapters: one file per agent CLI, plus what they share here —
+//! the MCP server name and token headers, `cli_extra_env`, `AgentCliConfig`,
+//! the single-pane autopilot flags and the agent token.
 //! Design note: `docs/design/harness-adapters.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
+//! Outbound edges (#888): no `tauri`, `PtyManager`, `OrchRegistry` or other
+//! `src-tauri` module. It calls no sibling file.
 
 use super::*;
 
@@ -31,18 +28,11 @@ pub use resume::*;
 /// The MCP server name this app declares to every agent CLI. Gemini needs it as
 /// a value (`--allowed-mcp-server-names`, its analogue of claude's
 /// `--strict-mcp-config`: an allowlist rather than a "only my file" switch), so
-/// the string that was a literal in three places is now one constant — and
-/// since #1153 phase 3 it is [`brand::MCP_SERVER`], the same word the data dir
+/// it is one constant. It is [`brand::MCP_SERVER`], the same word the data dir
 /// and the audit actor use, because a rename that moved one of them and not the
-/// others is a group whose allowlist denies its own tools.
+/// others is a pane whose allowlist denies its own tools (#1153).
 pub const MCP_SERVER: &str = brand::MCP_SERVER;
 
-/// `{ "<name>": <server> }` — the one-entry server map every CLI's generated
-/// config wraps its server entry in, keyed by [`MCP_SERVER`] so the name
-/// on argv (`--allowed-mcp-server-names <server>`, `--allow-tool <server>`,
-/// `--allowedTools mcp__<server>`) and the name in the file can't drift
-/// apart — every one of those argv spellings is now built from this const or
-/// from [`brand::MCP_TOOL_PREFIX`], which a unit test derives from it.
 /// `{ "<agent token header>": <token> }` — the auth block every CLI's
 /// generated MCP config carries, minted from [`brand::AGENT_TOKEN_HEADER`] so
 /// the name a config PRESENTS cannot drift from the set `mcp.rs` accepts.
@@ -53,38 +43,38 @@ pub(in crate::orchestration) fn agent_token_headers(token: &str) -> Value {
     Value::Object(m)
 }
 
+/// `{ "<name>": <server> }` — the one-entry server map every CLI's generated
+/// config wraps its server entry in, keyed by [`MCP_SERVER`] so the name
+/// on argv (`--allowed-mcp-server-names <server>`, `--allow-tool <server>`,
+/// `--allowedTools mcp__<server>`) and the name in the file can't drift
+/// apart — every one of those argv spellings is built from this const or
+/// from [`brand::MCP_TOOL_PREFIX`], which a unit test derives from it.
 pub(in crate::orchestration) fn one_server_map(server: Value) -> Value {
     let mut m = serde_json::Map::new();
     m.insert(MCP_SERVER.to_string(), server);
     Value::Object(m)
 }
 
-/// The extra, CLI-specific environment a *group* agent's pane needs on top of
-/// [`OrchRegistry::agent_pane_env`]'s shims — today, gemini's settings-path
-/// override and nothing else.
+/// The extra, CLI-specific environment an agent pane needs — today, gemini's
+/// settings-path override, codex's token variable and pi's version-check skip.
 ///
-/// Separate from `agent_pane_env` on purpose: that one returns nothing at all
-/// when the gh/git shims can't be written, and a gemini agent silently losing
-/// its MCP identity because git wasn't installed would be a confusing failure a
-/// long way from its cause. Pure, so the mapping is testable without a spawn.
+/// Pure, so the mapping is testable without a spawn.
 ///
-/// `token` is read by the codex arm alone (#2515 C1), and it is why this
-/// function grew a parameter rather than codex getting its own: codex is the
-/// one adapter whose pane environment carries this agent's *identity* instead
-/// of merely pointing at the file that does. Passing it here keeps the
-/// "one mapping, testable without a spawn" property the doc above claims —
-/// deriving the variable at the call site would put the token's spelling in a
-/// place no test can reach.
+/// `token` is read by the codex arm alone (#2515 C1): codex is the one adapter
+/// whose pane environment carries this agent's *identity* instead of merely
+/// pointing at the file that does. Passing it here keeps the "one mapping,
+/// testable without a spawn" property — deriving the variable at the call site
+/// would put the token's spelling in a place no test can reach.
 pub fn cli_extra_env(cli: &str, cfg: &Path, token: &str) -> Vec<(String, String)> {
     match cli {
         "gemini" => vec![(GEMINI_SETTINGS_ENV.to_string(), cfg.display().to_string())],
         // codex (#2515 C1): `cfg` is SELECTED on argv by name (`-p`), so the
         // path itself needs no variable — what rides here is the agent token,
         // which the generated profile names in `env_http_headers` and never
-        // contains. That is plan D2, and it is the half of the amendment that
-        // survives verbatim: a GROUP pane has a pane environment, so its secret
-        // goes there. A SOLO pane has none, and `solo_prepare` puts the token
-        // in the file instead — see `CodexMcpAuth`.
+        // contains. This is the `CodexMcpAuth::EnvVar` form: a pane that has a
+        // pane environment keeps its secret there. A solo pane has none, and
+        // `solo_prepare` puts the token in the file instead — see
+        // `CodexMcpAuth`.
         //
         // An empty token means the caller minted none (`solo_prepare`'s
         // no-seam path). Exporting an empty variable would leave the pane
@@ -132,11 +122,9 @@ pub struct AgentCliConfig {
     pub env: Vec<(String, String)>,
 }
 
-/// Per-CLI flags that put a *standalone* single-pane agent into the same
-/// unattended "autopilot / allow all" posture group workers get — minus the
-/// MCP/session/workspace wiring only a managed agent needs. Built from the SAME
-/// atoms as `build_agent_command` (#101) so the launcher and the orchestration
-/// path can't drift.
+/// Per-CLI flags that put a *standalone* single-pane agent into an unattended
+/// "autopilot / allow all" posture — minus the MCP/session/workspace wiring
+/// only a managed agent needs (#101).
 ///
 /// Returns an empty string for CLIs with no known unattended flag surface
 /// (custom, and anything not in the table): the toggle is a no-op there rather
@@ -151,27 +139,20 @@ pub struct AgentCliConfig {
 ///
 /// Ante (#292) is launcher-only here, same Tier-A shape as Hermes (#284):
 /// this function and the `AGENTS` catalog entry (`src/agents.ts`) are the only
-/// changes. `SUPPORTED_CLIS`, `build_agent_command`, and `write_mcp_config`
-/// deliberately do NOT gain an ante arm — Ante's MCP servers are configured
-/// exclusively via `~/.ante/settings.json` (no `--mcp-config`-equivalent CLI
-/// flag exists per docs). Ante stays a delivery-only channel member. (It used
-/// to say "like codex"; #2515 C1 gave codex a spawn adapter and a real seam,
-/// so Ante is now alone in that class and the comparison would send a reader
-/// to a row that says the opposite.) (PR #323 recorded that as "adding ante to `SUPPORTED_CLIS`
-/// would hit `solo_prepare`'s `unreachable!` arm"; #267 removed that trap by
-/// deriving the solo seam from [`CliCaps::mcp_argv_seam`] instead of
-/// `SUPPORTED_CLIS` — but the rest of the argument, that loomux has no ante
-/// spawn adapter, stands unchanged.)
+/// changes. `SUPPORTED_CLIS` and `write_mcp_config` deliberately do NOT gain an
+/// ante arm — Ante's MCP servers are configured exclusively via
+/// `~/.ante/settings.json` (no `--mcp-config`-equivalent CLI flag exists per
+/// docs). Ante stays a delivery-only channel member. The solo seam is derived
+/// from [`CliCaps::mcp_argv_seam`], not from `SUPPORTED_CLIS`.
 pub fn single_pane_autopilot_flags(program: &str) -> String {
     match program.trim().to_lowercase().as_str() {
         "claude" => format!(
             "--permission-mode {} --allowedTools {CLAUDE_UNATTENDED_ALLOW}",
             claude_permission_mode(true)
         ),
-        // #364: a single-pane copilot agent now enters the SAME true autopilot
-        // mode as a group agent — reuses COPILOT_GROUP_AUTOPILOT_FLAGS verbatim
-        // rather than inventing a divergent string, so the two postures can't
-        // drift apart. The resulting "Enable autopilot mode" dialog (triggered
+        // #364: a single-pane copilot agent enters true autopilot mode
+        // (COPILOT_GROUP_AUTOPILOT_FLAGS). The resulting "Enable autopilot
+        // mode" dialog (triggered
         // by the human's own first submit, since a solo pane gets no
         // programmatic kickoff) is answered by a dedicated watcher —
         // `OrchRegistry::confirm_solo_copilot_autopilot`, started right after
@@ -195,30 +176,22 @@ pub fn single_pane_autopilot_flags(program: &str) -> String {
         // support (or a WSL bridge is built as a follow-up); wired now so the
         // launcher entry (src/agents.ts) doesn't silently no-op the toggle.
         "ante" => "--yolo".to_string(),
-        // Gemini (#267): the same atom the group path builds — see
-        // `build_agent_command`'s gemini arm. `--approval-mode yolo` is the
+        // Gemini (#267): `--approval-mode yolo` is the
         // documented spelling (`--yolo` is deprecated in favour of it per the
         // CLI reference), and unlike copilot's `--autopilot` no startup consent
         // dialog is documented for it, so a solo pane needs no answering
-        // watcher. Wired here for the #101 invariant: the launcher toggle and
-        // the group spawn must mean the same thing on every CLI loomux can
-        // spawn, and gemini is now one.
+        // watcher.
         "gemini" => GEMINI_UNATTENDED_FLAGS.to_string(),
-        // OpenCode (#722): the same atom the group path builds — see
+        // OpenCode (#722): see
         // `OPENCODE_UNATTENDED_FLAGS` for why `--auto` and not one of its two
         // hidden aliases. No startup consent dialog is documented or present
         // for it (unlike copilot's `--autopilot`), so a solo pane needs no
-        // answering watcher. Wired here for the #101 invariant: the launcher
-        // toggle and the group spawn must mean the same thing on every CLI
-        // loomux can spawn, and opencode is now one.
+        // answering watcher.
         "opencode" => OPENCODE_UNATTENDED_FLAGS.to_string(),
-        // pi (#2126): the same atom the group path builds, and it is EMPTY —
+        // pi (#2126): the atom is EMPTY —
         // see `PI_UNATTENDED_FLAGS` for why that is a measured claim about pi
-        // rather than an unfilled arm. Wired explicitly, sharing the atom,
-        // for the #101 invariant: the launcher toggle and the group spawn
-        // must mean the same thing on every CLI loomux can spawn, and "they
-        // agree that there is nothing to turn on" is a claim two independent
-        // `String::new()`s could not make. Falling through to the `_` arm
+        // rather than an unfilled arm. Wired explicitly so "there is nothing
+        // to turn on" is a stated claim; falling through to the `_` arm
         // would produce the same string and evidence nothing.
         "pi" => PI_UNATTENDED_FLAGS.to_string(),
         // codex (#2515 C1): EMPTY, and unlike pi's empty this one is a

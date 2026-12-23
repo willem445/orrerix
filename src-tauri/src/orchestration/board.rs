@@ -3,11 +3,6 @@
 //! `BoardTask`, `AgentTaskView`), links and their etag, dependency and parent
 //! cycles, notes, `TaskPatch`, and the task-attachment extension allowlist.
 //! Design note: `docs/design/board-sprints-and-links.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
 
 use super::*;
 
@@ -15,8 +10,8 @@ use super::*;
 /// enum) so the wire/JSON forms stay obvious; validated on every write.
 pub const TASK_STATUSES: [&str; 8] = [
     "queued",        // planned, not started
-    "in-progress",   // a worker is on it
-    "review",        // reviewer agent engaged
+    "in-progress",   // an agent is on it
+    "review",        // under review
     "pr",            // PR open, review loop finished
     "prototype",     // demo-gated draft awaiting the human's promote/scrap verdict (#147)
     "human-testing", // done pending the human's validation
@@ -91,7 +86,7 @@ pub const TASK_LINK_TYPES: [&str; 6] = [
 ];
 
 /// Caps on the `links` array (#1273), enforced at write. These bound BOTH
-/// `tasks.json` growth and the `list_tasks` payload every orchestrator turn
+/// `tasks.json` growth and the `list_tasks` payload every agent turn
 /// pays for — the whole array rides the row projection, which is what makes a
 /// cap a correctness concern here rather than a tidiness one.
 ///
@@ -320,7 +315,7 @@ pub const MAX_TASK_DEPTH: usize = 4;
 /// ([`OrchRegistry::upsert_task_by_human`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteOrigin {
-    /// An MCP tool call — the orchestrator's own board write.
+    /// An MCP tool call — the agent's own board write.
     Agent,
     /// The human's board, or a registry action the human's board drives.
     Human,
@@ -375,7 +370,7 @@ pub struct TaskNote {
 }
 
 /// One work item on a group's task board (`tasks.json`, array order =
-/// priority). Maintained by the orchestrator via MCP tools and by the human
+/// priority). Maintained by the agent via MCP tools and by the human
 /// via the pane's task-board overlay; each side is notified of the other's
 /// edits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -397,25 +392,24 @@ pub struct Task {
     /// board data, and the board is agent-writable: an agent can put any string
     /// here, so a check that trusted it would be a check the thing being checked
     /// gets to answer (CLAUDE.md constraint 6's lineage). Anything that decides
-    /// whether a merge may happen — the gh shim's gate, and any future merge
-    /// queue — re-resolves the real base ref live via gh for every decision and
-    /// never reads this field. What it legitimately buys is a more accurate
+    /// whether a merge may happen — the gh shim's gate — re-resolves the real
+    /// base ref live via gh for every decision and never reads this field. What it legitimately buys is a more accurate
     /// story told to the human (the board's Approve relabel) and a hint for
     /// queueing work, neither of which is an authorization.
     #[serde(default)]
     pub pr_base: Option<String>,
     #[serde(default)]
     pub assignee: Option<String>,
-    /// Agent CLI session that did/does this work; lets the orchestrator
+    /// Agent CLI session that did/does this work; lets an agent
     /// resume it for follow-ups instead of cold-starting or disturbing a
-    /// busy worker.
+    /// busy pane.
     #[serde(default)]
     pub session: Option<String>,
     #[serde(default)]
     pub notes: Vec<TaskNote>,
     /// Ids of tasks on THIS board that must reach `done` before this one is
-    /// startable (#582) — the structure that used to live only in the
-    /// orchestrator's context and its `set_state` prose. Validated on every
+    /// startable (#582) — structure that would otherwise live only in an
+    /// agent's context and its prose. Validated on every
     /// write (each id names a live task, never itself, deduped, acyclic) and
     /// stripped from the survivors when a linked task is deleted, so "a link
     /// names a live task" holds without a repair pass.
@@ -511,8 +505,8 @@ pub struct Task {
     /// See `docs/design/board-sprints-and-links.md`.
     ///
     /// **Nothing gates on it.** Not readiness, not `claim`, not WIP, not any
-    /// permission — a sprint reorders what the orchestrator SHOULD pick up
-    /// next (`orchestrator.md`'s selection ladder), which is a hint it reads,
+    /// permission — a sprint reorders what an agent SHOULD pick up
+    /// next, which is a hint it reads,
     /// exactly like `ready`. The current sprint itself is DERIVED at read time
     /// (`current_sprint`) and never stored, so there is no board-level state to
     /// drift from these rows.
@@ -523,8 +517,8 @@ pub struct Task {
     /// Worktree path where a demo of this item lives (#1091 slice B) — set on
     /// a `prototype`/`human-testing` row so the panel/board can tell the human
     /// exactly where to run it, instead of guessing from an assignee's roster
-    /// cwd (D7: explicit beats inferred — the orchestrator prepping the demo
-    /// often uses an integration-branch worktree no worker's cwd names). Same
+    /// cwd (D7: explicit beats inferred — the demo is often prepared in an
+    /// integration-branch worktree no assignee's cwd names). Same
     /// additive, empty-string-clears contract as `pr`: a pre-#1091 board loads
     /// with no key, and `None` here means "no path recorded", never "there is
     /// no demo". The KEY ITSELF is omitted when absent, though — unlike `pr`,
@@ -619,7 +613,7 @@ pub struct Task {
 /// `get_task`" from "brand new" without paying for the notes payload. This is
 /// what `list_tasks` returns — a live board hit **228,577 chars for 70
 /// tasks**, almost entirely from accumulated note text, and blew MCP result
-/// limits so the orchestrator could not read its own board. The human's board
+/// limits so an agent could not read its own board. The human's board
 /// UI is a separate path — `orch_tasks` and `BoardTask`, not this — and it
 /// took the same cut from the other direction in #1317, for the same reason
 /// measured on the same axis: its rows carry `note_count` and the bodies ride
@@ -658,8 +652,8 @@ pub struct TaskSummary {
     /// sprints pays nothing — the same pay-for-what-you-use rule as `parent`.
     ///
     /// The reply's top-level `current_sprint` says which one is CURRENT; this
-    /// says which one the row is in. Ordering is a hint the orchestrator reads
-    /// from the two together (`orchestrator.md`), never a re-sort of these rows
+    /// says which one the row is in. Ordering is a hint an agent reads
+    /// from the two together, never a re-sort of these rows
     /// — `list_tasks` returns the board in stored array order exactly as it
     /// always has.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -699,7 +693,7 @@ pub struct TaskSummary {
     /// Derived at read time, never stored and never written back into
     /// `status` (#582): `queued` with every dep `done`. One `list_tasks` call
     /// therefore answers "what is startable right now" without the
-    /// orchestrator re-deriving it from prose after a compact.
+    /// an agent re-deriving it from prose after a compact.
     ///
     /// Hierarchy participates as of #958 slice R, through the ancestors'
     /// **deps** and nothing else: a row is not startable while a container it
@@ -758,8 +752,8 @@ pub struct AgentTaskView<'a> {
     pub parent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<&'a str>,
-    /// AGENT-VISIBLE (#1272): the orchestrator selects work by sprint, so
-    /// withholding it would make the selection ladder unfollowable.
+    /// AGENT-VISIBLE (#1272): an agent selects work by sprint, so
+    /// withholding it would make the selection unfollowable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprint: Option<u32>,
     /// AGENT-VISIBLE (#1273), and the single most load-bearing field here:
@@ -810,12 +804,12 @@ pub fn agent_task_view(task: &Task) -> AgentTaskView<'_> {
         kind,
         demo_path,
         // AGENT-VISIBLE (#1272/#1273): both are read BY agents by design —
-        // the sprint drives the orchestrator's selection ladder, and the
-        // links are grounding a worker is meant to open before starting.
+        // the sprint drives an agent's choice of work, and the
+        // links are grounding an agent is meant to open before starting.
         sprint,
         links,
         // HUMAN-ONLY (#1152): the human's archive stamp on their own board.
-        // Withheld here, not merely undocumented — `docs/orchestration.md`
+        // Withheld here, not merely undocumented — `docs/design/board-order-and-archive.md`
         // promises the human that no agent can see they cleared a row, and this
         // binding is where that promise is kept.
         cleared_ms: _,
@@ -892,7 +886,7 @@ fn etag_field(h: &mut u64, bytes: &[u8]) {
 /// token covers exactly what such a write destroys. Hashing the whole row
 /// instead (or reusing `updated_ms`, which is the same thing with worse
 /// granularity — see `docs/design/board-sprints-and-links.md` §16) would refuse a
-/// human's half-finished link edit because a worker appended a progress note to
+/// human's half-finished link edit because an agent appended a progress note to
 /// the same row, which is a spurious refusal on the board's most active rows.
 ///
 /// **NOT AN AUTHORIZATION, and nothing may ever treat it as one.** FNV-1a is
@@ -1293,7 +1287,7 @@ pub fn board_summaries(tasks: &[Task]) -> Vec<TaskSummary> {
 /// Default cap on `done` rows a `list_tasks` call returns when the caller
 /// hasn't asked for the full read (#865): a long-lived group's board grows
 /// without bound (294 tasks / 249 done measured an 84,280-char response,
-/// already past the orchestrator CLI's tool-result cap), so the hot read
+/// already past an agent CLI's tool-result cap), so the hot read
 /// needs to stay O(active) rather than O(lifetime). Newest-N over an age
 /// horizon because it's a pure function of the rows themselves — no wall
 /// clock, so `filter_done_rows` below is deterministic and trivial to test —
@@ -1308,7 +1302,7 @@ pub const LIST_TASKS_DONE_CAP: usize = 20;
 /// the `cap` most-recently-updated `done` rows and every non-`done` row, in
 /// the board's own priority order (#865). Returns the filtered rows plus how
 /// many `done` rows were dropped so the count can travel WITH the response —
-/// the point being that an orchestrator can never mistake a filtered board
+/// the point being that an agent can never mistake a filtered board
 /// for the whole one the way a silent truncation would let it. Nothing here
 /// deletes data: `get_task` and the audit log still carry every row this
 /// drops; `include_all` on the caller's end bypasses the cap entirely. Pure
@@ -1451,7 +1445,7 @@ pub(in crate::orchestration) fn normalize_task_links(raw: Vec<TaskLink>, board: 
 /// sprint. A blocked row silently ceasing to count would be the board quietly
 /// deciding a sprint had finished when it had not, which is exactly the
 /// never-silent failure #1272 asks to avoid. Moving work to the next sprint is N
-/// ordinary audited row writes, by the human or the orchestrator.
+/// ordinary audited row writes, by the human or an agent.
 ///
 /// `done` is the only status that stops holding a sprint, matching
 /// `dep_satisfied`: it is the bar the human has signed off on.

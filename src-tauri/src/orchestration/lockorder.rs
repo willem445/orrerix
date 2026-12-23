@@ -1,6 +1,5 @@
 // The registry's declared lock ranks. Its documentation is the `///` block on
-// `pub mod lockorder;` in `orchestration/mod.rs`, which this file's contents
-// sat under until #3498 P2 moved them here verbatim; the design note is
+// `pub mod lockorder;` in `orchestration/mod.rs`; the design note is
 // docs/design/lock-order.md §4.
 
 use loomux_engine::lockwatch::LockRank;
@@ -116,12 +115,11 @@ pub const NEEDS_YOU: LockRank = LockRank::new(810);
 /// report on any pair of them would be a genuinely new fact.
 pub const QUESTIONS: LockRank = LockRank::new(820);
 
-/// `mailbox_lock` — the mailbox's read-modify-write.
+/// `mailbox_lock` — the mailbox's read-modify-write. No registry field
+/// carries this rank today.
 ///
-/// "Lock order: nothing. It is taken alone" — `post_to_manager` resolves
-/// the manager block through `self.group(..)` BEFORE taking this guard,
-/// deliberately, so `groups` is never taken under it. That is exactly what
-/// this rank enforces: `groups` is 520 and this is 830.
+/// The lock was taken alone, so `groups` was never taken under it. That is
+/// what this rank enforces: `groups` is 520 and this is 830.
 pub const MAILBOX: LockRank = LockRank::new(830);
 
 /// `usage_lock` — the usage store's read-modify-write.
@@ -130,38 +128,28 @@ pub const MAILBOX: LockRank = LockRank::new(830);
 pub const USAGE: LockRank = LockRank::new(840);
 
 /// `triage_defer_lock` — delivery triage's read-modify-write of one
-/// group's `deferred.json` (#3304 S1).
+/// group's `deferred.json` (#3304 S1). No registry field carries this rank
+/// today.
 ///
 /// Inner of every registry map, because the load-decide-store it spans is
-/// pure file I/O and takes none of them: `triage_delivery` resolves the
-/// policy (`groups`) and attempts the merge-queue enqueue
-/// (`mq_state_lock`) ABOVE it, deliberately, so neither is ever held
-/// under this one. Outer of `AUDIT` alone, which every write under it
-/// reaches.
+/// pure file I/O and takes none of them. Outer of `AUDIT` alone, which every
+/// write under it reaches.
 ///
 /// **Never held across a delivery**, the #467/#468 rule every state lock
-/// here follows: `take_deferred` returns the framed notice and releases,
-/// and the caller delivers it afterwards.
+/// here follows: the caller delivers after the lock is released.
 pub const TRIAGE_DEFER: LockRank = LockRank::new(850);
 
-/// `qd_state_lock` — the quick drive's read-modify-write of one group's
-/// `quick_drive.json` (#3679).
+/// `qd_state_lock` — a drive's read-modify-write of one group's state file
+/// (#3679). No registry field carries this rank today.
 ///
 /// Inner of every registry map, because the load-modify-store it spans is
-/// pure file I/O and takes none of them: a step reads a pane's status
-/// (`agents`) and the provider-limit map BEFORE it takes this lock, and the
-/// edit it runs under it is handed the record and nothing else. Outer of
-/// `AUDIT` alone, though every audit row the quick drive writes is written
-/// after the lock is released.
+/// pure file I/O and takes none of them. Outer of `AUDIT` alone.
 ///
-/// **Never held across a spawn or a delivery** — the difference from
-/// `rd_state_lock`, which is unranked because it is. One caller steps one
-/// group at a time through `qdtick::QdClaim`, an in-memory claim, so nothing
-/// has to be held while a pane opens.
+/// **Never held across a spawn or a delivery.**
 pub const QUICK_DRIVE: LockRank = LockRank::new(860);
 
-/// `qd_mem` — the quick drive's in-memory maps (#3679): pending signals,
-/// the working-run set, the in-flight claims.
+/// `qd_mem` — a drive's in-memory maps (#3679). No registry field carries
+/// this rank today.
 ///
 /// A leaf: every access is a lookup or an insert, released before anything
 /// else is taken. Ranked beside `QUICK_DRIVE` rather than sharing its rank

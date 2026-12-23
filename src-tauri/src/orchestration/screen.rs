@@ -1,11 +1,6 @@
 //! Reading an agent pane's screen: prompt-wait and question detection, the
 //! idle prompt and menu structure, and CLI readiness.
 //! Design note: `docs/design/pty-input-path.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
-//! calls: `panetail.rs`, `questionhold.rs`, `tuning.rs`.
 
 use super::*;
 /// How far up from the bottom of a composed screen [`idle_prompt_row_rendered`]
@@ -59,8 +54,8 @@ const MENU_TOKEN_TAIL_ROWS: usize = 4;
 
 // Kickoff readiness: a fixed boot delay loses the race on a loaded machine
 // (a CLI that boots slower than the delay flushes the pasted prompt along
-// with its startup stdin buffer — observed live with a reviewer spawned
-// while a worker ran cargo test). Instead, watch the pane's output ring and
+// with its startup stdin buffer — observed live with a CLI spawned
+// while another pane ran cargo test). Instead, watch the pane's output ring and
 // paste only once the CLI has painted its UI and gone quiet.
 /// Minimum wait before even checking (lets the process start writing).
 const READY_MIN_WAIT: Duration = Duration::from_millis(1500);
@@ -360,7 +355,7 @@ pub fn idle_prompt_rendered(c: Composed<'_>) -> bool {
 ///   or "1. yes" carry menu structure forever, which vetoed the #903 release for
 ///   the exact class of transcript this issue is about. The conjunct now sees
 ///   only structure sitting near the composer, which is also what
-///   `docs/orchestration.md` has always described.
+///   `docs/design/orchestration.md` describes.
 ///
 /// **Position from `with_paste`, evidence from `masked`.** Where a row *is* on
 /// screen is a fact about the render, so the window is measured on the view that
@@ -419,7 +414,7 @@ fn pointer_rendered(visible: &str) -> bool {
 ///
 /// - **The abort audit.** `delivery-aborted-question` recorded `to`/`stage`/
 ///   `held_ms`/`recheck_round` — everything except the one thing a diagnosis
-///   starts from. The 27-minute live incident on #513 held the orchestrator's
+///   starts from. The 27-minute live incident on #513 held one pane's
 ///   inbound queue five times over and its trigger is *still* unknown, because
 ///   the record never said what the guard keyed on. It does now.
 /// - **The grid evidence.** "Is the question still displayed" is only a real
@@ -599,8 +594,8 @@ const PERMISSION_PHRASES: &[&str] = &[
 ///   beside the punctuated `(y/n)`/`[y/n]` forms that genuinely are structure.
 ///   "a yes/no question", "a yes/no confirmation" is how anyone writes about
 ///   one.
-/// - `waiting for your` — a bare sentence fragment. In an orchestration pane it
-///   is the *normal* thing to read: "waiting for your review", "waiting for your
+/// - `waiting for your` — a bare sentence fragment. In an agent pane it is the
+///   *normal* thing to read: "waiting for your review", "waiting for your
 ///   merge decision".
 /// - `press enter to continue` — an instruction documentation and agent prose
 ///   quote constantly; `fp-prose-arrow-keys.txt` has pinned that exact shape as

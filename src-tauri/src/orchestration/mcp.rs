@@ -228,7 +228,7 @@ fn slowest_hold() -> Option<String> {
 /// mutated, so it is left running on its own thread and runs AT MOST ONCE. The
 /// alternative — a deadline around the body with the late result discarded —
 /// produces DOUBLE execution the moment the agent retries a non-idempotent
-/// tool, which for `spawn_agent` is the worst outcome available.
+/// tool, which for a tool that creates a row is the worst outcome available.
 ///
 /// **At most once, not exactly once** (#1702). The two halves of that
 /// guarantee have different strengths and this doc used to state the weaker
@@ -331,9 +331,8 @@ fn handle(reg: Arc<OrchRegistry>, mut req: tiny_http::Request) {
 /// Every other method goes straight through, because its bound is already
 /// inside `dispatch`: a read tool's `MCP_READ_BUDGET` frame, and — since
 /// review B4 — `tools/list`'s own. `initialize` and `ping` take no lock at
-/// all; that claim used to cover `tools/list` too and was wrong, because
-/// `lock_menu` and `manager_block` both reach `groups` (and `lock_menu` can
-/// reach `locks`).
+/// all; `tools/list` is not in that set, because building the listing can
+/// reach the registry's locks.
 ///
 /// **Why the deadline is here rather than in `dispatch`.** `dispatch` is the
 /// HTTP-free seam the integration suite drives directly, by `&OrchRegistry`
@@ -646,9 +645,9 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value
     })
 }
 
-/// `channel_send`/`channel_status` tool defs, shared by the standard tier
-/// (below) and `Role::Solo`'s standalone two-tool surface — one definition,
-/// so the two listings can never drift apart.
+/// `channel_send`/`channel_status` tool defs, shared by the full solo listing
+/// (`solotools::tool_defs`) and the two-tool surface of a pane with no board —
+/// one definition, so the two listings can never drift apart.
 fn channel_tool_defs() -> [Value; 2] {
     [
         tool("channel_send",
@@ -733,7 +732,7 @@ fn arg_bool_opt(args: &Value, key: &str) -> Result<Option<bool>, String> {
 ///
 /// Hand-parsed rather than handed to serde's untagged deserializer because an
 /// untagged enum that matches nothing reports only "data did not match any
-/// variant", which tells an orchestrator neither which item was wrong nor what
+/// variant", which tells the caller neither which item was wrong nor what
 /// the shapes are. Every refusal below names the shape it wanted; bounds and
 /// emptiness are `validate_ask`'s, not repeated here.
 fn arg_option_specs(args: &Value, key: &str) -> Result<Option<Vec<super::humanq::OptionSpec>>, String> {
@@ -777,7 +776,7 @@ fn arg_option_specs(args: &Value, key: &str) -> Result<Option<Vec<super::humanq:
 ///
 /// Strictness is the same call `parent`/`kind` made: this argument is new and
 /// has no live callers, so refusing a malformed value costs nothing and breaks
-/// nothing — while a silently-dropped sprint would tell the orchestrator its
+/// nothing — while a silently-dropped sprint would tell the caller its
 /// batching landed when the board never recorded it.
 ///
 /// ZERO is deliberately accepted here and means CLEAR; the registry applies
@@ -799,7 +798,7 @@ fn arg_sprint(args: &Value, key: &str) -> Result<Option<u32>, String> {
 ///
 /// Hand-parsed for the same reason `arg_option_specs` is: serde's untagged
 /// deserializer reports only "data did not match any variant", which tells an
-/// orchestrator neither which entry was wrong nor what the shape should have
+/// caller neither which entry was wrong nor what the shape should have
 /// been. Every refusal below names the shape it wanted.
 ///
 /// Absent or null is `None` (untouched); an empty array is `Some(vec![])`, the
@@ -1222,7 +1221,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             let (rows, omitted_done) = reg.task_summaries_for_list_tasks(&caller.group, include_all, hot_only);
             // `wip` (#1175) rides the board read rather than getting a tool of
             // its own: a cap is only ever actionable next to the rows it is
-            // about, and an orchestrator that had to make a second call to
+            // about, and an agent that had to make a second call to
             // learn it would learn it after deciding. An **empty array** for
             // every group that declares none, which is the whole of what a
             // reader has to check — the key is always present, so its absence
@@ -1303,7 +1302,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
 
         // ---- the needs-you item registry (#1151 slice B) ----
         //
-        // Three tools, and — exactly as with the question tier above — there is
+        // Three tools, and — exactly as with the question tools above — there is
         // deliberately NO FOURTH. Nothing on this surface can RESOLVE an item:
         // the registry's resolve method is reachable only from the trusted
         // `orch_needs_you_resolve` command, and the provenance it records comes
@@ -1505,10 +1504,9 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // engine has no notion of a caller.
         //
         // There is no role check in any of them, deliberately and in line with
-        // the arms above that also have none: the tools are on the shared
-        // tier, and the three classes with a positive surface — solo, manager,
-        // lead — are gated once at the top of this function, where a tool
-        // added later cannot forget to be.
+        // the arms above that also have none: the pane's surface is gated once
+        // at the top of this function, where a tool added later cannot forget
+        // to be.
         "todo_list" => todo_arm(reg, caller, "todo-list", || {
             let (scope, _) = todo_scope(reg, caller, args)?;
             let include_done = arg_bool(args, "include_done")?;

@@ -12,7 +12,7 @@ manual checklist for the rest.
 
 ## Always run (both halves — a change to one often breaks the other's assumptions)
 
-Agent workers: local `cargo` of any kind is banned — see
+Agents: local `cargo` of any kind is banned — see
 `.claude/skills/ci-validate`. Run the node-only half locally; everything Rust
 goes to CI, which is the sole authority for the CI gate regardless of what ran
 anywhere else.
@@ -32,11 +32,11 @@ cargo test --locked --workspace    # backend unit + integration tests
 
 ## Exercise the change itself, not just the suites
 
-- **Pure frontend logic** (layout math, steering compose, spawn expiry,
+- **Pure frontend logic** (layout math, steering compose, to-do dates,
   clipboard formatting…): the logic lives in a DOM-free module — write or
   extend a `test/*.test.ts` that drives the new behavior with realistic
   inputs, and also run a quick one-off `node --test` on that file.
-- **Backend orchestration logic**: drive it through
+- **Backend Orrerix-tools logic** (the registry, delivery, board): drive it through
   `src-tauri/tests/orchestration/` — it dispatches real MCP JSON through
   `dispatch()` against a real `OrchRegistry` in a temp dir. Faking an agent =
   creating a registry entry + calling tools with its `Caller`; never spawn a
@@ -62,7 +62,7 @@ cargo test --locked --workspace    # backend unit + integration tests
 End with a short, concrete list of what the human should verify live, e.g.:
 
 - which pane/overlay to open and what to look for,
-- which orchestration flow to run (spawn a worker, send a report, …),
+- which Orrerix-tools flow to run (open an agent pane with the toggle on, add a board task, answer a question, …),
 - any Windows-specific behavior (ConPTY repaint, clipboard, Job Object kill).
 
 Be specific ("split right twice, open git view, drag the graph/diff divider")

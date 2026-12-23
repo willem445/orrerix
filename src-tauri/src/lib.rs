@@ -176,6 +176,9 @@ pub fn run() {
             // Give the registry a handle to its own Arc so &self methods can
             // spawn background work (e.g. the copilot session watcher).
             reg.set_self_arc();
+            // A crash can leave a standalone codex pane's profile (and any file an
+            // earlier version generated) behind; reclaim them before any pane exists.
+            reg.sweep_orphaned_agent_files();
             // The attention scan: badges a pane that waits on the human.
             orchestration::start_attention(reg.clone());
             // #1608: the publisher thread behind orch_strip_view.
@@ -237,7 +240,6 @@ pub fn run() {
             gh::gh_pr_list,
             gh::gh_pr_view,
             gh::gh_pr_comment,
-            gh::gh_activity,
             gitwatch::git_watch,
             gitwatch::git_unwatch,
             orchestration::agent_autopilot_flags,

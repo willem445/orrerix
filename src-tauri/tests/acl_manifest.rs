@@ -60,7 +60,7 @@ stub_commands!(
     git_worktree_list, git_fetch, git_push, git_pull, git_tag, git_branch_create, git_cherry_pick,
     git_revert, git_merge, git_rebase, git_branches, gh_auth_status, gh_label_vocabulary,
     gh_issue_list, gh_issue_create, gh_issue_set_labels, gh_issue_view, gh_issue_comment,
-    gh_pr_list, gh_pr_view, gh_pr_comment, gh_activity, git_watch, git_unwatch,
+    gh_pr_list, gh_pr_view, gh_pr_comment, git_watch, git_unwatch,
     agent_autopilot_flags, agent_cli_knobs, orch_tasks, orch_upsert_task, orch_delete_task,
     orch_delete_done_tasks, orch_clear_done_tasks, orch_restore_cleared_tasks, orch_delete_tasks,
     orch_reorder_tasks, orch_open_ref, orch_ack_attention_pty, orch_strip_view, orch_questions_list,
@@ -148,16 +148,16 @@ fn generate_handler_matches_app_commands() {
 }
 
 #[test]
-fn app_commands_len_is_126() {
+fn app_commands_len_is_125() {
     assert_eq!(
         loomux_lib::command_manifest::APP_COMMANDS.len(),
-        126,
-        "APP_COMMANDS drifted from the expected count of 126 (the commands the frontend invokes, plus the file, git, gh, remote and voice families). Update the count and the permission sets together."
+        125,
+        "APP_COMMANDS drifted from the expected count of 125 (the commands the frontend invokes, plus the file, git, gh, remote and voice families). Update the count and the permission sets together."
     );
 }
 
 #[test]
-fn main_has_all_126_and_zero_permission_denies_dangerous_spread() {
+fn main_has_all_125_and_zero_permission_denies_dangerous_spread() {
     // Catches drift in *this test file* before it can mask a real gap: the
     // stub list above must match APP_COMMANDS exactly.
     let mut stub_names: Vec<&str> = STUB_COMMAND_NAMES.to_vec();

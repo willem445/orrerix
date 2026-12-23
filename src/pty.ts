@@ -60,8 +60,7 @@ export interface SessionInfo {
    *  (wire field name). The backend also stamps it on a session it typed an
    *  `[orrerix] ` line into, so it does not say who owns the session; no
    *  filter reads it. */
-  orch_role?: string | null;
-  orch_group?: string | null;
+  orch_role?: string | null;
 }
 
 export interface PtyExit {

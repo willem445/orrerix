@@ -1,5 +1,5 @@
 //! The task board's pure logic: the status and kind vocabularies, the
-//! transition ladder, WIP limits, `Task` and its views (`TaskSummary`,
+//! transition ladder, `Task` and its views (`TaskSummary`,
 //! `BoardTask`, `AgentTaskView`), links and their etag, dependency and parent
 //! cycles, notes, `TaskPatch`, and the task-attachment extension allowlist.
 //! Design note: `docs/design/board-sprints-and-links.md`.

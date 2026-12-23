@@ -1,5 +1,5 @@
 //! Delivery holds: escalation, hold episodes, hold classes and channels, the
-//! undeliverable cause and notice, the orchestrator notice inbox, and the
+//! undeliverable cause and notice, the parked-notice inbox, and the
 //! delivery-held events.
 //! Design note: `docs/design/delivery-triage.md`.
 //!

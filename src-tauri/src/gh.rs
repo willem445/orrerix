@@ -10,15 +10,9 @@
 //! can be written are gated by a fixed allow-list, so a create/label call can
 //! never attach an arbitrary label even though the webview is trusted.
 //!
-//! **The label vocabulary is scoped to a GROUP where the caller has one**
-//! (#2663). Two commands here take an optional `group`, and the pane that owns
-//! the issues view supplies its own (`orchGroupId`) when it is an orchestration
-//! pane. The id is a `GroupId` before it is used — it never becomes a path here,
-//! but the type is what makes `guardrails_of` unable to take a raw string. A
-//! group's spelling comes from `guardrails.intake.hold`, the field the lifecycle
-//! panel, the intake poller and the contract prose already read, and it is
-//! re-checked against `workflow::usable_intake_label` before it can reach an
-//! argv — see [`hold_label`].
+//! The label vocabulary is fixed: the three intake signals plus the `agent-hold`
+//! veto (see [`hold_label`]). The issues view reads it through
+//! `gh_label_vocabulary`, and the write path validates against the same list.
 //!
 //! Like `git.rs`, spawns are arg-vectors (shell injection is impossible) and
 //! `gh` output is decoded lossily. The `--json` field set is pinned rather than

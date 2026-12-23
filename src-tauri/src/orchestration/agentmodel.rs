@@ -1,7 +1,6 @@
 //! The registry's data model: the live `AgentEntry` and `GroupInfo`, the
-//! persisted `AgentRecord` and its companions (`UsageSnapshot`, `SessionRole`,
-//! `RecordedOrchestration`, `Caller`), the enums they carry (`AgentStatus`,
-//! `NameSource`, `Launch`, `SessionOrigin`, `KickoffOrigin`), agent-name
+//! persisted `AgentRecord` and its companions (`UsageSnapshot`, `Caller`), the
+//! enums they carry (`AgentStatus`, `NameSource`, `Launch`), agent-name
 //! sanitising, and the group-record scan counter.
 //! Design note: `docs/design/orchestration.md`.
 //!

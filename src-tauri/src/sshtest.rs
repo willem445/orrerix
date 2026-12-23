@@ -42,9 +42,8 @@
 //!
 //! ## Remote engine
 //!
-//! Disabled on the wire in v1, like `ssh_add_identity`: it spawns a process from
-//! caller-chosen arguments on the machine that opens the SSH panes. See
-//! `docs/design/remote-engine-protocol.md` §5.4.
+//! It spawns a process from caller-chosen arguments on the machine that opens the
+//! SSH panes, so only the local trusted webview may call it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

@@ -174,10 +174,7 @@ It is not bounded by a timer, deliberately. A periodic re-read would cost a
 parse of the whole file at whatever interval was chosen, which is the cost
 this store removes, at a lower rate. The promise is narrowed instead: *a
 change that moves a file's length or modification time is picked up on the
-next tick.* `the_store_does_not_reread_a_file_whose_stamp_has_not_moved` pins
-the blind spot itself, so this section cannot go stale with nothing red to say
-so, and `a_rewrite_from_outside_the_store_is_picked_up_when_the_stamp_moves`
-pins the promise.
+next tick.*
 
 Two details keep the stamp honest. It is taken *before* the read it describes,
 so a write landing in between leaves newer rows under an older stamp, which
@@ -235,8 +232,7 @@ from a real store (`src-tauri/tests/fixtures/usagestore/`).
 say in them is written without them, so a row from an older file comes back from
 this build's first write with exactly the keys it had. A file that does carry
 them is still a row list an older build reads: it ignores the two keys it does
-not know. `a_usage_file_from_before_the_prompt_cost_fields_loads_unchanged`
-pins both directions on the beta7 fixture.
+not know.
 
 **An older build can read what this build writes**, with one limit. It reads
 `usage.json`, which is still a valid row list with a row for every key, and

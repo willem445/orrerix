@@ -1,9 +1,6 @@
-# The orchestration engine, as a crate that does not link Tauri (#888 slice A1
-# / #847 Phase 0). It landed empty and is filling up in batches, each module
-# re-exported from `src-tauri/src/orchestration/mod.rs` under its original path
-# so no call site moved with it. `src/lib.rs` is the running account of what is
-# here and why it arrived in that order; docs/design/engine-extraction.md is the
-# boundary argument and the order of what is still to come.
+# The engine, as a crate that does not link Tauri (#888 / #847). Each module is
+# re-exported from `src-tauri/src/orchestration/mod.rs` under its original path.
+# `src/lib.rs` lists the modules; docs/design/architecture.md maps the workspace.
 [package]
 name = "loomux-engine"
 license = "Apache-2.0"

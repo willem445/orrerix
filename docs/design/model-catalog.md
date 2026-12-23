@@ -1,23 +1,19 @@
 # The model catalog and the shared model picker (#935)
 
-Two surfaces let a human pin a model: the launcher's per-role selector
-(orchestrator mode) and the workflow pane's block editor. Until #935 they
-answered "which models can this CLI take?" differently — the launcher with a
-dropdown built from a curated list merged with a backend probe, the block editor
-with a free-text box. The pain the issue opens with is the free-text box: the
-human has to remember each CLI's exact ids, and a typo is only discovered when
-the group fails to spawn.
+The launcher lets a human pin a model for a pane. Until #935 it answered "which
+models can this CLI take?" with a free-text box. The pain the issue opens with is
+that box: the human has to remember each CLI's exact ids, and a typo is only
+discovered when the pane fails to spawn.
 
-The fix is not a second dropdown. It is **one** catalog (`src/modelcatalog.ts`,
-DOM-free and unit-tested) and **one** component (`src/modelpicker.ts`, DOM wiring
-only), because the second copy of a control is the second place a fix has to be
-remembered.
+The fix is **one** catalog (`src/modelcatalog.ts`, DOM-free and unit-tested) and
+**one** component (`src/modelpicker.ts`, DOM wiring only), so each decision has one
+home a test can reach.
 
 ## Two kinds of claim, and which one leads
 
 | source | what it is | how it ages |
 | --- | --- | --- |
-| curated (`orchclis.ts`) | a suggestion list written down in this repo | badly (#329) |
+| curated (`curatedmodels.ts`) | a suggestion list written down in this repo | badly (#329) |
 | probed (`probe_agent_cli`) | what the CLI on THIS machine reports about itself | current by construction |
 
 So **the probe leads and the curated list backs it.** A machine's own answer beats
@@ -26,7 +22,7 @@ configured, which no list in this repo can know — and a CLI that reports nothi
 (a parse miss, an older build, not installed) degrades to the suggestions rather
 than to an empty dropdown.
 
-The merge never *replaces* curated entries. Each role's default is drawn from
+The merge never *replaces* curated entries. Each CLI's default is drawn from
 them, and `pickerSelection` falls to its `custom…` branch for a value outside the
 list: a dropped default would open the form on a hand-typed id, looking exactly
 like a choice the human made themselves.
@@ -81,7 +77,7 @@ Three properties keep the exception from becoming the rule:
    documented as more than a staleness valve. Claiming only the first direction
    would make the argument above look tidier than it is.
 
-`orchclis.test.ts` pins the exception by the property that separates it from
+`curatedmodels.test.ts` pins the exception by the property that separates it from
 both failures — the menu spans the vendor families copilot resells — rather than
 by the list's contents, which the human may reissue at any time.
 
@@ -110,87 +106,41 @@ an inheritance the spawn path then overrides with `default_model`.
 
 ## No curated fallback for a CLI with no row
 
-`curatedModels` returns `[]` for a CLI this repo has no row for, deliberately not
-reusing `orchCliFor`'s fall-back-to-the-first-row. That fallback exists for the
-launcher's Agent field, where orchestrator mode restricts the select to
-`ORCH_CLIS` ids so it never fires. The block editor's list is wider — `gemini` is
-a `WORKFLOW_CLIS` member with no `ORCH_CLIS` row — and falling back there would
-offer claude's aliases as gemini models: a wrong answer wearing a right one's
-clothes. Nothing to suggest is an honest answer; the CLI is still probed, and
-`custom…` is still there.
+`curatedModels` returns `[]` for a CLI this repo has no row for, deliberately
+not falling back to the first row: that would offer claude's aliases as another
+CLI's models, a wrong answer wearing a right one's clothes. Nothing to suggest is
+an honest answer; the CLI is still probed, and `custom…` is still there.
 
 ## The `custom…` escape is not a nicety
 
 A dropdown that could only offer ids loomux already knew would be a **narrower**
 field than the free text it replaces. Bedrock inference profiles, gateway
 deployment names and any model newer than this build all arrive as ids no curated
-list or probe carries. The picker fails open on them, the same posture
-`selectorknobs.ts` takes on an id it cannot place. (Which is also why the picker
+list or probe carries. The picker fails open on them. (Which is also why the picker
 is not a `<datalist>`: browsers filter a datalist's suggestions by the input's
 current text, so a pre-filled default hides every other option.)
 
 ## What this module does NOT state
 
 No vendor facts. Which models a CLI accepts is the CLI's to report and
-`orchclis.ts`' to suggest; whether a knob applies to the selected model is
-`selectorknobs.ts`', narrowed by the backend's `CLI_CAPS` via `agent_cli_knobs`.
-A model table here would be a third copy of the thing #329 says not to keep one
+`curatedmodels.ts`' to suggest; whether a knob applies is the backend's, through
+`CLI_CAPS` and `agent_cli_knobs`. A model table here would be a third copy of the thing #329 says not to keep one
 of.
 
-## The block editor is the second host, and it is not a copy
+## The blank row is offered on every CLI
 
-The workflow pane's block form renders the same `ModelPicker`, against the same
-catalog, styled with its own classes. Two rules are its own, and both come from
-what a *file* is as against what a *launch* is.
+A pane's model is optional, and leaving it blank is a declared state: "send no
+`--model`". The launcher's list for claude carries no empty entry of its own, so
+`pickerSelection` would open a blank field on `sonnet`. That is a choice nobody
+made, displayed as if they had, and it would leave no way back to "leave it to the
+CLI" once anything was picked: a field *narrower* than the free text it replaced,
+which is the one thing #935 may not produce. `blockModelOptions` prepends
+`INHERIT_MODEL` — but only when there is a menu to put it in front of. A CLI
+with no curated row and nothing back from its probe opens straight onto the
+custom input, where an empty box already means what the blank row means.
 
-**The blank row is offered on every CLI.** A block's `model:` is optional, and
-leaving it out is a declared state: `model_of` (workflow.rs) resolves it to
-`default_model(cli, kind)`. The launcher has no equivalent — every role there
-starts on a real default drawn from the curated row — so its list for claude
-carries no empty entry, and `pickerSelection` would fall a block with no `model:`
-through to `sonnet`. That is a choice nobody made, displayed as if they had, and
-it would leave no way back to "leave it to loomux" once anything was picked: a
-field *narrower* than the free text it replaced, which is the one thing this
-issue may not produce. `blockModelOptions` prepends `INHERIT_MODEL` — but only
-when there is a menu to put it in front of, since a CLI with no curated row and
-nothing back from its probe (`gemini`, today — it is probed like any other; the
-reply is what carries nothing) opens straight onto the custom input, where an
-empty box already means what the blank row means.
-
-**And it reads differently.** `INHERIT_MODEL_LABEL` says "the model your own CLI
-config selects", which is true of an empty `--model` on a pane loomux launches
-and false of a blank `model:` on three of the four CLIs a block may name
-(`sonnet`/`opus` on claude, `auto` on copilot, `pro` on gemini — only opencode's
-`default_model` is genuinely empty). So the picker takes the blank row's text as
-an option, and the block editor passes one that names the *rule* rather than one
-CLI's outcome.
-
-## The knobs follow the model, keystroke by keystroke
-
-`context` is available only where the selected model has a documented `[1m]` form
-(#687/#709). The block form derives its controls once, at render, and its model
-control edits with the form re-render suppressed — it has to, because
-re-rendering rebuilds the input under the human's caret. Those two facts together
-were the bug: type `sonnet` over `haiku` and the context select stayed disabled,
-quoting a reason about a model that was no longer selected, until you clicked
-away from the block and back.
-
-The fix is not to re-render. `workflowknobs.ts` holds the model and re-derives on
-`setModel`, so the two rows can be **repainted in place** from a fresh
-`KnobFieldSpec` while everything else on the form stands still. `ModelPicker`
-already fires `onChange` for a dropdown pick *and* for every keystroke in its
-`custom…` box — the typed case a `change` listener on a `<select>` never sees,
-which is how the bug survived. The same repaint serves the other input that moves
-under a form which cannot re-render: the `agent_cli_knobs` reply, which lands
-whenever the IPC resolves and turns both rows from "reading this CLI's
-capabilities…" into real options with no model having moved at all.
-
-Two rules there are the editor's own, against the launcher's. A declared value
-the CLI cannot deliver still shows, marked — dropping it would rewrite the
-human's file the moment any other field was touched — and the control stays
-**enabled**, because a value you can see and cannot remove is worse than one that
-is merely wrong. The launcher resets such a value instead (`knobValue`): there
-the control's job is to decide a payload, and a stale pick must never reach it.
+`INHERIT_MODEL_LABEL` says "the model your own CLI config selects", which is
+what an empty `--model` means for a pane loomux launches.
 
 ## Seams
 
@@ -202,19 +152,11 @@ the control's job is to decide a payload, and a stale pick must never reach it.
 - `ModelCatalog.models(cli)` is **synchronous**: a form paints on its first frame
   and cannot await a probe whose worst case is the backend's 8s timeout. It
   re-paints when the probe resolves.
-- `ModelPicker` takes its CSS classes — and its blank row's text — as options. A
-  shared control that hardcoded one host's classes would be unstyled in the
-  other, and one that hardcoded the blank row's wording would state a vendor
-  outcome that is false on the other host's CLIs.
 - The catalog **instance** is app-wide (`modelprobe.ts`), not per-form. The memo
-  is the point: a launcher pane *becomes* a workflow pane when "Edit workflow…"
-  is pressed, and a per-form catalog would re-probe every CLI across that
-  handover. It lives in its own module because `modelcatalog.ts` must stay
+  is the point: a per-form catalog would re-probe every CLI each time a form
+  opens. It lives in its own module because `modelcatalog.ts` must stay
   reachable from `node --test`, and the instance has to be wired to `pty.ts`.
   What that promotion costs, and how it is paid, is the section below.
-- `workflowknobs.ts` takes the capability answer as an injected `KnobLookup` —
-  the same seam `analyzeWorkflow` takes — so the knob rules are testable with no
-  browser, no Tauri host and no backend.
 - Slice A's opencode enumerator (`opencode models`, shipped in #939) plugged in
   with no change here: it only makes `CliProbe.models` non-empty for a CLI that
   reported nothing before, which is the case every rule above was written for. It
@@ -249,17 +191,8 @@ safe direction — the cost of being wrong is one IPC to a backend holding the
 answer in a HashMap, against a session-long "this CLI has nothing".
 
 Freshness is then bounded from the caller's side, because "never cached" must not
-become "asked on every paint":
-
-| caller | asks | so recovery is |
-| --- | --- | --- |
-| launcher | per CLI change (`applyRoleModels`) | change the CLI select |
-| workflow pane | once per CLI per **pane** (`modelProbes`) | open a workflow pane |
-
-The block form re-renders on every knob edit, so probing from its render path
-would be a subprocess per paint for exactly the CLIs that have nothing to say.
-Per pane is also precisely the granularity the per-form memo used to give, which
-is what makes this a restoration rather than a new policy.
+become "asked on every paint": the launcher asks once per CLI change, so
+recovery is changing the CLI select.
 
 ---
 
@@ -283,7 +216,7 @@ third with a small table that cites a page.
 
 | source | what it is | how it ages |
 | --- | --- | --- |
-| curated (`orchclis.ts`) | a suggestion written down in this repo | badly (#329) |
+| curated (`curatedmodels.ts`) | a suggestion written down in this repo | badly (#329) |
 | probed (`probe_agent_cli`) | what the CLI advertises it *accepts* | current by construction |
 | **detected (`list_cli_models`)** | **what the CLI reports about this host** | **current, and specific to the account** |
 
@@ -294,8 +227,8 @@ plus each model's `supportsEffort` / `supportedEffortLevels`.
 
 Detection **adds rows and re-orders them; it never removes one.** It feeds the
 same `mergeModelOptions` the probe reply does, so the machine's answer leads and
-the curated entries stay behind it — which keeps the property `orchclis.test.ts`
-names, that a role's default is still on the menu afterwards.
+the curated entries stay behind it — which keeps the property `curatedmodels.test.ts`
+names, that a CLI's default is still on the menu afterwards.
 
 ## Credit safety: why detection was a human gesture, and why it is now automatic
 
@@ -425,139 +358,23 @@ seam for the knob — copilot's effort lives in `~/.copilot/settings.json`, not 
 a flag — has none regardless of what a model reports about itself, or loomux
 would put a flag on the wire that the CLI cannot take.
 
-## A detection reply owes every surface `agent_cli_knobs` owes
+## The picker defers a rebuild under a half-typed id
 
-Detection is not just another source for the dropdown — it is the reply that
-makes `knobLookup` answer differently. So the surfaces it invalidates are the
-same ones the sibling `agent_cli_knobs` reply invalidates, and both hosts owe
-them all: the model menu, the knob rows, and (in the workflow pane) the analysis
-pass and its findings.
+An ask spawns a CLI, so the reply is slow, and a human does things in seconds.
+Rebuilding the menu under a half-typed id resolves it to the dropdown branch and
+hides the input beneath the caret, so `ModelPicker.editingCustom` is the question
+a host asks first. But *refusing* is only half an answer: nothing schedules
+another attempt, so a detection landing mid-type would never reach the dropdown
+again for the dialog's life, and the human would see detection do nothing.
+`runWhenNotEditing` owns both halves: run it, or run it on the input's next
+`blur`. The predicate stays deliberately narrower than "focus is somewhere in
+this picker": the hazard is the text input specifically, and a human whose focus
+is merely on the `<select>` loses nothing to a rebuild that re-selects the same
+value.
 
-Repainting only the dropdown is a real defect rather than a cosmetic one, and it
-shipped in the first cut on one of the two surfaces (#997 review). The block
-editor gained its rows and its summary line — so the human had every reason to
-believe detection had landed — while *Thinking level* went on offering
-`low/medium/high/xhigh/max` for a model whose reply said it had no effort
-setting. Picking `xhigh` wrote it, the next render brought the row back disabled,
-and the findings pane flagged the block: **the editor offered a value its own
-validator rejects.** The launcher never had the bug (`applyRoleModels` →
-`applyRoleKnobs`), and that asymmetry is what identified it as an oversight.
-
-Because this is DOM wiring — which this repo validates by hand rather than by
-simulating a DOM — the pin is a **source scan** (`test/detectrefresh.test.ts`),
-in the tradition of `transport.test.ts`'s one-importer rule and `groupid.rs`'s
-two scans. It asserts that **every** call site in each host reaches the
-refreshers by name, and carries a vacuity guard so a broken extraction fails
-loudly instead of passing. The next such handler will be written by copy-paste
-from a neighbour rather than by reading this note; a scan is what notices.
-
-Since #1020 the reply arrives on two routes rather than from one button — the
-lookup a picker fires when it paints, and the sweep's push
-(`ModelCatalog.onReport`) — so each host funnels **both** into one method
-(`applyDetection`, `refreshRoleFromDetection`) and the scan pins that funnel plus
-the two routes into it. Two properties are new with the automatic architecture,
-and neither existed to be got wrong before:
-
-- **The lookup fires from a render path and its refresh ends in a re-render**, so
-  an unguarded handler is an infinite loop rather than a stale row. Two
-  independent exits are required and both are pinned: an early-out on an answer
-  that carried nothing (which never sets `report()`, so the other guard would
-  never fire), and a guard on `report()` being absent (which a good answer would
-  otherwise pass on every repaint).
-- **A push subscription must be released, and asking whether it is dead must be
-  free.** The catalog is app-scoped and the hosts are not, so a subscription
-  nobody releases retains its whole host — a `WorkflowView`, its analysis, its
-  detached DOM — for the life of the process. `onReport` therefore takes
-  liveness as a **separate, side-effect-free predicate** rather than as the
-  delivery callback's return value, and prunes on **registration**.
-
-  Both halves are the fix for a leak that shipped in the first cut of this slice
-  and was caught in review, so the reasoning is recorded rather than the rule
-  alone. Liveness-as-return-value meant asking required *delivering*, so pruning
-  could only run when a report changed state — and the producer changes state at
-  most once per program per app run, and **zero** times in the ordering where the
-  pull wins the race (`acceptReport` refuses before reaching the listeners). The
-  prune therefore ran approximately never, and every host built after the sweep
-  was retained forever: precisely the leak the mechanism was introduced to
-  prevent. Registration is the right event to hang it on because it is the only
-  one that keeps recurring — every new host subscribes, so the list cannot grow
-  past the live hosts plus one.
-
-  A host that *has* a teardown still releases there (`WorkflowView.dispose`)
-  rather than waiting to be pruned. `WelcomeForm` deliberately does not: `fire()`
-  is the only candidate and `reopenAfterLaunchFailure` revives the form after it,
-  so a form released there would come back deaf to the sweep. The prune is what
-  covers it, which is the case the prune exists for.
-
-  `ModelCatalog.liveReportListeners` exists solely so a test can see retention,
-  and that is a deliberate exception to this repo's rule against readers with no
-  product caller: the leak above kept the whole suite green because nothing could
-  observe the list. A leak no test can see is a leak that comes back.
-
-The file's header enumerates what the instrument cannot do — reachability, not
-behaviour; source, not module graph — because a structural test that reads as
-broader coverage than it has is worse than none.
-
-**Nothing in that file is a behaviour test, `runWhenNotEditing` included.** An
-earlier round claimed otherwise on three surfaces, and the claim was false: the
-`runWhenNotEditing` pins are source scans of a second file, one level down. A
-behaviour pin genuinely is not available — the method reads
-`document.activeElement` and attaches a listener, and this repo forbids
-simulating a DOM — so whether a deferral actually defers is hand-validated like
-the rest of the DOM wiring (#997 review B-1).
-
-Three limits found the same way, by somebody mutating the subject and watching
-the suite stay green — which is the only way a structural test's claims ever get
-checked:
-
-- **Scanning only the first `onDetect`.** One handler per host today, so it was
-  sound as written; fixed before a second picker made it silently wrong (NB-4).
-- **Matching inside comments.** These handlers are two-thirds comment by volume
-  and the prose names every refresher, so deleting the real calls and leaving a
-  comment kept the suite green — the round-1 blocking regression passing its own
-  pin. Full-line comments are stripped before matching now (B-2), the discipline
-  `test/workspacelayout.test.ts` already uses — a *trailing* comment after code
-  is not stripped and could still satisfy an assertion, an accepted residual
-  (stripping those safely needs a tokenizer, not a regex) with no live instance
-  in either handler today (#997 review R4-2).
-- **A positive match that stopped discriminating.** Once the handler reached the
-  live knob hook in *two* places, asserting its presence survived a mutation of
-  either. The pin now also asserts the form-local closure is absent — the
-  negative half is the half that discriminates. Re-deriving the red table after
-  an unrelated fix is what caught it.
-
-Two further rules follow from the reply being **slow**. An ask spawns a CLI, so
-it is in flight for seconds, and a human does things in seconds.
-
-**Repaint through the live hook, never a captured one.** `renderInspector()` clears
-`repaintBlockKnobs` before rebuilding, precisely so a late `agent_cli_knobs`
-reply cannot paint into a row it has just detached — and `ensureCliKnobs` calls
-`this.view.inspector.repaintBlockKnobs?.()` for that reason (the knob satellite reaching
-the inspector's hook since #3498 F3). A detect handler holding its own
-form's repainter in a closure walks straight around that guard: select another
-block while the ask is in flight and the reply paints the *previous* form's
-detached rows, leaving the one on screen stale (#997 review NB-1). The handler
-also takes the probe reply's `formPane.contains(picker.root)` early-out before
-touching any of this form's DOM. The findings are recomputed either way — they
-belong to the pane, not to the form.
-
-**Defer the mid-type rebuild; never drop it.** Rebuilding the menu under a
-half-typed id resolves it to the dropdown branch and hides the input beneath the
-caret, so `ModelPicker.editingCustom` is the question both hosts ask. But
-*refusing* is only half an answer: nothing schedules another attempt, and on the
-launcher that was permanent — `applyRoleModels` is otherwise reachable only from
-the role's CLI `change` listener and the seed pass, so a detection landing
-mid-type never reached that role's dropdown again for the dialog's life, and the
-human saw detection do nothing (#997 review NB-3). `runWhenNotEditing`
-owns both halves now: run it, or run it on the input's next `blur`. The
-predicate stays deliberately narrower than "focus is somewhere in this picker":
-the hazard is the text input specifically, and a human whose focus is merely on
-the `<select>` loses nothing to a rebuild that re-selects the same value.
-
-#1020 **widens** this window rather than closing it. Under #993 the reply landed
-a second or two after a click the human had just made; now it arrives on the
-startup sweep's schedule, so they are more likely to be mid-type when it does,
-not less — which is why the deferral survived the button that motivated it.
+The automatic detection of #1020 widens this window rather than closing it. The
+reply arrives on the startup sweep's schedule, so the human is more likely to be
+mid-type when it does, not less.
 
 ## The context-window table, and why one exists at all
 
@@ -606,8 +423,7 @@ picked id is what gets asked. `test/modelnames.test.ts` pins both halves.
 | --- | --- | --- |
 | `list_cli_models` (`modelwire.rs`) | `{ output, request_id, error }` — a LOOKUP since #1020, never a spawn | `pty.ts`'s `listCliModels` |
 | `parseListModelsReply` (`modelwire.ts`) | stdout + id to `ModelReport` | `readCliModelReply` |
-| `ModelCatalog.detect` | one lookup per CLI per app run, never rejects | both hosts' picker paint path |
-| `ModelCatalog.acceptReport` / `onReport` | the sweep's push, and liveness-pruned listeners | `modelprobe.ts`, both hosts |
+| `ModelCatalog.detect` | one lookup per CLI per app run, never rejects | `modelprobe.ts`'s pull route |
+| `ModelCatalog.acceptReport` / `onReport` | the sweep's push, and liveness-pruned listeners | `modelprobe.ts` |
 | `models-detected` (event) | `{ program, reply }` | `pty.ts`'s `onModelsDetected` |
-| `ModelCatalog.detail` | `(cli, id)` to a `ModelDetail` or `null` | the picker's labels, `knobState` |
-| `knobState(caps, cli, model, detail?)` | optional 4th arg, defaults to today's behaviour | launcher + workflow pane |
+| `ModelCatalog.detail` | `(cli, id)` to a `ModelDetail` or `null` | the picker's labels |

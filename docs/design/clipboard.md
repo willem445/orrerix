@@ -265,8 +265,7 @@ A further live-demo round reported copy "working in agent panes but not
 plain terminal panes." Reading the code end to end shows there is, and was,
 no pane-kind branch anywhere in this path — `panecompose.ts`'s keydown handler and
 `pasteflow.ts`'s `keyDisposition` are exactly one function each, called
-identically for a plain terminal pane, an agent pane, or an orchestrator
-pane. The most plausible reading of the report: an agent CLI (e.g. Claude
+identically for a plain terminal pane or an agent pane. The most plausible reading of the report: an agent CLI (e.g. Claude
 Code) can have its own internal copy affordance over OSC 52 for content
 *it* selects through its own TUI — a mechanism entirely separate from xterm's
 mouse-drag text selection and loomux's Ctrl+Shift+C binding — which reads as

@@ -1,6 +1,5 @@
 //! The live agents: token and id lookup, the CLI an agent runs, and death and
 //! exit (`mark_dead`, `on_pty_exit`), as an `impl OrchRegistry` block (#3498).
-//! The design is `docs/design/orchestration.md`.
 
 use super::*;
 

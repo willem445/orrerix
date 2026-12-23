@@ -109,9 +109,8 @@ pub async fn orch_question_dismiss(
 /// Off-thread (#743 S4c) like every other fs-touching command, and — like
 /// `orch_questions_list` — **a pure read that writes nothing and takes no
 /// lock**. That is a deliberate property rather than an accident of the
-/// implementation: this command is classified `viewer` in the remote-engine
-/// roster (`remote-engine-protocol.md` §5.4), and that tier is defined as
-/// "cannot write a file". **Do not put work that writes on this path.**
+/// implementation: a read must not write a file. **Do not put work that
+/// writes on this path.**
 ///
 /// **A read failure reads as empty here, and only here.** The registry method is
 /// deliberately loud about a malformed file — a read-modify-write that treats

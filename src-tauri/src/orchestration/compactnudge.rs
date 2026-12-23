@@ -1,6 +1,5 @@
 //! Compaction's pure decisions: the agent-activity predicate, the evidence
 //! vocabulary for a re-grounding phase, and the per-CLI compact command.
-//! Design note: `docs/design/compaction-settings.md`.
 
 use super::*;
 /// Has this agent ACTED — reached loomux through its own MCP client — at or

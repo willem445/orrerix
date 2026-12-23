@@ -242,8 +242,6 @@ export class PaneViews {
     if (this.issuesView) return;
     this.issuesView = new IssuesView({
       getCwd: () => this.pane.cwdRaw,
-      // No orchestration group exists any more, so the veto spelling is the repo's own.
-      getGroupId: () => null,
       onClose: () => this.toggleIssuesView(),
       onEmbedMenu: (anchor) => this.pane.embeds.showEmbedMenu("issues", anchor),
     });

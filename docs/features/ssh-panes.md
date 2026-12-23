@@ -677,9 +677,7 @@ The refusal is enforced in code at the pane, before any process starts, and
 restore has no field that could smuggle that identity back in: an `ssh` entry
 hand-edited into `tabs.json` still restores as an ordinary dormant SSH card.
 
-**So: in v1 an SSH pane is display-only** — a remote solo pane you drive yourself.
-Every "make *X* work remotely" follow-up (remote sessions in the browser, remote
-usage, a tunnelled MCP server) needs an orrerix process on the far end, which is
-the **remote engine** ([#888]), not this feature.
-
-[#888]: https://github.com/willem445/orrerix/issues/888
+**So an SSH pane is display-only** — a remote solo pane you drive yourself.
+Making the Orrerix tools work on a remote machine (remote sessions in the browser,
+remote usage, a tunnelled MCP server) would need an orrerix process on the far end.
+This feature does not provide one.

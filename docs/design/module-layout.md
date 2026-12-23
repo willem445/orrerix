@@ -30,34 +30,29 @@ Rust modules use three tiers:
 
 A `registry/` file's name must not be a name `use super::*` already brings
 into scope there. `mod <noun>;` in `registry/mod.rs` shadows the glob import
-for every file under `registry/`, so a `registry/workflow.rs` would turn each
-`workflow::` path in those files into a path into itself. The engine
-re-exports `workflow`, `queue`, `mailbox` and `locks`, which is why #3498 P3d
-named its files `roster`/`instructions`, `deliveryqueue`, `managermail` and
-`resourcelocks`. The same rule keeps a bare `orchestration/<noun>.rs` and a
-`registry/<noun>.rs` from sharing a name, which is why the knobs file is
-`registry/autonomy.rs`: #3498 P4 plans a bare `guardrails.rs`. A
-`commands/<noun>.rs` and a `registry/<noun>.rs` MAY share a name, since
-`commands/`'s children are private to it, and they should do so only when they
-are the two tiers of one concern (`tasks`, `channels`, `autonomy`). The same
-holds for a `commands/<noun>.rs` and a bare `<noun>.rs`: `commands/guardrails.rs`
-is the Tauri boundary for the knobs whose type is in `guardrails.rs` (#3498 P4).
+for every file under `registry/`, so a `registry/queue.rs` would turn each
+`queue::` path in those files into a path into itself. The engine re-exports
+`queue`, which is why the registry's file is named `deliveryqueue`. The same
+rule keeps a bare `orchestration/<noun>.rs` and a `registry/<noun>.rs` from
+sharing a name. A `commands/<noun>.rs` and a `registry/<noun>.rs` MAY share a
+name, since `commands/`'s children are private to it, and they should do so
+only when they are the two tiers of one concern (`tasks`, `channels`).
 
 Bare files are the tier #3498 P4 filled. It moved every free function, type
 and constant `orchestration/mod.rs` still held into one file per concern, so
 `mod.rs` is the map: module declarations, the engine re-exports and a few lines
 more. The per-CLI adapters are a directory, `clis/`, one file per CLI, because
-six files that share a prefix read better as a folder than as six siblings. A
+files that share a prefix read better as a folder than as siblings. A
 tuning constant sits beside its one free-code user. One with several users, or
 read only by registry methods, is in `tuning.rs`. Each bare file's `//!` header
 lists its outbound edges (`tauri`, `PtyManager`, `OrchRegistry`, other
-`src-tauri` modules) and the sibling files it calls, which is what an
-engine-extraction batch needs to know to take the file whole.
+`src-tauri` modules) and the sibling files it calls, which is what a move
+into `crates/loomux-engine` needs to know to take the file whole.
 
 Persistence modules are named for the whole-file store they own (`queuestate`,
 `uistate`); atomic writes go through `fsatomic`. Engine versus `src-tauri` is
 decided by outbound dependency edges, as described in
-[`engine-extraction.md`](engine-extraction.md), not by tidiness.
+[`architecture.md`](architecture.md), not by tidiness.
 
 ## Tests
 
@@ -65,8 +60,7 @@ Integration tests are grouped by Cargo target under `tests/<target>/`, with one
 `main.rs` and topic modules. Source-scanning guards for a target live together
 in its `guards.rs` rather than scattered among behavioral tests.
 
-`src-tauri/tests/orchestration/` is the first target in this shape (#3498 P1);
-`src-tauri/tests/reviewdrive/` and `src-tauri/tests/workflow/` followed (#3498 P6).
+`src-tauri/tests/orchestration/` is the target in this shape (#3498 P1).
 Cargo builds `tests/<name>/main.rs` as the target `<name>`, so it is still one
 test binary: `cargo test -p orrerix --test orchestration <filter>` is unchanged,
 no second Windows link happens, and `CAPTURE_SERIAL` still serialises the whole
@@ -79,8 +73,8 @@ namespace and the split must not change what any name resolves to:
 
 - `main.rs` holds the old file's header and every `use` line, then the module
   tree. In `orchestration/`, `helpers` is declared first with `#[macro_use]`,
-  because `macro_rules!` is textually scoped and the three shared macros live
-  there; `reviewdrive/` and `workflow/` have no macros.
+  because `macro_rules!` is textually scoped and the shared macros live
+  there.
 - Every topic module opens with `use super::*`, so it sees the imports and the
   items `main.rs` re-exports with `use <module>::*`.
 - An item another module uses is `pub(crate)`; everything else stays private.
@@ -89,26 +83,21 @@ namespace and the split must not change what any name resolves to:
   path gains one `../` when its test moves into the directory.
 - A guard keyed by file path (the #464 `OrchRegistry::new` allowlist in
   `orchestration/guards.rs`) names the module file, relative to `tests/`, where
-  the item now lives: `orchestration/helpers.rs`, `reviewdrive/helpers.rs` and
-  `workflow/helpers.rs`. So does the proof test that reads a helper's own
-  source: `reviewdrive/guards.rs` reads `tests/reviewdrive/helpers.rs`.
+  the item now lives: `orchestration/helpers.rs`.
 
 Present-tense pointers to the old single files were re-pointed when the
-campaign closed (#3498). What still names one (`tests/orchestration.rs`,
-`tests/reviewdrive.rs`, `tests/workflow.rs`) is history, such as the
-`split out of the former single-file` module headers, dated narrative in the
-design notes and re-bless logs, or pinned fixture data. Read it as the
-directory target. Tests kept their
-names, so `grep -rn <test name> src-tauri/tests/<target>/` finds the new home.
+campaign closed (#3498). What still names one (`tests/orchestration.rs`) is
+history, such as the `split out of the former single-file` module headers or
+dated narrative in the design notes. Read it as the directory target. Tests
+kept their names, so `grep -rn <test name> src-tauri/tests/<target>/` finds the new home.
 
 ### Splitting a source file that carries unit tests
 
 A source file's inline unit tests are ONE trailing `#[cfg(test)]` module, and
 several whole-tree scans rely on that: `tests/rebrand.rs`, `tests/liveness.rs`,
-`tests/pathseg.rs` and the review driver's scan in `tests/reviewdrive/guards.rs`
-each skip a file's `#[cfg(test)]` code, three of them by cutting the file at its
-first `#[cfg(test)]` line and `pathseg` by skipping from the attribute's next
-`{` to its matching `}`. None of them can tell that a file reached through
+and `tests/pathseg.rs` each skip a file's `#[cfg(test)]` code, two of them by
+cutting the file at its first `#[cfg(test)]` line and `pathseg` by skipping
+from the attribute's next `{` to its matching `}`. None of them can tell that a file reached through
 `#[cfg(test)] mod tests;` is test code. A split
 therefore gives each new file its own trailing test module, holding the tests
 of what that file owns, rather than moving the old module out whole into a
@@ -116,38 +105,13 @@ of what that file owns, rather than moving the old module out whole into a
 This is a repository convention; no guard currently enforces one trailing
 test module per file.
 
-The engine's `reviewdrive/` is the first such split (#3498 P7):
-
-- `mod.rs` keeps the header and the `use` lines, declares each file, and
-  re-exports it with `pub use <file>::*`. A Rust glob import takes the lower of
-  the item's and the import's visibility, so a `pub(super)` helper stays
-  crate-private and the public API is the list of `pub` items, as before.
-- Each file opens with `use super::*`, and a private item another file names
-  becomes `pub(super)`, which from a child of `reviewdrive` is exactly the
-  scope a private item had in the single file.
-- Test helpers shared across the per-file test modules are
-  `pub(in crate::reviewdrive)` inside a `pub(super) mod tests`, and `mod.rs`
-  imports them under `#[cfg(test)]` at its end, below all production code, so
-  each test module reaches them through its own `use super::*`.
-- Test paths gain the file's name (`reviewdrive::tests::x` becomes
-  `reviewdrive::decision::tests::x`). Test names are unchanged.
-
-The engine's `workflow/` is the second (#3498 P8), in the same shape. Its
-tests needed no shared helpers, so it has no `pub(in crate::workflow)` items,
-and its three `pub(super)` widenings are production helpers that
-`parse_workflow` calls. Its test modules keep the base file's order, so two
-comment blocks stay where that order put them: the field-inventory pin's doc
-and the `remote:` banner open `files.rs`'s test module, although the tests
-they describe are in `parse.rs`. Prose written before the split that names
-the engine's single `workflow.rs` means the directory; `mod.rs`'s module map
-says which file holds what.
-
 ## Frontend modules
 
 `*model.ts` is DOM-free and unit-tested; `*view.ts` and `*pane.ts` hold DOM
 glue that is hand-validated. `transport.ts` plus `pty.ts`, `git.ts`,
-`fileapi.ts`, and `orchestration.ts` are the frontend bridges. Satellites of a
-large module carry its prefix (`pane*`, `workflow*`, `todo*`, `token*`).
+`fileapi.ts`, `boardapi.ts`, `solo.ts`, `channels.ts` and `todo.ts` are the
+frontend bridges. Satellites of a large module carry its prefix (`pane*`,
+`todo*`).
 
 A large module is split behind a **barrel** so that no importer changes: the old
 file keeps its name and becomes explicit `export { … } from` and
@@ -157,23 +121,20 @@ needed widened to `export`. The barrel's types and constants move into a
 **types module** that imports no sibling. Every split module imports from that
 module or from a sibling, never from the barrel, so the import graph stays
 acyclic. ES modules allow cycles, but in one a module-level constant can be
-read before its module has run. `workflowmodel.ts` over `workflowtypes`,
-`workflowparse`, `workflowserialize`, `workflowvalidate` and `workflowgraph` is
-the first instance (#3498 F2). `test/workflowmodel.test.ts` pins its graph
-acyclic and its barrel re-export-only.
+read before its module has run. A test that pins the graph acyclic and the
+barrel re-export-only keeps the split honest (#3498 F2).
 
 ### Splitting a large class into satellites
 
 A large **class** is split into satellites it delegates to, one per panel or
-method cluster. There are two instances: `pane.ts` with `panelifecycle.ts`,
+method cluster. The instance is `pane.ts` with `panelifecycle.ts`,
 `panebadges.ts`, `panecompose.ts`, `paneembeds.ts`, `paneviews.ts` and the
-free function `panecapture.ts` (#3498 F1), and `workflowview.ts` with
-`workflowviewapi.ts` and five satellites (#3498 F3). The shape, and why:
+free function `panecapture.ts` (#3498 F1). The shape, and why:
 
 - **Each satellite owns its cluster's state.** A field used only by one
   cluster moves into that satellite; a field several clusters share stays on
   the class. The satellite reads the rest through a back-reference (`pane` in
-  the pane family, `view` in the workflow family), so a moved body differs
+  the pane family), so a moved body differs
   from the original only in its receiver. That receiver rewrite is the whole
   diff, which is what makes the move provable by normalising it away and
   comparing bodies.
@@ -198,12 +159,11 @@ free function `panecapture.ts` (#3498 F1), and `workflowview.ts` with
   - Where the family's graph is NOT pinned acyclic with type imports included
     (the `pane*` family), a type-only import back is erased at compile time,
     so `pane` is typed against `Pane` directly.
-  - Inside a family that IS pinned that way (the `workflow*` family), even a
-    type-only import back closes a cycle. There the back-reference is typed
-    against an **interface module**, which lists exactly the members that
-    cross a file, and the class and each satellite `implements` their
-    interface so the compiler keeps the lists in step.
-    `test/workflowmodel.test.ts` refuses a satellite importing the view.
+  - Inside a family that IS pinned that way, even a type-only import back
+    closes a cycle. There the back-reference is typed against an **interface
+    module**, which lists exactly the members that cross a file, and the class
+    and each satellite `implements` their interface so the compiler keeps the
+    lists in step.
 - **Source-scanning tests move with the code they pin.** A test that reads the
   class file as text reads the satellite now holding the member, and a
   "nothing else touches X" scan adds the satellites to its population. Each
@@ -220,7 +180,7 @@ free function `panecapture.ts` (#3498 F1), and `workflowview.ts` with
   content/welcome paths, and fit/resize are the remaining clusters.
 
 Folders are recommended only after files have been split, as a held slice by
-family: `src/pane/`, `src/workflow/`, `src/todo/`, `src/tokens/`, `src/files/`,
+family: `src/pane/`, `src/todo/`, `src/tokens/`, `src/files/`,
 `src/git/`, `src/session/`, `src/board/`, and `src/bridge/`, with `test/`
 mirrored. The test glob and TypeScript include are recursive, but every relative
 import moves, `architecture.md` paths need updating, and source scans must

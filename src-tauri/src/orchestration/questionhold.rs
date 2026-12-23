@@ -484,8 +484,7 @@ fn question_sample(ptys: &crate::pty::PtyManager, pty_id: u32) -> QuestionSample
 /// as a past prompt or a dim hint or tool-output line starting with `$` or `>`,
 /// is cleared, and the WEAK idle reading turns true. Facts about today's screens
 /// keep that closed, not this rule (Claude Code paints past prompts at normal
-/// intensity). The residual is argued in `docs/design/orchestration.md`'s #3426
-/// section and pinned by
+/// intensity). The residual (#3426, see `docs/design/delivery-confirmation-and-paste-guards.md`) is pinned by
 /// `residual_a_faint_prompt_row_above_a_glyphless_dialog_reads_as_an_idle_composer`.
 #[doc(hidden)] // pub for integration tests
 pub fn question_visible(bytes: &[u8], cols: u16, rows: u16) -> Option<String> {

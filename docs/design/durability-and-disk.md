@@ -5,7 +5,7 @@ described below was **removed** by #263 — see that section for why.
 
 ## Problem
 
-On 2026-07-07 a live orchestration ran the machine's `C:` drive to **0 bytes
+On 2026-07-07 a live multi-agent session ran the machine's `C:` drive to **0 bytes
 free**. Two independent failures fell out of that one condition:
 
 1. **The task board was destroyed.** An `upsert_task` persisted the board with
@@ -16,21 +16,19 @@ free**. Two independent failures fell out of that one condition:
    threads were lost. A failed write was **destructive** instead of a no-op.
 2. **The disk filled in the first place** because every agent git-worktree that
    runs `cargo check`/`cargo test` grows its own cargo `target/` cache at
-   5–7 GB each. A day of orchestrated work left ~10 worktrees ≈ 50 GB of
+   5–7 GB each. A day of agent work left ~10 worktrees ≈ 50 GB of
    duplicate build caches, with nothing bounding or reclaiming them.
 
-This note covers the fix for both: make durable writes atomic (#133), plus a
-backstop that warns before the disk hits zero (#134). (A shared build cache
-once addressed the per-worktree cost too, but it corrupted concurrent builds
-and special-cased cargo, so it was removed — #263.)
+This note covers the fix for the first: make durable writes atomic (#133). A
+shared build cache once addressed the second, but it corrupted concurrent
+builds and special-cased cargo, so it was removed (#263).
 
 ## Part 1 — atomic durable writes (#133)
 
 ### The pattern
 
-`atomic_write(path, bytes)` in `crates/loomux-engine/src/fsatomic.rs` (#888
-slice A3 batch 9; re-exported as `orchestration::atomic_write`, which is what
-every call site still spells) replaces a file durably:
+`atomic_write(path, bytes)` in `crates/loomux-engine/src/fsatomic.rs` (re-exported as
+`orchestration::atomic_write`, which is what every call site spells) replaces a file durably:
 
 1. Write the new contents to a **same-directory** temp sibling
    (`.<name>.<pid>.<seq>.tmp`).
@@ -62,26 +60,17 @@ that without a getrandom crate.
 | File | Writer | Lock while writing | Change |
 | --- | --- | --- | --- |
 | `tasks.json` | `write_tasks` | `tasks_lock` (all callers) | → `atomic_write` |
-| `state.json` | `set_state` | **none** (see below) | → `atomic_write` |
 | `agents.json` | `persist_agent_record` | `tasks_lock` | → `atomic_write` |
-| `group.json` | `create_group` | creation-time, single writer | → `atomic_write` |
-| `group.json` | `persist_max_agents` | — | already atomic; refactored onto the shared helper |
 | `usage.json` | `upsert_usage_snapshot` | `tasks_lock` (its own `usage_lock` since #743) | already atomic; refactored onto the shared helper. Written whole, and since #3677 only when a session is first seen or a row settles — see [usage-store.md](usage-store.md) |
 | `usage-live.json` (#3677) | `merge_usage_snapshots`, on a tick where a row changed | `usage_lock` | `atomic_write`. The rows that moved since `usage.json` was last written; replaced whole each time, so it is a snapshot, not a journal |
 | `queue.json` | `persist_queues` (#468) | `queue_persist`, held across read-then-write | `atomic_write`. **Snapshot, not journal** — see below |
 | `queue-orphans-archive.jsonl` (#547) | `archive_staged_overflow` (append), `readmit_archived` (rewrite) | `queue_persist`, held across both | **append-only** for the roll (`append_durable` — one `write_all`, then `sync_all`); `atomic_write` for the rewrite that removes a re-admitted entry. See below |
 | `audit.jsonl` | `append_audit` | `AUDIT_LOCK` (#240) | **append-only** — a failed append can't truncate prior lines, so `atomic_write` is the wrong tool. Its own atomicity problem, and its own fix: see Part 1b |
-| `configs/<id>.json`, role `*.md`, attachments | derived/one-shot | — | not mutable durable state — regenerated or uniquely named, so a failed write is retryable, not destructive; left as plain `fs::write` |
+| `configs/<id>.json`, attachments | derived/one-shot | — | not mutable durable state — regenerated or uniquely named, so a failed write is retryable, not destructive; left as plain `fs::write` |
 | `agent-seq.json` (#524) | `mint_agent_seq` | `agent_seq_persist`, held across seed-then-mint-then-write | `atomic_write`. **At the orchestration ROOT, not in a group dir** — see below |
 
-`state.json` is written by `set_state` **without a lock**. Two concurrent
-`set_state` calls are still safe under `atomic_write`: each writes its own
-uniquely-named temp and renames last-writer-wins, so the reader never sees a
-torn file — the worst case is one update superseding another, never corruption.
-(In practice a group has one orchestrator, so concurrent `set_state` is rare.)
-
-`tabs.json` / `uistate.rs` (project tabs, PR #157) was **not** merged when this
-landed; that store already writes atomically (temp + rename) and needs nothing.
+`tabs.json` / `uistate.rs` (project tabs) already writes atomically (temp +
+rename) and needs nothing.
 
 **One precision about `atomic_write`'s contract, since this document is where
 people come to rely on it** (#523 review): the temp + fsync + rename path is
@@ -90,8 +79,8 @@ destination is briefly locked — antivirus, an open reader) is a plain in-place
 `fs::write`, which truncates before it writes. A crash inside that narrow
 fallback window can therefore still leave a truncated destination. It is the
 rare branch of a rare branch, and every reader of these files degrades
-gracefully on an unparseable one (`queue.json` falls back to the audit
-derivation; `tasks.json`/`state.json` to an empty value), but "never a
+gracefully on an unparseable one (`tasks.json` to an empty value, for
+example), but "never a
 truncated file" is an overstatement of what the helper guarantees — it is
 "never a truncated file on the rename path", which is the path essentially
 every write takes.
@@ -105,18 +94,15 @@ compaction to stay bounded, and would leave a half-replayed queue reachable if a
 record were lost; a pane's queue is capped at 8 entries, so the whole file is a
 few KB and `atomic_write` costs nothing to rewrite per mutation. Its writer lock
 is held across *read-then-write* (not just the write) so a stale snapshot can
-never land after a fresh one — the ordering hazard `state.json`'s
-last-writer-wins note above tolerates, which a queue cannot. Lock order is
+never land after a fresh one — an ordering hazard a queue cannot tolerate.
+Lock order is
 `queue_persist` → `queues`, and the write happens with no queue lock held: file
-I/O inside that critical section would stall every delivery in the registry. See
-`docs/design/orchestration.md`'s "Durability (#468/#467)".
+I/O inside that critical section would stall every delivery in the registry.
 
 `queue-orphans-archive.jsonl` (#547) is the one file here that is **both**
 shapes, and each half is chosen for the failure it must not have. It holds
 staged orphans that have rolled off `queue.json` so the per-admission fsync
-stops growing with the age of the install (the argument, the policy and the
-crash-ordering are in `docs/design/orchestration.md`'s "Bounding the snapshot
-write"). The roll is an **append** — `append_durable`, one `write_all` then
+stops growing with the age of the install. The roll is an **append** — `append_durable`, one `write_all` then
 `sync_all` — because these records are the only remaining copy of payloads
 just removed from the snapshot, so the file must be at least as durable as
 what it took them out of, and an append cannot truncate the records already
@@ -144,13 +130,13 @@ the set.
 
 `agent-seq.json` (#524) is the one entry in this table that is **not** in a
 group dir, and that placement is the design decision rather than an oversight.
-The counter it protects is registry-global — one `seq` mints `w-3` in one group
-and `rev-4` in the next — so a per-group copy would need a max-across-every-group
+The counter it protects is registry-global — one `seq` mints `solo-3` in one group
+and `solo-4` in the next — so a per-group copy would need a max-across-every-group
 read before the first mint and would still lose the mark whenever a group dir is
 swept, while the artifacts keyed by the ids it handed out (a board `assignee`, an
-audit row, an `agent/<id>` branch in the human's repo) do not go with it. A plain
-file at the root is invisible to both root scans: `session_roles` skips any entry
-without a `group.json`, and `existing_group_ids` filters on `is_dir()`.
+audit row) do not go with it. A plain file at the root is invisible to the
+group-directory scans, which skip any entry without a `group.json` and filter on
+`is_dir()`.
 
 Its lock is held across seed → mint → write for the same reason `queue_persist`
 is held across read-then-write: persisting outside the critical section lets two
@@ -159,18 +145,11 @@ handed out, which is precisely the reuse the file exists to prevent. The write
 also lands **before** the id is returned to the caller, so a crash mid-spawn
 cannot leave an artifact without its mark.
 
-**This is the one file in the table whose failed write is recoverable from
-somewhere else, and that is deliberate.** A failed write is audited
-(`agent-seq-persist-failed`) and not propagated — `persist_queues`' rule, for
-`persist_queues`' reason — which means the id is handed out anyway and the file
-is left *behind* what has actually been issued. Since `atomic_write`'s failure
-mode is disk-full and this project has three recorded disk-exhaustion incidents
-(above), that is a correlated risk rather than a tail one. So the reader
-compensates: the seed takes `max(agent-seq.json, highest id in every group's
-agents.json)` rather than believing the file whenever it parses, and a mint whose
-write failed is still covered by the roster row its spawn goes on to write. See
-`docs/design/orchestration.md`'s "Agent ids that survive a restart" for the
-invariant that buys and the narrow window it does not.
+A failed write is audited (`agent-seq-persist-failed`) and not propagated —
+`persist_queues`' rule, for `persist_queues`' reason — so the id is handed out
+anyway and the file is left *behind* what has been issued. The seed reads only
+this file, so that window is the narrow residual of a disk-full failure. Failing
+the launch instead would turn a durability degradation into an outage.
 
 ## Part 1b — atomic appends (#240)
 
@@ -196,7 +175,7 @@ real group's log (`sempkg-74fe4043`) held 20 lines like
 because `parse_audit_lines` skipped unparseable lines in silence; a torn log
 just read as a slightly shorter timeline.
 
-The fix has three parts:
+The fix has two parts:
 
 1. **One buffer, one `write_all`.** The record and its `\n` are serialized up
    front and handed to the OS in a single call. This alone is what makes a record
@@ -210,42 +189,30 @@ The fix has three parts:
    Worth restating rather than claiming a guarantee the API doesn't make — audit
    records can be large, since full prompt texts land here.
 2. **`AUDIT_LOCK`** — a process-wide `std::sync::Mutex<()>` (no new deps, no
-   getrandom) held across `rotate_audit_if_needed` + the append, as one unit. It
+   getrandom) held across `rotate_audit_locked` + the append, as one unit. It
    buys two things a single write can't: no thread holds an append handle across
    another thread's rotation rename, and two threads can't both act on a
    past-the-cap size check and *both* rename — the second would move the fresh,
    nearly-empty log over `audit.1.jsonl` and discard the 8 MB generation the
    first just retained. The lock is cheap by construction: an audit record is a
    few hundred bytes written every few seconds, and the lock is held only for
-   the open+write, never across orchestration work. `lock_safe` (obs::LockExt)
+   the open+write, never across other work. `lock_safe` (obs::LockExt)
    keeps a poisoned lock from turning best-effort auditing into a panic cascade.
 
    The two halves of the fix protect *different* failures, and each is verified
    by a test that goes red without it. This matters: the single `write_all` alone
    makes the corruption tests pass, so without a dedicated reproducer the lock
-   would ship on argument only. The check-to-rename window is a few instructions
-   wide, so `set_rotate_check_pause_for_test` (a thread-local, zero in production,
-   read only when a rollover actually fires) widens it on demand and lets
-   `concurrent_rotations_keep_the_retained_generation` force the double-rename.
-   With the lock removed but `write_all` kept, that test loses **all 50** seeded
-   records, 6 runs out of 6.
-3. **The shims stay single-`printf`.** `gh_shim_sh` / `git_shim_sh` append from
-   *other processes*, where no mutex of ours reaches. They're correct for the
-   same reason as rule 1 — one `printf` of one whole line through `>>` is one
-   `write(2)` — and that's now stated at both call sites. Building a shim's
-   audit line across two redirections would reintroduce this bug across
-   processes.
-
-**The rotation/append handle race is accepted, not fixed.** A shim can open the
+   would ship on argument only. The check-to-rename window is a few instructions wide.
+**The rotation/append handle race is accepted, not fixed.** A writer in another process can open the
 log a moment before a rename and write through that handle afterwards; the
 handle keeps pointing at the same file, so the line lands at the tail of
 `audit.1.jsonl` instead of the fresh `audit.jsonl`. It is never lost — the
-viewer (`audit_log`) and the roster backfill both read the rotated generation
+viewer (`audit_log`) reads the rotated generation
 first — only its position in the timeline shifts, and only for a record that
 raced an 8 MB rollover. Closing that would need cross-process locking for no
 real gain.
 
-**Silence was half the bug.** `parse_audit_lines_counted` now reports how many
+**Silence was half the bug.** The audit reader reports how many
 non-blank lines failed to parse, and `audit_log` breadcrumbs a non-zero count
 (`audit-lines-unreadable group=… skipped=…`) — once per *change*, because the
 viewer re-polls in follow mode and every log written before this fix keeps its
@@ -292,66 +259,9 @@ loomux), or simply accepting the per-worktree cost. The 42–52 GB
 `.loomux-target` directory from the #263 incident is orphaned by this removal
 and safe to delete by hand; loomux does not delete it automatically.
 
-### Low-disk backstop
-
-`start_disk_monitor` samples free space on the workspace drive (the app-data
-root, where the board/state live — the surface a disk-full write corrupts) every
-`DISK_CHECK_INTERVAL` (60 s; slow on purpose — pressure builds over minutes, so
-the `sysinfo` scan stays negligible). When free space crosses below
-`LOW_DISK_BYTES` (5 GB — headroom for one more cold cargo build to be reclaimed
-before writes fail at 0), it delivers **one** audited notice to each group's
-orchestrator suggesting reclamation (end merged worktrees, `cargo clean` idle
-ones, clear temp).
-
-The latch discipline mirrors the watchdog/idle-tick notices:
-
-- **One per episode** — a machine-wide latch, set on the crossing tick and
-  cleared only once free space recovers past `LOW_DISK_CLEAR_BYTES`
-  (`LOW_DISK_BYTES` + 2 GB). The hysteresis stops a disk hovering at the
-  threshold from re-notifying every tick.
-- **Paused groups are skipped** — their agents idle out on purpose and delivery
-  is suppressed there anyway.
-
-The latch/hysteresis (`low_disk_transition`) and the free-bytes read
-(`free_disk_bytes`) are split so the transition logic is unit-testable without a
-real disk; `disk_tick(free)` takes injected free-bytes for the same reason.
-
-This backstop stands alone now that #263 removed the shared cache — it is the
-only structural mitigation left, not a second layer behind one. Option 2 from
-the issue (auto-reclaim merged/idle worktrees) is mostly orchestrator
-discipline and is left to the orchestrator/human for now.
-
 ## Tests
 
-- `failed_task_write_leaves_board_intact` (Windows-gated): fault-injects a
-  read-only `tasks.json` so the rename-over and the direct-write fallback both
-  fail, and asserts the previous board is byte-for-byte intact and non-empty —
-  the incident, reproduced without filling the disk. POSIX rename keys on
-  directory write not file perms, so this injection is Windows-specific.
-- `durable_writes_round_trip`: happy-path round-trip for `tasks.json` /
-  `state.json` — atomicity didn't change semantics.
 - `worktree_pane_env_never_injects_cargo_target_dir` (#263): a fixture linked-
   worktree tree, spawned through `apply_pane_env`, must carry no
   loomux-computed `CARGO_TARGET_DIR`; an operator-set value passes through
   untouched.
-- `low_disk_transition_latches_once_with_hysteresis`,
-  `low_disk_notice_reports_free_space`,
-  `disk_tick_notifies_once_per_episode_and_skips_paused`: the latch, message,
-  and per-episode/paused-skip behavior.
-- `concurrent_audit_appends_land_as_whole_lines` (#240): 8 threads × 40 records
-  with a fat detail payload through the real `audit` path; every line must parse
-  and all 320 must survive. Fails on the pre-fix writer within one run,
-  reproducing the incident's exact `""actionaction""::""agent-exit…` signature.
-- `audit_rotation_racing_appends_loses_no_lines` (#240): appenders racing one
-  mid-burst `rotate_audit_if_needed`; the union of both generations must hold
-  every record, uncorrupted. Also red pre-fix — but note its redness comes from
-  the *writer* (interleaved records), not the lock: it stays green if only the
-  lock is removed. The lock's evidence is the test below.
-- `concurrent_rotations_keep_the_retained_generation` (#240): two rotators
-  staggered through the `set_rotate_check_pause_for_test` seam, with appenders
-  refilling the fresh log between their renames; the retained generation must
-  survive. This is the **lock's** reproducer — it's the one test the single
-  `write_all` does not make pass. Red without `AUDIT_LOCK` (`left: 0, right: 50`
-  — every seeded record gone), green with it.
-- `parse_audit_lines_counts_what_it_skips` (#240): a spliced line is counted as
-  skipped, a blank line is not, and the whole records still parse.

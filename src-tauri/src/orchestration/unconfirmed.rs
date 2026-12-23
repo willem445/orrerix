@@ -1,6 +1,6 @@
 //! Unconfirmed deliveries: the disposition of one, the late monitor, and the
 //! unconfirmed, eaten and confirmed-late notices.
-//! Design note: `docs/design/delivery-triage.md`.
+//! Design note: `docs/design/delivery-confirmation-and-paste-guards.md`.
 
 use super::*;
 /// #539: how many delivery ids the coalesced notice names before it

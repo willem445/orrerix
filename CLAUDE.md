@@ -10,12 +10,10 @@ excluded from the Jekyll build by `docs/_config.yml`. There is no `doc/`, and
 top-level entry.
 
 The repo root is a **Cargo workspace**: `src-tauri` (the desktop app, links
-Tauri), `crates/loomux-engine` (the Tauri-free orchestration core, filling up
-one batch at a time as #888 moves modules into it) and `crates/loomux-server`
-(the remote-engine daemon that will host that core — a binary, and a leaf
-nothing else depends on). One `Cargo.lock` and one `target/`, both at the repo
-root. See `docs/design/engine-extraction.md` and
-`docs/design/remote-engine-daemon.md`.
+Tauri) and `crates/loomux-engine` (the Tauri-free crate: the agent data model,
+the delivery queue, the harness adapters and the pure helpers). One
+`Cargo.lock` and one `target/`, both at the repo root. See
+`docs/design/architecture.md`.
 
 ## Commands
 
@@ -42,10 +40,9 @@ opinions — see the `ci-validate` skill.)
   `ci-validate` skill has the trap in full.
 - **Most text files are CRLF on disk and LF in the blob** — `core.autocrlf=true`
   is this project's Windows baseline. `.gitattributes` overrides that with
-  `eol=lf` for three classes, which are LF at BOTH ends: the files a build
-  rewrites, the vendored trees whose contract is byte-identity with upstream,
-  and the prompt templates plus their `pre222` goldens, whose embedded bytes
-  are a measured budget rather than a checkout artefact (#1845). Never assume
+  `eol=lf` for two classes, which are LF at BOTH ends: the files a build
+  rewrites and the vendored trees whose contract is byte-identity with
+  upstream. Never assume
   which side a file is on — `git ls-files --eol <path>` answers it, and a file
   whose rule was added after your worktree was cut is CRLF on disk anyway until
   you DELETE it and check it out again (`rm` the files, then `git checkout --
@@ -80,7 +77,7 @@ The Commands table above is for humans. For agent workers, **local
 `cargo` builds and tests of ANY size are banned entirely** — no `cargo
 build`, no `cargo check`, no single-test `-j 4` iteration, nothing that
 invokes `rustc`. This is a human hard directive: a first compile costs
-5-8 GB of `target/` per worktree, and a worker fleet building locally
+5-8 GB of `target/` per worktree, and a fleet of agents building locally
 exhausts the disk (#488).
 
 How workers validate instead: push early, open a draft PR immediately,
@@ -92,9 +89,8 @@ worktree (see above), as does `rustfmt --check --edition 2021 <changed .rs>`
 — a parser, not a build, and the one pre-push
 syntax check for Rust (#558; see the skill for the read-stderr recipe and why
 `cargo check` is not covered). It has a size cap stated in the skill: any
-file over 5,000 lines, or whose out-of-line modules include one (which still
-rules out `orchestration/mod.rs`), can take tens of GB of RAM, so never run it
-on them (#3469). The one `cargo` exception: `cargo update
+file over 5,000 lines, or whose out-of-line modules include one, can take
+tens of GB of RAM, so never run it on them (#3469). The one `cargo` exception: `cargo update
 --workspace` for release lockfile bumps — dependency resolution only, never
 compiles.
 
@@ -138,7 +134,8 @@ compiles.
    ONLY module that may import `@tauri-apps/*` — it owns the `EngineTransport`
    seam (`invoke`/`listen` plus the host capabilities). Every backend
    capability is a `#[tauri::command]` plus a typed wrapper in `src/pty.ts` or
-   a per-feature bridge (`git.ts`, `fileapi.ts`, `orchestration.ts`), and those
+   a per-feature bridge (`git.ts`, `fileapi.ts`, `boardapi.ts`, `solo.ts`,
+   `channels.ts`, `todo.ts`), and those
    wrappers call the seam. `test/transport.test.ts` enforces this — a direct
    `@tauri-apps` import anywhere else in `src/` fails the suite. See
    docs/design/engine-transport.md.
@@ -164,63 +161,41 @@ compiles.
    reach a `join` as a value.
    Membership ("may this caller touch this group?") is a **separate** check and
    is not implied by holding a valid id.
-   **Four identifier families share one validating constructor** (#925):
+   **Three identifier families share one validating constructor** (#925):
    `loomux_engine::pathseg::PathSegment`. The group id (via `GroupId`, which
-   keeps its own type and delegates only its *checks*), the agent-session id,
-   the agent id, and merge-queue batch ids (via `mergeq::valid_id_component`)
-   all run the same `check_segment`. Express a **new** family through
-   `PathSegment` rather than writing another private "is this a safe id"
-   predicate — the reason the consolidation happened is that four had drifted
-   apart and the weakest was the one guarding a live `Path::join`.
-   **One family is deliberately outside it**, and it is named here so nobody
-   concludes the rule is decorative on finding it: workflow **block ids** are
-   validated by `workflow::sanitize_id`, which is weaker than `check_segment`
-   on exactly the two rules the alphabet does not give you — it permits a
-   leading `-` and a Windows reserved device name — and it **rewrites rather
-   than refuses** (`sanitize_id("../x")` yields `x`), which is the
-   two-strings-name-one-directory hazard `pathseg` exists to avoid; bounded
-   only because `parse_workflow` rejects an id `sanitize_id` had to change. A
-   block id becomes `<id>.md` in the group dir. That is operator-authored
-   config rather than caller input, so it is not a containment breach and #925
-   left it alone; the filename scan below carries it as an argued allowlist row
-   rather than being blind to it.
-   The join scan's permitted-assembly-point list is one row **per family**
-   (each required exactly once, so a renamed one fails loudly rather than
-   watching nothing), and a sibling scan in `src-tauri/tests/pathseg.rs` covers
-   the shape it structurally cannot see: a value interpolated into a **file
-   name** (`format!("{x}.json")`). Its trigger is the *shape* — an
-   interpolation plus a file-extension literal, matched inside the `format!`
-   template — never a binding's name, per the source-scanning-guard convention
-   below; default-deny, with an argued allowlist whose rows each name a proof
-   that is re-checked, and which fails when a row goes stale.
+   keeps its own type and delegates only its *checks*), the agent-session id
+   and the agent id all run the same `check_segment`. Express a **new** family
+   through `PathSegment` rather than writing another private "is this a safe
+   id" predicate — the reason the consolidation happened is that several had
+   drifted apart and the weakest was the one guarding a live `Path::join`.
+   The join scan's permitted-assembly-point list is one row **per family it
+   joins** (the group id and the agent-session id; each required exactly once,
+   so a renamed one fails loudly rather than watching nothing), and a sibling
+   scan in `src-tauri/tests/pathseg.rs` covers the shape it structurally
+   cannot see: a value interpolated into a **file name** (`format!("{x}.json")`).
+   Its trigger is the *shape* — an interpolation plus a file-extension literal,
+   matched inside the `format!` template — never a binding's name, per the
+   source-scanning-guard convention below; default-deny, with an argued
+   allowlist whose rows each name a proof that is re-checked, and which fails
+   when a row goes stale.
    Still open, and **not** closed by any of this: the `ft_*`/`fm_*`/git `repo`
    **roots** are arbitrary caller-supplied absolute paths checked only by
    `is_dir()`. That is a root-admission problem, not a segment one — no
    predicate separates a repo from `~/.ssh` — and it is tracked on #1042.
 7. **No agent ever merges a PR to the default branch.** Open the PR and stop;
-   the human reviews and merges. This is the rule for *every* agent —
-   workers, reviewers and planners have no merge authority at all, anywhere,
-   and must never merge, tag, or publish a release.
-   **One narrow carve-out, for the orchestrator only:** an orchestrator may
-   merge a sub-PR into a **non-default branch** it owns — typically an
-   integration branch collecting a batch of sub-PRs for a single human
-   review — and only once that sub-PR has a reviewer's approval, green CI,
-   and every review finding fixed or explicitly deferred. Merging to the
-   default branch is **never** covered: it always needs a per-PR grant from
-   the human, as does creating a release or pushing a `v*` tag. The carve-out
-   exists so a human reviews one combined PR instead of five, not to reduce
-   how much a human reviews. When in doubt, open the PR and ask. (#469)
+   the human reviews and merges. No agent has merge authority, anywhere, and
+   none may merge, tag, or publish a release. Merging to the default branch
+   always needs a per-PR grant from the human, as does creating a release or
+   pushing a `v*` tag. When in doubt, open the PR and ask. (#469)
 8. **Orrerix is a generic agentic-dev tool — never bake this repo's or this
    machine's quirks into product code.** No toolchain special-casing (nothing
-   cargo-/npm-specific in `src-tauri`; express "what's expensive/guarded/built
-   here" as repo config, the way the resource guard's `resources:` block does)
-   and no operator-setup assumptions (paths, core counts, installed tools). A
+   cargo-/npm-specific in `src-tauri`; a repo's own toolchain facts belong in
+   the dev docs) and no operator-setup assumptions (paths, core counts, installed tools). A
    behavior that only makes sense for developing orrerix itself belongs in
    `.orrerix/` config or the dev docs, not the product (precedent: #263).
 9. **Never self-approve a security/install gate** (npm's `allow-scripts`
-   review, a `gh` shim confirmation, anything else that exists to make a
-   human or the orchestrator decide). If one fires, stop and
-   `message_orchestrator`/`report("blocked", …)` instead of running the
+   review, a `gh` confirmation, anything else that exists to make a
+   human decide). If one fires, stop and ask the human instead of running the
    approve command yourself — even a narrowly-scoped approval is a security
    decision, and it isn't yours to make unprompted (precedent: #357). The
    repo pre-declares the one approval the build genuinely needs
@@ -263,7 +238,7 @@ Module naming and navigation conventions are in
 ## Code conventions
 
 - Frontend logic that needs tests is extracted into DOM-free pure modules
-  (`layout.ts`, `steer.ts`, `spawnexpiry.ts`, …) and tested in
+  (`layout.ts`, `todomodel.ts`, `cacheage.ts`, …) and tested in
   `test/*.test.ts` with `node:test` + `node:assert/strict`. DOM wiring is
   validated by hand — don't simulate a DOM in tests.
 - **An in-list editor's un-submitted state lives in the view, never in its DOM
@@ -282,29 +257,9 @@ Module naming and navigation conventions are in
   rather than written on `change`, seeded from a literal instead of from view
   state (#1348 N1/N4; `TasksView.linkDrafts`, `linkDraftIsPristine`).
 - Backend: unit tests inline under `#[cfg(test)]` only if they don't link the
-  full lib; otherwise integration tests (constraint 4). Orchestration logic is
+  full lib; otherwise integration tests (constraint 4). The Orrerix-tools logic (registry, delivery, board) is
   covered in `src-tauri/tests/orchestration/` — one test target, one topic
   module per concern, source-scanning guards in its `guards.rs`.
-- **An edit to a role template (`orchestrator|worker|reviewer|planner|manager|lead.md`
-  under `src-tauri/src/orchestration/templates/`) re-blesses
-  `src-tauri/tests/fixtures/pre222/` in the same commit** — the fixtures pin those
-  six templates byte-for-byte modulo registered placeholders
-  (`block.md`/`workflow.md` are deliberately not fixture-pinned; an edit whose
-  only change is a `{{...}}` placeholder registered in LIVE needs no re-bless —
-  the pin strips registered keys before comparing, precedent #859). Signature: `a_workflow_placeholder_must_sit_at_the_end_of_a_line_it_shares`
-  and `the_toggle_off_leaves_every_instruction_file_byte_for_byte_what_it_was` go red
-  alone, on a round where nothing else moved. Procedure and re-bless log:
-  `src-tauri/tests/fixtures/pre222/README.md` (#867, #868, #874).
-- **That same strip makes a registered fragment's RENDERED value unpinnable by any golden.**
-  The pins remove every `LIVE` key before comparing and a gated fragment's off-group value is the
-  empty string, so a golden cannot separate *correctly absent* from *the lookup failed* — and an
-  absence-only pin (`!off.contains(marker)`) passes against a playbook that rendered nothing at all.
-  Pin it by rendering a REAL group and asserting the on-group file CONTAINS the marker and carries
-  no `{{`. Signature: a `{{...}}` gated on state its own renderer's caller has not registered yet —
-  `create_group` rendered ~100 lines before inserting into `self.groups`, so `{{REVIEW_DRIVER}}` was
-  empty in every group made since #1778, and the same combined key hid a stale `{{MERGE_QUEUE}}`
-  until a review round rendered it (#3161 `the_playbook_names_the_plan_drive_only_where_the_second_switch_is_on`;
-  #1844 `the_rendered_merge_queue_note_does_not_revive_the_retracted_rebase_rule`).
 - **A day is not 86,400,000 ms — build a date with calendar arithmetic.**
   `dayStart + n * MS_PER_DAY` is wrong across every DST boundary, where a local day is
   23 or 25 hours: a relative due date lands a day early, and a midnight expiry fires an
@@ -342,7 +297,7 @@ Module naming and navigation conventions are in
   one of the five invisible to a harness that examined only the FIRST of the body's
   stated diffstats (#1395 B1/B2/B3/B5/B6; the false-NEGATIVE direction is the
   positive-control bullets below).
-- `src-tauri/src/orchestration/` is tens of thousands of lines across its
+- `src-tauri/src/orchestration/` is over thirty thousand lines across its
   files (`docs/design/module-layout.md`) — grep for the function/struct, don't
   read a file top to bottom. Anchor an INSERT above the
   item's `///` block, never above its `#[tauri::command]`/`fn` — those sit BELOW
@@ -373,7 +328,7 @@ Module naming and navigation conventions are in
   collapsed leaves the same run of spaces with no `\n` at all. A test pinning the message
   with `.contains(<substring>)` sees neither, since no asserted substring straddles the
   break — it survives a fully green suite. Pin the SHAPE beside the content, as
-  `is_one_paragraph` does (`src-tauri/tests/manager_lifecycle.rs`): no `\n` AND no
+  `is_one_paragraph` does (`src-tauri/tests/orchestration/tasks.rs`): no `\n` AND no
   ten-space run. Signature: `cat -A` shows a >=10-space run mid-literal, with or without
   a preceding `\n` (#1426 B2; #1457 is the collapse form).
 - Write tests that test intent, not implementation echoes.
@@ -384,7 +339,7 @@ Module naming and navigation conventions are in
   a split test's already-green half, or a companion that also passed broken prove
   nothing — split the test, or say which half moved (#710, #712, #727). A mutation a
   *reviewer* names is still unrun; run it before quoting it into the body, which the
-  reviewer reads and the gate digests (#868). A suite green ACROSS a redesign is a
+  reviewer reads and `pr-body-check` digests (#868). A suite green ACROSS a redesign is a
   control, not coverage — its fixtures were written against the old shape's
   failure modes. List what the NEW predicate reads and check some fixture varies
   each; a value every fixture happens to share is an unpinned axis. Signature:
@@ -493,8 +448,7 @@ Module naming and navigation conventions are in
   fixture with the prescription inverted: for an ORDER pin the two candidate outputs must
   DIVERGE, and that divergence is itself pinned (`assert.notDeepEqual`) so a later fixture edit
   reddens before the claims do. Signature: a doc block on why a list is appended rather than
-  sorted, upstream of a serializer that sorts it — `sortByBlocks` has four call sites (#1396 B1;
-  `connectToGate`, `test/workflowgraph.test.ts`).
+  sorted, upstream of a serializer that sorts it, with several call sites (#1396 B1).
 - **A test's specimen must stay a member of the class it witnesses.** When a directive
   moves a real specimen out of that class (a declared value converging with the
   default, a file gaining its "absent" block, a concrete list going stale), relocate
@@ -515,11 +469,10 @@ Module naming and navigation conventions are in
 - **A rename of an identity string classifies every site as EMIT or ACCEPT before
   rewriting it.** An emit site takes the new spelling alone; a reader keeps every
   accepted spelling — and a reader whose question is *what did the author DECIDE*
-  fails by WIDENING a capability grant when it stops recognising the old one, which is
-  the app granting itself capability that #222's closure forbids. Accept-both is not
-  the blanket answer either, so split per question: `docs/design/rebrand-protocol.md`,
-  "The one reader that must NOT accept every spelling". Pin the pre-rename specimen
-  BESIDE the current one (#1225).
+  fails by WIDENING a capability grant when it stops recognising the old one.
+  Accept-both is not the blanket answer either, so split per question (see
+  `docs/design/rebrand-protocol.md`). Pin the pre-rename specimen BESIDE the
+  current one (#1225).
 - **A documented escape hatch is a counterfactual — only a test that performs the
   edit pins it.** When a comment, design note or PR body says a policy can be undone
   by changing one arm or flag, the dispatch below it must give that variant its own
@@ -551,8 +504,7 @@ Module naming and navigation conventions are in
   site and absent from its sibling. Union every field on one side *inside* the
   pure guard — never at the DOM call sites, which drift — and pin all four
   crossings of {which side says X} × {which side says Y} plus the negative
-  control, so "refuse everything" cannot pass either. Worked example:
-  `sshOrchestrationRefusal` and `docs/design/ssh-panes.md` (#859, #906, #921).
+  control, so "refuse everything" cannot pass either (#859, #906, #921).
   The two signals can also be ONE state read at two POINTS: a "before" snapshot
   taken below any part of the write — the row insertion included — is the same
   asymmetry, and it leaves the guard inert exactly where before and after
@@ -607,19 +559,18 @@ narrow their ask back down to the original ticket on your own judgment.
   Where a plan states a rule twice and the two readings differ, never silently pick one:
   name the contradiction, implement the reading it states first and argues for at length,
   get the deviation approved, and record it where the plan's NEXT implementer looks — the
-  design-note section and, for a role-template edit, the `pre222` re-bless log — not only in
-  a PR body nobody re-reads. Signature: a "take the first that decides it" ladder given a
-  rung BELOW one that always decides (board order over an array never ties), so the new rung
-  is unreachable text (`docs/design/board-sprints-and-links.md` §7,
-  `src-tauri/tests/fixtures/pre222/README.md`, #1300).
+  design-note section — not only in a PR body nobody re-reads. Signature: a "take
+  the first that decides it" ladder given a rung BELOW one that always decides (board
+  order over an array never ties), so the new rung is unreachable text
+  (`docs/design/board-sprints-and-links.md` §7, #1300).
 - **A routed instruction's factual premise is a claim to verify, not text to transcribe.** A
-  disposition relayed reviewer → orchestrator → worker can carry a reason that was true when
+  disposition relayed from a reviewer through other hands can carry a reason that was true when
   someone wrote it and is false in the tree you are editing; transcribing it onto permanent
   surfaces ships a fresh false claim, and the round that routes one is usually the round FIXING
   one. Check the premise against the code, decline the clause, and say in the commit message
   AND the PR which half you dropped and what the surviving reason is — naming the surfaces that
   really carry it. Signature: a routed reason offers "recapped in `<X>`" and `<X>` names none of
-  the things it is said to recap (#1429 N1, adjudicated for the worker in review round 5).
+  the things it is said to recap (#1429 N1).
 
 ## Git & GitHub workflow
 
@@ -633,23 +584,20 @@ narrow their ask back down to the original ticket on your own judgment.
   URL or `Claude-Session:` trailer are dropped before posting; the squash message
   is permanent and a chat-session link is not provenance. `Co-Authored-By:` stays.
   The one-line AI tail below a body's agent layer is not a footer: it carries no URL or
-  session id, and the squash cut drops it. What agents write, and how, is the writing
-  standard in `src-tauri/src/orchestration/templates/writing.md`, which every posting
-  role's instructions render (#3441).
+  session id, and the squash cut drops it.
+- **A PR body, issue or comment follows the `pr-writing` skill** (`.claude/skills/pr-writing/SKILL.md`):
+  human layer first, receipts in the agent layer, STE-100 style, and the one-line AI tail.
 - **Clean up after every PR: its scratch PRs, its branch, its worktrees.**
   Each is left behind by default, and they accumulate across every agent the
-  repo has ever run. A worker closes each scratch PR it opens
-  (`gh pr close <n> --delete-branch`) as soon as the run is cited, and lists
-  any it could not close in its `done` report — the naming rule the close
-  guard needs is in the worker template's **Git workflow** (#2985, #3442).
-  After the merge, `gh pr merge --delete-branch` skips the remote delete while
-  a local worktree still holds the branch, so verify with
+  repo has ever run. Close each scratch PR you open
+  (`gh pr close <n> --delete-branch`) as soon as its run is cited, and list any
+  you could not close in your report (#2985, #3442). After the merge,
+  `gh pr merge --delete-branch` skips the remote delete while a local worktree
+  still holds the branch, so verify with
   `git ls-remote --heads origin <branch>` and `git push origin --delete
-  <branch>` if it survived; the worker's worktree and local branch go, and so
-  do the PR's reviewer worktrees, which are scratch by contract (#3443).
-  Whoever performs the merge owns the branch step; the orchestrator runs the
-  whole thing as the post-merge checklist and lull sweep in its playbook's
-  **Mergeability** section (#662, #3441).
+  <branch>` if it survived; the PR's worktree and local branch go too, and so
+  do any review worktrees, which are scratch by contract (#3443). Whoever
+  performs the merge owns the branch step (#662).
 - **Retarget every open PR based on a branch BEFORE deleting that branch, and
   rebase each one onto its new base.** Deleting a base ref auto-closes every PR
   stacked on it, and while that ref is gone `gh pr edit --base` answers
@@ -714,10 +662,10 @@ narrow their ask back down to the original ticket on your own judgment.
   as load-bearing text reviewable as code, never one blanket sentence over a multi-file
   conflict. Signature: a body licensing "resolve by keeping both sides" across a file list
   `git merge-tree` shows an empty other side for (#1487 B3).
-- GitHub issues are the work queue. Labels the orchestration workflow uses:
-  `agent-managed` (an orchestrator owns it), `agent-ready` (groomed — go),
+- GitHub issues are the work queue. The Issues view can set these plain labels;
+  nothing in the app acts on them: `agent-ready` (groomed — go),
   `agent-investigation` (research only — post findings as an issue comment,
-  no code), `agent-prototype` (build for demo/feedback).
+  no code) and `agent-hold` (not yet — leave it alone).
 - User-visible behavior changes must update the matching user-docs page at the
   TOP LEVEL of `docs/` (the README is a pitch, not a manual — only touch it when
   the pitch itself changes); substantial designs get a `docs/design/*.md` note.
@@ -825,13 +773,12 @@ narrow their ask back down to the original ticket on your own judgment.
   leaves every test enumerating that rule covering only the list that existed when
   it was written. Re-read each shared helper the new base put your tests' rules
   behind, and perform the edit on every site it serves. Signature: the shared helper's
-  own doc names the divergence it prevents — `gate_reviewer_error`, "static list ends
-  up refusing a manager while a routing rule quietly accepts one" — and no test builds
-  the second list (#1229).
+  own doc names the divergence it prevents — a static list that refuses a caller while
+  a routing rule quietly accepts one — and no test builds the second list (#1229).
   A rebase imports RULES as well as code, and those apply retroactively to your OPEN diff
   with nothing mechanical pointing at what you now violate — no red, no stale grep hit, no
   range-diff row. Diff the convention surfaces across the rebase span (`git diff
-  <old-base>..<new-base> -- CLAUDE.md .claude/skills/ .github/agents/ .orrerix/lessons.md`)
+  <old-base>..<new-base> -- CLAUDE.md .claude/skills/ .orrerix/lessons.md`)
   and re-check your own diff against each bullet the base gained. Signature: an all-`=`
   range-diff and a green suite over a diff that matches a convention younger than your
   branch point (#1300).
@@ -871,7 +818,7 @@ narrow their ask back down to the original ticket on your own judgment.
   per the multi-surface rule (#878). Signature: the table's rows sum to **fewer**
   than the manifest — a family missing its row outright, or existing rows
   undercounting — so commands sit in it with no disposition and nobody
-  classified them (#1018, #1143; `docs/design/remote-engine-protocol.md` §5.4).
+  classified them (#1018, #1143).
 - **Correcting a false claim is a multi-surface edit.** A design rationale here
   lives on several permanent surfaces at once — the code comment, the
   `docs/design/*.md` note, the PR body (whose human layer becomes the squash message), and
@@ -920,8 +867,7 @@ narrow their ask back down to the original ticket on your own judgment.
   regression, so the pressure is to revert the fix rather than the pin. Repin per
   *tests test intent, not implementation echoes* above, and add a `doesNotMatch`
   on the retracted claim so it cannot come back. Signature: correcting a claim
-  reddens a test whose assertion quotes it (#1502 — `test/mailboxbadge.test.ts`
-  and `nothing_loomux_sends_mid_session_can_reach_a_manager_pane`).
+  reddens a test whose assertion quotes it (#1502).
 - **A doc naming a file or test that hasn't landed must say so in its tense
   and name the slice** — `` `tests/perf_dispatch.rs` *will* enforce … (#743
   S2/S3) `` — or the pointer waits for that slice. Present tense beside a
@@ -953,8 +899,8 @@ narrow their ask back down to the original ticket on your own judgment.
   fence; #1773 B2: base li #1 → damaged li #2); diffing every `</li>` offset instead shifts them
   all past any insert and reads as noise. The hazard is an insert BETWEEN entries; an append past the
   last one has no neighbour below it to re-parent — where the list ends the file. Signature: a
-  re-bless entry inserted among entries that carry indented continuation paragraphs (#1196 N1,
-  #1773 B2 — both `pre222/README.md`).
+  entry inserted among entries that carry indented continuation paragraphs (#1196 N1,
+  #1773 B2).
   **That endpoint is blind to a `mermaid` fence**, and so is a browser: GFM returns every
   such fence as a syntax-highlighted `<pre>` — byte-for-byte the raw-DSL failure you are
   checking for — while GitHub's own file viewer renders it in a cross-origin sandboxed
@@ -962,7 +908,7 @@ narrow their ask back down to the original ticket on your own judgment.
   a mermaid claim from the SURFACE instead: GitHub's file viewer renders one natively, the
   published site does not while `docs/_config.yml` has no `mermaid:` key; corroborate with
   byte-identity against a fence already rendering there. Signature: a fence moved between
-  files and its rendering "measured" (#1324, `docs/design/group-workflow-diagram.md`).
+  files and its rendering "measured" (#1324).
   **A hand-wrap inside an inline code span renders as a space**, so a path or
   identifier broken across a line names something that does not exist — a break
   at a space is harmless (`` `delivered_mask_lines(pty,` `` / `` `session)` ``), a
@@ -985,23 +931,20 @@ narrow their ask back down to the original ticket on your own judgment.
   edit made to the assembled file, so edit the sources, assemble, then re-read the
   result with `gh pr view <n> --json body`. On the READING side the body is unpinned
   by the head SHA and drifts under a recorded verdict, so re-read it immediately
-  BEFORE recording one — `body-unchanged` refuses a post-pass edit at the merge, but
-  cannot give back a round already spent on stale text (#565). Signature: a re-review
+  BEFORE recording one, because a round already spent on stale text cannot be
+  given back (#565). Signature: a re-review
   quoting a body line as verbatim what it was, on a finding your own response section
   says was narrowed (#1225).
 - **Historical context lives in design notes (`docs/design/`), ADRs, and
   issue/PR history — never in the user-facing pages at the top level of
   `docs/`, this repo's own agent instruction files
-  (`.github/agents/`, `.claude/skills/`, `.orrerix/workflow.yml`), or this
-  file.** Incident stories, superseded rules, dates, and "how we got here"
+  (`.claude/skills/`), or this file.** Incident stories, superseded rules, dates, and "how we got here"
   narratives pollute every future reader's context. Reader-facing text
   carries the current rule and its operational why, with at most a bare
   issue/PR ref as provenance; strip any such narrative you find when
   editing these surfaces — including `.orrerix/lessons.md`, which carries
   the rule and fix only, with refs as provenance. Out of scope: code
-  comments (the "comments explain *why*" convention), the shipped
-  agent-role templates (`src-tauri/src/orchestration/templates/`, governed
-  by their design notes), and **vendored files** (any skill directory with
+  comments (the "comments explain *why*" convention) and **vendored files** (any skill directory with
   a "Vendored skill — do not edit in place" README, e.g.
   `.claude/skills/frontend-design/`):
   editing those silently forks the vendor — re-vendor from upstream instead,

@@ -1,8 +1,9 @@
 # `GroupId` and server-declared path roots
 
-Issue #904. This is layer 2 of the three-layer authorization model in #888's
-architecture proposal (§0), landed on the desktop side while it is still a pure
-internal refactor with no behavior change for valid input.
+Issue #904. A group id is validated once, then travels as a type. This note
+covers the segment half (`GroupId`, `PathSegment`) and the root half
+(`DeclaredRoot`). The segment half was a pure internal refactor with no
+behavior change for valid input.
 
 ## The argument
 
@@ -10,26 +11,18 @@ CLAUDE.md hard constraint 6 **used to say** orchestration commands trust
 `group_id` as a path segment; this change is why it no longer does. Read
 carefully, that sentence never claimed the id was safe — it claimed the *caller*
 was. `OrchRegistry::group_dir` **was** `self.root.join(group)`:
-no validation, no canonicalization, and the single membership guard on that path
-lived in `save_attachment` alone, added as "cheap hardening on top of the
-pre-existing trusted-webview model".
+no validation and no canonicalization, on top of the trusted-webview model.
 
 That trust was derived from **process locality**. The only thing that can invoke
 a `#[tauri::command]` today is still our own webview, in this process. That is a fact
 about the transport, not a credential — nobody issued it, nothing checks it, and
-it cannot be revoked. Reproduce the same command surface over a socket, which is
-exactly what #888 proposes, and the fact evaporates: every peer that can open a
-connection becomes "the webview".
+it cannot be revoked. Reproduce the same command surface over a socket and the fact
+evaporates: every peer that can open a connection becomes "the webview".
 
 So the fix is not "add a check to the network layer later". It is to stop
 deriving the property from the transport at all, and to make it a property of
 the **value** instead — one that travels with the id, is established once, and
 holds regardless of who called.
-
-That is why this landed early, and separately from #888: as an internal
-refactor it is cheap, reviewable in isolation, and independently valuable. Bolted
-on next to a new listener it would be a security change reviewed under schedule
-pressure, in the same PR as the thing that made it urgent.
 
 ## What a group id is
 
@@ -39,7 +32,6 @@ never reach us from anywhere that gets to choose their shape freely:
 | source | shape |
 | --- | --- |
 | `group_id_for_repo` | `{slug}-{8hex}` — slug is ≤24 chars of `[A-Za-z0-9_-]` off the repo directory name, lowercased; hash is FNV-1a folded to 32 bits |
-| `create_group_ex` / `promote_orchestrator_cli` | the above, plus `-{n}` for a second concurrent group on one repo |
 | `SOLO_GROUP` | the fixed constant `__solo__` |
 | the orchestration root's directory listing | whatever is on disk — which is one of the above, or something that should not be there |
 | a transcript scrape (`sessions::detect_orch_signature`) | agent-writable; see below |
@@ -62,9 +54,7 @@ arise. There is no blocklist to keep current.
 
 The two rules that are *not* consequences of the alphabet are worth their own
 lines. A leading `-` is perfectly legal in a path but is an option to any command
-line the id reaches — the same hazard `mergeq::valid_id_component` already
-refuses for merge-queue batch ids, which this type's rules are deliberately
-modelled on. And a Windows device name (`CON`, `NUL`, `COM3`, …) is a path that
+line the id reaches. And a Windows device name (`CON`, `NUL`, `COM3`, …) is a path that
 opens a device rather than naming a file; no minted id is ever a bare device
 name, so refusing them costs nothing.
 
@@ -76,8 +66,7 @@ usable exactly as written or it is refused.
 This matters more than it looks. Normalizing would let two distinct strings name
 one directory — and the moment that is true, a membership check and a path join
 can disagree about which group they are talking about, which is the bug class
-the check exists to prevent. `mergeq::valid_id_component` makes the same choice
-and says so in the same words.
+the check exists to prevent.
 
 ### The minter and the validator must not be able to disagree
 
@@ -99,26 +88,16 @@ The second half of #904's title. A group path is not something each call site
 derives; it is something the backend *declares*, in one place, from a value that
 is already proof.
 
-There were four raw `root.join(group)` sites, plus a fifth interpolation that
-does not touch loomux's root at all. None of them survive — every one now routes
-through `group_dir_at`, and the source guard keeps it that way:
+There were four raw `root.join(group)` sites. None of them survive — every one
+now routes through `group_dir_at`, and the source guard keeps it that way:
 
 1. `OrchRegistry::group_dir` — the main one, 78 call sites.
 2. `append_audit` — the audit log.
 3. `promptsubmit_marker_path` — the hook marker.
 4. `sessions.rs`'s group-existence probe.
-5. `generated_agent_handle` — `loomux-<group>-<block>`, which becomes a **file
-   name** under `~/.claude/agents` and `~/.copilot/agents`.
-
-The fifth is the most dangerous and the least obvious, because it is the only one
-whose blast radius is outside loomux's own state directory entirely: a separator
-in the group id would not traverse within `%APPDATA%\loomux\orchestration`, it
-would write into the user's CLI configuration — and `end_group`'s reclaim then
-deletes by the same shape.
-
 **The rest of this section is history, kept because the reasoning is still worth
 reading — but it describes the FIRST slice, not the shipped state.** In slice 1
-sites 2–5 validated at their own join and failed closed, each in a way suited to
+sites 2–4 validated at their own join and failed closed, each in a way suited to
 its call site, because a refusal has to go somewhere:
 
 - `append_audit` dropped the record and left a breadcrumb. Auditing is
@@ -127,15 +106,14 @@ its call site, because a refusal has to go somewhere:
   The breadcrumb names the `GroupIdError`, never the offending string: an id that
   reached here was chosen by the caller, and echoing it verbatim into a log file
   is how log injection starts.
-- `promptsubmit_marker_path` and `generated_agent_handle` returned `None`. Their
-  callers already return `Option`, so the refusal was a `?`.
-  (`promptsubmit_marker_path` takes a `GroupId` and is infallible again now;
-  `generated_agent_handle` still returns `Option` for its `?` ergonomics.)
+- `promptsubmit_marker_path` returned `None`. Its callers already return
+  `Option`, so the refusal was a `?`. (It takes a `GroupId` and is infallible
+  again now.)
 - `sessions.rs` read a refused id as "no group", which is the same answer it
   already gives for a session with no orchestration signature.
 
 Site 1, `group_dir`, could not be validated locally: its return type is
-`PathBuf`, which has no refusal channel, and its 78 callers are spread across the
+`PathBuf`, which has no refusal channel, and its callers are spread across the
 registry. It is converted by threading the type instead — and that is what the
 second slice did. `group_dir` now takes a `&GroupId`; the ~50 `orch_*` commands
 parse their `String` once, at the boundary, in `command_group`; and the id
@@ -195,10 +173,10 @@ costs — what holds the property is the compiler: with no `AsRef<Path>` anywher
 a `GroupId` cannot reach a `join` as a value at all, and the scan is defence in
 depth over the *string* inside one.
 
-**Why two roots, and the rule it generalizes to.** `GroupId` itself now lives in
-`loomux-engine` (#888 slice A2). Rust's orphan rule means an
+**Why two roots, and the rule it generalizes to.** `GroupId` itself lives in
+`loomux-engine`. Rust's orphan rule means an
 `impl AsRef<Path> for GroupId` — a foreign trait on a foreign type — can be
-written in exactly one crate, the one that owns the type, so after that move the
+written in exactly one crate, the one that owns the type, so the
 only directory the violation can be *spelled* in is `crates/loomux-engine/src`.
 A scan left pointing at `src-tauri/src` alone would have passed every run
 forever while watching a directory the defect could no longer reach: an inert
@@ -230,12 +208,10 @@ change rather than a rewrite of every body.
 ## The root registry
 
 #904 closed the *segment* half of this note's title. This is the *root* half —
-#1042, and the mechanism §1.1 H3 of the remote-engine protocol names as the
-listener's merge blocker.
+#1042.
 
-The families #904 left alone (`ft_*`, `fm_*`, the 22 `git_*`, the 10 `gh_*`,
-`git_watch`, `dir_info`/`change_dir`, and the orchestration boundaries taking a
-`repo`) do not take an identifier that becomes a path component. They take an
+The families #904 left alone (`ft_*`, `fm_*`, the `git_*`, the `gh_*`,
+`git_watch` and `dir_info`/`change_dir`) do not take an identifier that becomes a path component. They take an
 **absolute root** and check it with `is_dir()`. No segment validator can help
 there, and neither can any other predicate over the string: nothing about the
 shape of a path separates a repo from `~/.ssh`. The difference is not in the
@@ -245,7 +221,7 @@ So the answer is server-held state rather than a stronger check. A root is
 usable iff it is in a registry, and only sources the engine itself trusts can
 put one there.
 
-### It is wire enforcement, not a local sandbox
+### It is not a local sandbox
 
 This is the crux, and it is what keeps the desktop from regressing.
 
@@ -255,12 +231,9 @@ declaring a root buys nothing and costs real behaviour (a folder chip that goes
 dead after an agent `cd`s, a restore that will not restore). Locally, it may
 admit anything.
 
-The teeth are in what *cannot* admit. `admit_root` is classified off-roster, so
-when the listener's default-deny dispatcher lands, a remote peer can **use**
-declared roots and can never **mint** one. Desktop UX therefore survives by
-construction, and the enforcement is entirely on the wire — the same shape as
-the listener's `ListenTarget`: classify once at a boundary, and make the
-unchecked form unrepresentable downstream.
+The teeth are in what *cannot* admit: no caller other than the trusted webview
+and the engine's own derivations ever puts a root in the registry. Classify once
+at a boundary, and make the unchecked form unrepresentable downstream.
 
 The sources, and the ruling for each, come from a survey of where roots actually
 originate — which is emphatically *not* the file picker. A pane's OSC-7 report
@@ -371,17 +344,9 @@ The rules above say a root is usable iff a trusted source declared it. This is
 what that sentence costs in code, and the reason it is a *tier* rather than a
 function is that the sources are not one thing.
 
-**`admit_root` (`src-tauri/src/rootreg.rs`) is the display-side door**, and its
-classification is the enforcement: **class `disabled`** (§5.2 of
-`remote-engine-protocol.md`) — absent from the wire roster and advertised as
-absent, exactly like `open_in_editor` and `fm_open`. It is deliberately *not*
-`client-local`, which means "runs in the desktop client's own Rust and never
-crosses"; this one has to reach the engine's registry. It has no tier, because
-it is never on the wire to have one. That single classification is the whole
-teeth of #1042: a remote peer can **use** declared roots and can never **mint**
-one. If an authenticated remote admit path is ever wanted it re-enters the
-roster as `wire`/**owner** behind auth — a capability *added* later, which is
-H3's rule and the opposite of one removed later.
+**`admit_root` (`src-tauri/src/rootreg.rs`) is the display-side door.** It is
+the one command that mints a declared root from a path the frontend supplies.
+Every other command can only **use** declared roots.
 
 **The frontend calls it at every source the ruling above makes an admit path**,
 and only there: the four `pickDirectory` results (a native dialog the backend
@@ -389,9 +354,7 @@ never sees, which is why the door has to exist at all — enforcing
 server-declared roots without it would break desktop browsing outright), the
 launcher's submit for every kind that carries a root or a cwd, and session
 restore for every recorded one. Restore is the trusted webview re-declaring its
-*own* persisted state, which is the same authority that admitted it originally;
-a remote client replaying a tabs file gets the declaration refused and lands on
-the fail-soft welcome form that arm already opens for a deleted folder.
+*own* persisted state, which is the same authority that admitted it originally.
 
 **A human gesture on a pane's live cwd admits; the cwd's own arrival does not.**
 Opening the git, issues or editor view on a pane declares that pane's cwd, and
@@ -401,45 +364,33 @@ it is why an agent that `cd`s to `~/.ssh` gets a quiet folder chip rather than a
 rooted file browser. Never for an SSH pane, whose cwd names a directory on the
 remote machine.
 
-**Two engine-derived sources declare without any webview at all**, because they
-are values the engine computed rather than strings a caller supplied: a group's
-checkout, as orchestration creates *or resumes* the group, and a worktree the
-engine cut. Worktrees need their own declaration and are easy to forget: loomux
-puts them at `<repo>-worktrees/<name>`, a **sibling** of the checkout, so the
-descendant rule does not reach them and an agent could not browse its own
-workspace.
-
-The registry is therefore owned by `OrchRegistry` and `manage`d from `lib.rs` as
-the same `Arc`, rather than created in `lib.rs` and handed over. The reason is
-that one of its two populators *is* that registry: a populator wired by a
-`set_roots` call is a populator that can be forgotten, and forgetting it would
-be invisible until slice C turned it into a desktop regression.
+**One engine-derived source declares without any webview at all**, because it is
+a value the engine computed rather than a string a caller supplied: a worktree
+the engine cut (`git_worktree_add`). Worktrees need their own declaration and
+are easy to forget: loomux puts them at `<repo>-worktrees/<name>`, a **sibling**
+of the checkout, so the descendant rule does not reach them and an agent could
+not browse its own workspace.
 
 Deliberately **not** admit paths, each argued: `spawn_pty`'s cwd (widening the
-filesystem surface as a side effect of spawning would be an admit path the
-roster cannot see, and tiers will later narrow spawn without wanting fs access
-widened along with it), the merge queue's temporary worktrees (built and torn
-down inside one batch, never a caller's root), and the `git_repo_root` ancestor
-the launcher resolves when opening a git pane on a subdirectory — an ancestor
-grants strictly more than the human named, and nothing uses it as a root.
+filesystem surface as a side effect of spawning would be an admit path nobody
+can see, and a later rule may narrow spawn without wanting fs access widened
+along with it), and the `git_repo_root` ancestor the launcher resolves when
+opening a git pane on a subdirectory — an ancestor grants strictly more than the
+human named, and nothing uses it as a root.
 
-One consequence of landing admits before refusals is worth naming rather than
-discovering later. A group's checkout arrives, on the *create* path, as a caller
-argument, so until the orchestration `repo` boundaries resolve it, `create_group`
-is on paper a way to launder an undeclared root into the registry. It is inert —
-nothing enforces and no wire exists — and the rule that closes it is one line:
-**any command that would cause a root to become registered from a caller
-argument must itself take an already-declared root.**
+The rule that keeps this closed is one line: **any command that would cause a
+root to become registered from a caller argument must itself take an
+already-declared root.**
 
 ### What has landed, and what has not
 
 Slice A — this section's mechanism — is `crates/loomux-engine/src/rootreg.rs`:
 `RootRegistry`, `DeclaredRoot`, `RootError` and their unit tests, in the
-Tauri-free core so the daemon can link them. It is std-only and mints no ids, so
+Tauri-free core. It is std-only and mints no ids, so
 CLAUDE.md constraint 2 holds trivially.
 
 Slice B is the admit tier above: the `admit_root` command and the `Arc` that
-holds the registry, the two engine-derived declarations, and the frontend
+holds the registry, the engine-derived declaration, and the frontend
 admit-at-source wiring. `src-tauri/tests/rootreg.rs` pins it — including two
 source scans, one refusing an `AsRef<Path>` on `DeclaredRoot` (the sibling of
 `GroupId`'s own refusal) and one holding this note's claim that the sites listed
@@ -454,18 +405,8 @@ holds the property — is slice C, and it is slice C that introduces the
 `git_repo_root`/ancestor question if it ever needs a root of its own, and the
 TOCTOU reasoning for a symlink swapped after `resolve` canonicalized it.
 
-`admit_root`'s §5.4 roster row is **placed** (#996) — class `disabled`, the
-classification argued here and in the command's own doc comment. What slice C
-still owes there is the *enforcement*, not the row: C2's roster test is what
-reads the table and makes a future unplaced command fail CI, which is the
-wording `remote-engine-protocol.md` §5.4 now carries too. Do not add a second
-`rootreg` row — the table partitions `APP_COMMANDS` exactly, and a duplicate is
-the two-copies-drift failure §5.4 exists to argue against.
-
-Deferred past all three, and recorded so the absence is deliberate: a
-`roots_list` wire command and a daemon config's seeded roots (there is no wire
-to serve them over yet), an authenticated remote admit path (an escape hatch to
-be *added* later, never one removed later), and eviction — the registry is
+Deferred past all three, and recorded so the absence is deliberate: eviction —
+the registry is
 unbounded because a session declares a handful of roots at a few hundred bytes
 each, and an eviction rule needs an answer to "is this root still in use by an
 open pane, a watcher, a queued delivery?" whose wrong answer is a live
@@ -475,16 +416,15 @@ regression.
 
 Every group id above is loomux-minted or read back from loomux's own state, with
 one exception: `sessions::detect_orch_signature` scrapes the id out of an agent
-CLI's transcript by looking for the kickoff phrase and taking what follows.
+CLI's transcript by looking for a signature phrase and taking what follows.
 
 A transcript is a file the CLI writes from the agent's own conversation. Any text
 an agent emits can contain that phrase and choose what comes after it. The
 scraped id then travels: `Parsed.orch_gid` → the persisted session index →
-`SessionInfo.orch_group` → the frontend → back in as
-`resume_orch_session(group_hint)`, which joins it onto the orchestration root.
+`SessionInfo.orch_group` → the frontend.
 
-The scrape's `take_while` alphabet was the only thing standing between that loop
-and a traversal. It happens to exclude separators, which is why this was never
+The scrape's `take_while` alphabet was the only thing standing between that value
+and a traversal, should anything join it onto a path. It happens to exclude separators, which is why this was never
 exploitable — but "happens to" is not a specification, and the charset lives in
 a function whose job is text-matching, not path safety. The scrape now runs its
 result through `GroupId::parse`, which is the one place that decides what a group
@@ -500,14 +440,12 @@ persisted file and no frontend payload changes shape.
 
 ## The second family, and the mechanism they now share (#925)
 
-`GroupId` was the first validated segment, not the only one. #925 found **four**
-near-identical answers to "is this string a usable path component" — this one,
-`mergeq::valid_id_component`, `orchestration::sanitize_session`, and
-`digest::is_safe_session_id` — and the problem was not the duplication but the
-**drift**. They were four points on a slope, and the weakest of them was the one
-guarding a live `Path::join`.
+`GroupId` was the first validated segment, not the only one. #925 found several
+near-identical answers to "is this string a usable path component", and the
+problem was not the duplication but the **drift**. They were points on a slope,
+and the weakest of them was the one guarding a live `Path::join`.
 
-`is_safe_session_id` was `!empty && !contains(['/','\\']) && != "." && != ".."`.
+That weakest check was `!empty && !contains(['/','\\']) && != "." && != ".."`.
 It sat in front of `copilot_session_state_root().join(session_id)`, and `"C:"`
 passed it: on Windows that parses as a `Prefix` component, and `Path::join`
 **replaces** its receiver when the argument carries a prefix, so the session
@@ -532,18 +470,17 @@ expressed through it:
   `usage::claude_transcript_path` and the new `sessions::copilot_session_dir_at`
   — this family's declared assembly point, `group_dir_at`'s counterpart — take
   the type at their signatures, so an unvalidated string cannot reach either.
-  Deliberately **not** named `SessionId`: `remote-engine-protocol.md` already
-  uses that for a *connection* session, and §6.0 forbids a bare "session"
-  precisely because three different things claim the word.
+  Deliberately **not** named `SessionId`, because several different things in
+  the codebase claim the word "session".
 - **The agent id** is a `PathSegment` wherever it becomes part of a file name
   (`{id}.json`, `ledger-{id}.log`, `{id}-hooks.json`,
   `{id}-gemini-policy.toml`, `{id}.promptsubmit.jsonl`).
 
-Two validators keep their `trim()`, deliberately: `valid_id_component` and
-`sanitize_session` accept a configured id with stray whitespace today, and
-removing that would be a behavior change wearing a refactor's clothes. Only the
-checks are shared, not the trimming. Both do gain the reserved-device-name
-refusal, which is a strengthening no real id notices.
+`orchestration::sanitize_session` keeps its `trim()`, deliberately: it accepts a
+configured id with stray whitespace today, and removing that would be a behavior
+change wearing a refactor's clothes. Only the checks are shared, not the
+trimming. It does gain the reserved-device-name refusal, which is a
+strengthening no real id notices.
 
 ### The tripwires, generalized
 
@@ -576,12 +513,8 @@ the test covers.
 
 The arguments differ by row, and that is the point of writing them down: some
 rows are "the binding is a `PathSegment` at this signature", but others are "the
-value is a literal at every call site", "it is a minted roster id", "it is a
-timestamp, not an identifier", or "the builder refuses the id itself". One row is
-the known non-member — a workflow block id, validated by the weaker
-`workflow::sanitize_id`, which is operator-authored config rather than caller
-input and is therefore argued as an allowlist row rather than closed (the full
-argument is CLAUDE.md constraint 6).
+value is a literal at every call site", "it is a minted id", "it is a
+timestamp, not an identifier", or "the builder refuses the id itself".
 
 **Why the trigger names nothing, stated because the first version did.** The
 guard originally keyed on a list of binding names, and that is not a limitation
@@ -592,10 +525,8 @@ point for claude transcript paths out of the list and clean out of the scan's
 view. A reviewer caught it; the guard could not. CLAUDE.md's
 source-scanning-guard convention says exactly this — *a rename steps over a name
 heuristic, so it enforces nothing* — and the trigger was rewritten to the shape
-in response. Dropping the name list did not merely close that hole: it surfaced
-sites the name version had never been able to see, among them the `{program}.cmd`
-shim writers, `mqloop`'s body-file name, a crash-log timestamp, and the block-id
-`<id>.md` site named above.
+in response. Dropping the name list also surfaced
+sites the name version had never been able to see.
 
 Same honesty requirement as its sibling, and the same answer: it is textual, so a
 `const` extension (`{handle}{CLAUDE_AGENT_FILE_EXT}` is real and invisible to
@@ -608,14 +539,12 @@ would realistically erode.
 
 ## What this does not do
 
-- It does not authenticate anyone. That is #888 §0 layer 1, and a `GroupId` says
-  nothing about whether the caller is entitled to *that* group — only that the
-  string is a usable path segment. Membership remains a separate check
-  (`save_attachment`'s, and whatever layer 3 adds).
+- It does not authenticate anyone. A `GroupId` says nothing about whether the
+  caller is entitled to *that* group — only that the string is a usable path
+  segment. Membership remains a separate check.
 - **It does not re-scope the `ft_*`/`fm_*`/git `repo` roots.** This is the half
-  of §0's "server-declared roots" that neither #904 nor #925's segment slice
-  touches, and it is worth being exact about why, because the issue text once
-  described it as the same `root.join(caller_id)` shape and it is not.
+  that neither #904 nor #925's segment slice touches, and it is worth being
+  exact about why: it is not the same `root.join(caller_id)` shape.
 
   Those commands take `(root, rel)`. The **`rel` half was already contained** —
   `fileedit::safe_resolve` refuses an absolute or prefixed `rel`, folds `..`
@@ -624,17 +553,14 @@ would realistically erode.
   absolute path, checked only for `is_dir()`. That is not a segment problem and
   no segment validator can express it — for a root, absolute is *required*, so no
   string predicate separates `C:/Projects/loomux` from `C:/Users/me/.ssh`. It
-  needs the registry `remote-engine-protocol.md` §1.1 H3 specifies: resolve
-  against registered repos, worktrees and group dirs, and refuse anything else.
+  needs a registry: resolve against registered repos, worktrees and group dirs,
+  and refuse anything else.
 
-  Tracked as **#1042**, which is the actual C2 merge blocker. **Its slice A has
+  Tracked as **#1042**. **Its slice A has
   landed the *mechanism* (`RootRegistry`, the section above); the re-scoping
   itself is slice C and has not landed** — as of this sentence those families
   still take any absolute path an `is_dir()` accepts. Neither a green segment
-  slice nor a landed registry lifts the blocker on its own; the enforcement does.
-- It does not make a group id a *capability*. Membership — "is this caller
-  entitled to this group?" — is still a separate check, and only
-  `save_attachment` performs one today.
+  slice nor a landed registry closes the gap on its own; the enforcement does.
 
 ## What it does close
 
@@ -644,13 +570,11 @@ the code. Nothing about a group path now rests on who called: the id is parsed a
 the command boundary, travels as a type, and reaches the filesystem through one
 helper that will not accept anything else.
 
-What remains for #888 is the part this was always a *prerequisite* for rather
-than a substitute for: authenticating the display client (§0 layer 1) and
-re-scoping the path-taking `ft_*`/`fm_*`/git families to server-declared roots
-(**#1042**). A validated `GroupId` says the string is a usable path segment. It
-says nothing about whether the peer holding it should be talking to that group at
-all — and #925's segment work says the same of a session or agent id. The
-identifier half of §7.1's T2 is closed; the root half is not.
+What remains is re-scoping the path-taking `ft_*`/`fm_*`/git families to
+server-declared roots (**#1042**). A validated `GroupId` says the string is a
+usable path segment. It says nothing about whether the caller should be talking
+to that group at all — and #925's segment work says the same of a session or
+agent id. The identifier half is closed; the root half is not.
 
 The second of those two now has a mechanism — `RootRegistry` (#1042 slice A) —
 and does not yet have its enforcement, which is slice C. Read the root

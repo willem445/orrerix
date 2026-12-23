@@ -22,9 +22,9 @@ commands were run, and only these: `codex --version`, `codex --help`,
 where it is used.
 
 **#3405 read a second tag.** The MCP-approval and sandbox facts in
-§`default_tools_approval_mode = "approve"` and §`gh` inside the sandbox are read
+§`default_tools_approval_mode = "approve"` is read
 at **`rust-v0.156.1`** (`81e8e29b2956dfe9b092c63953a9ed282781e77c`), the version
-the first real codex worker ran on (`codex --version` → `codex-cli 0.156.1`,
+the first real codex pane ran on (`codex --version` → `codex-cli 0.156.1`,
 the only command run for it), and each is marked with that tag where it is used.
 #3456's facts in §Committing from a worktree are read at the same tag, against
 the same installed `codex-cli 0.156.1` (`codex --version`, again the only
@@ -301,16 +301,15 @@ or the human's own terminal created.
 `CODEX_HOME`, which moves the *whole* Codex home — `auth.json` and `config.toml`
 included — so a per-group `CODEX_HOME` would boot every pane logged out. (That is
 pi's `PI_CODING_AGENT_DIR` argument, reaching the same answer.) So orrerix writes
-no `CODEX_HOME` at all, `group_local_session_store("codex")` is false, and every
+no `CODEX_HOME` at all, so every
 Codex session — a group's and the human's alike — lives in `~/.codex/sessions`
 and appears in the Sessions tab.
 
 That is a deliberate consequence rather than a leak, and the docs say it out
-loud: resuming a group's Codex session from the Sessions tab gives you the
-**conversation and nothing else** — no MCP tools, no board, no roster — because
-the row's resume command is a bare `codex resume <id>`. A group is restored from
-**Orchestrations**, which rebuilds the whole spawn. The row is a way back into the
-transcript, not a way back into the group.
+loud: resuming a Codex session from the Sessions tab gives you the
+**conversation and nothing else** — no MCP tools, no board — because
+the row's resume command is a bare `codex resume <id>`. The row is a way back into the
+transcript, not a way back into the tools.
 
 ### `archived_sessions/` is not read
 
@@ -428,8 +427,8 @@ loomux is about to type a kickoff into is a lost kickoff.
 
 **`-p <profile>`** carries everything else — see the next section.
 
-**`-m <model>` only when a block pins one.** `default_model("codex", _)` is
-empty, so an unpinned block inherits the `model` key from the human's own
+**`-m <model>` only when a pane pins one.** `default_model("codex", _)` is
+empty, so an unpinned pane inherits the `model` key from the human's own
 `~/.codex/config.toml`, and the generated profile deliberately does not name a
 model.
 
@@ -482,9 +481,9 @@ having to remember the rule.
 | --- | --- | --- |
 | `approval_policy` | `never` \| `on-request` | the posture. `never` is `AskForApproval::Never`, "Never ask the user to approve commands"; `on-request` prompts, and the attention scan catches the overlay. Unlike pi's, this toggle is real. |
 | `sandbox_mode` | `workspace-write` | the only rung a working agent can use — see §Containment. |
-| `model_reasoning_effort` | a block's `effort:` | omitted entirely when unset: `ReasoningEffort` refuses the empty string outright, so a blank key would fail the *whole* profile rather than be ignored. |
-| `developer_instructions` | the block's role contract | see §The contract. |
-| `[sandbox_workspace_write] network_access` | `true` | off by default under `workspace-write`, and a worker that cannot reach GitHub is not a worker. |
+| `model_reasoning_effort` | the pane's effort setting | omitted entirely when unset: `ReasoningEffort` refuses the empty string outright, so a blank key would fail the *whole* profile rather than be ignored. |
+| `developer_instructions` | optional standing instructions | see §The contract. |
+| `[sandbox_workspace_write] network_access` | `true` | off by default under `workspace-write`, and an agent that cannot reach GitHub cannot open a PR. |
 | `default_permissions` + `[permissions.orrerix-worktree]` (in place of `sandbox_mode` and `[sandbox_workspace_write]`) | `extends = ":workspace"`; a linked worktree's gitdir and `objects`, `refs`, `logs` of the shared `.git` as `write`; the gitdir's `commondir`, `config.worktree`, `gitdir` as `read`; network on | group panes in a linked worktree only; every other pane keeps the legacy block. See §Committing from a worktree. |
 | `[projects."<cwd>"] trust_level` | `trusted` | see §Trust. |
 | `[mcp_servers.<brand>]` | `url`, one header map, `default_tools_approval_mode = "approve"` | orrerix's own server, over streamable HTTP. One server contract, six spellings. **No timeouts** — see below. |
@@ -494,8 +493,8 @@ having to remember the rule.
 The first version of this file wrote `auto` and argued it was codex's own
 default, "spelled out rather than inherited" so a human's global setting could
 not make `report` need approving. The layering half of that is right; the value
-was wrong, and #3405's first real codex worker could not `report`,
-`message_orchestrator` or `note_directive` — every call was refused with *"MCP
+was wrong, and #3405's first real codex pane could not call orrerix's
+tools — every call was refused with *"MCP
 tool call requires approval, but approval policy is never"*.
 
 `auto` does not mean "never ask". Read at **`rust-v0.156.1`**
@@ -569,7 +568,7 @@ pub(crate) const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 So the shipped values were **reductions** — the tool timeout by 10× — under a
 rationale ("orrerix's tools do real work behind a call, and one timing out reads
 to an agent as the tool being broken") that argues for the opposite. A
-`spawn_agent` behind a large group can legitimately outrun 30 seconds; stock
+tool call that does real work can legitimately outrun 30 seconds; stock
 codex would have waited 300.
 
 Writing a key whose only effect is to make the pane worse than the vendor's own
@@ -593,12 +592,12 @@ A fresh worktree is always a new project root — `find_project_root` walks
 ancestors for a marker, and a worktree's `.git` is a **file**, which the
 `marker == ".git" && metadata.is_directory` skip therefore does not apply to, so
 the walk stops at the worktree rather than continuing to the main clone. Without
-the trust key **every worker pane would boot into that dialog and eat its
+the trust key **every pane in a fresh worktree would boot into that dialog and eat its
 kickoff**.
 
 **Residual, because a reader will look for it.** The key is the pane's `cwd`,
 and codex looks trust up under the project ROOT. Every pane loomux launches is
-*at* a root — a worker's worktree, or the group's repo — so the two coincide
+*at* a root — a pane's worktree, or its repo — so the two coincide
 today. A pane launched in a subdirectory of a repo would find no entry and see
 the dialog. Writing the ancestor chain instead would mean re-implementing the
 vendor's root discovery here; writing the repo root would trust more of the
@@ -630,78 +629,9 @@ presence of their own. Presence alone would pass on a generator that emitted
 both maps, which is the one outcome worse than either: the secret in the file
 *and* a dependency on the variable.
 
-### `gh` inside the sandbox: `GH_TOKEN` in the pane env
-
-The second of #3405's failures: `gh pr view` inside a codex group pane answered
-`HTTP 401: Requires authentication`, while the same `gh` works in every claude
-and pi pane. The difference is who runs it. On Windows with
-`[windows] sandbox = "elevated"` (the human's own setting — see the list of keys
-deliberately not written), codex runs commands as a separate local account,
-`CodexSandboxOnline`, logged on with `LogonUserW`
-(`windows-sandbox-rs/src/identity.rs`, `setup.rs` at `rust-v0.156.1`). `gh`
-stores its token in the per-account system keyring by default — Windows
-Credential Manager, and on this machine `gh auth status` reports
-`Logged in … (keyring)` with no `oauth_token` in `hosts.yml` — so the sandbox
-account finds a login named and no token, and `gh` sends an unauthenticated
-request. So the answer to the issue's question is neither of its two suspects
-exactly: the config DIRECTORY is readable (`%APPDATA%` is not among
-`USERPROFILE_ROOT_EXCLUSIONS`), and the environment DOES reach the child; the
-token lives in a store that is per-account by construction.
-
-What crosses into that account is the environment. codex builds the child's
-env through `shell_environment_policy`, whose defaults at the pin are
-`inherit = all` and `ignore_default_excludes = true`
-(`config/src/shell_environment_policy.rs`: `toml.ignore_default_excludes.unwrap_or(true)`),
-so a `*TOKEN*` variable is not filtered; the only names codex strips
-unconditionally are its own `NON_INHERITABLE_ENV_VARS`
-(`protocol/src/shell_environment.rs`), and `GH_TOKEN` is not one. And `gh`
-prefers it: *"`GH_TOKEN`, `GITHUB_TOKEN` (in order of precedence): an
-authentication token that will be used when a command targets either
-`github.com` or a subdomain of `ghe.com`. … takes precedence over previously
-stored credentials"* (`gh help environment`, gh 2.95.0).
-
-So `write_mcp_config`'s codex branch reads the human's token once per spawn
-(`gh auth token`, through `gh_capture` — the one bounded place the backend runs
-`gh`) and adds `GH_TOKEN` to the pane environment. The rules it keeps:
-
-- **The env, never the file** — the same rule as the MCP token above, for the
-  same reason: the profile sits in the human's `CODEX_HOME` and outlives a crash
-  until the sweep; the env dies with the pane.
-- **Codex group panes only.** A solo pane has no environment orrerix sets, and a
-  non-codex pane already reaches the keyring as the human.
-- **An accepted widening, not a no-op.** Under `sandbox = "elevated"` a codex
-  pane could not run `gh auth token` — that is the bug — so the credential now
-  crosses the sandbox account boundary codex drew, and every process the pane
-  runs (a dependency's install script, a test binary) can read it from its
-  environment. Accepted: it is the credential a claude, copilot or pi peer in
-  the same group already holds as the human, and it is the remedy #3405 asked
-  for. See the residuals below.
-- **Degrade, never refuse.** A failed or empty read exports nothing and writes a
-  `codex-gh-token-unavailable` audit row with `gh`'s reason; the pane still
-  spawns, because a pane without `gh` can still `report`.
-- **Contained** (#502): a registry that is not the user's live one reads no
-  credential unless a test installs the `gh_exec_override` fake.
-
-**Residuals.** The token crosses codex's sandbox boundary into the pane's
-environment, readable by every process the pane runs — accepted, as argued
-above. It is read **once, at spawn**: a later `gh auth refresh`, logout or
-revocation is invisible to a pane already running, which goes back to `401`
-with no audit row (the read itself succeeded) — a long-lived codex
-orchestrator needs a respawn to pick up a new token. A human
-`shell_environment_policy` that filters it
-(`ignore_default_excludes = false`, `inherit = "core"`, a custom `exclude`)
-strips `GH_TOKEN` again; orrerix does not override that policy, because doing so
-would re-expose every other secret-shaped variable the human chose to hide.
-`gh auth token` answers for the default host, so a GitHub Enterprise remote
-(`GH_ENTERPRISE_TOKEN`) is not covered. And on the orchestrator and lead paths
-the read runs inside the `creation` mutex — once per group launch
-(`performance.md` X6), for one local keyring read bounded by
-`GH_CAPTURE_TIMEOUT`. None of this was observed in a live codex pane
-(constraint 3): the mechanism is read from the vendor's source at the pin.
-
 ### Committing from a worktree
 
-The fourth of #3405's failures (#3456): a codex worker edited its worktree and
+The fourth of #3405's failures (#3456): a codex pane edited its worktree and
 then could not `git add` —
 `Unable to create '<repo>/.git/worktrees/<name>/index.lock': Permission denied`.
 
@@ -785,7 +715,7 @@ git 2.29.2.windows.2:
 The bug column reproduces #3456's message verbatim, which is what makes the
 emulation worth believing; the controls show the deny really bites.
 
-**What the narrow set costs**, stated because each is a thing a worker will hit:
+**What the narrow set costs**, stated because each is a thing an agent will hit:
 `git push -u` pushes but records no upstream (name the remote and branch); a
 branch git has packed cannot be deleted locally, and any other write to
 `packed-refs`, `config` or the common dir's own entries fails. None of these is
@@ -803,7 +733,7 @@ spawn writes a `codex-worktree-gitdir-unrecognised` audit row with the reason.
 The pane still spawns: it can edit and `report`, and the audit row explains a
 commit that fails. Both `commondir` and the `.git` pointer are read bounded (4096
 bytes, refused by size above that, never echoed), and the reason is capped to
-`NOTICE_FIELD_CAP` before it reaches the audit log, as `codex_gh_token_env`'s is.
+`NOTICE_FIELD_CAP` before it reaches the audit log.
 The viewer re-reads a row whole on every poll, so an uncapped reason would be a
 payload of whatever size the file's writer chose.
 
@@ -828,7 +758,7 @@ worktree (git's `common_list`; `git rev-parse --git-path hooks` answers
 runs on the HUMAN'S next `git rebase --continue` in that worktree. The seal
 cannot cover it. The directory exists only while a rebase is in progress, so
 there is nothing to deny at spawn. And the pane's own rebase must write it, so
-denying the directory would break the rebase a worker needs. The user doc
+denying the directory would break the rebase a pane needs. The user doc
 carries the rule that closes it in practice: don't continue a rebase in a pane's
 worktree that you didn't start.
 
@@ -938,10 +868,9 @@ widening the sandbox of a session orrerix does not own is not orrerix's call.
 - **The match rests on codex's resolution staying textual.** If a later codex
   canonicalized the pointer before comparing, the DENY would return, silently.
   The pin on the pointer's spelling is the tripwire this side can hold.
-- **A worker that creates its own worktree** (the shared-repo worker told to cut
-  one) spawns in the main clone and gets nothing extra.
+- **A pane that creates its own worktree** spawns in the main clone and gets nothing extra.
 - **Emulated, not observed.** The table is git under a hand-built ACL, not codex;
-  the human's live check is item 8 of §Still for the human.
+  the human's live check is item 7 of §Still for the human.
 
 ### The contract
 
@@ -983,9 +912,9 @@ someone else's home that nothing cleans up is #502 by another route.
 **What the sweep asks, and the wrong oracle it asked first.** The first version
 keyed on the durable roster: it unioned every `AgentRecord::id` in every group's
 `agents.json` and skipped any profile whose agent appeared there. That made the
-arm dead code, and review round 3 caught it. Three facts conspire —
-`persist_agent_record` is an upsert and never removes a row, `end_group` does not
-delete the group directory, and an agent id is never re-minted (#524) — so the
+arm dead code, and review round 3 caught it. Two facts conspire —
+`persist_agent_record` is an upsert and never removes a row, and an agent id is
+never re-minted (#524) — so the
 union is *every agent id ever spawned in this root*, and the skip matched every
 profile orrerix had ever written. The backstop this section promised did not
 exist.
@@ -1021,10 +950,10 @@ reasoning, so this is the established trade rather than a new one.
 codex's only containment axis is `sandbox_mode`
 (`read-only | workspace-write | danger-full-access`), and its `tools` section
 exposes only `view_image` / `web_search` — there is no way to deny the editing
-tool by name. `read-only` is not a reviewer's tier either: in read-only mode
+tool by name. `read-only` is not a working tier either: in read-only mode
 codex "can read files and answer questions, but requires approval to make edits,
 **run commands, or access network**", which removes the tests and the `gh` a
-reviewer's job is made of.
+working agent needs.
 
 The **rules engine** is the one route that could have worked — `prefix_rule(…
 decision="forbidden")` is a real git-mutation deny — and it does not, because
@@ -1032,19 +961,8 @@ rules load only from `CODEX_HOME/rules/*.rules` and a project's `.codex/rules/`.
 Neither is per-agent, so loomux cannot give one pane a rule set and its
 neighbour another.
 
-So the ceiling is `Containment::None`: **worker, orchestrator and solo run on
-codex; reviewer, planner and MANAGER are refused by `cli_can_host` at parse
-time**, with
-`containment_note` quoted into the refusal so a rejected workflow says what is
-actually missing.
-
-#267 stage 2 read all of this correctly and then concluded that loomux would
-never spawn codex at all. That does not follow — `Containment::None` is the
-ceiling every worker and orchestrator block already runs at — and C1 is the
-correction of the conclusion, not of the ceiling.
-
-A `NoEdits` reviewer stays a named follow-up, gated on the live check in §Still
-for the human.
+So the ceiling is `Containment::None`: **a solo pane runs on
+codex at that ceiling**, and `containment_note` says what is actually missing.
 
 ## Sessions: a store watcher, and a contest it refuses
 
@@ -1109,18 +1027,15 @@ The pure Codex reader parses JSONL independently of file lookup. It takes
 and the persistence rule for token-count events in
 [`codex-rs/rollout/src/policy.rs`](https://github.com/openai/codex/blob/rust-v0.153.4/codex-rs/rollout/src/policy.rs)
 at `rust-v0.153.4`. The S1 change owns the shared `CompactionSignal` shape;
-this slice maps Codex readings into it in `agent_context_signals`.
+this slice maps Codex readings into it in `agent_context_signals_for_group`.
 
 ### Compaction-done signal: the `compacted` record, not a hook (#413 S5)
 
 A codex pane's compaction-done signal is the rollout's own `compacted` record.
-The reader above counts those records into `compact_boundary_count`, and
-`compact_nudge_tick` treats a rise in that count exactly as it treats a rise
-in a claude transcript's `compact_boundary`: floor-independent evidence that
-an arm's compaction ran, and confirmation for an inference arm. It is a
-reading of codex's own record, not an inference. Pinned end to end by
-`compaction_done_a_codex_compacted_record_resolves_a_requested_compact_the_pane_never_painted`
-(`tests/codexusage.rs`).
+The reader above counts those records into `compact_boundary_count`. A rise in
+that count counts exactly as a rise in a claude transcript's `compact_boundary`
+does: floor-independent evidence that a compaction ran. It is a reading of
+codex's own record, not an inference.
 
 The plan for S5 asked for more: `PreCompact`/`PostCompact` marker hooks in the
 profile orrerix already writes. codex does document both events ("PreCompact
@@ -1155,8 +1070,8 @@ it cannot without deciding something that is the human's.** Read at
   made wider: it runs every enabled hook, the human's untrusted ones included,
   for the whole session.
 - **The plan's fallback, one global hook file, is not the Copilot shape.**
-  Copilot reads every file in its user hooks DIRECTORY, so orrerix adds one
-  file of its own there (`ensure_copilot_compact_hook`). codex reads ONE
+  Copilot reads every file in its user hooks DIRECTORY, so orrerix would add one
+  file of its own there. codex reads ONE
   `hooks.json` per config folder (`load_hooks_json`: `config_folder?.join("hooks.json")`),
   so orrerix writing `~/.codex/hooks.json` would replace a human's own file.
   Merging into it would put orrerix's entries into the human's trust keys:
@@ -1397,7 +1312,7 @@ Constraint 3 means none of the following can be checked by an agent. Each is a
 place where the design above rests on a claim about someone else's runtime
 rather than someone else's source.
 
-1. **Trust.** Open a group whose worker cwd is a fresh worktree: no "Do you
+1. **Trust.** Open a pane whose cwd is a fresh worktree: no "Do you
    trust the contents of this directory?" dialog, and `/status` shows
    workspace-write with the workspace trusted.
 2. **Elevated sandbox.** In that pane, a GitHub auth check and a push to a
@@ -1409,15 +1324,11 @@ rather than someone else's source.
    these would be silent task failures. `writable_roots` is the likely first fix.
 4. **MCP.** `/mcp` lists the loomux server as connected, `report(...)` lands, and
    tools appear unprefixed.
-5. **Resume.** Kill a worker pane and resume it from the Orchestrations list:
+5. **Resume.** Close a pane and resume its session from the Sessions tab:
    the same conversation, and no cwd prompt.
-6. **The reviewer ceiling** (the follow-up's gate). In a scratch repo,
-   `codex -s read-only -a never`: ask for the git working-tree status and the
-   open PR list. If both run, the ceiling can rise to `NoEdits`; if either needs
-   approval, it stays `None`.
-7. **Alt screen.** Decide whether `tui.alternate_screen = "never"` belongs in
+6. **Alt screen.** Decide whether `tui.alternate_screen = "never"` belongs in
    the profile.
-8. **Commit from a worktree** (#3456). A codex worker in a dedicated worktree
+7. **Commit from a worktree** (#3456). A codex pane in a dedicated worktree
    runs `git add`, `git commit` and `git push origin <branch>` with no overlay
    and no `index.lock` error; `icacls <repo>\.git\worktrees\<name>` shows no
    DENY for the sandbox's SIDs, and `icacls <repo>\.git\hooks` still does not
@@ -1425,22 +1336,22 @@ rather than someone else's source.
    replacing `<repo>\.git\worktrees\<name>\commondir` (and `config.worktree`,
    `gitdir`) fails with `Permission denied`, while a new file in that directory
    can still be created. See §Committing from a worktree.
-9. **The elevated account's ALLOW.** Under `sandbox = "elevated"` commands run
+8. **The elevated account's ALLOW.** Under `sandbox = "elevated"` commands run
    as `CodexSandboxOnline`, so a root outside the pane's directory also needs
    codex to GRANT that account write on `<repo>.gitobjects`, `refs` and
    `logs`. The emulation above modelled only the DENY. Check two things. Does
-   the commit in item 8 succeed on an elevated setup (if not, it fails with a
+   the commit in item 7 succeed on an elevated setup (if not, it fails with a
    different error than #3456's)? And after the pane exits, does
    `icacls <repo>.gitobjects` still show an ALLOW for the sandbox's SIDs on
    your main clone? That would be a grant outliving the pane.
-10. **A relative pointer's spelling.** With `worktree.useRelativePaths`, the
+9. **A relative pointer's spelling.** With `worktree.useRelativePaths`, the
     gitdir root is the pane's directory as orrerix spells it joined to the
     pointer, while codex joins it to ITS spelling of the same directory. Any
     difference the two spellings keep (a drive-letter case, an 8.3 name) can
     fail `==`, and then the DENY stays with no audit row. Cut one worktree with relative paths and repeat
-    item 8. An absolute pointer (git's default) cannot diverge: both sides take
+    item 7. An absolute pointer (git's default) cannot diverge: both sides take
     its text as written.
-11. **A codex compaction-hook entry** (#413 S5, a decision rather than a check).
+10. **A codex compaction-hook entry** (#413 S5, a decision rather than a check).
     orrerix installs no codex hook: see §Compaction-done signal. If you want
     codex self-compactions to open an arm, the route that needs no trust write
     by orrerix is one entry in your own `~/.codex/hooks.json`, a fixed command

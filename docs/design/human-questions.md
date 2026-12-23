@@ -1,30 +1,27 @@
-# Human questions — asking without blocking the fleet
+# Human questions — asking without blocking
 
 *#946. This note covers slice Q1: the registry, its MCP tools, and the trusted
 answer surface — plus, from #1091, the shape of the ask itself (slice A), the
 demo half of the same human-attention surface (slice B), the NEEDS-YOU panel and
-its board deep-link (slices C and G, the Q2 surface), the derived attention
-reason and opt-in toast (slice D), and the protocol prose plus the liaison's
-pose gate (slice E) — and, in its own later section, Q4 / #1091 slice H: the
-structural deny of the blocking dialog and its latched-attention belt. The
+its board deep-link (slices C and G, the Q2 surface), and the derived attention
+reason and opt-in toast (slice D). The
 chat bridge (#947 / T1) sits on top of what is described here and extends
 this note as it lands.*
 
 ## The problem
 
-A question the orchestrator asks the human is, mechanically, a modal dialog in
+A question an agent asks the human is, mechanically, a modal dialog in
 its own CLI. While that dialog is on screen the pane cannot take **any**
 delivery — loomux already knows this and correctly withholds pastes
 (`HeldReason::InteractiveQuestion`, the "held: question pending" badge) — so
-every worker report, review verdict and merge request queues behind it, eight
+every notice addressed to that pane queues behind it, eight
 deep, and then starts being refused.
 
-The consequence is not "the orchestrator waits". It is that **machine progress
-stops on human absence**. One clarifying question asked while nobody was at the
-keyboard held a whole run overnight: the in-flight workers finished their PRs
-and then nothing was reviewed, dispatched or merged until morning.
+The consequence is not "the agent waits". It is that **machine progress
+stops on human absence**: one clarifying question asked while nobody was at the
+keyboard holds everything addressed to that pane until someone returns.
 
-So the requirement is narrow and absolute: *the orchestrator must never enter a
+So the requirement is narrow and absolute: *an agent must never enter a
 state where human absence stops machine progress.*
 
 ## The shape, and the one that was rejected
@@ -35,18 +32,9 @@ state where human absence stops machine progress.*
 `state.json`. `ask_human` appends to it and returns an id immediately;
 `answer_question` settles a row and delivers a notice; nothing anywhere waits.
 
-The literal reading of #946 — a dedicated liaison agent that holds the pending
-question and relays it — was rejected because it re-creates the incident one
-level up. An agent pane is an LLM session: it compacts, it wedges, it dies —
-and exempting one from the idle reaper, as a liaison now is (#891 S4), changes
-none of those. Putting the thing that un-blocks the fleet inside one means a
-wedged liaison is a deaf fleet, and the failure is harder to see than the one it
-replaced. A liaison may still *present* questions and relay context (that is
-#891's job, and it composes with this); it simply is not the record.
-
-This is also what #888 needs. Nothing in the registry references the webview: a
-headless engine keeps the same file, the same tools and the same audit, and the
-answer surfaces become protocol commands rather than IPC ones.
+The pending record is deliberately not an agent session: an agent pane is an LLM
+session, and it compacts, it wedges, it dies. Nothing in the registry references
+the webview, so the record outlives any presenter.
 
 ## The trust boundary
 
@@ -74,8 +62,8 @@ Three layers hold it, and none of them is a convention a caller can opt out of:
 Two tests keep this true as the code grows, and each carries a deliberate
 guard against proving nothing:
 
-- `no_agent_token_can_answer_a_question_through_the_mcp_surface` drives every
-  tool both roles are offered, plus the names a future slice might plausibly
+- `no_tool_on_the_surface_can_answer_a_question` drives every
+  tool the surface offers, plus the names a future slice might plausibly
   give an answer tool, and asserts the question still carries no answer. It
   ends with a **positive control**: an answer entered through the trusted path,
   asserted to land. Without it the sweep would pass for two indistinguishable
@@ -95,7 +83,7 @@ an `AnswerSource` variant and a trusted entry point that supplies it. Never a
 `source` parameter, and never an MCP tool.
 
 The one settle an agent *can* perform is `withdraw_question`, and it is
-deliberately the settle that produces no answer: an orchestrator taking back its
+deliberately the settle that produces no answer: an agent taking back its
 own overtaken question is not the same power as deciding it.
 
 ## Public contracts this ships
@@ -170,7 +158,7 @@ restyling every file it touches, so the object form appears on disk exactly
 where a description was actually given.
 
 **`allow_free_text` defaults to `true`, and that is the load-bearing default.**
-The options are the alternatives the *orchestrator* thought of; the answer
+The options are the alternatives the *agent* thought of; the answer
 worth having is often the one it did not list, so denying the free-text box is
 an explicit opt-out rather than something an ask can fall into. Two
 consequences follow, and both are deliberate: a Q1 row with no such field reads
@@ -181,12 +169,12 @@ by accident.
 
 **`select` and `allow_free_text` describe a list of options, so an ask that
 gives either without one is refused** rather than absorbed. Each says the
-orchestrator believed it was shaping a choice the human would be offered;
+agent believed it was shaping a choice the human would be offered;
 storing them silently would leave that belief uncorrected, and — for
 `allow_free_text: false` with no options — would register a question with
 nothing at all to answer it with. For the same reason `select` is parsed with
 `Urgency::parse`'s posture: an unrecognized value is an error, never a
-defaulted `single`, because an orchestrator that wrote `"multiple"` meant the
+defaulted `single`, because an agent that wrote `"multiple"` meant the
 human to be able to pick several.
 
 Bounds follow `validate_ask`'s existing refuse-never-truncate rule:
@@ -203,14 +191,14 @@ the one failure this registry exists to prevent, so a refusal a human can see
 beats a silent read that a subsequent write would make permanent.
 
 **A description is agent-authored text on its way to a trusted surface.** Up to
-8 × 500 characters, written by an orchestrator, persisted, and rendered by the
+8 × 500 characters, written by an agent, persisted, and rendered by the
 NEEDS-YOU panel — which is loomux's own webview. It is stored, never executed,
 and bounded on both axes, so the registry's job is done; the obligation lands on
 the renderer, and it is the same one every other agent-authored string in this
 app carries: **labels and descriptions are set as text nodes, never as
 `innerHTML`.** Stated here rather than left implicit because this slice is the
 first to route agent text onto that surface, and the panel that renders it is
-written in a different slice by a different worker.
+written in a different slice.
 
 Both `select` and `allow_free_text` serialize **unconditionally**, following
 `urgency` and `status` rather than `options` and `task`: the
@@ -229,17 +217,17 @@ notice and the audit line already carry.
 
 | tool | tier |
 | --- | --- |
-| `ask_human(text, options?, select?, allow_free_text?, task?, urgency?)` | orchestrator-only |
-| `withdraw_question(id)` | orchestrator-only |
+| `ask_human(text, options?, select?, allow_free_text?, task?, urgency?)` | a pane with Orrerix tools |
+| `withdraw_question(id)` | the asker only |
 | `list_questions()` | shared read |
 
-Orchestrator-only for the writes because delegates already have
-`message_orchestrator`: one funnel to the human, one authoring standard for what
-a human is asked. The reads are shared on purpose — a delegate that can see a
+The tools are on a pane's Orrerix tools surface (`docs/design/solo-tools.md`).
+Withdrawing settles a row, and a row is its raiser's: a pane may withdraw only
+the questions it asked (`owns_question`), and another pane's row is refused with
+the owner named. The reads are shared on purpose — a pane that can see a
 question it depends on is already outstanding is the opposite of a leak, and it
-stops the same question being raised twice. Both halves of the #243 double gate
-apply: the role-filtered listing is cosmetic, and `call_tool`'s check is the
-gate.
+stops the same question being raised twice. The surface is gated twice: the
+listing is cosmetic, and `call_tool`'s check is the gate.
 
 ### Tauri commands
 
@@ -262,16 +250,16 @@ same one an id that never existed gets.
 `orch_question_dismiss(group_id, id, reason?)` (orch-control) is a third
 trusted entry point beside the two above. It settles a pending question as
 `dismissed`, with an optional reason of at most 500 characters, and tells the
-orchestrator.
+asker.
 
 **Why a fourth status rather than an answer with empty text.** The three
 settled states are three different facts about whether a decision was ever
 obtained, and every reader of a settled question needs to tell them apart:
-*answered* = the human decided and the orchestrator acts on it; *withdrawn* =
+*answered* = the human decided and the asker acts on it; *withdrawn* =
 the asker took it back before the human reached it; *dismissed* = the human
 says it no longer matters, so nobody decided anything and the hold is
 released. Folding a dismissal into `answered` with a blank `answer` would give
-the orchestrator a decision-shaped row with no decision in it, which is the one
+the asker a decision-shaped row with no decision in it, which is the one
 misreading this whole feature has to prevent. `answer` therefore stays `None`
 on a dismissed row and the reason lives in its own `reason` field — two facts,
 two slots, and neither readable as the other.
@@ -280,11 +268,11 @@ two slots, and neither readable as the other.
 are entry-point-supplied closed sets, never caller-supplied strings, and
 neither has an agent-shaped variant — the trust boundary at the top of this
 note applies to dismissal unchanged, with its own behavioural sweep
-(`no_agent_token_can_answer_a_question_through_the_mcp_surface` asserts the
+(`no_tool_on_the_surface_can_answer_a_question` asserts the
 row is not `Dismissed` either) and its own source scan
 (`the_mcp_surface_has_no_path_to_the_dismiss_entry_point`). What they do not
 share is the LIST. Answering is a strictly greater power: an answer is a
-decision the fleet then acts on, a dismissal decides nothing and only releases
+decision the asker then acts on, a dismissal decides nothing and only releases
 a hold. One list behind both would mean a surface added for one — #947's chat
 bridge is the planned answering surface — silently acquired the other. Which
 surfaces may decide, and which may merely clear, is a decision worth making
@@ -314,7 +302,7 @@ need the decision. — reason: <reason>
 (one line on the wire; wrapped here to fit the page).
 
 **The fixed clause precedes the reason, and that ordering is the point.** The
-orchestrator's one dangerous misreading is to treat this as an answer, so the
+asker's one dangerous misreading is to treat this as an answer, so the
 words that rule it out are loomux-built and sit ahead of the payload, where no
 cap on the line can reach them. A long reason loses its own tail instead of the
 sentence that gives it its meaning — the same rule the answer notice follows
@@ -334,28 +322,28 @@ one, and the distinction is why both are written down here. The reason is untrus
 entering an `[orrerix]` line and goes through `sanitize_gh_text` like every
 other notice field; with no reason the trailing clause is omitted entirely,
 because `— reason:` with nothing after it reads like a truncation the
-orchestrator has no way to distinguish from one.
+asker has no way to distinguish from one.
 
 **It is delivered whether or not there is a reason**, which is where this
 differs from a note-less needs-you resolve (which deliberately delivers
-nothing). A pending question is *holding work*: the orchestrator marked a task
+nothing). A pending question is *holding work*: the asker marked a task
 `blocked` citing `q-N` and is waiting for the row to settle, so a silent
 dismissal would leave that task blocked on a question that no longer exists.
 A delivery failure never fails the dismissal — the row is settled durably and
-a cold orchestrator finds it through `list_questions`.
+a cold asker finds it through `list_questions`.
 
-**Nothing here touches the board.** The notice asks the orchestrator to
+**Nothing here touches the board.** The notice asks the asker to
 un-block the task; it does not do it. Which row moves, and whether the
-question is worth re-asking, stay the orchestrator's calls, exactly as they
+question is worth re-asking, stay the asker's calls, exactly as they
 are for an answer.
 
 ### Who can read the reason — and why that differs from an item's
 
 `reason` travels on the `list_questions` wire, which is a **shared read every
-delegate may call**. The needs-you registry does the opposite with the
+pane may call**. The needs-you registry does the opposite with the
 equivalent field: `needsyou::project_list` withholds `resolution` and exposes
-only `had_resolution: bool`, arguing that "a note the human typed to their
-orchestrator is not thereby addressed to every worker in the fleet". Since
+only `had_resolution: bool`, arguing that "a note the human typed to the
+raiser is not thereby addressed to every other agent". Since
 #2137 gives both registries a human-authored close-out, the two now handle the
 same kind of text oppositely, and that is worth stating rather than leaving for
 a reader to notice.
@@ -364,7 +352,7 @@ a reader to notice.
 reasons.** The item registry has a *projection type* — `AgentItem` — built for
 exactly this withholding, so a field must be opted IN to reach an agent. The
 question registry has none: `question_list` returns stored `Question` rows
-whole, so `text`, `options` and `answer` are already fleet-visible and `reason`
+whole, so `text`, `options` and `answer` are already visible to every pane and `reason`
 is visible for the same reason they are. That asymmetry predates this change
 (Q1 vs #1151) and #2137 inherits it.
 
@@ -378,9 +366,9 @@ it was not done inside a slice about a Dismiss button.
 
 ### The answer notice
 
-`[orrerix] answer to q-N (via <source>): <answer>`, delivered through the ordinary
-`deliver_to_orchestrator` path — the same queue every other `[orrerix]` notice
-uses, so the human sees it in the pane verbatim.
+`[orrerix] answer to q-N (via <source>): <answer>`, delivered to the asker's pane through the ordinary
+delivery path (`deliver_question_notice`) — the same queue every other `[orrerix]`
+notice uses, so the human sees it in the pane verbatim.
 
 The answer is untrusted text entering an `[orrerix]` line. The human is trusted;
 the pane still cannot tell one line from another, so an embedded newline would
@@ -389,9 +377,9 @@ forge a second line that reads as its own legitimate notice. It goes through
 which loomux builds — are emitted before it so the cap trims the answer's tail
 rather than the attribution.
 
-**A delivery failure never fails the answer.** No live orchestrator, a full pane
+**A delivery failure never fails the answer.** No live asker, a full pane
 queue, a restart mid-answer: the question is settled durably either way, and a
-cold orchestrator finds it through `list_questions`. That the registry is the
+cold asker finds it through `list_questions`. That the registry is the
 record and the notice only a notification is the whole design in one sentence.
 
 ### Audit actions
@@ -400,48 +388,6 @@ record and the notice only a notification is the whole design in one sentence.
 reject line carries the reason (`unknown-question`, `already-settled`,
 `invalid-answer`) and the source, which is what makes a probe visible rather
 than merely refused.
-
-## What Q1 does and does not reach — state at merge
-
-**The tools are live and advertised from the moment this merges.** `ask_human`,
-`list_questions` and `withdraw_question` are in `tool_defs`, so every
-orchestrator in every group is offered them, with descriptions written in the
-imperative ("USE THIS INSTEAD OF YOUR CLI'S OWN INTERACTIVE QUESTION DIALOG").
-An orchestrator reading its own tool list will find `ask_human` and may call it
-on day one. Nothing about this slice is inert, and it should not be described as
-though it were.
-
-What is **not** here is the human's half:
-
-- **No surface shows the human a pending question.** The inbox panel, the
-  *then-planned* latched attention reason and the opt-in toast are Q2. Until
-  then a registered question is visible only in `questions.json`, in the audit
-  log, and to agents through `list_questions` — the trusted answer command
-  exists (`orch_question_answer`) but nothing in the UI calls it. *(Delivered
-  by #1091 slices C and D, below — this paragraph describes the state at Q1's
-  merge and is left as the record of it. The attention reason shipped
-  RE-DERIVED every scan, not latched — see the slice C/D/G section below.)*
-- **No role template teaches the protocol.** Q3 rewrites the orchestrator's
-  open-question invariant — mark the task blocked citing `q-N`, re-surface from
-  `list_questions`, un-block only that task on the answer. Until it lands, an
-  orchestrator's use of `ask_human` is guided by the tool description alone.
-  *(Delivered by #1091 slice E, below — this paragraph describes the state at
-  Q1's merge and is left as the record of it.)*
-- **The blocking dialog is still available.** Q4 adds it to the orchestrator's
-  CLI deny tier, which is what makes the original incident impossible rather
-  than merely discouraged.
-
-The answer *delivery* is wired here: `answer_question` sends the `[orrerix]`
-notice through `deliver_to_orchestrator`, so an answer that is somehow entered
-does reach the pane. The gap is upstream of that — with no inbox, there is in
-practice **no human-answer path** for a question asked between this merge and
-Q2, and such a question will sit pending until Q2 surfaces it or the
-orchestrator withdraws it.
-
-That is acceptable only because of the property the whole design is built on:
-asking never blocks. A question with no answer path costs a pending row and an
-unresolved decision — not a stalled fleet. It is still the reason Q2 should
-follow closely rather than eventually.
 
 ## #1091: one human-attention surface, questions plus demos
 
@@ -499,9 +445,9 @@ they clear it: the item resolves perfectly well without one, and nothing
 downstream changes either way.
 
 The note is not hidden from the agent it was plausibly written for —
-`needsyou::resolve_notice` delivers it, sanitized, into the **orchestrator's own
+`needsyou::resolve_notice` delivers it, sanitized, into the **raiser's own
 pane**. What the projection declines to do is put it on a *shared* read that
-every delegate may call. And the reversal is asymmetric: narrow → wide is an
+every pane may call. And the reversal is asymmetric: narrow → wide is an
 additive field, while wide → narrow breaks a shipped contract and cannot unring
 the bell for notes already read. `had_resolution` keeps the failure mode that
 would actually matter off the table, since an agent can tell that words exist and
@@ -531,18 +477,18 @@ key (pinned the same way #958 pins it for `parent`/`kind`: a rewrite of an
 untouched board must not gain the key).
 
 **Explicit beats inferred.** The alternative — deriving a demo location from
-the assignee's roster row (its `cwd`) — was rejected: the orchestrator
+the assignee pane's `cwd` — was rejected: an agent
 preparing a demo often does so from an integration-branch worktree that no
-single worker's `cwd` names, and inferring would need a new read command plus
+single pane's `cwd` names, and inferring would need a new read command plus
 its own ACL and perf-manifest entry to serve a worse answer than the
-orchestrator just recording the path it knows. `demo_path` is DISPLAY METADATA
+agent just recording the path it knows. `demo_path` is DISPLAY METADATA
 ONLY, the same posture as `pr_base` (#581): nothing gates on it, and a stale or
 wrong value misleads a human rather than opening anything.
 
 Set through the same two surfaces every other task field goes through — no new
 tool, no new command:
 
-- **MCP** `upsert_task(..., demo_path?)` — the orchestrator's write path,
+- **MCP** `upsert_task(..., demo_path?)` — the agent's write path,
   same untouched/empty-clears rule as `pr`/`pr_base` (omit to leave it,
   `""` to clear).
 - **Tauri** `orch_upsert_task(..., demo_path?)` — the human board's own edit
@@ -564,87 +510,6 @@ omits it, above). That gap closed with the NEEDS-YOU panel's DEMOS section
 (slice C) and the task-board marker + deep-link (slice G) — both shipped; see
 the slice C/D/G section below.
 
-### Slice E: the protocol lives in the contract, and the liaison can pose
-
-Two changes, and they are one argument seen from each end of the pane pair that
-faces the human.
-
-**The orchestrator's half — a contract edit, not a tool-doc one.** Q1 shipped
-`ask_human` with a description written in the imperative and no template prose
-at all. That is the weakest place the rule could live: a tool description is
-read once, at listing time, and is among the first things a summary drops. The
-failure this feature exists to prevent is not "asked badly" — it is a CLI's own
-blocking question dialog holding the pane, which makes it take **no delivery at
-all**, so the stall is fleet-wide (#946). So `orchestrator.md` gains an
-**Asking the human** section carrying the prohibition, the consequence that
-makes it make sense, the six-step protocol and the authoring rules; INVARIANT 2
-gains the one sentence that survives a compaction; **Durability rules** adds
-`list_questions()` to the session-start reconcile, since a pending question
-outlives the process where a registered notification does not. Unconditional,
-never behind `{{WORKFLOW}}` — a group with no custom roster is exactly the group
-that would otherwise still be free to stall its own fleet. Re-blessed in the
-same commit (`tests/fixtures/pre222/README.md`).
-
-**The liaison's half — the pose gate widens.** `role_hint: liaison` blocks are
-`Role::Reviewer`, so before this the human's own pane could not call `ask_human`
-at all. Its only durable route for "the human should decide this later" was
-`message_orchestrator`, which becomes a registry row **only if the orchestrator
-independently chooses to open one** — orchestrator-controlled, and therefore not
-a path the human-facing pane has. `ask_human`'s dispatch gate and its listing
-therefore move from `require_orchestrator` to `require_orchestrator_or_liaison`,
-the same helper `group_usage` already uses (#891 S2), keyed on the same
-conjunction (`kind: reviewer` **and** `role_hint: liaison`) and reading a hint
-that is resolved from the group's roster rather than from anything a caller
-supplied.
-
-**What did NOT widen, and why each stayed put:**
-
-- **`withdraw_question` is still orchestrator-only.** Withdrawing *settles* a
-  row — any pending row, not only your own. The widening bought the human's pane
-  the ability to **add** to their inbox, never to decide what leaves it. A
-  liaison whose question is overtaken by events says so with
-  `message_orchestrator`, and the orchestrator withdraws.
-- **Nothing can answer one.** The trust boundary at the top of this note is
-  untouched: no answer tool exists, `AnswerSource` stays a closed enum supplied
-  by the entry point, and the widened tool is on the ASK side of a boundary that
-  was always drawn between asking and answering rather than between roles.
-- **The answer notice still goes to the orchestrator.** `answer_question`
-  delivers through `deliver_to_orchestrator` regardless of who asked, and this
-  slice deliberately does not change that: an answer's consequence is
-  un-blocking a board row, and only the orchestrator writes the board. The
-  asymmetry is stated in three places the reader will actually hit it — the
-  tool description, the liaison's own mechanics fragment ("`list_questions` is
-  how you see what became of yours") and the orchestrator's `{{LIAISON_NOTE}}`
-  ("`list_questions` will show questions you did not ask — read the `asker`").
-  **The ROUTING itself** is pinned by
-  `a_liaison_block_may_pose_a_question_to_the_human` (direction 4), so a future
-  change to it reddens rather than quietly making those three surfaces false;
-  the prose surfaces are not each individually pinned, and saying so is the
-  difference between a coverage claim and coverage. The tool reply is the one
-  of them that IS asserted, since it is read at the moment the pane acts.
-
-**Two run-time strings are branched on the caller, and that is the same defect
-class twice.** Widening a gate makes every message on the widened path reachable
-by a caller it was not written for. `require_orchestrator_or_liaison` therefore
-takes the refused capability in words rather than hard-coding one caller's tool
-name; `ask_human`'s SUCCESS reply branches on `caller_is_liaison`, because the
-orchestrator's version tells the caller to mark a board row (a liaison has no
-tool for it) and to expect the answer notice in its own pane (it will not
-arrive there); and `PENDING_MAX`'s refusal names `withdraw_question` *or* the
-orchestrator, rather than a tool half its callers have not got. The predicate
-itself lives in one function so the gate and the reply cannot disagree — "the
-gate said liaison, the reply said orchestrator" is exactly the asymmetry
-CLAUDE.md's guard convention names. The reply branch is pinned both ways
-(`a_liaison_block_may_pose_a_question_to_the_human`, step 1a plus its positive
-control): the liaison's reply must not carry the two orchestrator clauses, and
-the orchestrator's must still carry them — an assertion that only checked the
-first would pass on a build that deleted the guidance for everyone.
-
-The capability argument for the grant itself, and why the "it only reads"
-reasoning that carried `group_usage` does **not** carry a write, is in
-`docs/design/liaison.md` — that note owns the enumeration of every hint-keyed
-exception, and a rule invisible there is the surprise it exists to prevent.
-
 ### Slices C, D, G: the NEEDS-YOU panel, the derived attention reason, and the board deep-link
 
 The human's half Q1 left open (above) is now shipped, in three pieces that stay
@@ -653,14 +518,13 @@ disjoint on purpose (plan-783's D-vs-H conflict-avoidance note): a presenter
 Tauri command, a registry, or a second copy of a status set — each is wiring
 over what Q1/slice B already persisted.
 
-**Slice C — the panel.** A new `decisions` `EmbedKind` on orchestrator panes
+**Slice C — the panel.** A new `decisions` `EmbedKind` on agent panes
 (`Alt+Q`), built the same way every other embed is: an overlay/flex-slot pane
 feature, never a PTY resize (constraint 1). It reads `orch_questions_list` and
 `orch_tasks` and writes through the commands that already existed —
-`orch_question_answer` for a decision, `orch_proceed_task`/
-`orch_request_changes`/`orch_upsert_task` for a demo (the same calls the task
-board's own buttons make) — so the panel and the board can never disagree about
-either record. Two projections, `decisions.ts`'s pure core: pending questions
+`orch_question_answer` for a decision and `orch_upsert_task` for a demo's
+feedback (the same call the task board's own buttons make) — so the panel and
+the board can never disagree about either record. Two projections, `decisions.ts`'s pure core: pending questions
 (unanswered) plus a faded settled tail capped at `SETTLED_SHOWN` (10, mirroring
 `LIST_SETTLED_CAP`), and demo-gated board rows (`prototype`/`human-testing`),
 each carrying whichever `demo_path`/`pr` the board holds. Answering composes the
@@ -687,7 +551,7 @@ question(s)" — ranked below `blocked`/`stranded`/`waiting`/`report` and above
 `gate` in the scan's priority order, and re-derived every tick rather than
 latched, so it clears the instant the last pending row is answered or
 withdrawn. It rides the existing per-group opt-in desktop-toast path
-(`attention_toast_targets`) for free — that path already fires for every
+for free — that path already fires for every
 reason **except** `gate`, so a fresh question toasts exactly like a
 blocked/report event once a group opts in, while a task merely reaching a merge
 or demo gate (too common to alert on — every PR does it) still does not. See
@@ -705,142 +569,3 @@ somehow both, because it is the more specific, more blocking ask. The chip
 routes through the same focus hook slice C built, opening the NEEDS-YOU panel
 at the citing question (a decision chip) or at the row's own card (a demo
 chip).
-
-## Q4 / #1091 slice H — the structural deny, and its per-CLI coverage
-
-*This section is deliberately its own, distinct from anything #1091 slice F
-adds elsewhere in this note — kept separate so the two never edit the same
-prose.*
-
-Q3 teaches the orchestrator's protocol prose "use `ask_human`, never a
-blocking dialog" (`orchestrator.md`'s **Asking the human** section); #1091
-slice E widens that same guarantee onto the liaison's pane by widening
-`ask_human`'s own pose gate (see "Slice E: the protocol lives in the
-contract, and the liaison can pose", above — both already landed). Prose
-alone is instruction-backed, not structural, and did not stop the incident
-this note's "The problem" section narrates (above). Q4/H is the enforcement
-half, landing here: make the blocking dialog **unreachable** for the two
-roles whose pane a hold can stall a fleet behind, rather than merely
-discouraged.
-
-**`ask_human` is the non-blocking replacement for BOTH roles this deny
-covers.** Since slice E, `ask_human` dispatches through
-`require_orchestrator_or_liaison` (`mcp.rs`), not `require_orchestrator`
-alone — the orchestrator, plus any `role_hint: liaison` block (`Role::Reviewer`
-with that hint; `role_hint_requires` pins the hint to that kind). So denying
-`AskUserQuestion` here hands both denied roles the same durable,
-registry-backed alternative slice E shipped, rather than leaving the liaison
-with only the `message_orchestrator` relay Q1 originally left it — that relay
-predates slice E and is documented there as the state before it, not the
-current design.
-
-### The deny predicate
-
-`claude_denies_interactive_question(role, role_hint) -> bool` —
-`role == Orchestrator OR role_hint == "liaison"` — is **orthogonal to
-`Containment`**, not a fourth tier on that ladder. `Containment` answers "may
-this agent edit files / mutate git"; this answers a different question
-entirely ("may this agent's CLI hand control to a dialog that blocks the whole
-pane"), and the two happen to compose in the same `--disallowedTools` value
-list on Claude only because that is where Claude's CLI puts every tool-level
-deny.
-
-- **The orchestrator** is `Containment::None` (denies nothing today) and still
-  gets this deny — the one case where `--disallowedTools` opens on an
-  orchestrator's command line at all.
-- **A liaison-hinted reviewer** (`kind: reviewer` + `role_hint: liaison`,
-  #891) is `Containment::NoEdits` and gets both denials in the **same**
-  `--disallowedTools` flag — Claude Code does not merge two occurrences of
-  that flag on one command line, so the deny is *extended* into the
-  already-open list for a liaison, never opened a second time.
-- A worker, a planner, and a plain (non-liaison) reviewer never get this deny:
-  a human standing at a delegate's own pane, answering its dialog in person,
-  never stalls anyone else — the incident this closes is specific to the two
-  roles other agents route their reports and questions through.
-
-A group with no liaison block simply never asks the predicate the question
-that would return `true` for one — no special case, no error. Nothing here
-adds a dependency on a liaison existing, which is the #891 principle this
-slice inherits rather than re-derives.
-
-### Per-CLI coverage — implemented vs. documented gap
-
-Only **Claude** gets code in this slice: `CLAUDE_QUESTION_DENY_TOOLS =
-["AskUserQuestion"]`, emitted via `--disallowedTools` from both
-`build_agent_command_ex` (the shell-line form) and `build_agent_argv_ex` (the
-structured argv form spawned directly), pinned against `KNOWN_CLAUDE_TOOLS`
-the same way `CLAUDE_EDIT_DENY_TOOLS` is (#448 discipline) so a typo or an
-upstream rename fails CI instead of silently denying nothing.
-
-The other three CLIs this repo supports (`SUPPORTED_CLIS`: `copilot`,
-`gemini`, `opencode`) are **not** given code here, and that gap is stated
-rather than left implicit:
-
-| CLI | Interactive-question tool? | Coverage |
-| --- | --- | --- |
-| **claude** | `AskUserQuestion` | Structural deny (this slice) |
-| **copilot** | None named in `KNOWN_COPILOT_DENY_CATEGORIES` (the CLI's own docs enumerate exactly three `--deny-tool` value shapes — `shell(COMMAND)`, `write`, `MCP_SERVER_NAME(tool)` — none of which names an interactive-choice tool) | Belt + prose only |
-| **opencode** | Its containment seam is a generated permissions document (`edit`/`bash`/git patterns), not per-tool names; no interactive-question entry exists in that vocabulary | Belt + prose only |
-| **gemini** | **`ask_user` is a real, known tool** — `KNOWN_GEMINI_TOOLS` already lists it (fetched from Gemini's own tool reference, the same snapshot discipline as the Claude list) | **Not implemented here** — see below |
-
-The Gemini finding is worth being explicit about rather than filing away
-silently: `ask_user` is exactly the kind of tool `GEMINI_EDIT_DENY_TOOLS`
-already denies siblings of (`write_file`, `replace`) via the generated
-`policy.toml`, so a future slice could plausibly deny it the same way. It is
-not done here because that is a second full builder path
-(`gemini_policy_toml`/`gemini_settings_json` generate a **file**, not argv —
-a different emit surface from Claude's, with its own tests) and Q4's own scope
-names only Claude. Left as a follow-up, not faked as covered.
-
-For every CLI without a structural deny — including Codex, which is not
-currently in `SUPPORTED_CLIS` at all but was the CLI the original #1091
-plan-478 design named as having no tool-level deny mechanism whatsoever — the
-belt below is what actually catches a stalled fleet **on the orchestrator's
-own pane**. The "Belt + prose only" rows above are accurate for the
-orchestrator; the belt is deliberately narrower than the deny it backstops
-(see the belt's own section below) and does not cover a liaison pane on any
-CLI — a liaison's dialog holding its own pane never stalls anyone else, which
-is the same reasoning that keeps the belt off every other delegate too.
-
-### The latched-attention belt
-
-A CLI-level deny only ever covers CLIs that *have* one. `attn_question_held`
-(an `OrchRegistry` field: agent ids currently holding delivery on
-`HeldReason::InteractiveQuestion` for their own pane) is the visibility net
-underneath it: whenever `deliver_now` holds a delivery because a live
-interactive dialog is on screen, and that pane belongs to the **orchestrator**
-specifically (never a delegate — a delegate's own dialog, answered by a human
-in person, never stalls anyone else), the hold is mirrored into this latched
-set via `OrchRegistry::latch_question_held` / `unlatch_question_held`.
-`attention_tick` reads it as a new reason, `held-dialog`, ranked **above even
-`blocked`** — because a held orchestrator pane strands every other agent's
-report behind it too, not just its own status.
-
-Latched, not re-derived each 3-second scan, because there is nothing for
-`attention_tick` to re-derive it FROM: the hold lives on `deliver_now`'s own
-call stack (it is mid-loop inside `hold_for_human_input`, blocked on
-`QUESTION_HOLD_MAX` — 120s — before it gives up), not in any pty state a
-periodic scan could read the way `waiting` reads a prompt-shaped tail. So the
-hold has to be mirrored into shared registry state at the moment it starts,
-or `attention_tick` would have no way to know it is happening at all. It
-clears the instant the hold itself clears (`emit_held_cleared` fires
-unconditionally when any hold this function entered ends, whatever the
-outcome) — including at the `QUESTION_HOLD_MAX` cap, even if the dialog is
-still on screen at that point; the drainer's next attempt re-raises it. So it
-cannot outlive the condition it describes the way `stranded` deliberately
-can, but it also does not promise "a dialog is on screen" so much as
-"deliveries are being stalled right now" — the useful half of that claim.
-
-**Disjoint from #1091 slice D's `question` attention reason by construction,
-not by convention.** D's reason is *derived* from the engine's `ask_human`
-registry (`questions.json` — a question the orchestrator posed and is waiting
-to be answered; no pane involved, no hold, no delivery pipe). This belt's
-reason is about the delivery pipe itself being physically held on a dialog
-currently on screen — a different subsystem, a different signal. The two
-reasons sit beside each other in `attention_tick`'s match arm and in the
-frontend's `AttentionReason` union; nothing merges them.
-
-The frontend mirrors the reason in `src/attention.ts` (`held-dialog`: label,
-urgent — the priority its own doc lists it above `blocked`) and
-`src/tabroute.ts` (the same urgency + a `REASON_PRIORITY` entry above
-`blocked`'s), consistent with how `stranded` is mirrored in both files.

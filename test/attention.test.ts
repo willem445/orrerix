@@ -14,8 +14,6 @@ import {
 } from "../src/attention.ts";
 
 test("each known reason maps to its label", () => {
-  // #946 Q4 / #1091 slice H: the latched-attention belt's reason.
-  assert.equal(attentionPresentation("held-dialog").label, "⛔ held on a dialog");
   assert.equal(attentionPresentation("blocked").label, "⚠ blocked");
   assert.equal(attentionPresentation("stranded").label, "⚠ stuck prompt");
   // #2811 S5a: the account behind the pane's model is out of budget.
@@ -31,7 +29,6 @@ test("each known reason maps to its label", () => {
  *  `attention_tick`'s reason chain (src-tauri/src/orchestration/registry/idle.rs), in
  *  chain order. Shared by the two completeness tests below. */
 const BACKEND_REASONS = [
-  "held-dialog",
   "blocked",
   "provider-limit",
   "dialog",
@@ -65,7 +62,7 @@ test("every reason the backend attention scan emits has a table row", () => {
     );
   }
   assert.ok(
-    KNOWN_ATTENTION_REASONS.length >= 9,
+    KNOWN_ATTENTION_REASONS.length >= 8,
     `only ${KNOWN_ATTENTION_REASONS.length} reasons in LABELS`,
   );
 });
@@ -78,7 +75,7 @@ test("the test's backend list is read off attention_tick's own chain", () => {
   // is read off the source, the repo's established idiom
   // (test/transport.test.ts scans `src/`; CLAUDE.md's source-scanning guard
   // convention): every reason literal is a tuple whose FIRST element is a
-  // string literal — `("held-dialog", format!(…))` — and a scan for that shape
+  // string literal — `("gate", format!(…))` — and a scan for that shape
   // over `attention_tick`'s region extracts exactly the chain, no noise.
   //
   // Scan limits, stated: a reason raised OUTSIDE `attention_tick` (today only
@@ -128,11 +125,7 @@ test("the test's backend list is read off attention_tick's own chain", () => {
   }
 });
 
-test("'held-dialog', 'blocked', 'provider-limit', 'dialog' and 'stranded' are the urgent reasons", () => {
-  // #946 Q4 / #1091 slice H: a blocking dialog holding the orchestrator's own
-  // delivery pipe strands every OTHER agent's report behind it too — at
-  // least as urgent as a plain `blocked` report, never merely amber.
-  assert.equal(attentionPresentation("held-dialog").urgent, true);
+test("'blocked', 'provider-limit', 'dialog' and 'stranded' are the urgent reasons", () => {
   assert.equal(attentionPresentation("blocked").urgent, true);
   // #496 PR-C: a prompt that was delivered but never submitted wedges the
   // pane until an Enter lands — red, not the amber of a pane that is merely

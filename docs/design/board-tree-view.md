@@ -106,7 +106,7 @@ disagree about which rows are waiting on the human.
 of: *"I have acknowledged this item and want it out of my working set"* is a
 human-authored decision about the work item, so it is board data by the same test
 `status` is. Collapse and filters are not that. Putting them on the task would
-make every chevron click an audited board write handed to the orchestrator, for
+make every chevron click an audited board write an agent can read, for
 a fact about one human's screen.
 
 ### Why the drift objection does not carry over
@@ -149,7 +149,7 @@ its defaults.
 
 Keyed by group, the file would otherwise grow forever — one record per group ever
 opened, long after the group is gone. Nothing on the frontend can know that it is
-gone (asking the orchestration registry would make a view preference depend on a
+gone (asking the registry would make a view preference depend on a
 live backend read at save time), so `encodeBoardPrefs` keeps the **50 most
 recently touched** groups and drops the rest.
 
@@ -236,7 +236,7 @@ exactly what makes collapse-all unpleasant to use.
 `BoardRow.shownKids` (how many of a row's direct children the projection actually
 rendered) closes that: the chip picks up a dashed outline and an extended tooltip
 whenever `shownKids < total`, naming the cause — folded up, or hidden by the
-filter. The numbers themselves are unchanged and still the orchestrator's own
+filter. The numbers themselves are unchanged and still the registry's own
 `children`/`children_done`, because the human's board and `list_tasks`
 disagreeing about a count they both display would be a defect. An outline rather
 than a colour, for the same reason: nothing about the *work* changed, and this is
@@ -510,7 +510,7 @@ exists to avoid.
 
 **It is kept off the compact `list_tasks` row**, and that is the only
 interesting call in the field. `list_tasks` rides every row of every board read
-an orchestrator makes, which is the payload shape #245 was cut for; the
+an agent makes, which is the payload shape #245 was cut for; the
 description is written *for a human*, so an agent that wants one asks for the row
 with `get_task`. The human board's own `orch_tasks` rows *do* carry it on every
 row, which is the opposite call and rests on what each field's weight is a
@@ -526,8 +526,8 @@ prose, and prose competes with the name #2937 was spent protecting.
 The ORDER is load-bearing and was wrong until review round 1: the two blocks
 were appended after `detail`, so a human who opened a row to find out what it
 IS had to pass the badges, pickers, links and notes to reach the one block that
-answers that. `docs/orchestration.md` promised the right order while the code
-did the other one; the promise was right and the code moved.
+answers that. The design promised the right order while the code did the other
+one; the promise was right and the code moved.
 
 ### The editor's un-submitted state
 

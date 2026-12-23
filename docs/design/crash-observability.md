@@ -5,8 +5,8 @@ Status: implemented (issue #53); fail-log robustness hardening in #1219, after
 
 ## Problem
 
-loomux hard-crashed during an orchestration session — three CLI panes, two
-workers compiling Rust and running frontend builds — and left **zero
+loomux hard-crashed during a busy session — three CLI panes, two
+of them compiling Rust and running frontend builds — and left **zero
 forensics**. There was nothing to diagnose from:
 
 - `windows_subsystem = "windows"` in release builds (`main.rs`) means there is
@@ -17,7 +17,7 @@ forensics**. There was nothing to diagnose from:
   with a Rust panic: by default a panic *unwinds* and the process exits cleanly
   from the OS's point of view, so WER never records a fault.
 
-The audit log (`audit.jsonl`) ended abruptly mid-stream right after two worker
+The audit log (`audit.jsonl`) ended abruptly mid-stream right after two
 PTYs were spawned back-to-back — a hard stop, not a graceful shutdown.
 
 This change adds the observability so the *next* such crash is diagnosable, and
@@ -266,8 +266,7 @@ afterthought.
 **Why it is declared in `src-tauri/src/main.rs`.** A `#[global_allocator]` may
 be declared once per linked artifact, and it is **inherited by everything that
 links the crate declaring it**. The engine owns the *type*; the artifact owns
-the *declaration*, so `loomux-server` links the same engine without inheriting
-this one.
+the *declaration*, so each artifact picks its own.
 
 The binary, specifically, and not `lib.rs`: an integration test that needs a
 different allocator has to be able to say so, and `tests/usage_memory.rs` is
@@ -367,11 +366,8 @@ row buffers fallible as well as the byte buffers, and why the list below is
 
 | Site | Poll cadence | Change | Why |
 | --- | --- | --- | --- |
-| `OrchRegistry::usage_series` (`usage-series.jsonl`) | chart, 30 s | **Fails soft.** Bounded read (`SERIES_READ_LIMIT_BYTES`, 4 × the 32 MB revisit trigger); fallible parsed-row and payload-row `Vec`s. Degrade: `Null`, the command's existing degrade. | Unrotated, grows with the calendar; the typed row buffers are the align-8 class. |
-| `OrchRegistry::audit_log_windowed` (`audit.1.jsonl` + `audit.jsonl`) | viewer follow poll; derivations on their edges | **Fails soft**, and stops allocating in proportion to the log: generations parsed one at a time (no concatenated ~13 MB `String`), entries kept in a deque grown fallibly on demand and capped at `AUDIT_VIEW_LIMIT` (no `Vec` of every entry, and no full-window reservation for a short log). Per-file ceiling `AUDIT_READ_LIMIT_BYTES` (4 × rotation). Degrade: an **empty window marked truncated**. The two derivations that read the flag, `front_door_refusals` and `refusal_roster`, see it as a partial window rather than "nothing was refused". | The largest poll-path read: two generations up to ~8 MB each. |
-| `OrchRegistry::audit_log`'s three callers (the same read, with the flag dropped) | on their edges; viewer poll | **Degrade reads as empty.** `resume_group`'s pause-suppression notice is computed from an empty timeline and not re-sent, so that episode's report is lost. `audit_derived_orphans` lists no audit-derived orphans (the `queue_orphans` snapshot half is unaffected). The `orch_audit` viewer is blank for the tick. | `audit_log` is `audit_log_windowed(..).0`, and these callers already dropped the flag at the 5000-entry cut. The `poll-read-failed` row is their record. |
+| `OrchRegistry::audit_log_windowed` (`audit.1.jsonl` + `audit.jsonl`) | viewer follow poll; derivations on their edges | **Fails soft**, and stops allocating in proportion to the log: generations parsed one at a time (no concatenated ~13 MB `String`), entries kept in a deque grown fallibly on demand and capped at `AUDIT_VIEW_LIMIT` (no `Vec` of every entry, and no full-window reservation for a short log). Per-file ceiling `AUDIT_READ_LIMIT_BYTES` (4 × rotation). Degrade: an **empty window marked truncated**. | The largest poll-path read: two generations up to ~8 MB each. |
 | `usage::read_transcript_tail` | usage tick, 1 s | **Left.** | Already bounded at 256 KiB (`TRANSCRIPT_TAIL_READ_BYTES`), and std's `read_to_end` already reserves fallibly — an `Err` there is the function's existing `None`. The remaining infallible allocation is a ≤ 256 KiB lossy UTF-8 copy. |
-| `get_output` (`agent_output_tail` → `termgrid::render_screen`) | agent-invoked, not a timer | **Left.** | Bounded: the ring clone is ≤ 256 KiB (`OUTPUT_RING_CAP`), history ≤ 4096 rows, a grid row ≤ 1000 cells. The 250 ms prompt poll reads `output_tail_bounded`, smaller still. |
 | Per-line parsing (`serde_json::Value`, field `String`s), the IPC serialisation of a payload | every read above | **Left — the crash log's job.** | Small, many, and inside `serde_json`/Tauri, which have no fallible mode. A machine refusing a few hundred bytes is past any one read degrading; §1b records it. |
 
 **Error kinds the bounded read does not newly fail on.** A generation that is
@@ -380,23 +376,12 @@ missing, unreadable or not UTF-8 is treated exactly as the
 the two outcomes that are new — over the limit, allocator refused — take the
 degrade. So a log a pre-#3469 build could show is one this build shows.
 
-**Test.** The refusal is injected through the reader's own limit
-(`OrchRegistry::set_poll_read_limit`, a test seam), never by exhausting memory:
-`a_series_read_over_its_limit_fails_soft_and_reports_once` and
-`an_audit_window_over_its_limit_fails_soft_as_a_truncated_window` in
-`src-tauri/tests/orchestration/`, with
-`the_bounded_audit_window_matches_the_whole_log_trim_across_both_generations`
-pinning that the deque answers what the whole-log trim answered. A genuine
-`Refused` cannot be produced without exhausting memory; it takes the same `Err`
-path as `TooLarge` from every caller's point of view, which is what the two
-tests pin.
-
 ### 2. Breadcrumb log
 
 `breadcrumb(event, detail)` appends one timestamped line to
 `<data>/loomux/logs/breadcrumbs.log`, rotating to `breadcrumbs.1.log` past 2 MB
 (one kept generation) — the same size-triggered, lock-free `O_APPEND` scheme as
-the orchestration audit log (`rotate_audit_if_needed`). One generation of 2 MB
+the audit log. One generation of 2 MB
 is thousands of one-liners: enough to answer "what was in flight at the moment
 of death" without unbounded growth.
 
@@ -409,7 +394,7 @@ Instrumented lifecycle events (ids and flags only):
 | `pty-open` / `pty-exit` | `pty.rs` | id, size / exit code |
 | `pty-resize-fail` | `pty.rs` | id + error (successes intentionally omitted) |
 | `shutdown kill` | `pty.rs` `kill_all` | id per drained handle, written synchronously before each kill |
-| `agent-spawn` / `agent-bind` / `agent-dead` | `orchestration/registry/spawn.rs`, `orchestration/registry/agents.rs`, `orchestration/registry/solo.rs`, `orchestration/commands/panes.rs` | agent/pty ids, role |
+| `agent-dead` | `orchestration/registry/agents.rs` | agent/pty ids |
 | `delivery` | `orchestration/registry/delivery.rs` | agent/pty, outcome, timing |
 | `mcp-auth-fail` / `mcp-tool-fail` | `orchestration/mcp.rs` | method / tool name |
 

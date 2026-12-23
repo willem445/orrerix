@@ -17,9 +17,7 @@ missing pieces around it: a place to manage machines, a way to find out whether
 a machine works, a "Run on" choice in the Agent launcher, a way to start and stop
 a machine, and reads of the remote machine's folders and branches.
 
-Remote **orchestration** is not part of the epic. An SSH pane is still a solo
-pane, and the refusal that keeps it out of an orchestration group does not
-change. That work is deferred to the engine extraction (#888).
+An SSH pane is still a solo pane.
 
 ## The three human decisions
 
@@ -31,8 +29,7 @@ These are settled. Do not reopen them in a step.
    timeout may stop it earlier (step 3, #3952). Nothing stops a machine on its own
    without that setting.
 3. **No tunnelled MCP server.** A remote agent does not reach an MCP server on the
-   desk machine through the SSH connection. That work belongs to the engine
-   extraction (#888) and is deferred to it.
+   desk machine through the SSH connection.
 
 ## The steps
 
@@ -44,7 +41,7 @@ These are settled. Do not reopen them in a step.
 | 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
 | 5 | #3962 | A file transfer view for an SSH pane: this PC and the machine side by side, copy in both directions over `sftp`. |
 
-None of the steps changes the SSH orchestration refusal. Step 1 changes no pane behavior. It gives the later steps a store they can rely
+Step 1 changes no pane behavior. It gives the later steps a store they can rely
 on and a dialog they can extend.
 
 ## Decision: a machine IS an SSH profile
@@ -166,14 +163,13 @@ The **Test** button runs the local `ssh` once and reports one sentence.
   the jump host as a likely cause.
 - Nothing is logged except the outcome's variant name. A profile holds no secret.
 
-The command is on the remote-engine roster as **disabled**. It spawns a process
-from caller-chosen arguments, like `ssh_add_identity`.
+The command spawns a process from caller-chosen arguments, like
+`ssh_add_identity`.
 
 **The trust boundary.** The command takes no program name, but the arguments are
 not harmless. They reach `ssh`, so `-o ProxyCommand=…`, `-o LocalCommand=…`
 with `PermitLocalCommand=yes`, and `-F <file>` run local commands. The webview
-is trusted, which is the same posture as a profile's `extraArgs`. The roster entry
-keeps a remote peer from reaching the command at all.
+is trusted, which is the same posture as a profile's `extraArgs`.
 
 ## Step 2: Run on (#3951)
 
@@ -183,7 +179,7 @@ machine in the shared store. A machine turns the launch into an SSH launch.
 ### A remote agent pane is an SSH pane
 
 The pane has `sshProfileId` set. So every exclusion keyed on `isSshPane` holds with
-no new code: the orchestration refusal, hidden notes, the usage gap, no folder chip,
+no new code: hidden notes, the usage gap, no folder chip,
 branch chip or git view, no count in the tab, no fork and no promote. Step 2 weakens
 none of them.
 
@@ -311,9 +307,7 @@ script, and PowerShell is an `.exe`.
 
 The program and the words come from the caller. In the app they are the human's own
 text in the machine's profile. The webview is trusted, which is the posture of a
-profile's `extraArgs`. The command is **disabled on the remote-engine roster**
-(`remote-engine-protocol.md` §5.4): a remote peer must never choose a program that
-runs on the machine that holds the panes. The command is `async`, delegates its
+profile's `extraArgs`. The command is `async`, delegates its
 whole body to the blocking pool, and has no panic path. Its one breadcrumb carries the
 outcome's variant name. The words and the output are never logged.
 
@@ -467,8 +461,7 @@ A request is one line: `<id> TAB <op> TAB <arg>`. A reply is framed:
 - **The trust boundary.** The far command is fixed, but the host arguments reach ssh, so
   `-o ProxyCommand=…` runs a local command. That is the posture of `ssh_test_connection` and of a
   profile's `extraArgs`: the webview is trusted. The three commands (`remote_probe_open`,
-  `remote_probe_request`, `remote_probe_close`) are **disabled on the remote-engine roster**
-  (`remote-engine-protocol.md` §5.4). They are `async`, delegate their whole body to the blocking pool,
+  `remote_probe_request`, `remote_probe_close`) are `async`, delegate their whole body to the blocking pool,
   have no panic path and take every lock with `lock_safe`. Nothing is logged but a variant name.
 
 ### The ops
@@ -707,9 +700,9 @@ runner kills the child within 50 ms. Both children run in a kill-on-close job ob
 a jump host's `ssh` dies with it. The pane's dispose cancels its jobs, and the window's end cancels
 all of them. The frontend keeps the jobs: a job goes on while the view is hidden.
 
-The three commands (`remote_xfer_start`, `remote_xfer_cancel`, `remote_xfer_home`) are **disabled on
-the remote-engine roster**, like `ssh_test_connection`: they spawn processes from a peer's arguments
-and copy files of the machine that runs them. `remote_xfer_home` gives the local panel a start folder;
+The three commands (`remote_xfer_start`, `remote_xfer_cancel`, `remote_xfer_home`) spawn processes
+from the caller's arguments and copy files of the machine that runs them, like
+`ssh_test_connection`. `remote_xfer_home` gives the local panel a start folder;
 no frontend code names a home folder path.
 
 ### The view

@@ -1,8 +1,7 @@
 //! The per-CLI agent files on disk: the codex home and profile file (resolve,
 //! write, remove) and the startup sweep of generated agent files a crash or an
 //! earlier version left behind, as an `impl OrchRegistry` block (#3498). The
-//! designs are `docs/design/orchestration.md` and
-//! `docs/design/harness-adapters.md`.
+//! design is `docs/design/harness-adapters.md`.
 
 use super::*;
 

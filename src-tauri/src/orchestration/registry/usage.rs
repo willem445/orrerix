@@ -1,8 +1,8 @@
 //! Usage accounting: the per-agent usage snapshot and its merge, the usage
 //! time series, the group's usage and token totals, and the cost basis, as an `impl OrchRegistry` block (#3498). The
-//! designs are `docs/design/group-cost-tracking.md`,
+//! designs are `docs/design/group-cost-tracking.md` and
 //! `docs/design/usage-store.md` (where the rows live and when the disk is
-//! written) and `docs/design/token-charts.md`.
+//! written).
 
 use super::*;
 

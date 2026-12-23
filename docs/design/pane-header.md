@@ -34,10 +34,9 @@ thing dropped first:
    gracefully (`setName` puts the **full** name in the element's `title`, and the
    menu's name row carries it once the row does not) where folding a control
    costs a whole extra gesture. Spend the cheap thing first.
-4. **Everything else**, in header order: the six orchestration toggles (tasks,
-   needs-you, audit, timeline, group, fold-group), open-in-editor, the three
-   overlay toggles (issues, git, file editor), per-session notes (#2116), both
-   splits, and **close**.
+4. **Everything else**, in header order: the two board toggles (tasks,
+   decisions), open-in-editor, the overlay toggles (issues, git, file editor,
+   transfer), per-session notes (#2116), both splits, and **close**.
 
 `planHeaderFit` turns that order into a **ladder** of four progressively
 narrower rows, each reached only when the one above it stops fitting:

@@ -2,8 +2,7 @@
 // `.github/workflows/prbodycheck.yml` is a workflow file: it cannot import
 // `analyze()` and it does not run on this suite's platform, so its CONTRACT is
 // pinned here as text over the job itself, the way `test/workspacelayout.test.ts`
-// pins ci.yml's cargo invocations (#888) and `test/personas-prbodycheck.test.ts`
-// pins the personas that name this same script (#2168 S2/S3).
+// pins ci.yml's cargo invocations (#888).
 //
 // What the pin covers, and what it deliberately does not: the workflow's shape —
 // that it runs on the PR events a body edit needs (an `edited` PR with no push

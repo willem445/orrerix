@@ -2,7 +2,6 @@
 //! persisted `AgentRecord` and its companions (`UsageSnapshot`, `Caller`), the
 //! enums they carry (`AgentStatus`, `NameSource`, `Launch`), agent-name
 //! sanitising, and the group-record scan counter.
-//! Design note: `docs/design/orchestration.md`.
 
 use super::*;
 
@@ -176,9 +175,6 @@ pub struct AgentEntry {
 /// One pane that needs the human, pushed to the frontend as an `orch-attention`
 /// event (the full current set each scan; the frontend badges panes by
 /// `pty_id`). `reason`, most- to least-urgent:
-/// - `held-dialog` — #946 Q4 / #1091 slice H: a blocking interactive dialog
-///   is holding this pane's own delivery pipe, stranding every prompt queued
-///   behind it
 /// - `dialog` — a structured pane (#2850) is parked on a dialog that only the
 ///   human can answer
 /// - `stranded` — a delivered prompt was never submitted (#496 PR-C): either
@@ -290,8 +286,7 @@ pub struct UsageSnapshot {
     /// `none` (nothing available yet).
     ///
     /// **Seven values.** The enumeration in
-    /// `docs/design/group-cost-tracking.md` and the `source`→`cli` table in
-    /// `docs/design/orchestration-evals.md` list them too. Adding an eighth
+    /// `docs/design/group-cost-tracking.md` lists them too. Adding an eighth
     /// means one entity grep (`grep -rn session-db --include=*.ts
     /// --include=*.rs --include=*.md`), not guesses.
     ///

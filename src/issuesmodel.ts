@@ -28,19 +28,14 @@ export const AGENT_READY = "agent-ready";
 // permits; the other value would be rejected by gh_issue_set_labels.
 export const AGENT_INVESTIGATE = "agent-investigation";
 export const AGENT_MANAGED = "agent-managed";
-/** #778: the human's veto. Under full autonomy every open issue is eligible to be
- *  started EXCEPT a held one, so this label is the boundary — and applying it here
- *  is the gesture that draws it. Deliberately NOT a go-signal (see
+/** #778: the human's veto. A held issue is one agents must leave alone, so this
+ *  label is the boundary — and applying it here is the gesture that draws it.
+ *  Deliberately NOT a go-signal (see
  *  `AGENT_GO_LABELS`): holding an issue is the opposite instruction.
  *
- *  **This is the FALLBACK spelling, not the answer.** `intake.labels.hold` is
- *  repo-configurable, so the live spelling comes from the backend
- *  (`gh_label_vocabulary`, which resolves it from the repo's own
- *  workflow file and validates writes against the same value). A repo
- *  that renamed the veto used to get a strike button writing `agent-hold` — a
- *  label its own poller ignored, so the click did nothing and said it had worked.
- *  Use this only until the vocabulary arrives, and never as a comparison against
- *  a label that came from GitHub. */
+ *  The live spelling comes from the backend (`gh_label_vocabulary`), which also
+ *  validates writes against the same value. Use this only until the vocabulary
+ *  arrives, and never as a comparison against a label that came from GitHub. */
 export const DEFAULT_HOLD = "agent-hold";
 
 /** The labels a human toggles from the issues view to hand an issue to an

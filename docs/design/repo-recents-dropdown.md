@@ -71,8 +71,7 @@ typing an unknown path does.
 
 ## What was widened on ModelPicker
 
-Additive, and forced by the repo host's needs; the workflow pane's usage is
-unchanged:
+Additive, and forced by the repo host's needs:
 
 - `get select()` / `get input()` — the two elements, so a host can compose the
   picker into its own field layout (the repo row's per-kind placeholder and the
@@ -121,7 +120,7 @@ unchanged:
 ## Recording and persistence
 
 - Recorded on every launch (as before: terminal cwd, content/git root,
-  orchestrator/agent repo) **and now on every Browse… pick** — the pick IS the
+  agent repo) **and now on every Browse… pick** — the pick IS the
   gesture, the same argument the #1042 `admitRoot` call beside it makes.
 - NOT recorded from the side dock, though the dock does open directories: its
   File-explorer 📁 picker (`fileexplorer.ts` `pickRoot`) and the dock-embedded

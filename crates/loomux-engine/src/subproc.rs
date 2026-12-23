@@ -1,51 +1,39 @@
-//! Bounded child-process capture (#656, split out of
-//! `OrchRegistry::capture_with_timeout` by #698).
+//! Bounded child-process capture (#656).
 //!
-//! Everything the orchestration core needs to run one `gh`/`git` child and get
-//! back what it did **under a deadline**: the timeout constants, the bounded
-//! wait, the two-pipe drain, and the process-wide ceiling on reader threads
-//! abandoned by a capture that gave up.
+//! Everything the engine needs to run one `gh`/`git` child and get back what it
+//! did **under a deadline**: the timeout constants, the bounded wait, the
+//! two-pipe drain, and the process-wide ceiling on reader threads abandoned by
+//! a capture that gave up.
 //!
-//! It is here (#888 slice A3 batch 9) because none of it is desktop-specific:
-//! `std::process` + `std::thread` and nothing else — no `tauri`, no pty, no
-//! pane. A headless daemon runs the same single poll loop the app does, and the
-//! property this module exists to protect is that loop's: one child parked on a
-//! stalled connection must not stop every `notify_when` notice in the process.
+//! None of it is desktop-specific: `std::process` + `std::thread` and nothing
+//! else — no `tauri`, no pty, no pane. The property this module exists to
+//! protect is that one child parked on a stalled connection must not hang its
+//! caller, or a shared poll loop, forever.
 //!
 //! Its one outward edge is [`crate::obs::LockExt`] — the poison-tolerant
-//! `Mutex::lock` the backlog list is taken through — which batch 7 brought into
-//! this crate ahead of it. That ordering was the point of batch 7: nothing that
-//! locks can move before `lock_safe` has.
+//! `Mutex::lock` the backlog list is taken through.
 
 use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::obs::LockExt;
 
-/// Bound on ONE `gh` subprocess run by the poller (#656). `gh_capture` was a
-/// bare `Command::output()`, which waits forever; since #406 folded both
-/// pollers into a single loop, one child parked on a stalled connection stops
-/// every `notify_when` notice in the process — and the fleet's whole
-/// anti-deadlock discipline ("register the watch, end the turn") rests on
-/// those notices arriving.
+/// Bound on ONE `gh` subprocess run by a poller (#656). A bare
+/// `Command::output()` waits forever, so one child parked on a stalled
+/// connection would stall everything that shares the caller's loop.
 ///
 /// Sized well above any healthy call rather than tight: a live `gh` list or
-/// `pr checks` lands in ~1s, and a false timeout is not free — `poll_watches`
-/// counts one as a failed poll, so three slow-but-live ticks in a row would
-/// cancel a watch that was about to resolve. A genuinely stalled connection
-/// hangs for minutes or forever, so anything in this band separates the two
-/// cases equally well; erring long only costs a slower tick. The bound is
-/// per-call, and with the per-tick caps on both halves
-/// (`notify::MAX_POLLS_PER_TICK`, `intake::MAX_INTAKE_POLLS_PER_TICK`) one
-/// tick is bounded too — generously, but bounded, which is the property that
-/// was missing.
+/// `pr checks` lands in ~1s, and a false timeout is not free — a caller counts
+/// it as a failed poll. A genuinely stalled connection hangs for minutes or
+/// forever, so anything in this band separates the two cases equally well;
+/// erring long only costs a slower tick. The bound is per-call.
 pub const GH_CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
-/// How often `capture_with_timeout` re-checks a still-running child. Fine
+/// How often the bounded capture re-checks a still-running child. Fine
 /// enough to add no perceptible latency to a ~1s call, coarse enough that the
 /// wait costs nothing measurable on a loop that wakes every 30s.
 const GH_CAPTURE_POLL_STEP: Duration = Duration::from_millis(25);
-/// How long the timeout path waits to reap the child it just killed (#656,
-/// rev-lead finding 2). Reaping a killed process is normally instantaneous;
+/// How long the timeout path waits to reap the child it just killed (#656).
+/// Reaping a killed process is normally instantaneous;
 /// this exists only so the tail of a bounded wait is itself bounded, for the
 /// one case where the kill cannot land immediately (a child in
 /// uninterruptible sleep). Short, because waiting longer buys nothing: if it
@@ -55,18 +43,16 @@ const GH_CAPTURE_POLL_STEP: Duration = Duration::from_millis(25);
 /// a larger bound has to add it, and `sshagent::WORST_CASE_TOTAL` does (#2594
 /// item 2).
 pub const GH_CAPTURE_REAP_TIMEOUT: Duration = Duration::from_secs(2);
-/// Ceiling on reader threads left blocked on children `capture_with_timeout`
-/// abandoned (#656, rev-lead finding 1). Two per timed-out call, and a tick
-/// makes at most `notify::MAX_POLLS_PER_TICK` × 2 + `intake::
-/// MAX_INTAKE_POLLS_PER_TICK` × 2 = 24 calls, so this engages well inside a
-/// single pathological tick rather than after many — the point is to stop
+/// Ceiling on reader threads left blocked on children a capture abandoned
+/// (#656). Two per timed-out call, so this engages well inside a single
+/// pathological tick rather than after many — the point is to stop
 /// accumulation across ticks, which is where an unbounded leak would actually
 /// come from.
 pub const GH_CAPTURE_MAX_LEAKED_READERS: usize = 16;
 
-/// Reader threads abandoned by a timed-out `capture_with_timeout`, held so
-/// they can be counted rather than forgotten. Process-wide because the leak
-/// is: the bound has to survive across ticks, and there is one poll loop.
+/// Reader threads abandoned by a timed-out capture, held so they can be
+/// counted rather than forgotten. Process-wide because the leak is: the bound
+/// has to survive across ticks.
 static GH_CAPTURE_LEAKED_READERS: std::sync::OnceLock<
     crate::lockwatch::TrackedMutex<Vec<std::thread::JoinHandle<Vec<u8>>>>,
 > = std::sync::OnceLock::new();
@@ -103,8 +89,8 @@ pub fn gh_capture_admitted(live_readers: usize) -> bool {
 /// child in this file goes through here, so there is no arm left that can
 /// block without a deadline.
 ///
-/// `pub` for the same reason as `capture_with_timeout`: pinning "still
-/// running at the deadline" needs a real child, not a mock.
+/// `pub` so a test outside this crate can pin "still running at the
+/// deadline", which needs a real child, not a mock.
 pub fn wait_bounded(
     child: &mut std::process::Child,
     timeout: Duration,
@@ -124,29 +110,20 @@ pub fn wait_bounded(
 }
 
 /// Spawn a child under a deadline and return **what it did**, not a verdict on
-/// it: its exit status, its stdout and its stderr (#656; split out of
-/// `OrchRegistry::capture_with_timeout` by #698).
+/// it: its exit status, its stdout and its stderr (#656).
 ///
-/// Both callers need the same delicate machinery — null stdin, concurrent
-/// drains of both pipes, a bounded wait, a kill with its own bounded reap, and
-/// the process-wide abandoned-reader ceiling — and they differ only in what
-/// they do with the result. `capture_with_timeout` collapses a non-zero exit
-/// into `Err`, which is right for a `gh` read whose only question is "did it
-/// work". The merge queue cannot: `git ls-remote --exit-code` answers "does
-/// this ref exist" as `0` vs `2`, so for it a non-zero exit is **data**
-/// ([`crate::mqdriver::CmdOut`]). Writing that a second time would be a second
-/// implementation of the one primitive here that must not have two —
-/// every arm of it exists because of a specific way an unbounded wait bites.
+/// The machinery is delicate — null stdin, concurrent drains of both pipes, a
+/// bounded wait, a kill with its own bounded reap, and the process-wide
+/// abandoned-reader ceiling — and every arm of it exists because of a specific
+/// way an unbounded wait bites. This is the one primitive that must not have
+/// two implementations.
 ///
-/// # Why the merge queue is in scope for the bound at all
+/// A caller decides what a non-zero exit means. For `git ls-remote
+/// --exit-code`, `0` vs `2` answers "does this ref exist", so a non-zero exit
+/// is **data** and this function does not collapse it into `Err`.
 ///
-/// Its `git`/`gh` calls run inside the same single poll loop (#406/#652), so a
-/// `git fetch` parked on a stalled connection would stop every `notify_when`
-/// notice in the fleet from firing — precisely the failure #656 closed, and the
-/// one the fleet's "register the watch, end the turn" discipline rests on.
-///
-/// See `OrchRegistry::capture_with_timeout`'s comment for the argument behind
-/// each step; it is not repeated here.
+/// The bound matters because a `git fetch` parked on a stalled connection would
+/// otherwise hang its caller for good.
 pub fn capture_raw_with_timeout(
     cmd: std::process::Command,
     timeout: Duration,

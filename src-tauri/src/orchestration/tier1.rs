@@ -1,10 +1,6 @@
 //! The Tier-1 box scan: whether the input box still holds a paste, and the
 //! scan census.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `crate::pty`.
-//! Sibling files it calls: `panetail.rs`, `screen.rs`, `tuning.rs`.
 
 use super::*;
 
@@ -130,7 +126,7 @@ pub(in crate::orchestration) fn normalize_prompt_text(s: &str) -> String {
 /// direction: [`is_frame_char`] counts `*`, `•`, `●`, `◆` and `|` as framing,
 /// so a brief containing an ordinary **markdown bullet list or table** would
 /// have its `*`/`|` stripped out of the tail and kept in the needle. Every such
-/// paste — and orchestrator briefs are full of them — would fail containment,
+/// paste — and kickoff briefs are full of them — would fail containment,
 /// land past the length guard (the tail being longer, exactly as in the gutter
 /// case), and read as a confident `NotHolding`. That is the very failure this
 /// change exists to remove, re-introduced by the change itself. De-framing both

@@ -5,23 +5,11 @@
 
 use super::*;
 
-/// Wall-clock Unix-ms, mirroring the crate-private `now_ms` — the debounce
-/// tests inject `now_ms() + window` into `flush_due_max_notices` to fire a
-/// pending notice deterministically without sleeping out the real 3s window.
+/// Wall-clock Unix-ms, mirroring the crate-private `now_ms`, so a test can
+/// compute a deadline without sleeping.
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
-
-/// #569: give `agent_id` a fake pane, then pause `group` — the pairing every
-/// test that wants to observe a delivery's TEXT without a terminal now needs.
-///
-/// Pause was this suite's delivery mock for years: `deliver_prompt` destroyed
-/// the payload, audited `prompt-suppressed-paused` carrying the full text, and
-/// returned `Ok`, so pausing made a notice observable with no pty anywhere.
-/// #569 option 2 replaced that discard with a queue admission — and a queue is
-/// keyed by PANE, so the target needs a `pty_id` or the delivery fails with the
-/// same "agent has no terminal yet" error an unpaused one would get. The text
-/// is still recorded in full; it lands under the ordinary `prompt` action now,
 
 /// One codex rollout under `<root>/<yyyy>/<mm>/<dd>/`, in the shape
 /// `RolloutFileName::render` emits and with the `session_meta` first line

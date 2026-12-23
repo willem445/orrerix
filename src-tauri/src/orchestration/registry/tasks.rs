@@ -1,11 +1,7 @@
 //! The task board: reading and writing the group's board (`tasks`,
-//! `write_tasks`, the `upsert_task*`/`delete_task*` family), its status
-//! transitions (`start_task`, `approve_task`, `request_changes`, …), the
-//! WIP limits it paces work with (`board_policy`, `wip_rows`,
-//! `notify_wip_crossing`), and the progress notes a delegate's report leaves
-//! on its row (`report_task_note`), as an `impl OrchRegistry` block (#3498).
-//! The board is `docs/design/task-hierarchy.md`; WIP limits are
-//! `docs/design/board-wip.md`.
+//! `write_tasks`, the `upsert_task*`/`delete_task*` family), and its clear,
+//! restore and reorder writes, as an `impl OrchRegistry` block (#3498). The
+//! board is `docs/design/task-hierarchy.md`.
 
 use super::*;
 
@@ -19,7 +15,7 @@ impl OrchRegistry {
     /// The board, with a read or parse failure kept DISTINCT from an empty board
     /// (#1966 rev-final N2). `tasks()` is this function with the distinction
     /// thrown away, which is right for every caller that has nothing different to
-    /// do about it — and wrong for the one that would otherwise tell a delegate
+    /// do about it — and wrong for the one that would otherwise tell an agent
     /// "there was no matching row" when the truth is "I could not look".
     ///
     /// **A MISSING file is not a failure**: a group that has never written a board
@@ -122,14 +118,11 @@ impl OrchRegistry {
         self.upsert_task_from(group, WriteOrigin::Agent, actor, id, patch)
     }
 
-    /// A **human-origin** board write — the board pane's own edits, and the
-    /// registry actions that pane drives (approve, request changes, proceed).
+    /// A **human-origin** board write — the board pane's own edits.
     ///
-    /// The only thing this changes is that a WIP limit can warn but never
-    /// refuse (#1175): the board's authority is the human's, not a queue
-    /// discipline — the same reason `claim` is deliberately not exposed on the
-    /// human's board command — and a limit a human declared for their agents
-    /// must not bounce the human who declared it.
+    /// The origin names who writes. The board's authority is the human's, not
+    /// a queue discipline — the same reason `claim` is deliberately not exposed
+    /// on the human's board command.
     pub fn upsert_task_by_human(
         &self,
         group: &GroupId,
@@ -147,8 +140,6 @@ impl OrchRegistry {
     /// before any field is written, and nothing is persisted until
     /// `write_tasks` at the bottom — so every rejection below leaves the board
     /// exactly as it was, inside the one `tasks_lock` this method already held.
-    /// The WIP check (#1175) is the last of those validations and obeys the
-    /// same rule: a refused entry writes nothing at all.
     pub fn upsert_task_from(
         &self,
         group: &GroupId,
@@ -385,7 +376,7 @@ impl OrchRegistry {
         };
         // A link to your own container is a mistake, and this refuses the write
         // that MAKES one — scoped, deliberately, to the fields this call is
-        // actually setting (rev-611 NB2).
+        // actually setting.
         //
         // The wider reading (check both link arrays whenever any of the three
         // moves) refused writes that had not created the problem and named a
@@ -488,7 +479,7 @@ impl OrchRegistry {
             // Re-claiming a task this same agent already holds is an idempotent
             // no-op, not a status-guard failure: the retry this has to survive
             // is "did my claim land before the compact?", and answering that
-            // with an error would push the orchestrator toward the plain
+            // with an error would push the agent toward the plain
             // assignee write this whole guard exists to replace.
             let already_mine = current.assignee.as_deref().map(str::trim) == Some(claimant.as_str())
                 && current.status == "in-progress";
@@ -615,24 +606,16 @@ impl OrchRegistry {
         }
         task.updated_ms = now_ms();
         let snapshot = task.clone();
-        // ---- WIP limits (#1175), judged HERE: `tasks` is now the board this
-        // write produces, and `before_wip` is what it was. Nothing has been
-        // persisted yet — `write_tasks` is the next line — so a refusal below
-        // still leaves the board exactly as it was, which is the contract
-        // every other refusal in this method keeps.
-        //
-        // AFTER the apply rather than before it (rev-1 B1) because the
-        // question is about the resulting board and not about the patch: a
-        // `parent` write changes which rows are leaves, so no reading of the
-        // patch alone can say what the counts become.
+        // Nothing has been persisted yet — `write_tasks` is the next line — so
+        // every refusal above still leaves the board exactly as it was.
         self.write_tasks(group, &tasks)?;
         // A claim is audited under its own action so the durable record shows
         // WHY the assignee moved — a guarded grab, not an ordinary field write.
         let action = if claim { "task-claim" } else { "task-upsert" };
         self.audit(group, actor, action, serde_json::to_value(&snapshot).unwrap());
         // The demo-gate lifecycle hook (#1151), and the ONE place every status
-        // transition passes through: `proceed_task`, `request_changes`, the board
-        // overlay and every MCP `upsert_task` all funnel here, so hanging the
+        // transition passes through: the board overlay and every MCP
+        // `upsert_task` both funnel here, so hanging the
         // needs-you mapping off this call is what makes it impossible to move a
         // task into or out of the gate without the human's queue following.
         //
@@ -674,11 +657,9 @@ impl OrchRegistry {
 
     /// Delete every task in the terminal `done` status in a single board write,
     /// returning the ids removed (empty if none were done). The board's "delete
-    /// all done" action routes through here so the batch surfaces to the
-    /// orchestrator as ONE board-change notice, not one per task (#120) — the
-    /// coalesced notice is emitted here (best-effort), so callers must not fan
-    /// out per-task notices. A no-op (nothing done) writes nothing and notifies
-    /// nothing.
+    /// all done" action routes through here, so the batch is ONE board write and
+    /// emits one `orch-tasks-changed` event, not one per task (#120). A no-op
+    /// (nothing done) writes nothing.
     pub fn delete_done_tasks(&self, group: &GroupId, actor: &str) -> Result<Vec<String>, String> {
         let removed = {
             let _guard = self.tasks_lock.lock_safe();
@@ -721,7 +702,7 @@ impl OrchRegistry {
     /// - **`updated_ms` is deliberately NOT touched.** That field is what
     ///   `filter_done_rows` picks the newest `LIST_TASKS_DONE_CAP` `done` rows
     ///   by, so stamping 250 rows with a fresh `updated_ms` would silently
-    ///   rewrite which twenty the orchestrator sees on its next `list_tasks` —
+    ///   rewrite which twenty an agent sees on its next `list_tasks` —
     ///   a human view action reaching into an agent's read. Clearing composes
     ///   with that cap by leaving its input alone.
     /// - **No agent is told.** This moves nothing an agent reads: no status,
@@ -783,13 +764,12 @@ impl OrchRegistry {
     /// Delete a specific set of tasks by id in a single board write, returning
     /// the ids actually removed (a subset of `ids`, in board order). Backs the
     /// board's multi-select "delete selected" action and mirrors
-    /// `delete_done_tasks`: the whole batch surfaces to the orchestrator as ONE
-    /// board-change notice (#120), emitted here (best-effort), so callers must
-    /// not fan out per-task notices. Ids not on the board are skipped, not
-    /// errored — the board can change under the human's selection (the
-    /// orchestrator or a batch may have removed a row since they clicked) — and
-    /// the skipped ids are recorded in the audit entry. An empty selection, or
-    /// one matching nothing, writes nothing and notifies nothing.
+    /// `delete_done_tasks`: the whole batch is ONE board write and emits one
+    /// `orch-tasks-changed` event (#120). Ids not on the board are skipped, not
+    /// errored — the board can change under the human's selection (an agent or a
+    /// batch may have removed a row since they clicked) — and the skipped ids
+    /// are recorded in the audit entry. An empty selection, or one matching
+    /// nothing, writes nothing.
     pub fn delete_tasks(&self, group: &GroupId, actor: &str, ids: &[String]) -> Result<Vec<String>, String> {
         let removed = {
             let _guard = self.tasks_lock.lock_safe();

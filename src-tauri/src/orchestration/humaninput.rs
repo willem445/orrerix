@@ -1,10 +1,6 @@
 //! The human-input guard on delivery: holding for a human who is typing,
 //! classifying their input, box occupancy, and the paste gate.
 //! Design note: `docs/design/pty-input-path.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `PtyManager`,
-//! `crate::pty`. IO: threads/sleep. Sibling files it calls: `submit.rs`.
 
 use super::*;
 
@@ -97,25 +93,20 @@ pub(in crate::orchestration) fn wait_for_user_quiet(ptys: &crate::pty::PtyManage
 
 /// #518: how long the human-input block may stand on a keystroke TIMESTAMP
 /// alone — no new keystroke evidence, and no human characters outstanding in
-/// the box — before it is treated as stale. The delivery-hold sibling of
-/// #500's `DEFAULT_IDLE_TICK_INPUT_DEFER_MAX_MINUTES`, and the same principle
-/// a third time: a suppression driven by a fallible signal must be BOUNDED,
-/// because nothing else will ever clear it.
+/// the box — before it is treated as stale. The principle: a suppression
+/// driven by a fallible signal must be BOUNDED, because nothing else will
+/// ever clear it.
 ///
 /// Ten minutes, chosen against the delivery machinery's own longest legitimate
-/// window rather than picked round: `REINJECT_CONFIRM_TIMEOUT_MS` (5 min) is
-/// already documented as "comfortably" longer than `deliver_prompt`'s entire
-/// worst-case hold chain (two `USER_QUIET_MAX_HOLD` waits plus
-/// `SUBMIT_MAX_WAIT` and the echo/retry window), so 2x that cannot elapse
-/// inside any single delivery attempt — this bound can only ever fire on a
-/// pane that has genuinely been sitting still.
+/// window rather than picked round: `deliver_prompt`'s entire worst-case hold
+/// chain (two `USER_QUIET_MAX_HOLD` waits plus `SUBMIT_MAX_WAIT` and the
+/// echo/retry window) is well under that, so the bound cannot elapse inside
+/// any single delivery attempt — it can only ever fire on a pane that has
+/// genuinely been sitting still.
 ///
-/// Deliberately NOT a per-group guardrail, unlike its #500 sibling. That one
-/// is classification-BLIND by design (it caps the raw timestamp whatever
-/// produced it), so a group whose humans really do sit typing for 20 minutes
-/// has a legitimate reason to want it longer. This one releases only on
+/// Deliberately NOT a configurable guardrail. This bound releases only on
 /// POSITIVE evidence that there is nothing of the human's to clobber
-/// (`input_pending` false — see `human_input_block`), so there is no workflow
+/// (`input_pending` false — see `human_input_block`), so there is no setup
 /// for which a longer value is more correct, and a knob with no correct second
 /// setting is a knob that only ever gets set wrong.
 pub const HUMAN_INPUT_BLOCK_BOUND_MS: u64 = 10 * 60 * 1000;
@@ -156,9 +147,9 @@ impl HumanInputBlock {
 /// keystroke evidence, but "rarer" is not "never": that gate is a byte-shape
 /// classification over an OPEN set of terminal auto-reply shapes, and #496's
 /// own plan §7 left "which copilot emission recurs mid-session" unresolved.
-/// #518 is that residue firing — a copilot orchestrator's prompt sat
+/// #518 is that residue firing — a copilot pane's prompt sat
 /// unsubmitted under a badge that no longer had any live fact behind it, and
-/// only a human's physical Enter recovered the group.
+/// only a human's physical Enter recovered it.
 ///
 /// So the latch gets an aggregate bound, and the bound releases on EVIDENCE,
 /// not merely on elapsed time:
@@ -330,7 +321,7 @@ const BRACKETED_PASTE_END: &str = "\u{1b}[201~";
 /// #496: the same auto-replies reach `write_pty` with NO human present at
 /// all, and until PR-A they *also* unconditionally re-stamped
 /// `user_input_ms` — the keystroke-recency clock everything from the
-/// autonomous idle tick to the stranded-text flush reads. This scan is now
+/// stranded-text flush to the delivery gates reads. This scan is now
 /// consulted for THAT gate too (`PtyManager::note_user_input`): a write
 /// classifies `Neutral` with a zero `occupancy_delta` — this skip is exactly
 /// why — and `note_user_input` treats that combination as "not a keystroke",

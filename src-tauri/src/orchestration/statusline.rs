@@ -1,9 +1,5 @@
 //! The status-line snapshot: its path and the session cost parsed from it.
 //! Design note: `docs/design/group-cost-tracking.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `PtyManager`,
-//! `crate::pty`. Sibling files it calls: `grouppath.rs`, `panetail.rs`.
 
 use super::*;
 

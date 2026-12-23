@@ -81,7 +81,7 @@ pub const TICK_LOCK_BUDGET: Duration = Duration::from_secs(5);
 /// Resolving an MCP caller's token, before dispatch.
 ///
 /// The tightest of the MCP three because it is paid by EVERY request including
-/// `ping`, which takes no registry lock of its own and is the orchestrator's
+/// `ping`, which takes no registry lock of its own and is the MCP client's
 /// "are you alive" probe. This is the budget that answers #1606's measured
 /// hole.
 pub const MCP_AUTH_BUDGET: Duration = Duration::from_secs(5);

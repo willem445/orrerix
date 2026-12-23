@@ -1,22 +1,19 @@
 //! Gemini CLI's adapter: tool lists, flags, and the settings and policy files.
 //! Design note: `docs/design/harness-adapters.md`.
 //!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
+//! Outbound edges (#888): no `tauri`,
 //! `PtyManager`, `OrchRegistry` or other `src-tauri` module. Sibling files it
 //! calls: `clis/mod.rs`.
 
 use super::*;
 
 /// The file-editing tool names a gemini agent is denied once its class is
-/// contained at all ([`Containment::denies_edits`]) — the gemini sibling of
-/// [`CLAUDE_EDIT_DENY_TOOLS`] / [`COPILOT_EDIT_DENY_TOOLS`], one list for the
-/// same reason (see the Claude one's doc).
+/// contained at all ([`Containment::denies_edits`]).
 ///
 /// `write_file` and `replace` are the two tools the Tools reference marks
 /// `Kind: Edit`; `run_shell_command` is deliberately left alone, which is what
-/// makes this [`Containment::NoEdits`] and not something stricter — a reviewer
-/// runs the tests through the shell (#462).
+/// makes this [`Containment::NoEdits`] and not something stricter — a contained
+/// agent still runs the tests through the shell (#462).
 ///
 /// **Delivered twice, on purpose** (see `write_gemini_settings`): as
 /// policy-engine `deny` rules in a generated admin-tier TOML, and as
@@ -36,12 +33,11 @@ use super::*;
 /// deny and `5.x` for an admin-tier TOML deny
 /// ([`policy/config.ts`](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/policy/config.ts),
 /// `EXCLUDE_TOOLS_FLAG_PRIORITY = USER_POLICY_TIER + 0.4`, `ADMIN_POLICY_TIER
-/// = 5`). So an unattended gemini reviewer is still a contained one.
+/// = 5`). So an unattended contained gemini agent stays contained.
 pub const GEMINI_EDIT_DENY_TOOLS: &[&str] = &["write_file", "replace"];
 
 /// The git-mutation shell commands a [`Containment::ReadOnly`] gemini agent
-/// denies (a planner only — see [`CLAUDE_READONLY_DENY_GIT`] for why a reviewer
-/// keeps these).
+/// denies. The [`Containment::NoEdits`] tier keeps them.
 ///
 /// Spelled as command PREFIXES, not tool names: the policy engine's
 /// `commandPrefix` field is documented as "a string or array of strings that a
@@ -52,9 +48,8 @@ pub const GEMINI_EDIT_DENY_TOOLS: &[&str] = &["write_file", "replace"];
 /// both generated from here.
 pub const GEMINI_READONLY_DENY_GIT: &[&str] = &["git commit", "git push"];
 
-/// Gemini's unattended posture, as one atom shared by the group spawn path
-/// ([`OrchRegistry::build_agent_command`]) and the single-pane launcher
-/// ([`single_pane_autopilot_flags`]), so the two can't drift (#101).
+/// Gemini's unattended posture, as one atom the single-pane launcher
+/// ([`single_pane_autopilot_flags`]) emits (#101).
 ///
 /// `--approval-mode yolo`, not the `--yolo` alias: the
 /// [CLI reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md)
@@ -87,7 +82,7 @@ pub const GEMINI_SETTINGS_ENV: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 /// at the admin-tier policy file that carries the other layer.
 ///
 /// Pure and `pub` so the whole generated document is testable without a spawn —
-/// this file *is* a gemini reviewer's containment and its MCP identity, so
+/// this file *is* a contained gemini agent's containment and its MCP identity, so
 /// "does it say what we think it says" must be assertable directly.
 ///
 /// The MCP server is declared with `httpUrl` + `headers`, the streamable-HTTP

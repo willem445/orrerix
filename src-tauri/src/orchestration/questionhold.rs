@@ -1,11 +1,6 @@
 //! The question hold: whether an agent's pane is showing a question, how that
 //! is witnessed and re-read, and when a write is admitted anyway.
 //! Design note: `docs/design/human-questions.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `PtyManager`,
-//! `crate::pty`. IO: threads/sleep. Sibling files it calls: `holds.rs`,
-//! `humaninput.rs`, `noticemask.rs`, `panetail.rs`, `screen.rs`, `tuning.rs`.
 
 use super::*;
 
@@ -800,7 +795,7 @@ pub(in crate::orchestration) const PREPASTE_RECHECK_ROUNDS: u32 = 3;
 ///
 /// Unlike #518's bound this one does **not** release a write — see
 /// [`StrandedBlocker::QuestionStale`] for why a byte ring cannot justify one —
-/// so it is not a per-group guardrail either. There is no workflow for which a
+/// so it is not a per-group guardrail either. There is no setup for which a
 /// human wants to be told *later* that loomux may be stuck.
 pub const QUESTION_HOLD_STALE_AFTER: Duration = Duration::from_secs(10 * 60);
 

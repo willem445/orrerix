@@ -26,10 +26,8 @@
 //! # The boundary
 //!
 //! This is an **engine leaf**: `serde`/`serde_json` and `std`, nothing else. No
-//! `tauri`, no pty, no pane, no `AppHandle` — and, in R1, no caller. It is
-//! deliberately not wired into any spawn path (that is R2), so it can land
-//! parallel with the #888 A4 chain without touching
-//! `src-tauri/src/orchestration/mod.rs` at all.
+//! `tauri`, no pty, no pane, no `AppHandle`. The host side that spawns and
+//! drives a structured pane lives in `src-tauri/src/orchestration/structured.rs`.
 //!
 //! # What R1 ships, and what it deliberately does not
 //!
@@ -108,9 +106,6 @@ impl Harness {
 }
 
 /// Which implementation of [`AgentPane`] a pane is.
-///
-/// Persisted onto the roster as `pane_kind` by R2 — additive, absent meaning
-/// [`PaneKind::Pty`], so every roster written before R2 reads correctly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaneKind {

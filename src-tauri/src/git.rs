@@ -90,10 +90,9 @@ use std::process::Command;
 /// What the queue does *not* claim. It covers commands issued through the
 /// webview, not every writer in the process, and two others sit outside it:
 /// the pane's own terminal (an agent running `git commit` in the very worktree
-/// the view is showing), and loomux's own backend — `Registry::spawn_agent_ex`
-/// calls `git_worktree_add_sync` directly from its own thread, never through a
-/// command. Both bypassed the freeze in exactly the same way, so neither is
-/// new; they are named so "the window is serialized" is never claimed. So
+/// the view is showing), and any backend thread that calls a `*_sync` body
+/// directly rather than through a command. Both bypassed the freeze in exactly
+/// the same way, so neither is new; they are named so "the window is serialized" is never claimed. So
 /// `index.lock` and a surfaced error were always the real arbiter.
 ///
 /// And what it costs: a slow head job delays every later mutating op,
@@ -117,8 +116,7 @@ where
 /// sentence: the git view, the issues view and the launcher each compare an
 /// error against this exact string and word it themselves, so it must never
 /// be shown as it is. Named so that a caller on the backend which words it
-/// (#3878, a quick run's helper spawn) reads the spelling `run_git` writes
-/// rather than a second copy of it.
+/// (#3878) reads the spelling `run_git` writes rather than a second copy of it.
 pub(crate) const GIT_NOT_FOUND: &str = "git-not-found";
 
 /// Run git in `repo` and capture stdout. Non-zero exit → Err(stderr).
@@ -853,12 +851,9 @@ pub async fn git_discard(repo: String, path: String, untracked: bool) -> Result<
 /// Names must be usable both as a branch name and as a relative directory:
 /// letters, digits, `. _ - /`, no leading `-` or `/`, no `..`, no trailing `/`.
 ///
-/// **The rule itself lives in the engine now** (#3040), so that a PLAN choosing
-/// a branch can be refused against it at post time — with a line number the
-/// planner can act on inside its own turn — rather than validating, boarding
-/// every row, and then failing every spawn here with a message about a name
-/// nobody can change any more. Delegating rather than re-spelling is what keeps
-/// that one rule; two copies is the drift `pathseg` exists to end.
+/// **The rule itself lives in the engine now** (#3040), so that every caller
+/// checks one definition. Delegating rather than re-spelling is what keeps that
+/// one rule; two copies is the drift `pathseg` exists to end.
 fn valid_worktree_name(name: &str) -> bool {
     loomux_engine::pathseg::worktree_name_ok(name)
 }
@@ -1032,14 +1027,14 @@ fn symbolic_origin_head(repo: &str) -> Option<String> {
 /// default branch": we fetch `origin` and cut from `origin/<default>` so the
 /// agent branch never inherits whatever the primary checkout happens to sit on
 /// (#204) — its HEAD is incidental state. An explicit `base` (a feature branch
-/// to stack on, `origin/main`, a tag, …) is honored verbatim so an orchestrator
-/// can deliberately stack work.
+/// to stack on, `origin/main`, a tag, …) is honored verbatim so a caller can
+/// deliberately stack work.
 ///
 /// The branch is created and checked out by a single `git worktree add -b`, so
 /// the new worktree is born on `name` and never passes through a detached HEAD
 /// (the naive `worktree add <dir> <remote-ref>` would detach — see #204).
 /// `--no-track` keeps the agent branch upstream-free, matching the old
-/// HEAD-based behavior (the worker publishes with `push -u`).
+/// HEAD-based behavior (the agent publishes with `push -u`).
 ///
 /// A `name` that already exists is TAKEN rather than cut: a local branch is
 /// checked out as it stands, and a branch that exists only on `origin` (a
@@ -1048,10 +1043,9 @@ fn symbolic_origin_head(repo: &str) -> Option<String> {
 /// the call fails loudly and leaves nothing behind (#227).
 /// Returns the worktree's absolute path.
 ///
-/// `pub` rather than private like the other `*_sync` bodies: orchestration cuts
-/// an agent's worktree by calling this directly (`Registry::spawn_agent_ex`),
-/// on its own thread and never through the command layer, so it needs the plain
-/// synchronous function — not the `async` wrapper below.
+/// `pub` rather than private like the other `*_sync` bodies, so a caller off the
+/// command layer can use the plain synchronous function instead of the `async`
+/// wrapper below.
 pub fn git_worktree_add_sync(
     repo: String,
     name: String,
@@ -1092,8 +1086,8 @@ pub fn git_worktree_add_sync(
         .to_string();
 
     // #3405: a name that exists on origin but NOT as a local branch is a
-    // published branch whose local copy was pruned (its earlier worker's
-    // worktree and branch were cleaned up while the PR stayed open). `-b` would
+    // published branch whose local copy was pruned (its earlier worktree and
+    // branch were cleaned up while the PR stayed open). `-b` would
     // happily cut a FRESH branch of that name from `start_point`, handing the
     // agent `origin/main` with none of the PR's commits — and a later push would
     // then be a non-fast-forward over the real branch. So check that remote
@@ -1147,7 +1141,7 @@ pub fn git_worktree_add_sync(
     // requested base, regardless of which path above produced it. A mismatch
     // means the branch was cut from (or already sat on) the wrong history —
     // fail loudly with both shas instead of handing back a worktree that
-    // silently wastes an entire worker round. This can only trip on the two
+    // silently wastes a whole agent session. This can only trip on the two
     // paths that take a branch that already existed — the local already-exists
     // fallback and the tracked remote branch (#3405): the fresh `-b` path always
     // cuts exactly from `start_point`, so it's trivially its own ancestor.
@@ -1172,12 +1166,11 @@ pub fn git_worktree_add_sync(
         discard(&repo, &dest_str);
         // For a tracked remote branch the likely cause is benign — the PR is
         // simply behind the base that moved on — so name the ways out rather
-        // than leaving the caller to work them out. BOTH of them, because this
-        // function has two callers with different vocabularies: `spawn_agent`
-        // can pass a `base`, while the human launcher (`git_worktree_add`,
-        // reached from `src/launcher.ts` with no base at all) can only change
-        // the name. A hint naming only `base` would be advice that caller has
-        // no field for.
+        // than leaving the caller to work them out. BOTH of them, because callers
+        // have different vocabularies: some can pass a `base`, while the human
+        // launcher (`git_worktree_add`, reached from `src/launcher.ts` with no
+        // base at all) can only change the name. A hint naming only `base` would
+        // be advice that caller has no field for.
         let hint = if tracks_remote {
             format!(
                 "; it was checked out from {remote_branch:?} — pass base {remote_branch:?} \
@@ -1206,13 +1199,12 @@ pub async fn git_worktree_add(
     // #1042 slice B: the worktree this cuts is a SIBLING of the repo
     // (`<repo>-worktrees/<name>`), so no descendant rule reaches it — a pane
     // opened in it needs it declared in its own right. Declared here rather
-    // than inside `git_worktree_add_sync` because the other caller of that
-    // function (`spawn_agent_ex`) holds the registry directly and declares it
-    // there; a free function has no state to reach.
+    // than inside `git_worktree_add_sync` because that is a free function with
+    // no state to reach.
     //
-    // Same slice-C obligation as the group checkout: `repo` is still an
-    // unvalidated caller argument here, so until slice C resolves it this
-    // registers a child of whatever the caller named. Inert — nothing enforces
+    // Slice-C obligation: `repo` is still an unvalidated caller argument here,
+    // so until slice C resolves it this registers a child of whatever the
+    // caller named. Inert — nothing enforces
     // yet — and closed by the same rule (`crate::rootreg` module docs).
     let roots = std::sync::Arc::clone(&roots);
     run_blocking(move || {
@@ -1239,14 +1231,11 @@ pub async fn git_worktree_list(repo: String) -> Result<String, String> {
     run_blocking(move || git_worktree_list_sync(repo)).await
 }
 
-/// Remove an agent's worktree during group teardown. `--force` because the
-/// worktree may hold uncommitted changes and ending an orchestration is an
-/// explicit, human-confirmed destructive action; the checked-out branch is
-/// left intact (the work / PR lives on it, only the working copy goes). Not a
-/// Tauri command — teardown is driven backend-side by `end_group`, which
-/// gathers the paths from its own roster rather than trusting a caller. The
-/// other caller is the reviewer-scratch reclaim (#3443), which decides the path
-/// from the same roster and removes the branch separately
+/// Remove a worktree. `--force` because the worktree may hold uncommitted
+/// changes; the checked-out branch is left intact (the work / PR lives on it,
+/// only the working copy goes). Not a Tauri command — the backend decides the
+/// path, never a caller. [`git_worktree_add_sync`] also uses it to discard a
+/// worktree it just cut and then refused. The branch is removed separately
 /// ([`git_branch_delete_if_redundant`]).
 pub fn git_worktree_remove(repo: &str, path: &str) -> Result<(), String> {
     if path.trim().is_empty() {
@@ -1259,18 +1248,17 @@ pub fn git_worktree_remove(repo: &str, path: &str) -> Result<(), String> {
 /// `Ok(true)` when it was deleted, `Ok(false)` when it was kept because some
 /// commit on it is reachable from no other ref.
 ///
-/// The reviewer-scratch reclaim's second half, run only after that branch's
-/// worktree is gone. `-D` rather than `-d`, because `-d` asks "is it merged
+/// The second half of a scratch-worktree reclaim (#3443), run only after that
+/// branch's worktree is gone. `-D` rather than `-d`, because `-d` asks "is it merged
 /// into the main checkout's HEAD", which a scratch branch cut from a freshly
 /// fetched `origin/<default>` usually is not. The question asked instead is
 /// the one that matters: does any other ref — a branch, a remote-tracking
-/// ref, a tag, another worktree's HEAD — already hold every commit on it? A
-/// reviewer's untouched scratch branch sits on its base, so it goes; a branch
-/// carrying commits of its own (a reviewer that committed, or a spawn that
-/// was handed an existing branch with unpushed work) is kept. That is decided
+/// ref, a tag, another worktree's HEAD — already hold every commit on it? An
+/// untouched scratch branch sits on its base, so it goes; a branch carrying
+/// commits of its own (or an existing branch with unpushed work) is kept. That is decided
 /// on the branch's content, never its name. git itself also refuses a branch
 /// checked out in any worktree. Not a Tauri command — like
-/// [`git_worktree_remove`], the name comes from the roster, never a caller.
+/// [`git_worktree_remove`], the name comes from the backend, never a caller.
 pub fn git_branch_delete_if_redundant(repo: &str, name: &str) -> Result<bool, String> {
     check_name(name, "branch")?;
     let own = format!("refs/heads/{name}");
@@ -2349,7 +2337,7 @@ mod tests {
 
     /// A bare remote carrying `main` plus `branch`, and a fresh clone of it that
     /// has `origin/<branch>` but no local `<branch>` — the state #3405 met: the
-    /// PR's branch is published, and its earlier worker's local copy is gone.
+    /// PR's branch is published, and its earlier local copy is gone.
     /// Returns `(bare, clone_parent, primary)`; the temp dirs must outlive the
     /// test body.
     fn remote_only_branch(
@@ -2389,9 +2377,9 @@ mod tests {
         (bare, clone_dir, primary)
     }
 
-    /// #3405: `spawn_agent(branch: <a published branch with no local copy>)`
-    /// cut a FRESH branch of that name from `origin/main`, so the worker found
-    /// itself with none of the PR's commits. The branch must be checked out
+    /// #3405: asking for a published branch with no local copy cut a FRESH branch
+    /// of that name from `origin/main`, so the agent found itself with none of
+    /// the PR's commits. The branch must be checked out
     /// from the remote and track it.
     #[test]
     fn worktree_add_checks_out_and_tracks_a_branch_that_exists_only_on_origin() {

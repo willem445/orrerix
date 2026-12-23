@@ -1,48 +1,33 @@
-//! The compact nudge's and reinjection's pure decisions: when to nudge or
-//! escalate, context-window arithmetic, compaction detection per CLI, the
-//! reinjection notice and its shape, and the directive-ledger embed and cap.
+//! Compaction's pure decisions: the agent-activity predicate, the evidence
+//! vocabulary for a re-grounding phase, and the per-CLI compact command.
 //! Design note: `docs/design/compaction-settings.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888):
-//! `crate::modelstate`, `crate::usage`. IO: fs. Sibling files it calls:
-//! `persona.rs`, `spawnpolicy.rs`, `tuning.rs`.
 
 use super::*;
 /// Has this agent ACTED — reached loomux through its own MCP client — at or
 /// after `since_ms`? (#535)
 ///
-/// **The shared agent-activity predicate.** Deliberately named and shaped for
-/// more than its first caller: it takes a bare timestamp pair, not a
-/// reinjection, because the same question ("did the agent itself do something
-/// after we pasted at T?") is the missing input everywhere loomux currently
-/// infers an outcome from its own delivery machinery. `reinject_disposition`
-/// (#535) is the first consumer; the unconfirmed-delivery detector (**#539**)
-/// is the intended second one — `unconfirmed_disposition` (#522/#528) today
-/// reads only BOX structure (is our paste still at the tail, is human text
-/// outstanding) and has no activity evidence at all, which is why a pane that
-/// simply got on with its work can still raise a false alarm. #539's scope is
-/// **not** taken here and this fn has no second call site yet; this is only the
-/// mechanism it will need, kept general so it does not have to be rebuilt.
+/// **The shared agent-activity predicate.** It takes a bare timestamp pair
+/// because the same question ("did the agent itself do something after we
+/// pasted at T?") is the input wherever loomux would otherwise infer an
+/// outcome from its own delivery machinery. The unconfirmed-delivery detector
+/// (#539) calls it.
 ///
 /// What this signal means, precisely: **the agent's own code path executed**.
 /// It is stamped once, at the `tools/call` dispatch funnel, so a `true` here
 /// says a live process authenticated with this agent's token and invoked a
 /// loomux tool. What it explicitly does NOT mean: **that the pane painted**.
-/// Terminal output is not part of it, and must not be folded in — see
-/// `reinject_disposition`'s doc for why (our own paste echoes, statusline and
-/// spinner repaint frames per #480, and `idle_output_is_activity`'s whole
-/// reason for existing).
+/// Terminal output is not part of it, and must not be folded in: our own paste
+/// echoes and statusline and spinner repaint frames (#480) would count as
+/// activity.
 ///
-/// **Callers comparing against a PASTE time owe a settling floor** (rev-15
-/// finding 2). This fn answers "did the agent act after time T", which is not
+/// **Callers comparing against a PASTE time owe a settling floor.** This fn answers "did the agent act after time T", which is not
 /// the same question as "did the agent act *in response to* what we pasted at
 /// T". Between deciding to paste and the Enter actually being pressed there is
 /// a real window (`SUBMIT_MAX_WAIT` + the `SUBMIT_RETRY_DELAYS` tail), and any
 /// call arriving inside it was decided during the agent's *previous* turn — a
 /// false landed-signal of exactly the kind #112 and #522 removed elsewhere. So
-/// pass `paste_ms + REINJECT_ACK_SETTLE_MS`, not `paste_ms`; see that constant
-/// for the derivation. The floor lives at the call site rather than in here so
+/// pass `paste_ms + UNCONFIRMED_ACK_SETTLE_MS`, not `paste_ms`; see that
+/// constant for the derivation. The floor lives at the call site rather than in here so
 /// this stays a bare, reusable timestamp comparison — but a caller that skips
 /// it is wrong, not merely stricter.
 ///
@@ -59,15 +44,8 @@ pub fn agent_acted_since(last_mcp_activity_ms: u64, since_ms: u64) -> bool {
 }
 
 /// WHICH evidence closed a re-grounding phase — and, in words, exactly what
-/// that evidence proves (#546).
-///
-/// **Why this is a type and not the two string literals it replaces.** The
-/// same distinction has to be stated in four places — the durable audit
-/// record, the lifecycle badge's label, that badge's tooltip, and the entry
-/// field the badge reads — and each one previously restated it in its own
-/// words. #546's finding is precisely that a claim drifted from what was
-/// proven; a vocabulary that lives in one place is what stops the *next* claim
-/// drifting. Every surface derives its wording from here.
+/// that evidence proves (#546). No production path produces it today; the
+/// type keeps the vocabulary and its wire values in one place.
 ///
 /// **The two are not equally strong, and neither proves what the phase is
 /// named after.**
@@ -93,11 +71,9 @@ pub fn agent_acted_since(last_mcp_activity_ms: u64, since_ms: u64) -> bool {
 /// written into the record itself so a reader is not required to already know
 /// which of the two `source` values is the weak one.
 ///
-/// The wire values (`"delivery"` / `"activity"`) are deliberately unchanged
-/// from #535/#588: they name the evidence *source*, and that was always
-/// accurate. What was wrong was the **claim wrapped around them** — an
-/// `acked`/`confirmed` vocabulary asserting an acknowledgment that, on the
-/// `LivenessOnly` arm, nobody ever made.
+/// The wire values (`"delivery"` / `"activity"`) name the evidence *source*.
+/// They do not claim an acknowledgment that, on the `LivenessOnly` arm,
+/// nobody made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReinjectAck {
@@ -109,33 +85,22 @@ pub enum ReinjectAck {
     LivenessOnly,
 }
 
-/// Compact-nudge (#287, #413 S4): the command loomux pastes to compact a `cli`
-/// pane — `None` when it has none it may drive. Read off the CLI's
+/// The command loomux pastes to compact a `cli` pane (#287, #413 S4) — `None`
+/// when it has none it may drive. Read off the CLI's
 /// [`CliCaps::compact_command`](loomux_engine::model::CliCaps) row, the one
 /// table that answers per-CLI questions (CLAUDE.md constraint 8), so admitting
 /// a CLI is a row edit and a CLI's own spelling is pasted verbatim rather than
 /// assumed to be `/compact`.
 ///
-/// `Some` is also the whole admission test for `compact_nudge_tick`'s
-/// per-agent loop, `request_compact`, the human's "Compact now" and the
-/// orchestrator's idle-compact backstop: a pane with no command gets no paste
-/// from any of them, and nothing else the loop does is worth running for a
-/// pane it can never compact. An unknown CLI has no row and so no command.
+/// `Some` is also the whole admission test for the usage panel's
+/// `compact_supported` flag: a pane with no command gets no compact paste.
+/// An unknown CLI has no row and so no command.
 ///
-/// `cli` comes from `Guardrails::cli_for_block` — the agent's OWN block, not
-/// its class's default block (#2167). The loop reads
-/// `g.cli_for_block(&a.block, a.role)` directly, and `request_compact` reaches
-/// it through `OrchRegistry::cli_for_agent`. Feeding this `cli_for(role)`
-/// instead is what once silently excluded every claude delegate in a
-/// two-block class from compact nudges.
+/// `cli` is the pane's own CLI (`OrchRegistry::cli_for_agent`).
 ///
-/// Before #413 S4 this was a `matches!(cli, "claude" | "copilot")` predicate:
-/// every other CLI was outside the loop whatever its row said, so pi, codex
-/// and opencode panes were never escalated even once their readers (#993
-/// S2a–S2c) reported tokens. Gemini stays out because its row has no command:
-/// its equivalent is spelled `/compress`, which S0 did not establish, and
-/// pasting `/compact` there would type a command that does not exist into a
-/// live pane.
+/// Gemini stays out because its row has no command: its equivalent is spelled
+/// `/compress`, which S0 did not establish, and pasting `/compact` there would
+/// type a command that does not exist into a live pane.
 pub fn compact_command_for(cli: &str) -> Option<&'static str> {
     let over = COMPACT_COMMAND_OVERRIDE
         .with(|c| c.borrow().as_ref().and_then(|(k, spelling)| (k.as_str() == cli).then_some(*spelling)));

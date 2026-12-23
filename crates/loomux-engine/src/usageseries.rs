@@ -8,8 +8,8 @@
 //! log carries no usage rows either (the only usage-touching action is
 //! `usage-corrupt`), and it rotates at 8 MB, so it is the wrong file to keep
 //! history in. Deriving a series from the CLIs' own transcripts at read time is
-//! the cost the scorecard already pays once per run (a long-lived orchestrator
-//! transcript reaches hundreds of MB), and opencode keeps no timestamped
+//! a full transcript scan on every poll (a long-lived transcript reaches
+//! hundreds of MB), and opencode keeps no timestamped
 //! per-message record loomux reads at all. So the app **samples** what it has
 //! already computed: `compute_group_usage` refreshes every live agent's
 //! snapshot on its own tick, and one compare per key turns that into a row.
@@ -86,11 +86,12 @@ pub struct Sample {
     /// The agent occupying that key **at write time**. `usage.json` keeps the
     /// last occupant only; the series keeps every one, in order.
     pub agent: String,
-    /// The workflow block (`worker-std`, `rev-final`, …). Empty on a row
-    /// written before the field existed — never guessed.
+    /// The agent's block label. Empty on a row written before the field
+    /// existed — never guessed. Old rows may carry the name of a removed
+    /// workflow block.
     #[serde(default)]
     pub block: String,
-    /// The CLI that block runs (`claude`, `opencode`, `pi`, …). Empty on a
+    /// The CLI that agent runs (`claude`, `opencode`, `pi`, …). Empty on a
     /// pre-field row, and never derived from `source`: the two answer
     /// different questions, and `source` has `statusline`/`none` values off
     /// which no CLI can be read at all.

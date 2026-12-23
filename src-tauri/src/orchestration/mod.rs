@@ -135,15 +135,13 @@ pub use usageview::*;
 /// inversion, and [`loomux_engine::lockwatch`] panics on it in debug and test
 /// builds and breadcrumbs `lock-order-violation` in release.
 ///
-/// # Why a table and not thirteen comments
+/// # Why a table and not a set of comments
 ///
 /// #1600 §3 opens on the problem this closes: seventeen mutexes on one struct
-/// with no declared order, and `resolve_token`'s own comment explaining that
-/// "locking them together would pin a lock order no other call site promises to
-/// respect". Thirteen doc comments in this file DO state an order. Every one of
-/// them is true and none of them can fail a build — which is §2.2's finding
-/// about this repo's guards in one sentence. The consts below are those
-/// thirteen claims, merged, in a form the run time checks.
+/// with no declared order. Doc comments in the registry DO state an order.
+/// Every one of them is true and none of them can fail a build — which is
+/// §2.2's finding about this repo's guards in one sentence. The consts below
+/// are those claims, merged, in a form the run time checks.
 ///
 /// # What is NOT here, and why that is not a hole
 ///

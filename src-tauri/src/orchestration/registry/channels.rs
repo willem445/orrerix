@@ -9,13 +9,12 @@ use super::*;
 impl OrchRegistry {
     // ---------- cross-workspace channels (#271): human-connected agent-pane sessions ----------
     //
-    // A "workspace" is a project tab, and each tab owns at most one
-    // orchestration group — so "cross-workspace" is cross-group inside this
-    // one process, one registry (`docs/design/cross-workspace-channel.md`).
-    // A channel is shared in-memory state, mirroring `watches`; a message is
-    // delivered through the SAME `deliver_prompt` visible-prompt path every
-    // other agent-to-pane delivery uses (`report`, `send_prompt`, a fired
-    // watch notice) — no new transport, no polling.
+    // A "workspace" is a project tab, and each tab owns at most one group — so
+    // "cross-workspace" is cross-group inside this one process, one registry
+    // (`docs/design/cross-workspace-channel.md`). A channel is shared
+    // in-memory state; a message is delivered through the SAME
+    // `deliver_prompt` visible-prompt path every other agent-to-pane delivery
+    // uses — no new transport, no polling.
     //
     // The trust boundary: connect/disconnect are human-only, reached ONLY
     // from Tauri commands (CLAUDE.md constraint 5) — no MCP tool ever
@@ -41,7 +40,7 @@ impl OrchRegistry {
     /// so it can never be forged by a peer. Sanitized with the same
     /// `sanitize_gh_text` `text` gets: `m.name` is capped but not
     /// bracket-neutralized at the source (`sanitize_agent_name` keeps
-    /// `[`/`]`), and an orchestrator-set name is not `channel_send`-callable
+    /// `[`/`]`), and a pane name is not `channel_send`-callable
     /// text — low risk, not a forgery — but this keeps the design note's
     /// "can never be forged" literally true of the whole delivered line, not
     /// just the caller-supplied part of it.
@@ -422,8 +421,8 @@ impl OrchRegistry {
         Ok(json!({ "channel_id": chan_id, "closed": closed, "remaining": remaining.len() }))
     }
 
-    /// Drop `agent_id` from its channel on death (`mark_dead` covers
-    /// idle-kill, `kill_agent`, a crash, and planner auto-close identically)
+    /// Drop `agent_id` from its channel on death (`mark_dead` covers a kill, a
+    /// crash and a pane close identically)
     /// — the pane a channel message would land in is gone. Reuses
     /// `disconnect_agent`'s teardown-below-2 logic so a channel down to one
     /// live member closes exactly as it would from a human disconnect.
@@ -433,9 +432,8 @@ impl OrchRegistry {
         }
     }
 
-    /// Agent-facing (`channel_send` MCP tool, denied to planners —
-    /// `require_not_planner` in mcp.rs): directional per #271 W3 addendum
-    /// part B. The channel's **sender** may call this any time; it
+    /// Agent-facing (`channel_send` MCP tool): directional per #271 W3
+    /// addendum part B. The channel's **sender** may call this any time; it
     /// broadcasts to every OTHER member and grants each of them one reply
     /// credit (`may_reply = true`). Every other member (a **receiver**) may
     /// call this only when it currently holds that credit — delivering
@@ -525,7 +523,7 @@ impl OrchRegistry {
         })
     }
 
-    /// Agent-facing (`channel_status` MCP tool, denied to planners): who the
+    /// Agent-facing (`channel_status` MCP tool): who the
     /// caller is connected to, the channel's sender, and — per peer — its
     /// `direction`/`can_send` (#271 W3 addendum A4: "a full peer sees
     /// exactly who can talk back"). Also reports the CALLER's own current

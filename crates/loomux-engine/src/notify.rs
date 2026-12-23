@@ -34,12 +34,9 @@ pub fn sanitize_gh_text(s: &str, max_len: usize) -> String {
 /// one-line status: no newline survives, so nothing the text contains can ever
 /// *begin* a line of its own.
 ///
-/// `Keep` exists for one shape — a recorded verdict's summary, which is
-/// deliberately multi-line prose (`workflow::sanitize_summary` preserves `\n`
-/// and `\t` on purpose, and the verdict notice already ends with a
-/// loomux-minted second line). Collapsing it would silently reflow a
-/// reviewer's findings into one paragraph, so the newlines stay and the
-/// bracket mapping does the work: a forged span can start a line, but with no
+/// `Keep` exists for one shape — text that is deliberately multi-line prose.
+/// Collapsing it would silently reflow it into one paragraph, so the newlines
+/// stay and the bracket mapping does the work: a forged span can start a line, but with no
 /// `[` to open it, it cannot read as an `[orrerix] …` notice. **That is the
 /// whole guarantee here — line position is not what makes a notice trusted,
 /// the token is.**

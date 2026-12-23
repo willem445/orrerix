@@ -1,8 +1,8 @@
 //! Durable whole-file replace (#133).
 //!
 //! One primitive: [`atomic_write`], the temp-file + fsync + rename that every
-//! orchestration state file (`state.json`, `group.json`, `tasks.json`,
-//! `queue.json`, the #83 grants) is stored through, plus the sequence counter
+//! orchestration state file (for example `tasks.json` and `queue.json`) is
+//! stored through, plus the sequence counter
 //! that keeps two concurrent writers' scratch files apart.
 //!
 //! It is here (#888 slice A3 batch 9) because durability is not a desktop
@@ -24,8 +24,7 @@
 //! call SEALS the surrounding budget frame, which is what makes that
 //! impossible (`docs/design/lock-liveness.md` §4.1).
 //!
-//! **It is not the only durable-write door, and an earlier version of this
-//! note said it was** (#1609 review B3). `append_audit` and
+//! **It is not the only durable-write door** (#1609). `append_audit` and
 //! `append_ledger_line` in `orchestration/auditlog.rs` write state files too, by
 //! append rather than replace, and deliberately do NOT seal — §4.3 carries
 //! that line and the reason. The boundary argument above is untouched: still
@@ -45,7 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Monotonic counter that makes every temp filename unique, so two concurrent
 /// writers to the same durable file never share a `.tmp` sibling. Some of the
-/// files written through `atomic_write` (state.json, group.json) are not
+/// files written through `atomic_write` are not
 /// serialized under a lock, so distinct temp names are what keeps a concurrent
 /// pair from corrupting each other's scratch file. A std atomic keeps us clear
 /// of the getrandom-based crates the Windows 10 baseline can't load (see the

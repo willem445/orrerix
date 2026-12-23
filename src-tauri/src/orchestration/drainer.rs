@@ -1,13 +1,6 @@
 //! A pane queue's drainer thread (`run_queue_drainer`), its guard and first
 //! attempt, and the admit/deliver outcomes it reports.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `tauri`
-//! (`AppHandle`/`Emitter`), `PtyManager`, `OrchRegistry`, `crate::pty`,
-//! `lock_safe` (`crate::obs`). IO: threads/sleep. Sibling files it calls:
-//! `agentmodel.rs`, `holds.rs`, `noticemask.rs`, `questionhold.rs`,
-//! `strandedpolicy.rs`, `submit.rs`.
 
 use super::*;
 
@@ -74,14 +67,11 @@ pub(in crate::orchestration) enum DeliverOutcome {
     /// NEXT thing to touch this pane's box sees it as stranded) — the caller's
     /// job is to queue a `StrandedSubmit` marker, never the text again.
     ///
-    /// **Carries its reason since #532 (rev-12 NB1).** This used to have one
-    /// cause — the question hold — so the drainer hardcoded
-    /// `EnqueueReason::Question` in the notice it sends. #532 gave the path a
-    /// second cause (the pre-Enter occupancy gate), which made that notice tell
-    /// the orchestrator "an interactive question is on screen" for a pane whose
-    /// only blocker was the human's own half-typed line — sending it to look
-    /// for a dialog that does not exist. Mirrors `AbortedPrePaste`, which has
-    /// carried its reason all along, and closes the same mislabel
+    /// **Carries its reason (#532).** The path has two causes — the question
+    /// hold and the pre-Enter occupancy gate — and the queued notice must name
+    /// the one that actually declined, not "an interactive question is on
+    /// screen" for a pane whose only blocker is the human's own half-typed
+    /// line. Mirrors `AbortedPrePaste`, and closes the same mislabel
     /// `write_admission_badges_the_gate_that_actually_blocked` exists to
     /// prevent.
     AbortedPreEnter(queue::EnqueueReason),
@@ -115,7 +105,7 @@ pub(in crate::orchestration) enum DeliverOutcome {
 /// There is no longer a separate "race a raw mutex, bypass the queue
 /// entirely" path for a later arrival to use to cut ahead — see
 /// `docs/design/orchestration.md`'s Ordering subsection for the argument
-/// this closes (a plain fair mutex does NOT: a reviewer proved a delivery
+/// this closes (a plain fair mutex does NOT: a delivery
 /// deferred at its OWN paste-point recheck can still lose its arrival
 /// position to a later arrival that queued via a bypass the fair lock never
 /// touched).
@@ -756,8 +746,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                         .collect();
                     let rendered =
                         queue::coalesced_flush_text(&items, plan.remaining, now_ms(), cause);
-                    // #632's door for this producer. `pause_suppression_notice`
-                    // can assert "masks away entirely"; a flush cannot, because
+                    // #632's door for this producer. A notice made only of
+                    // framing can assert "masks away entirely"; a flush cannot, because
                     // the constituent payloads are agent text by design and
                     // must stay unmasked. So the invariant asserted here is the
                     // exact split: everything loomux FRAMED is maskable, and
@@ -853,11 +843,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 ) {
                     StrandedMarkerAction::Press => DeliverOutcome::Done,
                     StrandedMarkerAction::Retire(why) => DeliverOutcome::Retired(why),
-                    // #532 rev-12 NB1, arriving here: the gate that ACTUALLY
-                    // declined, never a hardcoded `Question`. This arm used to
-                    // report every decline as an interactive question, sending
-                    // the orchestrator to look for a dialog that a box-occupied
-                    // hold never painted.
+                    // #532: the gate that ACTUALLY declined, never a hardcoded
+                    // `Question`. A box-occupied hold paints no dialog.
                     StrandedMarkerAction::Retry(reason) => DeliverOutcome::AbortedPrePaste(reason),
                 }
             }
@@ -956,10 +943,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // Replace it at the front with a StrandedSubmit marker so
                 // draining resumes there next tick instead of re-pasting.
                 //
-                // rev-12 NB1: `reason` comes from the gate that actually
-                // declined, never a hardcoded `Question`. #532 gave this path
-                // a second cause, and the hardcode was telling the
-                // orchestrator to go find a dialog that did not exist.
+                // #532: `reason` comes from the gate that actually declined,
+                // never a hardcoded `Question`; this path has two causes.
                 if is_fresh_attempt {
                     reg.notify_queue(&group, &front.agent_id,
                         &queue::queued_notice(&front.agent_id, reason));

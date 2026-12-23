@@ -9,22 +9,20 @@
 //! deliberately left — and the obvious way to write it is a second newtype per
 //! remaining family, each re-spelling the same five checks.
 //!
-//! That would have made the *fourth* copy of those checks, not the second. All
-//! of these already existed, all of them answering "is this string usable as a
-//! single path component":
+//! That would have made another copy of those checks. Several validators
+//! already answered "is this string usable as a single path component":
 //!
 //! | validator | rules |
 //! | --- | --- |
 //! | `GroupId::parse` | non-empty, ≤64, `[A-Za-z0-9_-]`, no leading `-`, no device name |
-//! | `mergeq::valid_id_component` | non-empty, ≤64, `[A-Za-z0-9_-]`, no leading `-` |
 //! | `orchestration::sanitize_session` | non-empty, ≤64, `[A-Za-z0-9_-]` |
 //! | `orchestration::digest::is_safe_session_id` | non-empty, no `/`, no `\`, not `.`/`..` |
 //!
 //! Read down that table and the problem is not the duplication, it is the
-//! **drift**: the four are not the same check, they are four points on a slope,
-//! and the weakest of them was the one guarding a live `Path::join`
-//! (`read_session_transcript_events`'s copilot arm). A rule copied four times is
-//! a rule that is only as strong as whichever copy an attacker reaches.
+//! **drift**: they are not the same check, they are points on a slope, and the
+//! weakest of them guarded a live `Path::join` (`read_session_transcript_events`'s
+//! copilot arm). A rule copied several times is only as strong as whichever
+//! copy an attacker reaches.
 //!
 //! So the mechanism is one type, and a family that needs its own *shape* wraps
 //! it rather than restating it. `GroupId` stays a distinct type — a group id and
@@ -36,7 +34,7 @@
 //! Identical to `GroupId`'s, and for the same reason: every id in this family is
 //! **loomux-minted or vendor-minted**, never user prose. Claude session ids are
 //! hyphenated hex UUIDs, opencode's are `ses_` + hex + base62, group ids are
-//! `{slug}-{8hex}`, merge-queue batch ids are `mq-{hex}`. A strict alphabet
+//! `{slug}-{8hex}`. A strict alphabet
 //! therefore costs nothing real and rejects every path-shaped attack by
 //! construction rather than by enumeration:
 //!
@@ -71,11 +69,10 @@
 //! distinct strings name one directory, which is how a membership check and a
 //! path join end up disagreeing about which thing they are talking about.
 //!
-//! This is the one place the older validators genuinely differed rather than
-//! merely drifting: `mergeq::valid_id_component` and
-//! `orchestration::sanitize_session` both `trim()` first. Neither is converted
-//! here — that would be a behavior change (`" mq-1 "` is accepted today) wearing
-//! a refactor's clothes, and it is not what #925 asks for.
+//! This is the one place an older validator genuinely differed rather than
+//! merely drifting: `orchestration::sanitize_session` `trim()`s first. It is not
+//! converted here — that would be a behavior change wearing a refactor's
+//! clothes, and it is not what #925 asks for.
 //!
 //! # Deliberately not implemented: `AsRef<Path>`
 //!
@@ -193,21 +190,18 @@ pub fn check_segment(s: &str) -> Result<(), SegmentError> {
 /// [`check_segment`], and this module's home for the same reason that one is
 /// here (#3040).
 ///
-/// `src-tauri`'s `git::git_worktree_add_sync` has always enforced this on the
-/// name it is handed; it lives here so that the PLAN which chooses that name
-/// can be refused against the same rule, at post time, with a line number the
-/// planner can act on inside its own turn. A second copy of the rule would be
-/// exactly the drift `check_segment` was consolidated to end: the failure it
-/// would produce is a plan that validates, boards every row, and then fails
-/// every single spawn with a message about a name nobody can now change.
+/// `src-tauri`'s `git::git_worktree_add_sync` enforces this on the name it is
+/// handed. The rule lives here so that any other caller that chooses a name can
+/// refuse it against the same rule early. A second copy of the rule would be
+/// exactly the drift `check_segment` was consolidated to end.
 ///
 /// **ASCII, deliberately**, and this is the whole of the non-ASCII
-/// case-collision question. `plandoc`'s duplicate check folds ASCII because a
-/// slice id's alphabet is ASCII by construction; a branch name's is not, so a
-/// pair differing only by a non-ASCII letter's case would be two names and one
-/// directory on a case-insensitive filesystem. Refusing the alphabet outright
-/// is what makes that pair unrepresentable, rather than something a later
-/// comparison has to be careful about.
+/// case-collision question. A duplicate check that folds ASCII case is only
+/// sound over an ASCII alphabet. A branch name's alphabet is not ASCII by
+/// default, so a pair differing only by a non-ASCII letter's case would be two
+/// names and one directory on a case-insensitive filesystem. Refusing the
+/// alphabet outright is what makes that pair unrepresentable, rather than
+/// something a later comparison has to be careful about.
 pub fn worktree_name_ok(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')

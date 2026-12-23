@@ -139,7 +139,7 @@ pub struct ViewPublisher {
     /// `group -> when the tab strip last named it as bound`.
     ///
     /// The strip's tier cannot be derived from the registry alone: a tab can
-    /// be bound to a RESTORED orchestration, which lives on disk and is not in
+    /// be bound to a RESTORED group, which lives on disk and is not in
     /// `groups` at all. Publishing only registry-known groups dropped those
     /// tabs' badges entirely (#1625 review round 2) — a regression against the
     /// per-tab reads this replaced, which answered for any bound id.
@@ -225,7 +225,7 @@ impl ViewPublisher {
     pub fn publish_pass_at(&self, reg: &OrchRegistry, now: Instant) {
         // Every group the registry knows, PLUS every group a tab strip has
         // named as bound. The second half is not redundant: a tab can be bound
-        // to a restored orchestration, which lives on disk and never enters
+        // to a restored group, which lives on disk and never enters
         // `groups`. Covering only the first half is what dropped those tabs'
         // badges (#1625 review round 2).
         // The pass's ENTRY acquisition is BOUNDED (#1609). A wedged `groups`

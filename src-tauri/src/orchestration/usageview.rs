@@ -1,10 +1,5 @@
 //! The live projection of the memoised group usage (#1317).
 //! Design note: `docs/design/group-cost-tracking.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
 
 use super::*;
 
@@ -15,8 +10,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(in crate::orchestration) enum UsageView {
     /// The whole-roster value: every snapshot the group ever captured. What
-    /// the MCP `group_usage` tool, the autonomy anchor and the budget enforcer
-    /// read.
+    /// `OrchRegistry::group_usage` returns.
     Full,
     /// [`live_usage_view`] of it — what the POLLED GUI command returns.
     Live,

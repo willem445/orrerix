@@ -62,23 +62,19 @@ where
     }
 }
 
-/// Labels the issues view is permitted to add/remove **whatever the repo's
-/// workflow says**. These are the durable signals the orchestrator's intake poll
-/// watches for (see `orchestration/templates/orchestrator.md`): `agent-ready` /
-/// `agent-investigation` say *start*, `agent-managed` says *owned*. Anything
-/// outside the resolved set is rejected before a spawn — the allow-list is the
-/// whole point of routing labels through the backend rather than letting the
+/// Labels the issues view is permitted to add or remove. `agent-ready` and
+/// `agent-investigation` say *start*, and `agent-managed` says *owned*. Any
+/// label outside the allowed set is rejected before a spawn — the allow-list is
+/// the whole point of routing labels through the backend rather than letting the
 /// frontend pass label strings.
 ///
-/// The **veto** label is deliberately NOT here: `intake.labels.hold` is
-/// repo-configurable (#778), so it is resolved per repo by [`hold_label`] and
-/// added to this fixed set by [`allowed_labels`]. See that function for why the
+/// The **veto** label is deliberately NOT here. [`hold_label`] names it, and
+/// [`allowed_labels`] adds it to this fixed set. See that function for why the
 /// allow-list stays an allow-list.
 ///
-/// NB: the label that actually exists on the repo (and that `gh issue edit
-/// --add-label` therefore accepts) is `agent-investigation`, not the shorter
-/// `agent-investigate` the issue-#82 plan text used. We use the real label so
-/// the write succeeds and the orchestrator's substring match still picks it up.
+/// NB: the label that exists on the repo (and that `gh issue edit --add-label`
+/// therefore accepts) is `agent-investigation`, not the shorter
+/// `agent-investigate`. We use the real label so the write succeeds.
 const FIXED_LABELS: [&str; 3] = ["agent-ready", "agent-investigation", "agent-managed"];
 
 /// The spelling of the hold veto (#778): `agent-hold`.
@@ -102,11 +98,9 @@ pub fn allowed_labels() -> Vec<String> {
 /// Color (6-hex, no `#`) and description used to *create* an allow-listed label
 /// in a repo that doesn't have it yet (see `ensure_labels_exist`). `gh issue
 /// edit --add-label` fails outright on a label the repo has never defined, so a
-/// fresh repo could never be handed to an orchestrator from the issues view
-/// without this. Kept in lockstep with `ALLOWED_LABELS` (a test asserts every
-/// allowed label has a spec). `agent-managed`'s color/description match the
-/// orchestrator template's convention so a loomux-created label is
-/// indistinguishable from one the orchestrator itself would create.
+/// fresh repo could never receive the label from the issues view without this.
+/// Kept in lockstep with `FIXED_LABELS` (a test asserts every allowed label has
+/// a spec).
 fn label_spec(name: &str) -> Option<(&'static str, &'static str)> {
     match name {
         "agent-managed" => Some(("5319e7", "Managed by a loomux orchestrator")),
@@ -367,9 +361,8 @@ fn gh_auth_status_sync() -> Result<GhAuth, String> {
 }
 
 /// List open issues for the pane's repo (first page, up to 50). Labels are
-/// returned verbatim; matching/highlighting happens client-side (the
-/// orchestrator note warns `--label` server-side filtering silently misses
-/// issues that carry the label).
+/// returned verbatim; matching/highlighting happens client-side, because
+/// `--label` server-side filtering silently misses issues that carry the label.
 #[tauri::command]
 pub async fn gh_issue_list(repo: String) -> Result<Vec<GhIssue>, String> {
     run_blocking(move || gh_issue_list_sync(repo)).await
@@ -449,33 +442,20 @@ fn gh_issue_set_labels_sync(
 
 /// The label vocabulary the issues view may write for a repo (#778).
 ///
-/// Exists because the veto label's spelling is repo-configurable and the
-/// frontend must not guess it: before this, `issuesmodel.ts` held
-/// `AGENT_HOLD = "agent-hold"` as a literal, so a repo that renamed the veto got
-/// a strike button writing a label its own poller ignored. The frontend now
-/// *asks* rather than knowing, and what it is told is the same value
-/// [`allowed_labels`] validates the write against — one resolution, so the
-/// button and the allow-list cannot disagree.
+/// The frontend *asks* for these spellings rather than hard-coding them. The
+/// `hold` value is the same one [`allowed_labels`] validates the write against,
+/// so the strike button and the allow-list cannot disagree.
 ///
-/// Read-only and free: it opens the repo's `.loomux/workflow.yml` and parses it,
-/// spawning no `gh` at all. Off-thread anyway (#716), because a file read on the
-/// paint thread is still a file read.
-/// **Only `hold` is repo-resolved, and that asymmetry is the honest state of the
-/// world, not an oversight.** `intake.labels.ready`/`investigate`/`owned`/
-/// `prototype` are parsed and stored but not yet honored anywhere (#382 P2 — the
-/// gap is uniform: renaming them simply does not work), so reporting a
-/// configured spelling for them here would advertise a configurability nothing
-/// implements — the exact defect this struct exists to fix, pointed the other
-/// way. They are reported as the built-ins that `FIXED_LABELS` actually allows,
-/// and they start being repo-resolved on the day #382 P2 lands, in one place.
+/// Read-only and free: it spawns no `gh` and reads no file. Every value is a
+/// built-in spelling that `FIXED_LABELS` and [`hold_label`] allow. The command
+/// is still async over `run_blocking` (#716), like every command here.
 #[derive(Serialize, PartialEq, Debug)]
 pub struct GhLabelVocabulary {
-    /// "Build this" — the go signal. Built-in; see the note above.
+    /// "Build this" — the go signal.
     pub ready: String,
-    /// "Look, don't build." Built-in; see the note above.
+    /// "Look, don't build."
     pub investigate: String,
-    /// The human's veto (#778) — `agent-hold` unless this repo renamed it. The
-    /// one field here that is genuinely resolved from the repo's config.
+    /// The human's veto (#778) — `agent-hold`.
     pub hold: String,
 }
 
@@ -485,7 +465,7 @@ pub async fn gh_label_vocabulary(repo: String) -> GhLabelVocabulary {
     run_blocking(move || Ok(gh_label_vocabulary_sync())).await.unwrap_or_else(|_| gh_label_vocabulary_sync())
 }
 
-#[doc(hidden)] // pub for integration tests: resolve a vocabulary without a Tauri runtime
+#[doc(hidden)] // pub for integration tests: read the vocabulary without a Tauri runtime
 pub fn gh_label_vocabulary_sync() -> GhLabelVocabulary {
     GhLabelVocabulary {
         ready: "agent-ready".to_string(),
@@ -666,7 +646,7 @@ where
 /// [`allowed_labels`]. Takes the set rather than reading the const so the
 /// resolution happens once per call at the command boundary, and so this stays a
 /// pure function a unit test can drive with any vocabulary.
-#[doc(hidden)] // pub for integration tests: #2663 drives this against a real group
+#[doc(hidden)] // pub for integration tests
 pub fn validate_labels(allowed: &[String], labels: &[String]) -> Result<(), String> {
     for l in labels {
         if !allowed.iter().any(|a| a == l) {
@@ -815,19 +795,10 @@ fn comment_args(kind: &str, number: u64, body: &str) -> Vec<String> {
 }
 
 /// The whole non-spawning half of posting a comment: reject an empty body, then
-/// build the argv. Shared by this file's two `#[tauri::command]` wrappers and by
-/// the MCP orchestration path (`OrchRegistry::post_issue_comment`, #2815), so the
-/// empty-body guard and the discrete-`--body` shape have one definition rather
-/// than one per caller.
-///
-/// **The spawn is deliberately NOT shared.** `OrchRegistry::gh_capture` is "the one
-/// place the backend spawns `gh`" (#791) and the only one carrying
-/// `capture_with_timeout`'s bound; this file's [`run_gh`] is the unbounded
-/// webview-request path. An MCP tool routed through `run_gh` would put a second,
-/// unbounded `gh` spawn on an agent's request path — the exact shape #791 folded
-/// away, whose failure mode was a wedged MCP turn with no error — so the registry
-/// takes THIS function's argv and spawns it through its own bounded helper.
-#[doc(hidden)] // pub for the MCP orchestration path and integration tests
+/// build the argv. Shared by this file's two `#[tauri::command]` wrappers, so
+/// the empty-body guard and the discrete-`--body` shape have one definition
+/// rather than one per caller.
+#[doc(hidden)] // pub for integration tests
 pub fn comment_argv(kind: &str, number: u64, body: &str) -> Result<Vec<String>, String> {
     reject_empty_comment(body)?;
     Ok(comment_args(kind, number, body))
@@ -848,20 +819,18 @@ pub fn reject_empty_comment(body: &str) -> Result<(), String> {
 /// `gh <kind> comment <n> --body-file <path>`: the same comment, with the text
 /// read from a FILE instead of an argument.
 ///
-/// **Why the MCP path needs this and the webview path does not.** A command line
-/// is a bounded, escaped channel and a plan is neither small nor quotable.
-/// Windows caps a whole command line at 32,767 characters, so a `--body` argv
-/// silently ceilings a plan at roughly that — plan-2332's was 21,610, close
-/// enough that the ceiling is a real limit rather than a theoretical one. Worse,
-/// Rust's `Command` REFUSES outright to pass an argument it cannot safely escape
-/// to a `.cmd`/`.bat` (the CVE-2024-24576 hardening), returning "batch file
+/// **Why a file helps with a long body.** A command line is a bounded, escaped
+/// channel. Windows caps a whole command line at 32,767 characters, so a
+/// `--body` argv silently ceilings a long text at roughly that. Worse, Rust's
+/// `Command` REFUSES outright to pass an argument it cannot safely escape to a
+/// `.cmd`/`.bat` (the CVE-2024-24576 hardening), returning "batch file
 /// arguments are invalid" — so on a host where `gh` resolves to a batch shim, a
-/// multi-line plan fails on the argv before `gh` ever runs. A file has neither
+/// multi-line body fails on the argv before `gh` ever runs. A file has neither
 /// property: only the short path travels as an argument.
 ///
-/// The path is built by the caller inside the group's own state directory, never
-/// from anything the caller passing the body can influence.
-#[doc(hidden)] // pub for the MCP orchestration path and integration tests
+/// The caller must build the path itself, never from anything the body's author
+/// can influence.
+#[doc(hidden)] // pub for integration tests
 pub fn comment_file_argv(kind: &str, number: u64, body_file: &str) -> Vec<String> {
     vec![
         kind.into(),
@@ -873,23 +842,21 @@ pub fn comment_file_argv(kind: &str, number: u64, body_file: &str) -> Vec<String
 }
 
 /// The comment URL `gh <kind> comment` printed, or `None` if the last line it
-/// printed is not a URL at all (#3061 residual 4).
+/// printed is not a URL at all (#3061).
 ///
-/// **The claim this closes.** `post_issue_comment` takes the final non-empty
-/// line of `gh`'s stdout and hands it back as "the comment's URL", and until
-/// this there was nothing between that line and an agent quoting it into a
-/// report. Taking the LAST line already defends against a banner printed
-/// BEFORE the URL; it defends against nothing printed after one, and against a
-/// `gh` that printed no URL at all — in which case the empty string was
-/// returned as though it were an address.
+/// **The claim this closes.** The comment's URL is the final non-empty line of
+/// `gh`'s stdout. Taking the LAST line already defends against a banner printed
+/// BEFORE the URL. It does not defend against a `gh` that printed no URL at
+/// all, so this function checks that the line is a URL before it is returned as
+/// an address.
 ///
 /// **What is checked, and why it is not more.** An absolute `http`/`https` URL
 /// with a non-empty host and no internal whitespace. Deliberately NOT
 /// `#issuecomment-`, which is what github.com happens to render: GitHub
 /// Enterprise is a different host, `gh`'s output shape is not a documented
-/// contract, and this repo's own `echoing_gh` fixture prints a URL without that
-/// fragment — a check that failed on the harness would be a check calibrated to
-/// one deployment rather than to the property.
+/// contract, and a test fixture may print a URL without that fragment — a check
+/// that failed on the fixture would be calibrated to one deployment rather than
+/// to the property.
 ///
 /// **The residual, stated rather than implied**: a future `gh` that printed a
 /// documentation link AFTER the comment URL would satisfy this, because a
@@ -1176,8 +1143,7 @@ mod tests {
         assert!(err.contains("empty comment"), "got: {err}");
     }
 
-    /// The default vocabulary — what `allowed_labels` resolves to for a repo
-    /// with no workflow file, and what every pre-#778 caller effectively used.
+    /// The default vocabulary — what `allowed_labels` returns.
     fn default_allowed() -> Vec<String> {
         allowed_labels()
     }
@@ -1190,14 +1156,14 @@ mod tests {
             assert!(validate_labels(&allowed, &[ok.to_string()]).is_ok(), "{ok}");
         }
         // The #778 veto label is writable from the issues view: it is the human's
-        // one-click hold gesture under full autonomy, so a rejection here would
-        // leave the consent boundary with no UI at all.
+        // one-click hold gesture, so a rejection here would leave the veto with
+        // no UI at all.
         assert!(validate_labels(&allowed, &["agent-hold".to_string()]).is_ok());
         // A plausible-but-wrong label (the plan's misspelling) is rejected — it
         // isn't the real repo label, so writing it would fail at gh anyway.
         assert!(validate_labels(&allowed, &["agent-investigate".to_string()]).is_err());
         // Near-misses of the hold label are still rejected: only the exact
-        // spelling the poller and the contract use may be written.
+        // spelling may be written.
         assert!(validate_labels(&allowed, &["human-only".to_string()]).is_err());
         assert!(validate_labels(&allowed, &["agent-held".to_string()]).is_err());
         // Arbitrary labels are rejected outright.
@@ -1206,10 +1172,9 @@ mod tests {
         assert!(validate_labels(&allowed, &["agent-ready".into(), "wontfix".into()]).is_err());
     }
 
-    /// **The allow-list is still an allow-list once the hold spelling is
-    /// repo-resolved (#778).** Widening it to "any label the frontend sends" is
-    /// the failure this whole module's trust boundary exists to prevent, and
-    /// "resolve a value from config" is one refactor away from it — so the
+    /// **The allow-list stays an allow-list when the hold spelling differs from
+    /// the default (#778).** Widening it to "any label the frontend sends" is the
+    /// failure this whole module's trust boundary exists to prevent, so the
     /// closed-ness is pinned directly, against a vocabulary that is NOT the
     /// default.
     #[test]
@@ -1218,10 +1183,8 @@ mod tests {
             FIXED_LABELS.iter().map(|s| s.to_string()).chain(["do-not-touch".to_string()]).collect();
 
         assert!(validate_labels(&renamed, &["do-not-touch".to_string()]).is_ok());
-        // The BUILT-IN spelling is not silently kept alongside the rename: the
-        // poller honors the repo's spelling and `agent-hold` "then means
-        // nothing", so writing it from the UI would be a no-op veto — the exact
-        // silent failure the rename support exists to prevent.
+        // The built-in spelling is not kept alongside a different one: the set
+        // holds exactly one hold label.
         assert!(validate_labels(&renamed, &["agent-hold".to_string()]).is_err());
         // Everything else stays shut: no wildcard, no prefix rule, no "any label
         // that looks like a hold".
@@ -1231,16 +1194,14 @@ mod tests {
                 "{nope} must not be writable"
             );
         }
-        // And the three fixed signals are unaffected by a rename.
+        // And the three fixed signals are unaffected by the hold spelling.
         for fixed in FIXED_LABELS {
             assert!(validate_labels(&renamed, &[fixed.to_string()]).is_ok(), "{fixed}");
         }
     }
 
-    /// A repo with no workflow file (and one whose file is unreadable) resolves
-    /// to the built-in veto, so the default install is byte-identical to the
-    /// pre-#778 four-label set. The fallback direction matters: failing closed
-    /// here would remove the veto gesture over an unrelated typo in the file.
+    /// The hold label is the built-in `agent-hold`, so the allowed set is the
+    /// three fixed signals plus that veto.
     #[test]
     fn a_repo_without_a_workflow_file_gets_the_builtin_hold_label() {
         assert_eq!(hold_label(), "agent-hold");
@@ -1276,8 +1237,8 @@ mod tests {
         // ensure_labels_exist relies on this: a validated (allow-listed) label
         // must always have a color/description to create it with, or a fresh
         // repo could accept the label past validation yet fail to create it.
-        // Asked of `label_spec_for`, because the hold entry's name is now
-        // repo-resolved and `label_spec` alone can no longer answer for it.
+        // Asked of `label_spec_for`, because `label_spec` alone does not cover
+        // the hold label.
         let repo = "C:/nonexistent-repo-with-no-workflow";
         for l in default_allowed() {
             let spec = label_spec_for(&l);
@@ -1290,21 +1251,19 @@ mod tests {
             );
             assert!(!desc.is_empty(), "{l} has empty description");
         }
-        // agent-managed keeps the orchestrator template's exact convention so a
-        // loomux-created label matches one the orchestrator would create.
+        // agent-managed keeps its exact color and description.
         assert_eq!(
             label_spec("agent-managed"),
             Some(("5319e7", "Managed by a loomux orchestrator"))
         );
         // The veto (#778) is created RED, and its description states the rule it
         // enforces: a repo that has never seen the label gets one whose meaning is
-        // legible on GitHub without reading the orchestrator contract.
+        // legible on GitHub without any other context.
         let red = Some(("b60205", "Held by the human — full-autonomy agents must not start this"));
         assert_eq!(label_spec_for("agent-hold"), red);
         // Non-allow-listed names have no spec (defense in depth vs. arbitrary
-        // label creation) — including a would-be hold spelling this repo did not
-        // declare, which is what stops `label_spec_for` from being a create
-        // permit for any label at all.
+        // label creation) — including a would-be hold spelling, which is what
+        // stops `label_spec_for` from being a create permit for any label at all.
         assert!(label_spec_for("bug").is_none());
         assert!(label_spec_for("do-not-touch").is_none());
         assert!(label_spec("agent-hold").is_none(), "the literal is no longer a fixed spec");
@@ -1380,9 +1339,9 @@ mod tests {
 
     /// Build a runner from a closure and a shared call-log. The closure sees the
     /// The spec lookup these ensure-flow tests pass: the fixed table plus the
-    /// built-in veto, i.e. what `label_spec_for` resolves to for a repo with no
-    /// workflow file. Keeps the flow tests about the FLOW (list, create, error
-    /// handling) rather than about label resolution, which its own tests cover.
+    /// built-in veto, i.e. what `label_spec_for` returns. Keeps the flow tests
+    /// about the FLOW (list, create, error handling) rather than about the spec
+    /// table, which its own tests cover.
     fn builtin_spec(name: &str) -> Option<(&'static str, &'static str)> {
         label_spec_for(name)
     }
@@ -1437,7 +1396,7 @@ mod tests {
 
     #[test]
     fn ensure_proceeds_when_list_fails_and_label_exists() {
-        // The regression the reviewer flagged: a transient `gh label list`
+        // Regression guard: a transient `gh label list`
         // failure must not abort a toggle on a repo that already has the label.
         // List blips; the fallback create returns "already exists" → success.
         let calls = std::cell::RefCell::new(Vec::new());
@@ -1485,13 +1444,12 @@ mod tests {
         assert!(err.contains("agent-managed"), "got: {err}");
     }
 
-    /// **A renamed veto must be CREATABLE, not just writable.** `gh issue edit
-    /// --add-label` fails outright on a label the repo has never defined, so a
-    /// repo that renamed the hold and has never applied it would see its
-    /// one-click veto fail on first use — the silent-veto failure again, one
-    /// layer down from the allow-list. The spec lookup is repo-resolved for
-    /// exactly this, and the created label keeps the red/meaning-stating spec
-    /// under whatever name the repo chose.
+    /// **A differently named veto must be CREATABLE, not just writable.** `gh
+    /// issue edit --add-label` fails outright on a label the repo has never
+    /// defined, so a hold label the repo has never applied would fail on first
+    /// use — one layer down from the allow-list. `ensure_labels_with` takes the
+    /// spec lookup as a parameter, and the created label keeps the
+    /// red/meaning-stating spec under whatever name that lookup accepts.
     #[test]
     fn a_renamed_hold_label_is_created_with_the_veto_spec() {
         let calls = std::cell::RefCell::new(Vec::new());
@@ -1502,7 +1460,7 @@ mod tests {
                 Ok(String::new())
             }
         });
-        // The spec lookup a repo declaring `hold: do-not-touch` would produce.
+        // A spec lookup that also accepts `do-not-touch` as the veto.
         let spec = |name: &str| {
             label_spec(name).or_else(|| {
                 (name == "do-not-touch")
@@ -1611,9 +1569,7 @@ mod tests {
         // module only. It is the whole gh-on-the-GUI-thread surface because the
         // two spawn entry points here (`gh_output`, `run_gh`) are private to
         // this module, so no command elsewhere can reach a `gh` spawn through
-        // them; the crate's other `gh` spawns (`orchestration`'s `gh_capture`,
-        // `mqdriver`'s `ProcessRunner::gh`) run on the poll thread, not a
-        // command.
+        // them.
         //
         // Split so the literal never appears as a whole line in this file —
         // otherwise the scan would find its own source and mis-report.
@@ -1681,10 +1637,9 @@ mod tests {
             "gh_issue_list",
             "gh_issue_set_labels",
             "gh_issue_view",
-            // #778: reads the repo's workflow file rather than spawning `gh`,
-            // and is still async over `run_blocking` — a file read on the paint
-            // thread is the same freeze in miniature, and the module's rule is
-            // about the thread, not about which subprocess is involved.
+            // #778: spawns no `gh`, and is still async over `run_blocking` — the
+            // module's rule is about the thread, not about which subprocess is
+            // involved.
             "gh_label_vocabulary",
             "gh_pr_comment",
             "gh_pr_list",

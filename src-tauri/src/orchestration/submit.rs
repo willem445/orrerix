@@ -1,10 +1,6 @@
 //! Pasting and submitting a delivery, and confirming it landed: the outcome
 //! record, pane readiness, prompt-submit records and confirmation state.
 //! Design note: `docs/design/pty-input-path.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `lock_safe`
-//! (`crate::obs`). IO: fs. Sibling files it calls: `grouppath.rs`, `tier1.rs`.
 
 use super::*;
 /// Output growth (bytes) within the window that counts as a landed submit.
@@ -64,12 +60,10 @@ pub struct DeliveryOutcome {
     /// Unix-ms the final Enter was sent — the reference point for deciding
     /// whether a human has since typed into the pane.
     pub(in crate::orchestration) submit_sent_ms: u64,
-    /// Production bug fix (PR #329 round 7): the delivery's `from` (the
-    /// `deliver_prompt` caller — [`brand::AUDIT_ACTOR`] for every compact-nudge notice,
-    /// `"human"` for a message typed through loomux's UI, an agent id for a
-    /// forwarded `message_orchestrator`). See `AgentEntry::compact_
-    /// inference_guard_until_ms`'s doc for why this specific distinction
-    /// matters.
+    /// The delivery's `from` (the `deliver_prompt` caller —
+    /// [`brand::AUDIT_ACTOR`] for a loomux-written notice, `"human"` for a
+    /// message typed through loomux's UI, an agent id for a channel message
+    /// forwarded from a peer).
     pub(in crate::orchestration) from: String,
     /// #813 round 2: the text this delivery left sitting in the pane's box, for
     /// readers that must ask **whether our own text is still there** — a
@@ -425,8 +419,8 @@ impl ConfirmSource {
 /// the old confirmed/unconfirmed binary. `Pending` is the state the round-1
 /// design didn't have a name for: no evidence yet, which for a prompt queued
 /// into a busy pane is the NORMAL, CORRECT state, potentially for a long
-/// time, not a failure. Only `Failed` should ever draw the orchestrator's
-/// unconfirmed notice — never `Pending`.
+/// time, not a failure. Only `Failed` should ever draw the unconfirmed
+/// notice — never `Pending`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryConfirmState {
     Confirmed,

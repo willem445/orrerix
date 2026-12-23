@@ -1,6 +1,6 @@
-//! The pure discovery core of `src-tauri/src/sessions.rs` (#888 slice A4,
-//! batch 14) — locating a CLI's session store, reading one session's record out
-//! of it, and resolving a session's own recorded working directory by id.
+//! The pure discovery core of `src-tauri/src/sessions.rs` — locating a CLI's
+//! session store, reading one session's record out of it, and resolving a
+//! session's own recorded working directory by id.
 //!
 //! Claude Code:    `~/.claude/projects/<encoded-path>/<uuid>.jsonl`
 //! Copilot CLI:    `~/.copilot/session-state/<uuid>/workspace.yaml`
@@ -34,18 +34,21 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// Detect loomux orchestration signatures in a transcript message. Kickoffs
-/// name the role and group; `[orrerix]` notices (worker reports, exit
-/// notices, board edits) are only ever typed into orchestrator panes.
+/// Detect the signature of a pre-removal agent-group session in a transcript
+/// message. This decodes OLD session rows only: the removed orchestrator,
+/// worker and reviewer panes named their role and group in a kickoff, and
+/// `[orrerix]` notices were only ever typed into orchestrator panes. The
+/// phrases below are data compatibility with those recorded transcripts.
 ///
 /// **This is the one group id in the codebase whose source is agent-writable**
 /// (#904). A transcript is a file the agent CLI writes from the agent's own
 /// conversation, so any text an agent emits can contain the kickoff phrase and
 /// choose what follows it. The scraped id then travels: `Parsed.orch_gid` →
-/// persisted `IndexEntry` → `SessionInfo.orch_group` → the frontend → back in
-/// as `resume_orch_session(group_hint)`, which joins it onto the orchestration
-/// root. The `take_while` charset below was the *only* thing standing between
-/// that loop and a path traversal, and it is not a specification — so the
+/// persisted `IndexEntry` → `SessionInfo.orch_group` → the frontend, and from
+/// there into any command that takes a group id and joins it onto the
+/// orchestration root. The `take_while` charset below was the *only* thing
+/// standing between that loop and a path traversal, and it is not a
+/// specification — so the
 /// result is now run through [`GroupId::parse`], the one place that decides
 /// what a group id may be. A scrape that fails it reads as "no group", exactly
 /// like a kickoff phrase with nothing after it.
@@ -56,8 +59,8 @@ pub fn detect_orch_signature(text: &str) -> Option<(&'static str, Option<String>
     // string we will write again on the next launch; this one is scraped out
     // of a transcript an agent CLI wrote in the PAST and will never rewrite.
     // Drop the legacy spelling and every session recorded before the flag day
-    // silently loses its orchestration identity — no error, no red, just a
-    // user's group that stops offering to resume.
+    // silently loses its agent-group identity — no error, no red, just a
+    // user's old session that stops being labelled.
     for (before, after, role) in [
         ("the orchestrator of ", " agent group ", "orchestrator"),
         (" worker agent in ", " group ", "worker"),
@@ -130,10 +133,10 @@ pub fn tidy_title(raw: &str, limit: usize) -> String {
     t
 }
 
-/// Pull title/cwd/orchestration-identity out of a session jsonl by scanning
+/// Pull title/cwd/group-identity out of a session jsonl by scanning
 /// its head. Summary lines and the first real (non-meta, non-command) user
 /// prompt are the best title candidates; loomux kickoff/notice signatures
-/// in any early user message identify orchestration sessions.
+/// in any early user message identify sessions of the removed agent groups.
 ///
 /// `pub` for the same reason as [`tidy_title`]: `parse_candidate` stayed
 /// behind and this is how it reads a claude row.
@@ -220,7 +223,7 @@ pub fn yaml_field(text: &str, key: &str) -> Option<String> {
 }
 
 /// Root of copilot's per-session state, honoring `COPILOT_HOME` so tests and
-/// the orchestration spawn/trust paths agree on where copilot keeps its
+/// the spawn and trust paths agree on where copilot keeps its
 /// files. `COPILOT_HOME` names the `.copilot` directory itself (matching
 /// `pre_trust_copilot_folder`), under which sessions live in `session-state`.
 pub fn copilot_session_state_root() -> Option<PathBuf> {
@@ -809,11 +812,11 @@ pub struct PiSessionHead {
     pub title: String,
     /// The header's `cwd`, or empty.
     pub cwd: String,
-    /// Orchestration role + group scraped from a kickoff or notice.
+    /// Old agent-group role + group scraped from a kickoff or notice.
     pub orch: Option<(String, Option<String>)>,
 }
 
-/// Pull id/title/cwd/orchestration-identity out of a pi session jsonl by scanning
+/// Pull id/title/cwd/group-identity out of a pi session jsonl by scanning
 /// its head — the pi counterpart of [`scan_claude_jsonl`], and deliberately not
 /// a generalisation of it: the two formats agree on the ONE sub-object this
 /// needs (`message.content`, a string or an array of `{type:"text",text}`
@@ -1258,7 +1261,7 @@ pub fn bounded_first_line(path: &Path, cap: u64) -> Option<String> {
 pub const CODEX_SESSION_HEADER_MAX_BYTES: u64 = 64 * 1024;
 
 /// How much of a codex rollout [`scan_codex_jsonl`] will read in total while
-/// looking for a title, a cwd and an orchestration signature.
+/// looking for a title, a cwd and an old agent-group signature.
 ///
 /// **A LINE BUDGET IS NOT A SIZE BUDGET** (#2515 C2 review round 1, premortem
 /// 2). The scan below reads the first 60 lines, and 60 was the whole of the
@@ -1550,7 +1553,7 @@ pub struct CodexSessionHead {
     pub title: String,
     /// The header's `payload.cwd`, or empty.
     pub cwd: String,
-    /// Orchestration role + group scraped from a kickoff or notice.
+    /// Old agent-group role + group scraped from a kickoff or notice.
     pub orch: Option<(String, Option<String>)>,
 }
 
@@ -1580,7 +1583,7 @@ fn codex_content_text(content: &Value) -> Option<String> {
     })
 }
 
-/// Pull id/title/cwd/orchestration-identity out of a codex rollout by scanning
+/// Pull id/title/cwd/group-identity out of a codex rollout by scanning
 /// its head -- the codex counterpart of [`scan_pi_jsonl`] and, like it,
 /// deliberately not a generalisation of either sibling. The three formats agree
 /// on nothing structural: claude tags each line with a top-level
@@ -1687,7 +1690,7 @@ pub fn scan_codex_jsonl(path: &Path) -> CodexSessionHead {
 ///
 /// Three states rather than an `Option`, and it is the third that earns the
 /// type: several panes in one group routinely share a directory (the
-/// orchestrator, a reviewer, any worker without its own worktree), so "two
+/// several panes on one repository), so "two
 /// rollouts appeared under this cwd and neither is distinguishable" is a real
 /// and recurring answer that must never collapse into "here is one of them".
 /// Deliberately the same shape as `opencodedb::Identified`, which the one
@@ -1800,6 +1803,9 @@ pub fn newest_new_codex_session(
 
 #[cfg(test)]
 mod orch_signature_tests {
+    // The fixtures below are pre-removal session rows: the kickoff and notice
+    // text that the removed orchestrator, worker and reviewer panes recorded.
+    // They stay as data so old sessions keep their label.
     use super::detect_orch_signature;
 
     #[test]
@@ -1861,9 +1867,9 @@ mod orch_signature_tests {
 
     #[test]
     fn loomux_notices_identify_orchestrators_without_group() {
-        // Reports/exit notices are only ever typed into orchestrator panes;
-        // this is how pre-session-tracking orchestrator sessions (whose
-        // kickoff may even have been lost) are still identified.
+        // Notices were only ever typed into orchestrator panes (a removed
+        // pane class); this is how old orchestrator sessions whose kickoff
+        // may even have been lost are still identified.
         let (role, gid) = detect_orch_signature("[orrerix] w-2 reports progress: ready").unwrap();
         assert_eq!(role, "orchestrator");
         assert!(gid.is_none());
@@ -1898,8 +1904,7 @@ mod resume_store_tests {
     }
 
     /// Per-test scratch dir under the OS temp root: std-based, no `tempfile`
-    /// (deliberately, for this PR's new tests — matches the pattern
-    /// `tests/workflowfile.rs`/`tests/lessonsfile.rs` already use), keyed by
+    /// (deliberately — see the getrandom note in `Cargo.toml`), keyed by
     /// a tag plus this process's id so parallel test runs never collide.
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("loomux-sessions-test-{tag}-{}", std::process::id()));

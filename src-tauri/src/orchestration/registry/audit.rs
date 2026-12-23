@@ -1,8 +1,7 @@
-//! The audit log and the records of what an agent said: appending
-//! (`audit`), reading it back whole or windowed (`audit_log*`), the MCP
-//! poll-read limit, the state-write note and the directive ledger
-//! (`note_directive`), as an `impl OrchRegistry` block (#3498). The designs
-//! are `docs/design/orchestration.md` and
+//! The audit log: appending (`audit`), reading a window of it back
+//! (`audit_log_windowed`), and the poll-read limit and failure latch
+//! (`poll_read_limit`, `note_poll_read`), as an `impl OrchRegistry` block
+//! (#3498). The designs are `docs/design/orchestration.md` and
 //! `docs/design/crash-observability.md`.
 
 use super::*;
@@ -16,48 +15,26 @@ impl OrchRegistry {
         append_audit(&self.root, group, actor, action, detail);
     }
 
-    /// `audit_log`, plus **whether the `AUDIT_VIEW_LIMIT` window actually cut
-    /// anything** (#579 review NB1).
-    ///
-    /// The viewer never needed this: a timeline showing the most recent 5000
-    /// entries is what it is for. A *derivation* does, and the difference is
-    /// not cosmetic. `front_door_refusals` counts refusals in what it was
-    /// handed and reports `refused_omitted` as the difference between that
-    /// count and what it listed — so on a truncated read it would report
-    /// `refused_omitted: 0` while older refusals had been cut away before it
-    /// ever saw them: a capped list reading as complete, which is the exact
-    /// failure mode #579's own design note names and `.loomux/lessons.md`
-    /// catalogues.
+    /// The most recent window of the group's audit log (up to
+    /// `AUDIT_VIEW_LIMIT` entries), plus **whether that window actually cut
+    /// anything**.
     ///
     /// Reported by the reader that KNOWS, rather than inferred downstream from
     /// `entries.len() == AUDIT_VIEW_LIMIT`: a log holding exactly the cap was
-    /// not truncated, and a derivation that called that "truncated" would cry
-    /// wolf on a boundary it has no way to resolve. Same job as #569's
-    /// `PauseSuppression::window_start_seen` — say when the scan ran off the
-    /// start of its own timeline — with an exact signal available here because
-    /// this is where the cut happens.
+    /// not truncated, and a caller that called that "truncated" would cry wolf
+    /// on a boundary it has no way to resolve. A list capped by the window must
+    /// not read as the complete log.
     ///
-    /// **Fails soft (#3469).** This is polled — by the viewer in follow mode
-    /// and by the derivations on their edges — so a read the allocator refuses
+    /// **Fails soft (#3469).** This is polled, so a read the allocator refuses
     /// must cost one tick, not the process. [`Self::try_audit_log_windowed`]
     /// is the fallible read; here its `Err` is reported once
     /// (`poll-read-failed`, see [`Self::note_poll_read`]) and degrades to
     /// **an empty window marked truncated**. `truncated: true` is not a
-    /// fudge: it is this function's existing way of saying "history exists
-    /// that this answer did not see", which is exactly true, so the two
-    /// derivations that honour the flag (`front_door_refusals`,
-    /// `refusal_roster`) read the degrade as a partial window rather than as
-    /// "nothing was ever refused".
-    ///
-    /// **Only those two.** [`Self::audit_log`] drops the flag, so its three
-    /// callers see the degrade as a plain EMPTY timeline (#3493 review N1):
-    /// `resume_group`'s pause-suppression notice is computed from nothing and
-    /// not re-sent (a one-shot edge, so that report is lost for the episode);
-    /// `audit_derived_orphans` reports no audit-derived orphans (the snapshot
-    /// half of `queue_orphans` is unaffected); and the `orch_audit` viewer
-    /// shows an empty log for the tick. The `poll-read-failed` row is the
-    /// record in all three. That is the same flag-dropping those callers
-    /// already did at the 5000-entry cut, now reached on a failed read too.
+    /// fudge: it is this function's way of saying "history exists that this
+    /// answer did not see", which is exactly true, so a caller that honours the
+    /// flag reads the degrade as a partial window rather than as "nothing
+    /// happened". A caller that drops the flag sees a plain EMPTY timeline for
+    /// that tick, and the `poll-read-failed` row is the record.
     pub fn audit_log_windowed(&self, group: &GroupId) -> (Vec<AuditEntry>, bool) {
         let read = self.try_audit_log_windowed(group);
         self.note_poll_read(group, "audit", read.as_ref().map(|_| ()).map_err(String::as_str));

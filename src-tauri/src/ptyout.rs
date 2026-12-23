@@ -38,8 +38,8 @@
 //! WHAT IT DELIBERATELY DOES NOT TOUCH. The rolling output ring
 //! (`PtyManager`'s `OutputBuf`) is still teed on the reader thread the
 //! instant bytes arrive, ahead of any coalescing. Orchestration reads panes
-//! through that ring (attention scan, question detection, `get_output`), so
-//! none of its timing moves.
+//! through that ring (attention scan, question detection), so none of its
+//! timing moves.
 
 /// Minimum spacing between `pty-output` events for ONE pane, in milliseconds.
 ///

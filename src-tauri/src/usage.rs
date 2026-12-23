@@ -752,8 +752,7 @@ pub fn claude_context_window_tokens(model: Option<&str>) -> u64 {
 /// function can, immediately. Monotonically non-decreasing across a growing
 /// transcript (more compactions only ever ADD boundary lines), so comparing a
 /// later count against a baseline captured earlier is a clean "did a NEW
-/// compaction happen since then" signal — see `orchestration::
-/// inferred_compaction_confirmed`, its consumer.
+/// compaction happen since then" signal.
 pub fn compact_boundary_count(text: &str) -> u64 {
     text.lines()
         .filter(|line| {
@@ -1084,7 +1083,7 @@ where
     fold.usage()
 }
 
-/// Read and sum a pi session's usage from the group's own pi store at `dir`
+/// Read and sum a pi session's usage from the pi store directory `dir`
 /// (`crate::orchestration::pi_sessions_in`), parsing the file from byte zero.
 /// `None` when no file in `dir` carries that session id, when it cannot be
 /// opened, or when `session_id` is not a usable path component (#925).
@@ -1254,7 +1253,7 @@ impl CodexFold {
     /// `cost_usd` is a price-table estimate or `None`: codex writes no dollars
     /// at all, and no codex model is in [`price_for`]'s table today, so this is
     /// `None` in practice and the row is tokens-only. That is deliberate --
-    /// inventing an OpenAI price column here would make the group total a guess
+    /// inventing an OpenAI price column here would make the usage total a guess
     /// nobody dated -- and the arm still sets `estimated: true`, which is what
     /// keeps a later priced row honest.
     fn usage(&self) -> SessionUsage {
@@ -1827,8 +1826,8 @@ impl TranscriptCursors {
     /// ([`claude_session_usage_in`], [`pi_session_usage_in`]), same `None`
     /// cases.
     ///
-    /// `root` is the store `kind` names: claude's projects root, or a group's
-    /// pi sessions directory.
+    /// `root` is the store `kind` names: claude's projects root, or a pi
+    /// sessions directory.
     pub fn session_usage(
         &self,
         kind: TranscriptKind,
@@ -1978,7 +1977,7 @@ impl TranscriptCursors {
 // ---------------------------------------------------------------------------
 
 /// Read an OpenCode session's usage from the SQLite store at `db` — the
-/// group's own database, per `OPENCODE_DB` (see `docs/design/opencode.md`).
+/// database that `OPENCODE_DB` names (see `docs/design/opencode.md`).
 ///
 /// `Ok(None)` is "readable store, no such session yet"; `Err` is a degrade the
 /// caller reports as zero usage (`crate::opencodedb::Unavailable`).
@@ -2029,7 +2028,7 @@ pub fn opencode_session_usage(
 /// Bytes read from the END of a transcript or rollout for tail-based context
 /// signals: the current context reading and compaction boundaries relevant to
 /// the pane's current arm state, never the full session history, which can
-/// reach many MB over a long-lived orchestrator. The bound is generous relative
+/// reach many MB over a long-lived session. The bound is generous relative
 /// to a handful of lines, even with a large tool-output turn.
 const TRANSCRIPT_TAIL_READ_BYTES: u64 = 256 * 1024;
 

@@ -305,8 +305,8 @@ would fail tests that have nothing wrong with them.
 So the rule is split:
 
 - every ranked FIELD gets a **distinct** rank. Three rows keep that true, and
-  they are separate tests because two properties in one test means whichever
-  assertion runs first masks the other: `l5_every_lockorder_rank_is_distinct`
+  they are separate tests in `src-tauri/tests/liveness.rs` because two properties in
+  one test means whichever assertion runs first masks the other: `l5_every_lockorder_rank_is_distinct`
   (no two consts share a value), `l5_every_lockorder_const_names_a_lock_that_still_exists`
   (a const still names a real lock), and `l5_every_lockorder_const_is_applied_to_its_field`
   — the one that makes "this field carries this rank" a claim a build can fail.

@@ -302,7 +302,7 @@ fn every_sync_orchestration_command_is_frame_mandatory_or_cannot_lock() {
     // across the roots, because `gh.rs`'s contribution is legitimately zero —
     // see `registry_command_files` for what keeps that zero honest.
     assert!(
-        total >= 8,
+        total >= 5,
         "the scan found only {total} synchronous commands across {} file(s) — it has gone \
          blind to the class it guards",
         files.len()

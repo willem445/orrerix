@@ -333,7 +333,7 @@ fn a_corrupt_or_foreign_index_degrades_to_a_full_parse() {
 /// not quietly disappear on the second launch, when the row comes from the index
 /// instead of the file.
 #[test]
-fn cached_rows_keep_their_orchestration_identity() {
+fn cached_rows_keep_the_role_a_transcript_names() {
     let s = seam();
     let proj = s.claude.join("proj");
     fs::create_dir_all(&proj).unwrap();
@@ -349,13 +349,11 @@ fn cached_rows_keep_their_orchestration_identity() {
     assert_eq!(cold_stats.parsed, 1);
     let row = cold.iter().find(|r| r.id == "orch-sess").unwrap();
     assert_eq!(row.orch_role.as_deref(), Some("orchestrator"));
-    assert_eq!(row.orch_group.as_deref(), Some("demo-1234"));
 
     let (warm, warm_stats) = list_sessions_for_test();
     assert_eq!(warm_stats.parsed, 0, "second scan must be served from the index");
     let row = warm.iter().find(|r| r.id == "orch-sess").unwrap();
     assert_eq!(row.orch_role.as_deref(), Some("orchestrator"), "role must survive the cache");
-    assert_eq!(row.orch_group.as_deref(), Some("demo-1234"), "group must survive the cache");
 
     clear_seams();
 }

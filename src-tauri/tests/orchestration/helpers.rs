@@ -241,3 +241,20 @@ static CAPTURE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) fn capture_lock() -> std::sync::MutexGuard<'static, ()> {
     CAPTURE_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A registry rooted in a fresh temp directory, with a fake MCP port so a solo
+/// pane can mint its token. Nothing here starts a thread or touches the user's
+/// own data directory, and no CLI is ever spawned.
+pub(crate) fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(dir.path().to_path_buf());
+    reg.set_port(45999);
+    (reg, dir)
+}
+
+/// A second registry over the same state root: a restart of the app.
+pub(crate) fn relaunch_registry(dir: &Path) -> OrchRegistry {
+    let reg = OrchRegistry::new(dir.to_path_buf());
+    reg.set_port(45999);
+    reg
+}

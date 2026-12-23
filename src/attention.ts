@@ -5,7 +5,6 @@
 
 /** Reasons the backend attention scan emits (see the Rust `AttentionItem`). */
 export type AttentionReason =
-  | "held-dialog"
   | "blocked"
   | "provider-limit"
   | "dialog"
@@ -18,18 +17,12 @@ export type AttentionReason =
 export interface AttentionPresentation {
   /** Short glyph+word label shown in the header chip / dock chip tooltip. */
   label: string;
-  /** `held-dialog`, `blocked`, `provider-limit`, `dialog` and `stranded` are the
-   *  urgent
+  /** `blocked`, `provider-limit`, `dialog` and `stranded` are the urgent
    *  ones — callers tint them red rather than amber. */
   urgent: boolean;
 }
 
 const LABELS: Record<string, string> = {
-  // #946 Q4 / #1091 slice H: a blocking dialog holding the orchestrator's
-  // own delivery pipe — the belt for CLIs the AskUserQuestion deny can't
-  // reach. Outranks `blocked` (see the Rust `attention_tick` doc) because it
-  // strands every OTHER agent's report too, not just this pane's own status.
-  "held-dialog": "⛔ held on a dialog",
   blocked: "⚠ blocked",
   // #2811 S5a: the account behind this pane's model is out of budget and its
   // CLI is parked on the provider's own refusal. Urgent, and the only URGENT
@@ -46,9 +39,8 @@ const LABELS: Record<string, string> = {
   // Ranked with `stranded` in `attention_tick` — pi waits on stdin
   // indefinitely, so the pane will not un-wedge itself and every delivery
   // behind it waits too — and one rung under `provider-limit`, the only wedge
-  // here nothing done IN the terminal clears at all. Distinct from
-  // `held-dialog` (the orchestrator's own delivery pipe being held); this is
-  // the pane's own dialog, answered through the pane.
+  // here nothing done IN the terminal clears at all. This is the pane's own
+  // dialog, answered through the pane.
   dialog: "⛔ dialog",
   // #496 PR-C: a delivered prompt that was never submitted. Distinct from
   // `waiting` on purpose — a waiting pane is asking something and will keep
@@ -56,8 +48,7 @@ const LABELS: Record<string, string> = {
   stranded: "⚠ stuck prompt",
   waiting: "⚠ waiting",
   report: "✓ reported",
-  // #1091 slice D: a pending `ask_human` row this pane (orchestrator-only
-  // today) is waiting on. Amber like `gate`, not urgent — it's a decision on
+  // #1091 slice D: a pending `ask_human` row this pane is waiting on. Amber like `gate`, not urgent — it's a decision on
   // the human's own pace, not a wedged pane.
   question: "❓ question",
   gate: "⚑ your call",
@@ -73,7 +64,6 @@ export const KNOWN_ATTENTION_REASONS: readonly string[] = Object.keys(LABELS);
  *  and will not un-stick itself. Kept as a set so adding a reason is one edit
  *  — `tabroute.ts` mirrors this rule (see its note on why it can't import). */
 const URGENT: ReadonlySet<string> = new Set([
-  "held-dialog",
   "blocked",
   "provider-limit",
   "dialog",

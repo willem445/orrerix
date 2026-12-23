@@ -93,48 +93,33 @@ export const ghIssueCreate = (
 ): Promise<GhCreated> => invoke("gh_issue_create", { repo, title, body });
 
 /** The label vocabulary this repo's issues view may write (#778). `ready` and
- *  `investigate` are the built-in go-signals; `hold` is the veto, resolved from
- *  the repo's own workflow file — ask, never assume, because a repo can
- *  rename it and a guessed spelling is a veto that silently does nothing. */
+ *  `investigate` are the built-in go-signals; `hold` is the veto, named by
+ *  the backend — ask, never assume, so the spelling the button writes is the
+ *  one the backend allow-list accepts. */
 export interface GhLabelVocabulary {
   ready: string;
   investigate: string;
   hold: string;
 }
 
-/** Resolve the writable label vocabulary for `repo`, scoped to `group` when
- *  the calling pane has one (#2663). Spawns no `gh`, so it is cheap enough to
- *  call on every repo change.
- *
- *  `group` is the pane's own board group id, or null for a plain pane.
- *  A group's veto spelling is the one IT is running (`guardrails.intake.hold`,
- *  what its poller watches), which can differ from what the repo's default
- *  workflow file declares once the group has applied a named workflow. Null is
- *  the repo resolution, unchanged. */
-export const ghLabelVocabulary = (
-  repo: string,
-  group: string | null
-): Promise<GhLabelVocabulary> => invoke("gh_label_vocabulary", { repo, group });
+/** Resolve the writable label vocabulary for `repo`. Spawns no `gh`, so it is
+ *  cheap enough to call on every repo change. */
+export const ghLabelVocabulary = (repo: string): Promise<GhLabelVocabulary> =>
+  invoke("gh_label_vocabulary", { repo });
 
 /** Add and/or remove labels on issue `number`. The backend validates every
- *  label against the allow-list it resolves for this repo and `group` — the
- *  three fixed signals (agent-ready / agent-investigation / agent-managed) plus
- *  the resolved `hold` spelling — and rejects anything else, so a malformed
- *  call fails loudly rather than attaching an arbitrary label. The veto (#778)
- *  is writable from here because applying it IS the veto gesture; pass the
- *  spelling `ghLabelVocabulary` returned, not a literal.
- *
- *  `group` must be the SAME value the `ghLabelVocabulary` call used (#2663):
- *  the button and the allow-list are one resolution only while both are asked
- *  the same question. */
+ *  label against its allow-list — the three fixed signals (agent-ready /
+ *  agent-investigation / agent-managed) plus the `hold` spelling — and rejects
+ *  anything else, so a malformed call fails loudly rather than attaching an
+ *  arbitrary label. The veto (#778) is writable from here because applying it
+ *  IS the veto gesture; pass the spelling `ghLabelVocabulary` returned, not a
+ *  literal. */
 export const ghIssueSetLabels = (
   repo: string,
-  group: string | null,
   number: number,
   add: string[],
   remove: string[]
-): Promise<void> =>
-  invoke("gh_issue_set_labels", { repo, group, number, add, remove });
+): Promise<void> => invoke("gh_issue_set_labels", { repo, number, add, remove });
 
 /** Full detail (description + comments) for one issue — backs the detail pane. */
 export const ghIssueView = (repo: string, number: number): Promise<GhDetail> =>

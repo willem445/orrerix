@@ -1,7 +1,6 @@
 //! The launch files of an agent pane: the per-agent MCP config
 //! (`write_mcp_config`) and the Gemini policy file, as an `impl OrchRegistry`
-//! block (#3498). The designs are `docs/design/orchestration.md` and
-//! `docs/design/harness-adapters.md`.
+//! block (#3498). The design is `docs/design/harness-adapters.md`.
 
 use super::*;
 

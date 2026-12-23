@@ -652,9 +652,7 @@ impl TranscriptFold {
 /// summarized context. `output_tokens` is excluded: it's what the turn
 /// PRODUCED, not what was IN context going in. `None` if no real (non-
 /// synthetic) assistant `usage` line is found. Exact (an API-reported figure
-/// from the CLI's own transcript), not a byte-count proxy — see
-/// `docs/design/orchestration.md`'s Compact-nudge section for why this beats
-/// inventing one.
+/// from the CLI's own transcript), not a byte-count proxy.
 pub fn latest_context_tokens(text: &str) -> Option<u64> {
     let v = latest_real_assistant_turn(text)?;
     let usage = v.get("message")?.get("usage")?;
@@ -725,8 +723,7 @@ pub const DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
 /// is a best-effort GUESS, not a guarantee — Claude's actual context tier is
 /// ultimately a per-request API setting this transcript field doesn't fully
 /// pin down — so callers needing certainty should prefer an explicit
-/// human-set override over this function's return value; see `docs/design/
-/// orchestration.md`'s Compact-nudge section.
+/// human-set override over this function's return value (#287).
 pub fn claude_context_window_tokens(model: Option<&str>) -> u64 {
     let Some(model) = model else { return DEFAULT_CLAUDE_CONTEXT_WINDOW_TOKENS };
     let m = model.to_ascii_lowercase();
@@ -1766,8 +1763,7 @@ fn fold_appended(cursor: &mut TranscriptCursor, verify_anchor: bool) -> std::io:
 /// instead of claiming the population is complete.
 ///
 /// Tracking makes that hold VISIBLE. It does not make it short — bounding IO
-/// under a polled path's guard is Phase 1/2 of
-/// `docs/plans/responsiveness-root-cause.md`, not this change. What #1601 buys
+/// under a polled path's guard is not part of this change. What #1601 buys
 /// here is that if this IS the hold that wedges a build, the breadcrumb names
 /// it instead of a human having to guess.
 pub struct TranscriptCursors {

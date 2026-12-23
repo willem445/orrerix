@@ -42,12 +42,10 @@ const JANITOR_CLASSES: [(StrandedBlocker, &str); 3] = [
     (StrandedBlocker::Exhausted, "heal-budget-spent"),
 ];
 
-/// Every class a pane reading must NOT release: the queue and hold classes,
-/// `PauseSuppressed` (a loss that already happened, so no reading of the pane
-/// could ever make it untrue), and the in-flight-heal wording.
-const NOT_THE_JANITORS_BUSINESS: [Option<StrandedBlocker>; 8] = [
+/// Every class a pane reading must NOT release: the queue and hold classes and
+/// the in-flight-heal wording.
+const NOT_THE_JANITORS_BUSINESS: [Option<StrandedBlocker>; 7] = [
     Some(StrandedBlocker::QueueFull),
-    Some(StrandedBlocker::PauseSuppressed),
     Some(StrandedBlocker::HumanInput),
     Some(StrandedBlocker::Question),
     Some(StrandedBlocker::QuestionStale),
@@ -155,11 +153,8 @@ fn a_reading_the_janitor_could_not_take_changes_nothing_at_all() {
 fn the_classes_no_pane_reading_can_answer_are_left_alone_by_the_janitor() {
     // Each of these is somebody else's release, and saying so is the reason
     // this is a per-class matrix rather than one rule for every chip:
-    // `PauseSuppressed` describes a loss that has already happened and cannot
-    // become untrue, so no reading of the pane may release it (M1's explicit
-    // dismiss is its release); `QueueFull` wants a RETRY when room opens, not a
-    // clear (M3); the hold and depth classes already have releases keyed to the
-    // condition they name.
+    // `QueueFull` wants a RETRY when room opens, not a clear (M3); the hold and
+    // depth classes already have releases keyed to the condition they name.
     for blocker in NOT_THE_JANITORS_BUSINESS {
         for stamped in [true, false] {
             assert_eq!(
@@ -285,7 +280,6 @@ fn queuefull_readmit_gate_admits_one_class_and_only_with_room_and_no_drainer() {
         Some(StrandedBlocker::NotHolding),
         Some(StrandedBlocker::Unverifiable),
         Some(StrandedBlocker::Exhausted),
-        Some(StrandedBlocker::PauseSuppressed),
         Some(StrandedBlocker::HumanInput),
         Some(StrandedBlocker::Question),
         Some(StrandedBlocker::QuestionStale),

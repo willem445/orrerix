@@ -1,6 +1,5 @@
 //! The background loops started at launch: the tab strip's view publisher and
 //! the attention scan with its stranded-prompt janitor.
-//! Design note: `docs/design/orchestration.md`.
 
 use super::*;
 /// How often the attention scan recomputes which panes need the human

@@ -1,6 +1,5 @@
 //! Agent exits: the exit diagnostic and cause, who initiated the exit, and
 //! where the exit notice is routed.
-//! Design note: `docs/design/orchestration.md`.
 
 use super::*;
 

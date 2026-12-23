@@ -168,7 +168,7 @@ pub(in crate::orchestration) fn append_ledger_line(path: &Path, line: &str) -> s
 
 /// The usage series' file name inside a group directory (#2011 slice B).
 ///
-/// A **persisted schema** — `docs/design/token-charts.md` is its contract. It is
+/// A **persisted schema**. It is
 /// append-only, has **exactly one writer at a time** (the usage tick, whichever thread is running
 /// it, serialized per group by the usage memo cell), is **never rotated** and
 /// is **never rebuilt** from `audit.jsonl` or a

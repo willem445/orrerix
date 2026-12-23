@@ -23,18 +23,8 @@
 //!    (`git_worktree_add`). This is a value the engine computed, never a
 //!    caller's string.
 //!
-//! The teeth are in what is *absent*: there is no third source, and in
-//! particular no wire one. [`admit_root`] is classified **`disabled`** (§5.2 of
-//! `docs/design/remote-engine-protocol.md`) — off the wire roster and advertised
-//! as absent, exactly like `open_in_editor` and `fm_open` — so when the
-//! listener's default-deny dispatcher lands, a remote peer can **use** declared
-//! roots and can never **mint** one. That is the whole shape of the answer:
-//! desktop UX survives by construction, and the enforcement is entirely
-//! wire-side.
-//!
-//! If an authenticated remote admit path is ever wanted, it re-enters the roster
-//! as `wire`/**owner** behind auth — a capability *added* later, which is
-//! §1.1 H3's rule, and the opposite of one removed later.
+//! The teeth are in what is *absent*: there is no third source. No string a
+//! caller supplies declares a root; only the two sources above do.
 //!
 //! # What this slice does **not** do
 //!

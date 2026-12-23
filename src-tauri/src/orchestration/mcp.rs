@@ -1491,7 +1491,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
 
         // ---------- the human's To-Do list (#3263 S2) ----------
         //
-        // THIN, by the add-orch-tool checklist's rule: every arm below parses
+        // THIN: every arm below parses
         // JSON, resolves the caller's scope/identity from the REGISTRY, and
         // hands a `TodoOp` to `reg.todo_apply`, which owns the load → apply →
         // atomic write, the audit row and the change event. No state change

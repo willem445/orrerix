@@ -26,10 +26,8 @@
 //! queue's own front/back discipline makes that structurally impossible to
 //! answer wrong. See `notify.rs`'s module doc for why this codebase
 //! otherwise splits every backend feature this way (pure policy here,
-//! impure wiring in `mod.rs`) and `docs/design/orchestration.md`'s "Delivery
-//! queue (#445)" section — its "Ordering" subsection covers #470's redesign
-//! specifically, and its "Durability (#468/#467)" subsection the on-disk
-//! snapshot below — for the full design rationale.
+//! impure wiring in `mod.rs`). The delivery queue is #445; #470 redesigned its
+//! ordering, and #468/#467 added the on-disk snapshot below.
 //!
 //! **Durability across a restart (#468/#467).** The queue is no longer
 //! in-memory only. Every mutation of a pane's queue rewrites that group's
@@ -40,8 +38,7 @@
 //! recover_persisted_queue` in `registry/deliveryqueue.rs`. Recovered entries
 //! are staged, kept and archived; they are never re-admitted. What that buys,
 //! stated exactly, because the honest limits are the point (see this
-//! module's `PersistedEntry` doc and `docs/design/orchestration.md`'s
-//! "Durability (#468/#467)" subsection):
+//! module's `PersistedEntry` doc):
 //!
 //! - A queued `Text` payload survives the restart with its bytes intact.
 //! - It is **re-admitted automatically** — same queue, same order — when the
@@ -2937,8 +2934,7 @@ mod tests {
 /// correct here for exactly 2 simultaneous contenders; the 3-contender
 /// residual this module ALSO proves (below) is exactly the defect #470's
 /// unified-admission redesign closes — see `unified_admission_property`
-/// (this file) for the model of what replaced this mechanism, and
-/// `docs/design/orchestration.md`'s Ordering subsection for the argument.
+/// (this file) for the model of what replaced this mechanism (#470).
 /// Every test in this module still passes unmodified: they are pure math
 /// about an algorithm this PR stops running in production, not a live
 /// regression pin — keeping them intact is what lets `unified_admission_

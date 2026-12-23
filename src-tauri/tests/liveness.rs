@@ -95,7 +95,7 @@
 //! 2. **The `crates/` root.** L4 walked it; `selfwatch.rs` walks `src-tauri/src`
 //!    only. Vacuous today: the pool is `tauri::async_runtime`'s, and
 //!    `loomux-engine` is Tauri-free by construction
-//!    (`docs/design/engine-extraction.md`) — neither crate's manifest carries
+//!    (`docs/design/architecture.md`) — neither crate's manifest carries
 //!    tauri or tokio, so the call is unreachable there. If a crate under
 //!    `crates/` ever links Tauri, that scan's root list is the thing to widen.
 

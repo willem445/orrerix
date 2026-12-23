@@ -2,8 +2,7 @@
 //! dismissing a stranded entry, re-delivering a lost kickoff, the
 //! question-held latch, and the drainer's hold episodes
 //! and their escalation, as an `impl OrchRegistry` block (#3498). The janitor
-//! that finds stranded prompts is in `delivery.rs`. The design is
-//! `docs/design/orchestration.md`.
+//! that finds stranded prompts is in `delivery.rs`.
 
 use super::*;
 

@@ -354,8 +354,7 @@ pub fn idle_prompt_rendered(c: Composed<'_>) -> bool {
 ///   them over the whole screen made a pane that merely QUOTES "use arrow keys"
 ///   or "1. yes" carry menu structure forever, which vetoed the #903 release for
 ///   the exact class of transcript this issue is about. The conjunct now sees
-///   only structure sitting near the composer, which is also what
-///   `docs/design/orchestration.md` describes.
+///   only structure sitting near the composer.
 ///
 /// **Position from `with_paste`, evidence from `masked`.** Where a row *is* on
 /// screen is a fact about the render, so the window is measured on the view that

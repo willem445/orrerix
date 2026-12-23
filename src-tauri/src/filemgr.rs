@@ -43,7 +43,7 @@
 //!
 //! On macOS/Linux the default-app open is `open`/`xdg-open` (spawned detached,
 //! argv — never a shell string), and there is **no Recycle Bin**: delete is
-//! permanent. `fm_delete_mode` reports which, so the confirmation dialog can say
+//! permanent. `fm_capabilities` reports which, so the confirmation dialog can say
 //! what will actually happen instead of guessing.
 
 use serde::Serialize;
@@ -202,7 +202,7 @@ pub struct FmEntry {
     pub is_hidden: bool,
 }
 
-/// What `fm_delete` will actually do on this platform, so the confirmation can say
+/// What `delete` will actually do on this platform, so the confirmation can say
 /// so. "recycle" → recoverable from the Recycle Bin; "permanent" → gone.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct DeleteMode {
@@ -429,7 +429,7 @@ pub fn delete(root: &str, rel: &str) -> Result<bool, String> {
 
 /// An RAII COM apartment for the calling thread (issue #216).
 ///
-/// **This is the whole reason `fm_delete` was not simply made an `async fn`.**
+/// **This is the whole reason the delete command is not simply an `async fn`.**
 /// `SHFileOperationW` is a Shell API: the Shell is COM, and the documented contract is
 /// that the calling thread has initialized COM — in practice a single-threaded apartment,
 /// because the Shell's file-operation machinery is apartment-affine and (with UI enabled)
@@ -583,7 +583,7 @@ fn delete_path(path: &Path, _is_dir: bool) -> Result<bool, String> {
 #[cfg(not(windows))]
 fn delete_path(path: &Path, is_dir: bool) -> Result<bool, String> {
     // No Recycle Bin without a new dependency, and the getrandom ban makes adding
-    // one a research project. So: permanent — and `fm_delete_mode` tells the UI, so
+    // one a research project. So: permanent — and `fm_capabilities` tells the UI, so
     // the confirmation says "permanently delete" and doesn't promise an undo that
     // doesn't exist.
     if is_dir {

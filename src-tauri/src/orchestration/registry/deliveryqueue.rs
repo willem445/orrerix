@@ -206,7 +206,7 @@ impl OrchRegistry {
     /// and this never fires; it exists purely so a bare test registry keeps
     /// the exact "no app handle, nothing queued" contract the pre-#470
     /// direct path gave callers
-    /// (`deliver_prompt_front_door_is_a_noop_when_the_queue_is_empty`) even
+    /// even
     /// though #470's front door now admits BEFORE it knows whether anything
     /// can ever drain the entry. Pops `id` off the front IF it's still
     /// there (the only place it could be — nothing else has had a chance to
@@ -277,9 +277,8 @@ impl OrchRegistry {
         }
     }
 
-    /// #576: these bytes just went to `pty_id`. A line its producer marked
-    /// ([`OrchRegistry::mark_notice_maskable`]) becomes claimable by the
-    /// question gate's mask; anything else is ignored.
+    /// #576: these bytes just went to `pty_id`. A line loomux authored becomes
+    /// claimable by the question gate's mask; anything else is ignored.
     ///
     /// **Called after the write, never before it.** A record of text that never
     /// reached the pane would let the mask claim rows nobody wrote — the
@@ -573,9 +572,8 @@ impl OrchRegistry {
         })
     }
 
-    /// The audit+notify tail shared by `drop_queue` (a direct, standalone
-    /// drop — used by tests and any future caller that already holds a
-    /// batch of removed entries) and `commit_exit`'s force-exit callers in
+    /// The audit tail for any caller that already holds a batch of
+    /// removed entries, such as `commit_exit`'s force-exit callers in
     /// `run_queue_drainer`. Never touches `queues` or `queue_draining`
     /// itself — `entries` is always what a PRIOR removal already took out.
     pub(in crate::orchestration) fn announce_dropped(&self, group: &GroupId, entries: Vec<queue::QueuedDelivery>, reason: queue::DropReason) {
@@ -595,7 +593,7 @@ impl OrchRegistry {
     /// **Why this exists.** Before #563 a queue filling up was observable at
     /// exactly one instant: the moment a payload was already being thrown away.
     /// There was no "approaching" state, so nothing could warn in advance; and
-    /// the drop itself was announced only through `notify_queue`, which sends
+    /// the drop itself was announced only through an audit line, which sends
     /// no pane notice. So a queue could fill completely and silently. Both
     /// halves are fixed here: a threshold below the cap, and an attention badge
     /// alongside the audit line.
@@ -813,9 +811,9 @@ impl OrchRegistry {
     /// total is conserved no matter which entry a repeat happened to land
     /// on.
     ///
-    /// **Audited, deliberately WITHOUT a `notify_queue` notice** — unlike
-    /// `announce_dropped` and the queue-full case in `AbortedPreEnter`,
-    /// which do both. Those two lose a payload: nobody receives that text.
+    /// **Audited, deliberately WITHOUT a notice** — unlike
+    /// `announce_dropped` and the queue-full case in `AbortedPreEnter`.
+    /// Those two lose a payload: nobody receives that text.
     /// This one does not — the identical payload still delivers, via the
     /// surviving earlier entry, in its original queue position. There is no
     /// loss to announce, and announcing one anyway would spend exactly the

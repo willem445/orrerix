@@ -77,7 +77,7 @@ fn sweep_leaked_readers() -> usize {
 
 /// Whether a capture may spawn a child, given how many abandoned readers are
 /// still blocked. Pure, so the ceiling policy is testable without arranging a
-/// real leak — the `due_watches`/`due_intake_polls` idiom applied to the one
+/// real leak — the same pure-policy idiom applied to the one
 /// other unbounded resource this poller can grow.
 pub fn gh_capture_admitted(live_readers: usize) -> bool {
     live_readers < GH_CAPTURE_MAX_LEAKED_READERS

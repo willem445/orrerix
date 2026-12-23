@@ -21,7 +21,7 @@ impl OrchRegistry {
     /// **It probes `agents` and `groups` rather than "the tick's own entry
     /// lock", and that is a deliberate correction to the plan's wording.** The
     /// entry lock is not a usable concept here: three of these ticks enter
-    /// through `agent_output_totals`/`attention_inputs`, whose first
+    /// through `attention_inputs`, whose first
     /// acquisition is `app` — a trivial cell that says nothing about whether
     /// the registry is wedged — and then park on `agents` two frames down.
     /// Bounding whichever lock happens to be lexically first would produce a
@@ -99,8 +99,8 @@ impl OrchRegistry {
 
     // ---------- attention routing: surface which pane needs the human ----------
 
-    /// The human turned to a *plain* pane (#40): make its `waiting` ack stick the
-    /// same way `ack_attention` does for agents, keyed by the pane's pty id. The
+    /// The human turned to a *plain* pane (#40): make its `waiting` ack stick,
+    /// keyed by the pane's pty id. The
     /// suppression lifts when the pane's output next changes (see
     /// `plain_pane_attention`).
     pub fn ack_attention_pty(&self, pty_id: u32) {
@@ -124,10 +124,8 @@ impl OrchRegistry {
     /// `attention_tick` consumes, read off a `PtyManager` handed in rather than
     /// resolved from the app handle.
     ///
-    /// Its three `_from` siblings ([`OrchRegistry::output_totals_from`],
-    /// [`OrchRegistry::compact_signals_from`],
-    /// [`OrchRegistry::pane_attention_inputs_from`]) exist for this reason and
-    /// this one is #1702 P4's: without it a headless test can only drive
+    /// Its sibling [`OrchRegistry::pane_attention_inputs_from`] exists for this
+    /// reason and this one is #1702 P4's: without it a headless test can only drive
     /// `attention_tick` with SYNTHETIC maps, so the gather — the half that
     /// decides which panes are in the population and how much of each ring is
     /// read — is not part of what any liveness row measures. With it, L7a runs
@@ -364,16 +362,15 @@ impl OrchRegistry {
         // What it costs is BOUNDED, and saying so is the other half of #1702:
         // the issue's premise was that this scales with a session's age, and it
         // does not. `delivered_mask_lines` unions two drop-oldest records that
-        // are capped where they are WRITTEN — `DELIVERED_NOTICES_PER_PANE` (24)
-        // lines of the pane's notice record and
-        // `DELIVERED_PROMPT_LINES_PER_SESSION` (16) of the session's prompt
-        // record — so `delivered` is at most 40 lines however many thousands of
+        // are capped where they are WRITTEN — the pane's notice record and
+        // `DELIVERED_PROMPT_LINES_PER_SESSION` (16) lines of the session's
+        // prompt record — so `delivered` stays small however many thousands of
         // deliveries a session has taken, and the maps holding them are capped
-        // by pane and by session as well (`DELIVERED_NOTICE_PANES`,
-        // `DELIVERED_PROMPT_SESSIONS`), which is what bounds the memory. The
+        // by pane and by session as well (`DELIVERED_PROMPT_SESSIONS`), which
+        // is what bounds the memory. The
         // other operand is capped too: `attention_tail` reads only the trailing
         // `ATTENTION_SCAN_BYTES` (4096) of the ring, so a tail is ~100 rows.
-        // One agent's mask is therefore ~100 × 40 short string comparisons —
+        // One agent's mask is therefore ~100 × a few dozen short string comparisons —
         // tens of microseconds, with nothing in it proportional to session age.
         // That is why no SECOND cap is added here: capping an already-capped
         // record could only narrow what the mask may claim, which is a change to
@@ -671,9 +668,8 @@ impl OrchRegistry {
         let items = self.attention_scan(
             now, &outputs, &tails, &last_inputs, &p_out, &p_tails, &p_ins, &agent_ptys,
         );
-        // #1702: bound BEFORE the branch, for `emit_session_learned`'s reason
-        // one screen up — an `if let` scrutinee's temporaries live for the whole
-        // body in edition 2021, so branching on `self.app.lock_safe().clone()`
+        // #1702: bound BEFORE the branch — an `if let` scrutinee's
+        // temporaries live for the whole body in edition 2021, so branching on `self.app.lock_safe().clone()`
         // directly holds that guard across the `emit` below AND across
         // `queue_depth_push`, which takes `queues`, `hold_episodes` and
         // `queue_depth_emitted`. `app` is the registry's most-taken lock; this

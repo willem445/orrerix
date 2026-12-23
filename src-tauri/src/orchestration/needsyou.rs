@@ -72,7 +72,7 @@
 //! # Clearing is not deleting
 //!
 //! "Clear completed" is a per-group **watermark** (the `needs-you-cleared`
-//! marker file, the `set_notify` marker precedent), not a row mutation and not a
+//! marker file), not a row mutation and not a
 //! delete: the panel hides settled rows stamped at or before it, and the rows on
 //! disk are untouched. That is literally "clears the UI, persists on disk", it
 //! survives a restart, and it can never touch an OPEN row.

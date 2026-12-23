@@ -150,12 +150,10 @@ pub const MODE_FLAG: [&str; 2] = ["--mode", "rpc"];
 /// The pair of trust flags, exactly one of which every line carries.
 ///
 /// Spelled here rather than imported because this is an **engine leaf** — it
-/// may not depend on `src-tauri`, where the PTY arm's constants live. That the
-/// two spellings agree is a stated residual rather than a covered one: the pin
-/// planned for it, `pi_rpc_argv_is_the_pty_line_plus_one_flag`, never landed
-/// under that name, and S3b's parity tests in `src-tauri/tests/structuredspawn.rs`
-/// check the flags a child receives against literals, not against the PTY
-/// arm's `PI_APPROVE_FLAG`/`PI_NO_APPROVE_FLAG`.
+/// may not depend on `src-tauri`, where the PTY arm lives. That the
+/// two spellings agree is a stated residual rather than a covered one: S3b's
+/// parity tests in `src-tauri/tests/structuredspawn.rs` check the flags a
+/// child receives against literals, not against the PTY arm's constants.
 pub const APPROVE_FLAG: &str = "--approve";
 /// See [`APPROVE_FLAG`].
 pub const NO_APPROVE_FLAG: &str = "--no-approve";
@@ -163,7 +161,7 @@ pub const NO_APPROVE_FLAG: &str = "--no-approve";
 impl LaunchSpec {
     /// The argv after the program name.
     ///
-    /// Written in the order the PTY arm (`build_agent_argv_ex`'s pi branch, in
+    /// Written in the order the PTY arm's pi launch line (in
     /// `src-tauri`) uses for the flags both lines carry, so a diff of the two
     /// reads as one inserted flag rather than a reordering. That order is kept
     /// by hand. `the_rpc_launch_line_is_the_pty_line_plus_one_flag_and_carries_it_first`

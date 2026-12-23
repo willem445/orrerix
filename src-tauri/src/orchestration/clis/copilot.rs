@@ -115,7 +115,7 @@ pub(in crate::orchestration) fn confirm_copilot_autopilot_dialog(
 }
 
 thread_local! {
-    /// Test seam for `pre_trust_copilot_folder`'s home resolution (#475), same
+    /// Test seam for the copilot folder-trust home resolution (#475), same
     /// contract and thread-scoping rationale as
     /// `COPILOT_SESSION_STATE_ROOT_OVERRIDE` in `sessions.rs`: a value set here
     /// can never leak into a concurrently-running test the way a process-wide

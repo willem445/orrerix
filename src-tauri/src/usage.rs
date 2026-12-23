@@ -18,7 +18,7 @@
 //! records no token counts we can read today. So copilot sessions have no
 //! transcript usage source; the orchestration layer falls back to the
 //! last-resort statusline parse for them. If a future copilot build writes a
-//! usage record, add a `copilot_session_usage` reader here and it slots in
+//! usage record, add a copilot usage reader here and it slots in
 //! ahead of the fallback with no other changes.
 //!
 //! **OpenCode** writes no transcript file at all: sessions, messages and parts
@@ -768,9 +768,8 @@ pub fn compact_boundary_count(text: &str) -> u64 {
 }
 
 /// Both compaction-confirmation signals from a single transcript read
-/// (rev-42 Q4: the two separate whole-file reads `claude_context_tokens_in`
-/// and `agent_context_percents` each did are replaced by callers sharing
-/// this one bounded read).
+/// (rev-42 Q4: callers share this one bounded read instead of making two
+/// separate whole-file reads).
 pub struct CompactionSignal {
     pub tokens: Option<u64>,
     pub compact_boundary_count: u64,
@@ -799,7 +798,7 @@ pub struct CompactionSignal {
     /// for a level the session tail does not name — configuration, not a
     /// reading. Every consumer that publishes an effort reads it through
     /// [`Self::observed_effort`], which drops it: the usage-series sample
-    /// (#993 S6) and `group_summary`'s `context.effort` (S3), where the knob
+    /// (#993 S6) and the context panel's `context.effort` (S3), where the knob
     /// is published once, as `context.declared.effort`.
     pub effort_is_launch_fallback: bool,
     /// #993 S1: whether a status-line snapshot contributed to this reading.
@@ -810,7 +809,7 @@ impl CompactionSignal {
     /// The effort this reading OBSERVED: `effort` unless it is the pi launch
     /// fallback, which is the block's configured knob rather than anything the
     /// session reported. The one rule both the usage-series sample (#993 S6)
-    /// and `group_summary`'s `context.effort` (S3) publish by — the knob
+    /// and the context panel's `context.effort` (S3) publish by — the knob
     /// itself is already published as `context.declared.effort`.
     pub fn observed_effort(&self) -> Option<&str> {
         if self.effort_is_launch_fallback {
@@ -1758,7 +1757,7 @@ fn fold_appended(cursor: &mut TranscriptCursor, verify_anchor: bool) -> std::io:
 ///
 /// **Both are `TrackedMutex` (#1601, #1605 review N1), and this is the pair
 /// that most needed to be.** They are reachable from `OrchRegistry` (through
-/// the `usage_cursors` field), they are on `orch_group_usage` — one of the ten
+/// the `usage_cursors` field), they are on one of the ten
 /// polled reads — and the per-transcript cell is held across `fs::metadata`
 /// and `fold_appended`, which is real file IO inside the critical section. A
 /// registry-wide scan could not see them, because it reads each field's
@@ -2297,7 +2296,7 @@ mod tests {
 
     #[test]
     fn real_transcript_proves_the_token_drop_is_a_next_turn_phenomenon_rev42_q1() {
-        // The window `compact_nudge_tick`'s resolver actually reads at: a
+        // The window the compact nudge's resolver actually reads at: a
         // compact just completed (the boundary line exists), but the CLI
         // hasn't produced a new real assistant turn yet — only the synthetic
         // continuation summary and a last-prompt marker sit after it, exactly

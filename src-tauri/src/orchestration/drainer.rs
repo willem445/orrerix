@@ -174,8 +174,7 @@ impl Drop for DrainerGuard {
     }
 }
 
-/// The kickoff-specific behavior (`Delivery::wait_ready`/
-/// `confirms_autopilot_dialog`) a FRESH delivery resolved at
+/// The kickoff-specific behavior (`Delivery::wait_ready`) a FRESH delivery resolved at
 /// `deliver_prompt`'s front door, threaded through to this drainer's very
 /// first pass ONLY (#470). Every pre-#470 replay already hardcoded
 /// `false, false` here — a queued entry, by the time anything replays it,
@@ -207,15 +206,12 @@ pub(in crate::orchestration) struct FreshFirstAttempt {
 /// The ONE place a decided `KickoffTreatment` is copied onto the attempt it
 /// arms (#620 review NB1).
 ///
-/// `KickoffTreatment`'s own doc argues these three flags are "the same type
-/// and mean opposite things, so a positional tuple is one transposed edit
-/// away from arming the autopilot watcher on a recovery" — and then every
-/// producer copied them across field by field, by hand. A transposition in
-/// one of those copies is invisible: the treatment functions still return the
-/// right answer (so their tests pass), `kickoff_panes` is derived from
-/// `is_some()` (so the audit test passes), and only the drainer — private
-/// struct, needs a real `AppHandle`, unreachable by every test in this repo —
-/// sees the wrong flags. The mapping cannot be made testable, so it is made
+/// `KickoffTreatment`'s flags have the same type and mean different things, so
+/// a hand copy field by field is one transposed edit away from the wrong
+/// behavior. A transposition in one of those copies is invisible: the
+/// treatment functions still return the right answer (so their tests pass),
+/// and only the drainer — private struct, needs a real `AppHandle`,
+/// unreachable by every test in this repo — sees the wrong flags. The mapping cannot be made testable, so it is made
 /// singular instead: #620 established that this treatment gains producers,
 /// and each new one now inherits the hazard rather than re-creating it.
 impl From<(u64, KickoffTreatment)> for FreshFirstAttempt {
@@ -295,7 +291,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
     // when the chip is not already up FOR THIS REASON, so a pane held for hours
     // on one gate produces one event rather than one every `QUEUE_DRAIN_POLL`,
     // while a pane whose blocking gate actually changes re-words its chip. The
-    // frontend's `setHeld` overwrites, so a re-emit needs no paired clear.
+    // frontend overwrites its held state, so a re-emit needs no paired clear.
     let raise_chip = |agent_id: &str, reason: HeldReason| {
         if chip_reason.get() != Some(reason) {
             chip_reason.set(Some(reason));

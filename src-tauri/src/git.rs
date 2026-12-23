@@ -523,9 +523,9 @@ fn list_remotes(repo: &str) -> Vec<String> {
 /// True when `refs/heads/<name>` resolves — i.e. a local branch of that name
 /// already exists.
 ///
-/// `pub(crate)` for #3318 F2's `fork_agent`, which asks it of a source's
-/// RECORDED branch before cutting a fork from it: a shared-repo pane's branch
-/// is an instruction it was given, not proof the branch exists.
+/// `pub(crate)` so a caller can ask it of a pane's RECORDED branch before
+/// cutting from it: a shared-repo pane's branch is an instruction it was
+/// given, not proof the branch exists.
 pub(crate) fn local_branch_exists(repo: &str, name: &str) -> bool {
     run_git(
         repo,
@@ -803,7 +803,7 @@ pub async fn git_branches(repo: String) -> Result<Vec<BranchInfo>, String> {
 ///
 /// Its previous guard was lexical and local — reject `is_absolute()` or any
 /// `ParentDir` component, then `join` — and it had two gaps against the standard
-/// this repo already holds for `fm_delete`:
+/// this repo already holds for the file manager's `delete`:
 ///
 /// - **A Windows drive-relative path passed both checks.**
 ///   `Path::new("C:foo").is_absolute()` is `false` (a `Prefix` with no
@@ -812,7 +812,7 @@ pub async fn git_branches(repo: String) -> Result<Vec<BranchInfo>, String> {
 ///   prefix, resolving relative to the process's own current directory on that
 ///   drive. `safe_resolve` refuses a `Component::Prefix` explicitly. This one is
 ///   a plain correctness bug on Windows, independent of any transport.
-/// - **No symlink guard.** `fm_delete` reaches `remove_file` through
+/// - **No symlink guard.** The file manager's `delete` reaches `remove_file` through
 ///   `safe_resolve` → `ensure_no_symlink`; this path did not, so a symlinked
 ///   component below the repo could redirect the delete outside it.
 ///
@@ -829,7 +829,7 @@ pub async fn git_branches(repo: String) -> Result<Vec<BranchInfo>, String> {
 ///
 /// Stated rather than left as a surprise: this is a genuine behavior loss, not
 /// only a hole being closed. It is accepted because it makes `git_discard`
-/// agree with `fm_delete`, which has always answered this way, and because the
+/// agree with the file manager's `delete`, which has always answered this way, and because the
 /// alternative — a bespoke "symlinks are fine if they are the leaf" rule — is a
 /// second opinion about path safety in a family that just finished collapsing
 /// four of those into one. `synth_untracked_diff` inherits the same refusal for

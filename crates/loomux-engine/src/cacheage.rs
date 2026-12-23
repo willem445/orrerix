@@ -318,7 +318,7 @@ pub fn fold_activity(prev: &Activity, prev_reading: Reading<'_>, next: Reading<'
 #[derive(Clone, Copy, Debug)]
 pub struct IdleCompactInputs {
     /// How long the pane has been output-quiet — the SAME quiet clock the
-    /// compact-nudge and idle ticks read (`AgentEntry::last_progress_ms`), so
+    /// compact-nudge and idle ticks read, so
     /// "never mid-decision" is the existing quiet-window rule, not a new one.
     pub idle_ms: u64,
     /// [`effective_ttl_minutes`] for this agent. `None` never fires: with no

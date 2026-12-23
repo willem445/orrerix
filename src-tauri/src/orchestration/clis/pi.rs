@@ -73,7 +73,7 @@ pub fn pi_sessions_in(group_dir: &Path) -> PathBuf {
 
 /// The file a pi session wrote itself to inside a group's own pi store
 /// (#2126) — the ONE derivation of "which file is this session", shared by the
-/// resume path ([`pi_session_cwd_in_dir`]) and the usage meter
+/// resume path and the usage meter
 /// ([`crate::usage::pi_session_usage_in`]).
 ///
 /// `dir` is [`OrchRegistry::pi_sessions_dir`]: one flat directory holding

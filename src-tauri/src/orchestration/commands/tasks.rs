@@ -75,7 +75,7 @@ pub async fn orch_tasks(
 /// can interleave, and the reason is written on the lock: `tasks_lock` exists
 /// because "MCP threads and the human UI mutate the same tasks.json". Every
 /// board write below has therefore always run concurrently with an agent's
-/// `upsert_task`/`claim_task` from an MCP thread, and every one of them is a
+/// `upsert_task` from an MCP thread, and every one of them is a
 /// read-modify-write held whole under that guard, ending in an `atomic_write`
 /// — so a reader sees one complete board or the other, never a merge of two.
 /// What the webview thread added was ordering *between two human edits*, and

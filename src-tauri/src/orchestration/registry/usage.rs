@@ -1,6 +1,5 @@
 //! Usage accounting: the per-agent usage snapshot and its merge, the usage
-//! time series (`usage_series`, `series_sample`), the group's usage and token
-//! totals, and the cost basis, as an `impl OrchRegistry` block (#3498). The
+//! time series, the group's usage and token totals, and the cost basis, as an `impl OrchRegistry` block (#3498). The
 //! designs are `docs/design/group-cost-tracking.md`,
 //! `docs/design/usage-store.md` (where the rows live and when the disk is
 //! written) and `docs/design/token-charts.md`.
@@ -8,7 +7,7 @@
 use super::*;
 
 impl OrchRegistry {
-    /// [`Self::group_token_total`], sharing the polled usage memo when
+    /// The group's token total, sharing the polled usage memo when
     /// `max_age` allows (#743 S4b). A polled read passes
     /// [`USAGE_POLL_MAX_AGE`] so it does not re-run the whole usage chain
     /// inside the same tick another reader already ran it in; a caller that
@@ -22,8 +21,7 @@ impl OrchRegistry {
 
     /// The key an agent's usage row is stored under: its CLI session id, else
     /// `agent:<id>` (see [`UsageSnapshot::key`]). One spelling, because the
-    /// snapshot writes a row by it and [`Self::stored_detected_cache_ttl`]
-    /// finds that row again by it.
+    /// snapshot writes a row by it and a later read finds that row again by it.
     pub(in crate::orchestration) fn usage_key(entry: &AgentEntry) -> String {
         entry.session_id.clone().unwrap_or_else(|| format!("agent:{}", entry.id))
     }
@@ -758,7 +756,6 @@ impl OrchRegistry {
         for s in &snaps {
             // One resolver: no declared TTL (`None`), then what the session's
             // own cache writes show, then the CLI's default (#3831).
-            // `cache_idle_decide` calls it with the same three inputs.
             let ttl = loomux_engine::cacheage::resolve_ttl(
                 None,
                 s.detected_cache_ttl_minutes,
@@ -836,10 +833,9 @@ impl OrchRegistry {
                 //
                 // ONE nested object, and only on a LIVE row. The estimate is
                 // about a pane's next prompt, and a row whose agent is gone
-                // has none — and this row is also what the MCP `group_usage`
-                // tool hands an agent ten at a time (`summarize_group_usage`),
-                // mostly historical ones, so eight flat keys on every row
-                // would be context every such call pays for and nothing reads.
+                // has none — and most rows are historical ones, so eight flat
+                // keys on every row would be bytes every read pays for and
+                // nothing reads.
                 //
                 // `context_tokens` is the context the newest turn was sent —
                 // the reading this tick already made for the usage series.
@@ -881,11 +877,9 @@ impl OrchRegistry {
 
     /// How to label a dollar total: all token-estimated, all CLI-reported, or
     /// a mix; `None` when there is no cost figure at all. Shared — not just
-    /// similar — between this method's own `*_cost_basis` fields and the MCP
-    /// `group_usage` tool's `rest.cost_basis` (`mcp::summarize_group_usage`),
-    /// so the two can never independently drift on what "mixed" means inside
-    /// the same JSON object (#866 review finding 2: an earlier version
-    /// duplicated this as a local closure in `mcp.rs`).
+    /// similar — between this method's own `*_cost_basis` fields and every other
+    /// cost-basis label, so the two can never independently drift on what
+    /// "mixed" means.
     pub(crate) fn usage_cost_basis(estimated: bool, reported: bool) -> Option<&'static str> {
         match (estimated, reported) {
             (true, true) => Some("mixed"),

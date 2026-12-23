@@ -26,8 +26,8 @@ use super::*;
 /// a real window (`SUBMIT_MAX_WAIT` + the `SUBMIT_RETRY_DELAYS` tail), and any
 /// call arriving inside it was decided during the agent's *previous* turn — a
 /// false landed-signal of exactly the kind #112 and #522 removed elsewhere. So
-/// pass `paste_ms + UNCONFIRMED_ACK_SETTLE_MS`, not `paste_ms`; see that
-/// constant for the derivation. The floor lives at the call site rather than in here so
+/// pass the paste time plus `UNCONFIRMED_ACK_SETTLE_MS`, not the paste time
+/// alone; see that constant for the derivation. The floor lives at the call site rather than in here so
 /// this stays a bare, reusable timestamp comparison — but a caller that skips
 /// it is wrong, not merely stricter.
 ///
@@ -50,12 +50,12 @@ pub fn agent_acted_since(last_mcp_activity_ms: u64, since_ms: u64) -> bool {
 /// **The two are not equally strong, and neither proves what the phase is
 /// named after.**
 ///
-/// - [`Delivered`](Self::Delivered) — `confirmed_delivery`: loomux's own submit
+/// - [`Delivered`](Self::Delivered) — loomux's own submit
 ///   sampler watched the notice's Enter land. That is evidence about **our
 ///   paste**: the re-grounding text reached the agent's input box and was
 ///   submitted.
-/// - [`LivenessOnly`](Self::LivenessOnly) — `acked`
-///   ([`agent_acted_since`]): the agent's own process reached loomux through a
+/// - [`LivenessOnly`](Self::LivenessOnly) —
+///   [`agent_acted_since`]: the agent's own process reached loomux through a
 ///   token-authenticated `tools/call` after the settling floor. That is
 ///   evidence about **the agent**: it is alive and executing. It says nothing
 ///   whatever about our paste.
@@ -67,9 +67,8 @@ pub fn agent_acted_since(last_mcp_activity_ms: u64, since_ms: u64) -> bool {
 /// activity stamp against the paste content is exactly the heuristic
 /// inference #112 removed. So the honest move is the one an audit record can
 /// actually support: **say what was observed, never what was hoped.**
-/// [`proves`](Self::proves) / [`does_not_prove`](Self::does_not_prove) are
-/// written into the record itself so a reader is not required to already know
-/// which of the two `source` values is the weak one.
+/// The record carries the evidence source itself, so a reader is not
+/// required to already know which of the two `source` values is the weak one.
 ///
 /// The wire values (`"delivery"` / `"activity"`) name the evidence *source*.
 /// They do not claim an acknowledgment that, on the `LivenessOnly` arm,

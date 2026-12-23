@@ -703,7 +703,7 @@ pub(in crate::orchestration) fn deliver_now(
     //
     // Each pair is admitted on its OWN merits — both #903 B1 terms run per
     // contribution — so a re-grounding notice riding in a batch is refused by
-    // its kind and a `resume_kickoff_notice` by its marker-led first line, no
+    // its kind and any other notice by its marker-led first line, no
     // matter what it is flushed alongside.
     record_contributions: Vec<(String, Delivery)>,
 ) -> DeliverOutcome {

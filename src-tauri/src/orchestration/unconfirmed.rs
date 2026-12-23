@@ -52,7 +52,7 @@ pub enum UnconfirmedDisposition {
 /// arm stopped the monitor ~90 lines above the test gating #517's kickoff
 /// recovery, so the recovery never ran — and the entire test suite was green
 /// throughout, because the ordering existed only as control flow inside a
-/// function no test can execute (`late_monitor` needs a live `AppHandle` and
+/// function no test can execute (`run_late_confirmation_monitor` needs a live `AppHandle` and
 /// a real `PtyManager`).
 ///
 /// #517's own wiring test shows the failure mode exactly: it hand-composes
@@ -63,8 +63,9 @@ pub enum UnconfirmedDisposition {
 /// "unpinnable wiring nobody could assert a property against" hazard this file
 /// names elsewhere, and it cost this project two releases of a dead feature.
 ///
-/// Making the precedence a value does not make `late_monitor` executable in a
-/// test, and this is deliberately not claimed to: the arm could still be
+/// Making the precedence a value does not make
+/// `run_late_confirmation_monitor` executable in a test, and this is
+/// deliberately not claimed to: the arm could still be
 /// mis-wired to ignore the route it computes. What it does buy is that the
 /// ORDERING — "an eaten paste reaches the recovery; an idle pane does not" —
 /// is now a property a test reads off a pure function instead of a property a
@@ -105,7 +106,7 @@ pub fn failed_arm_route(disposition: UnconfirmedDisposition) -> FailedArmRoute {
 ///
 /// The notice was firing on panes that were simply DONE: an agent finished its
 /// turn, went idle at the CLI's rest prompt, and the monitor — which only
-/// knows that no `PromptSubmit` hook record ever showed up — announced a
+/// knows that no prompt-submit hook record ever showed up — announced a
 /// strand that did not exist. Copilot has no such hook at all, and a claude
 /// pane can miss one, so "no hook record" is a weak signal on its own. The
 /// cost is not merely noise: every one of these tells the reader to

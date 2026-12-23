@@ -34,8 +34,7 @@ pub const USAGE_LIVE_FILE: &str = "usage-live.json";
 /// on the next tick and the store reloads. One that preserves BOTH is not seen
 /// at all, until the process restarts: that is the price of not reading the
 /// file every tick, which is the cost this store exists to remove. No writer in
-/// this repo produces such a rewrite, and `the_store_does_not_reread_a_file_whose_stamp_has_not_moved`
-/// pins the blind spot so this paragraph cannot go stale quietly.
+/// this repo produces such a rewrite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::orchestration) enum FileStamp {
     Absent,

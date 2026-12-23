@@ -219,8 +219,7 @@ impl OrchRegistry {
                 // a degrade. A row without an arm is a loomux bug, so it is
                 // reported as one, at the one cost a solo pane can actually
                 // pay: this pane launches delivery-only, exactly as a CLI with
-                // no seam does. `every_argv_seam_cli_has_a_solo_mcp_arm` is
-                // what keeps the pairing from drifting in the first place.
+                // no seam does.
                 other => {
                     self.audit(&group, brand::AUDIT_ACTOR, "error", json!({
                         "what": "solo MCP flag missing for an argv-seam CLI",

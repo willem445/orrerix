@@ -16,13 +16,11 @@
 //! | --- | --- |
 //! | `GroupId::parse` | non-empty, ≤64, `[A-Za-z0-9_-]`, no leading `-`, no device name |
 //! | `orchestration::sanitize_session` | non-empty, ≤64, `[A-Za-z0-9_-]` |
-//! | `orchestration::digest::is_safe_session_id` | non-empty, no `/`, no `\`, not `.`/`..` |
 //!
 //! Read down that table and the problem is not the duplication, it is the
 //! **drift**: they are not the same check, they are points on a slope, and the
-//! weakest of them guarded a live `Path::join` (`read_session_transcript_events`'s
-//! copilot arm). A rule copied several times is only as strong as whichever
-//! copy an attacker reaches.
+//! weakest of them guarded a live `Path::join`. A rule copied several times
+//! is only as strong as whichever copy an attacker reaches.
 //!
 //! So the mechanism is one type, and a family that needs its own *shape* wraps
 //! it rather than restating it. `GroupId` stays a distinct type — a group id and
@@ -53,7 +51,7 @@
 //!
 //! ## `:` is not a theoretical entry on that list
 //!
-//! `is_safe_session_id` — the weakest row in the table above — rejected `/`,
+//! The weakest of those validators rejected `/`,
 //! `\`, `.` and `..` and nothing else, and it guarded
 //! `copilot_session_state_root().join(session_id)`. `"C:"` passed it. On
 //! Windows `"C:"` parses as a `Prefix` component, and `Path::join` **replaces**

@@ -119,7 +119,7 @@ pub struct AgentEntry {
     /// being written there.
     pub pane_kind: Option<String>,
     /// The PARENT session this agent's session was forked from (#3318 F2),
-    /// or `None` for every agent that was not born by `fork_session`.
+    /// or `None` for every agent that was not born by a fork.
     ///
     /// A session id, not an agent id, and deliberately: the parent AGENT may
     /// be long dead by the time anyone reads this, and a session is what the
@@ -147,8 +147,7 @@ pub struct AgentEntry {
     /// called; monotone, never rewound.
     ///
     /// This is an **acknowledgment** clock. Loomux observing its own paste
-    /// (`DeliveryConfirmation`) is the unreliable signal #535 exists to stop
-    /// relying on; an MCP call is the agent's own act. The unconfirmed-delivery
+    /// is an unreliable signal; an MCP call is the agent's own act. The unconfirmed-delivery
     /// detector reads it through `agent_acted_since`. In-memory only, seeded
     /// `0` on every construction: a restart spawns fresh agents rather than
     /// reviving old ones, and a `0` seed cannot be mistaken for a fresh ack
@@ -163,8 +162,7 @@ pub struct AgentEntry {
     /// Rolling output tail captured at exit (#281), stripped of ANSI. The live
     /// pty's own ring is gone the instant it's reaped, which turned "why did a
     /// resumed session die silently" into a bare exit code with no way to ask
-    /// for more — `agent_output_tail` falls back to this once the pty itself is
-    /// gone. `None` until the agent exits (or for one still running).
+    /// for more. Readers fall back to this once the pty itself is gone. `None` until the agent exits (or for one still running).
     pub last_exit_tail: Option<String>,
     /// #533-B: who INITIATED this agent's termination, recorded at the
     /// moment the kill is issued and before the pty is touched — never
@@ -297,7 +295,7 @@ pub struct UsageSnapshot {
     /// means one entity grep (`grep -rn session-db --include=*.ts
     /// --include=*.rs --include=*.md`), not guesses.
     ///
-    /// **`stream` is deliberately absent from `SOURCE_TO_CLI`.** It names a
+    /// **`stream` is deliberately not mapped to a CLI.** It names a
     /// transport, not a CLI: it is pi alone today only because pi is the only
     /// CLI with a structured driver, so mapping it would read a per-CLI
     /// identity off the wrong axis and go false when claude gains one.
@@ -329,8 +327,7 @@ pub struct UsageSnapshot {
     /// what a usage-series sample records, so the token chart's model split
     /// and switch marks follow the pane rather than the pricing pick (#3415).
     /// Additive: a `usage.json` row written before this field deserializes to
-    /// `None`, and the sampler falls back to `model` for such a row (see
-    /// `series_sample`).
+    /// `None`, and the sampler falls back to `model` for such a row.
     #[serde(default)]
     pub current_model: Option<String>,
     /// When this row was last refreshed. In memory that is the last tick that
@@ -356,8 +353,7 @@ pub struct UsageSnapshot {
     /// from every row written before the field and from every row with nothing
     /// to say, so an older build reading a newer file meets at most one key it
     /// does not know and ignores it, and a newer build reading an older file
-    /// reads `None`. `a_usage_file_from_before_the_prompt_cost_fields_loads_unchanged`
-    /// pins both.
+    /// reads `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_context_tokens: Option<u64>,
     /// The prompt-cache lifetime (minutes) the session's own records show its
@@ -430,10 +426,8 @@ pub(in crate::orchestration) fn agent_id_suffix(id: &str) -> Option<u32> {
 
 thread_local! {
     /// How many groups have had their records read and parsed on THIS thread
-    /// (#514). Bumped once per `merged_records` call — the one funnel through
-    /// which a group's roster + full audit log is actually read, and so the
-    /// unit of work the #479 group-hint fast path exists to avoid paying for
-    /// every OTHER group.
+    /// (#514). Bumped once per group scan: the unit of work is one read of a
+    /// group's roster plus its full audit log.
     ///
     /// Monotonic and never reset: a reader takes a snapshot before the call
     /// it's measuring and subtracts, so there is no shared mutable state to
@@ -444,9 +438,7 @@ thread_local! {
     /// process-global counter would be polluted by whatever other tests
     /// happen to be scanning groups concurrently — which is exactly the
     /// nondeterminism a structural pin is meant to replace. Every lookup this
-    /// measures (`session_roles`, `session_role_in_group`, and
-    /// `resume_recorded_session`'s own record re-read) runs synchronously on
-    /// its caller's thread.
+    /// measures runs synchronously on its caller's thread.
     pub(in crate::orchestration) static GROUP_RECORD_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

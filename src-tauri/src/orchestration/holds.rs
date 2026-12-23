@@ -167,8 +167,7 @@ pub fn held_escalation(
 /// one-shot already assumed it meant.
 ///
 /// **In memory, and what a restart does.** This is not queue state and owes no
-/// `persist_queues` call (#468) — the same argument its `question_stale_notified`
-/// predecessor made. A restart therefore forgets any mid-flight episode: the
+/// `persist_queues` call (#468) — the same argument its predecessor made. A restart therefore forgets any mid-flight episode: the
 /// process that would have badged is gone, `queue.json` recovery re-admits the
 /// payloads (#467), and the fresh drainer opens a new episode on its first
 /// failed observation, so the ten-minute clock restarts from the restart. That

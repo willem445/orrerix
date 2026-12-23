@@ -776,7 +776,7 @@ fn cap_and_evict(store: &mut LaunchIntentStore) {
 ///
 /// `windows` is a parameter (not `cfg!(windows)` inlined) so both branches
 /// are directly unit-testable from any host, per review B2's ask for a
-/// mutation-verified pin — see `copilot_posture_tests`.
+/// mutation-verified pin — see the posture-key tests below.
 fn posture_key_for(s: &str, windows: bool) -> String {
     if windows {
         s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
@@ -841,7 +841,7 @@ fn record_copilot_launch_posture_impl(cwd: &str, autopilot: bool) -> Result<(), 
 /// intent record, keyed exactly (no ambiguity, ever) instead of by cwd.
 /// Same best-effort contract as the copilot command above. A blank id is a
 /// no-op: nothing reliable to key on (mirrors the copilot command's cwd
-/// guard, `posture_in`'s empty-string check).
+/// guard, `copilot_posture_in`'s empty-string check).
 ///
 /// Off-thread and serialized exactly as the copilot command above (#746) —
 /// same file, same [`LAUNCH_INTENT_LOCK`], same reason.

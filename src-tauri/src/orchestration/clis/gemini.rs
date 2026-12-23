@@ -15,7 +15,7 @@ use super::*;
 /// makes this [`Containment::NoEdits`] and not something stricter — a contained
 /// agent still runs the tests through the shell (#462).
 ///
-/// **Delivered twice, on purpose** (see `write_gemini_settings`): as
+/// **Delivered twice, on purpose** (see `gemini_policy_toml` and `gemini_settings_json`): as
 /// policy-engine `deny` rules in a generated admin-tier TOML, and as
 /// `tools.exclude` entries in the generated settings file. Not belt-and-braces
 /// for its own sake — each layer covers the other's documented failure mode.

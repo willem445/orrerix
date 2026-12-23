@@ -1070,11 +1070,11 @@ impl DeliveredPrompts {
 /// [`mask_loomux_notices`] claims exactly one row per marker, so a notice that
 /// occupies several rows is only fully maskable if *every* row it emits leads
 /// with the marker once `deframe`d. #624 established that convention for
-/// single-line notices and enforced it at `OrchNoticeInbox::park`; the
-/// multi-row producer `queue::coalesced_flush_text` builds its own block, so
-/// its door is its own last line. It calls this, and so do its tests — written
-/// *through* `mask_loomux_notices` rather than re-deriving its rule, so the
-/// check cannot drift from what it stands in for (the `park` precedent).
+/// single-line notices; the multi-row producer
+/// `queue::coalesced_flush_text` builds its own block, so its door is its own
+/// last line. It calls this, and so do its tests — written *through*
+/// `mask_loomux_notices` rather than re-deriving its rule, so the check
+/// cannot drift from what it stands in for.
 ///
 /// **`payloads` is the deliberate exemption, and it is narrow.** A coalesced
 /// flush carries each constituent delivery's text VERBATIM, and those rows are

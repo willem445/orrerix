@@ -713,10 +713,9 @@ pub(in crate::orchestration) fn run_queue_drainer(
                     // the only survivors are payload rows. Written through the
                     // real `mask_loomux_notices` (via
                     // `unmaskable_framing_rows`) so it cannot drift from the
-                    // rule it stands in for, and `debug_assert` for the same
-                    // reason `OrchNoticeInbox::park`'s is — CI's test builds
-                    // are debug, a live release session must never panic over
-                    // a gate that merely holds too long.
+                    // rule it stands in for, and `debug_assert` because CI's
+                    // test builds are debug, while a live release session must
+                    // never panic over a gate that merely holds too long.
                     debug_assert!(
                         {
                             let payloads: Vec<&str> = items.iter().map(|c| c.text).collect();

@@ -52,8 +52,7 @@
 //!
 //! Group ids are loomux-minted tokens, never user prose: `group_id_for_repo`
 //! emits `{slug}-{8hex}` (slug = ASCII alphanumerics/`-`/`_` from the repo
-//! directory name, ≤24 chars), `create_group_ex` may append `-{n}` to
-//! disambiguate concurrent groups on one repo, and `SOLO_GROUP` is the fixed
+//! directory name, ≤24 chars), and `SOLO_GROUP` is the fixed
 //! constant `__solo__`. A strict alphabet therefore costs nothing and rejects
 //! every path-shaped attack by construction rather than by enumeration:
 //! `/` and `\` (separators), `.` (so `..` and `.` are unspellable), `:` (drive
@@ -63,8 +62,8 @@
 //!
 //! The rules themselves are not written here. #925 moved them into one shared
 //! checker, [`pathseg::check_segment`](crate::pathseg::check_segment), so that
-//! this type, `orchestration::sanitize_session` and
-//! `digest::is_safe_session_id` cannot drift apart.
+//! this type and `orchestration::sanitize_session`
+//! cannot drift apart.
 //!
 //! `GroupId` nevertheless stays a distinct **type**, and that is the part worth
 //! keeping separate: a `bool` returned by a free function is a fact about a
@@ -103,7 +102,7 @@ pub enum GroupIdError {
     IllegalChar(char),
     /// Starts with `-`. Path-safe, but a bare `-foo` is an option to any
     /// command line the id is ever interpolated into — the same hazard
-    /// `valid_id_component` refuses for batch ids.
+    /// `PathSegment` refuses for every id family.
     LeadingDash,
     /// A Windows reserved device name (`CON`, `NUL`, `COM3`, …). Such a path
     /// does not name a file on Windows at all; it opens a device.

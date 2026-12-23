@@ -28,21 +28,18 @@ pub(in crate::orchestration) enum UsageView {
 /// sweep when #1317 measured it; one 1 s publisher pass since #1608, which
 /// changed which thread pays it, not that it is paid).
 /// That is allocation churn proportional to session length, which is what a
-/// long session feels as GC pressure. The MCP twin was capped for exactly this
-/// (`mcp::summarize_group_usage`: "a 654-agent lifetime roster serialized to
-/// 173,245 chars"); the command the GUI polls was not.
+/// long session feels as GC pressure.
 ///
 /// **Why LIVE is the right cut, rather than a top-N cap.** The GUI never
 /// wanted the historical rows: `groupview.ts` indexes this array by agent id
-/// and looks up only the agents `orch_group_summary` reports LIVE, and
+/// and looks up only the agents the group summary reports LIVE, and
 /// `tabbar.ts` reads `live_cost_usd` and no row at all. Live agents are
-/// bounded by the group's `max_agents`; the lifetime roster is bounded by
+/// bounded by the open panes; the lifetime roster is bounded by
 /// nothing. A top-N cap would be both looser and — since top-N is by lifetime
 /// tokens — capable of dropping a live agent's row, which is the one row this
 /// caller actually renders.
 ///
-/// **Not a silent truncation**, the property `summarize_group_usage`'s `rest`
-/// count holds for the MCP twin:
+/// **Not a silent truncation:**
 /// - every LIFETIME total passes through untouched — `lifetime_tokens`,
 ///   `lifetime_cost_usd` and `lifetime_cost_basis` still sum the whole roster,
 ///   so no spend disappears from the figure the group view puts on screen;
@@ -50,8 +47,7 @@ pub(in crate::orchestration) enum UsageView {
 ///   live_agents.len()` is readable rather than invisible;
 /// - the key is RENAMED (`agents` → `live_agents`) rather than filtered in
 ///   place, so a reader written against the whole-roster `agents` fails loudly
-///   instead of quietly seeing a subset. #866 took the same decision for
-///   `top_agents` on the MCP side, for the same reason.
+///   instead of quietly seeing a subset.
 ///
 /// Builds a fresh object rather than cloning and stripping: cloning the full
 /// value to throw the historical rows away would pay the very allocation this

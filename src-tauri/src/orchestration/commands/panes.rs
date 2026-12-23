@@ -110,8 +110,7 @@ pub async fn orch_human_pane_session(
 /// Type copilot's `/fork <marker>` into a just-opened Solo fork pane (#3898).
 /// See [`OrchRegistry::deliver_solo_fork`]. `async` through [`run_blocking`]:
 /// the body appends the audit log and persists the delivery queue, and disk
-/// I/O stays off the webview thread — the same reason `orch_steer` gives for
-/// the same `deliver_prompt` call.
+/// I/O stays off the webview thread.
 #[tauri::command]
 pub async fn orch_solo_fork_deliver(
     app: AppHandle,

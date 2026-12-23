@@ -10,7 +10,7 @@ use super::*;
 // #451 gave a delivery three honest states and #445/#470 made a held payload
 // queued-never-destroyed — but nothing ACTS on `Failed`. For an
 // delivery to a pane's own agent both notices are suppressed by design (loop
-// avoidance — `should_notify_unconfirmed`/`should_notify_paste_held`), and in
+// avoidance — `should_notify_unconfirmed`), and in
 // an idle pane there is no NEXT delivery whose own pre-paste flush would
 // eventually press the withheld Enter. The prompt then sits in the box until
 // a human notices and presses Enter by hand — the human being the recovery
@@ -85,8 +85,8 @@ pub enum StrandedBlocker {
     /// already been dropped, go look"; this one says "release the pane and
     /// nothing will be".
     ///
-    /// **Why a badge and not only a notice.** The in-band channel
-    /// (`notify_queue`) has no recipient pane: it leaves only an audit line. A
+    /// **Why a badge and not only a notice.** An audit line has
+    /// no recipient pane. A
     /// badge reaches the human, so this is the channel that survives the case
     /// that matters. Released on evidence — the depth falling back to
     /// `CapacityState::Normal` — never on a timer.
@@ -138,8 +138,8 @@ pub enum StrandedBlocker {
     /// argument rests on, because it is narrower than "told". The telling is
     /// `mark_stranded` — the `attn_stranded` badge (a chip in the desktop
     /// window) plus an audit line, the established #496 PR-C channel. It is
-    /// **not** an in-band notice to any agent: `notify_queue` has no
-    /// recipient and leaves only an audit line. So on an attended session the
+    /// **not** an in-band notice to any agent: a dropped queue
+    /// leaves only an audit line. So on an attended session the
     /// human sees the chip; on an unattended overnight run **nobody is told
     /// until someone next looks at the window**, which is what happened. That
     /// does not change the release/badge decision — an unattended run is
@@ -524,8 +524,7 @@ pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
 /// making a re-delivery recoverable and unbounding the feature. The public mirror of the private
 /// `FreshFirstAttempt` fields they populate.
 ///
-/// #620 renamed this from `RedeliveryTreatment`: it is no longer the shape of
-/// one producer's answer, and each producer's own doc — not this struct's —
+/// It is not the shape of one producer's answer, and each producer's own doc — not this struct's —
 /// is where the values it chooses are argued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KickoffTreatment {
@@ -808,16 +807,14 @@ pub fn stranded_admission_gate(drainer_active: bool, front_is_marker: bool) -> O
 /// # Why this is not a hook on the drain edge
 ///
 /// plan-312's M3 put the retry at `note_queue_capacity`'s `Full` → not-`Full`
-/// transition, beside `announce_refusal_roster` (#658). That edge cannot admit
+/// transition. That edge cannot admit
 /// anything, and the reason is a runtime fact a read-only plan could not see:
 /// every production caller able to produce it — [`OrchRegistry::pop_front_dequeued`],
 /// [`OrchRegistry::pop_batch_dequeued`] and [`OrchRegistry::drop_superseded`] —
 /// runs on the drainer thread, which holds its `queue_draining` registration
 /// from `ensure_drainer` right through to `commit_exit`. So
 /// [`stranded_admission_gate`] would answer `Some("drainer-active")` at every
-/// real drain edge, every time, forever. (The one other caller,
-/// `OrchRegistry::drop_queue`, is destroying the pane's queue; re-admitting
-/// there would be queueing for a pane that is going away.)
+/// real drain edge, every time, forever. 
 ///
 /// It is also the wrong moment **on the merits**, which is what makes this a
 /// relocation rather than a workaround. `stranded_admission_gate`'s own doc
@@ -1474,14 +1471,13 @@ pub fn flush_stranded_text(
 /// being collapsed into a bool — the caller's audit text differs by WHY a
 /// retry didn't fire, same as every other checkpoint in this function.
 ///
-/// rev-19 N9: the human-typing check is NOT a variant here. It used to be
-/// (`SkipHumanTyping`), but the caller already checks it and `break`s BEFORE
-/// ever calling this function — meaning that arm could never actually be
-/// reached, and its match arm carried an `unreachable!()` in code that runs
-/// on a detached thread: a latent panic waiting for some future refactor to
-/// reorder the caller and make it reachable for real. Dropping the variant
-/// (and the parameter) removes the dead arm entirely instead of trusting
-/// nobody ever reaches it — this function's only job now is "given the
+/// rev-19 N9: the human-typing check is NOT a variant here. The caller already
+/// checks it and `break`s BEFORE ever calling this function, so such an arm
+/// could never be reached, and its match arm would need an `unreachable!()`
+/// in code that runs on a detached thread: a latent panic waiting for some
+/// future refactor to reorder the caller. Leaving the variant out removes the
+/// dead arm entirely instead of trusting nobody ever reaches it — this
+/// function's only job is "given the
 /// question hold's outcome, write or don't", which is also all it can be
 /// asked, since human-typing precedence is enforced by the caller's own
 /// control flow, not by anything this function could get wrong.

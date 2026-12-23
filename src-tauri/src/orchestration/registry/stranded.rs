@@ -543,8 +543,8 @@ impl OrchRegistry {
     /// came to disagree in the first place.
     ///
     /// **It is NOT the only writer of [`OrchRegistry::hold_episodes`], and an
-    /// earlier version of this doc said it was** (#599 review, rev-10). Four
-    /// functions write the map, at six points, every one of them deliberate —
+    /// earlier version of this doc said it was** (#599 review, rev-10). Three
+    /// functions write the map, at five points, every one of them deliberate —
     /// enumerated here so the safety argument invites the audit rather than
     /// ending it:
     ///
@@ -555,7 +555,6 @@ impl OrchRegistry {
     /// | [`OrchRegistry::hold_escalation_step`] | sets `announced` | needs the audit-line decision it is making |
     /// | [`OrchRegistry::hold_escalation_step`] | sets `badged` | gated on `stranded_note`, which the lifecycle rule knows nothing about |
     /// | `commit_exit` | removes | must be ATOMIC with the emptiness check + `queue_draining` removal |
-    /// | `drop_queue` | removes | the pane's queue is gone; no observation describes it |
     ///
     /// What IS true, and is the invariant worth relying on: the two fields that
     /// have to agree — `started_ms` and `badged` — are only ever created and
@@ -854,7 +853,7 @@ impl OrchRegistry {
         let notices = queue::queued_notice_count(&entries);
         if notices == 0 {
             // The gate, and what keeps this from being a second, noisier copy
-            // of `HoldClass::QueueStaleEscalation`. Nothing has been spent: the
+            // of the stale-queue escalation. Nothing has been spent: the
             // next poll asks again, which is what lets a notice joining an
             // already-held pane still be reported.
             return;
@@ -879,7 +878,7 @@ impl OrchRegistry {
         let cause =
             undeliverable_cause(admission.held_reason(), last_user_input_ms, started_ms);
         let minutes = bound_ms / 60_000;
-        // The durable half, and the one a test can read: `notify_queue`'s own
+        // The durable half, and the one a test can read: the notice's own
         // delivery can be refused with no record at all when the pane is dead
         // or unbound (#633), so the audit line is written FIRST and
         // unconditionally.

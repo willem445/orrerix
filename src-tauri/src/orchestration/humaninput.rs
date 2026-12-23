@@ -323,7 +323,7 @@ const BRACKETED_PASTE_END: &str = "\u{1b}[201~";
 /// `user_input_ms` — the keystroke-recency clock everything from the
 /// stranded-text flush to the delivery gates reads. This scan is now
 /// consulted for THAT gate too (`PtyManager::note_user_input`): a write
-/// classifies `Neutral` with a zero `occupancy_delta` — this skip is exactly
+/// classifies `Neutral` with a zero `box_occupancy_delta` — this skip is exactly
 /// why — and `note_user_input` treats that combination as "not a keystroke",
 /// so the timestamp isn't touched either. One classifier, two consumers; see
 /// `note_user_input` for the gate and the tradeoff it accepts.

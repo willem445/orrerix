@@ -71,8 +71,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> String {
     // `tools/list`'s bound answers a `Busy` as an ordinary
     // `Err((code, message))` out of `dispatch`, which rendered a busy error
     // with no `data` at all — a second shape for one code, while
-    // `docs/design/lock-liveness.md` §3 and `e2e/liveness.ts`'s
-    // `jsonRpcErrorData` both specify exactly one. A client that follows the
+    // `docs/design/lock-liveness.md` §3 specifies exactly one. A client that follows the
     // documented contract (branch on `data.retryable`, back off by
     // `data.retry_after_ms`) got `null` and had to string-match the message.
     //
@@ -526,7 +525,7 @@ fn respond_to(reg: &Arc<OrchRegistry>, msg: &Value, token: Option<&str>) -> Opti
 /// Protocol dispatch, separated from HTTP so tests can drive it directly.
 /// Is `name` one of the agent-token header spellings this server accepts?
 ///
-/// Case-insensitive because HTTP field names are, and because the `equiv` this
+/// Case-insensitive because HTTP field names are, and because the comparison this
 /// replaced was — a caller's CLI writes the header from a generated config and
 /// nothing guarantees its casing round-trips through every proxy in between.
 ///
@@ -687,16 +686,15 @@ fn arg_str_array(args: &Value, key: &str) -> Result<Option<Vec<String>>, String>
 }
 
 /// A string argument that must actually BE a string when present (#324,
-/// applying #582's rule above to `session_digest`'s three identifiers).
+/// applying #582's rule above to an identifier argument).
 /// Absent or null is `None`; a present-but-wrong-typed value is an error, not
 /// a silent `None`.
 ///
 /// `arg_str` cannot make that distinction — it returns `None` for both — and
-/// for an identifier argument the two mean opposite things. `session_digest`'s
-/// own description invites `"PR number, #n, or URL"`, so `{"pr": 646}` is the
-/// natural thing for a caller to send; through `arg_str` that reads as *no
-/// identifier at all* and comes back "exactly one of task, agent, or pr is
-/// required" — a message that contradicts what the caller plainly did, and
+/// for an identifier argument the two mean opposite things. A description that
+/// invites `"PR number, #n, or URL"` makes `{"pr": 646}` the natural thing for
+/// a caller to send; through `arg_str` that reads as *no identifier at all* and
+/// comes back as a missing-argument error — a message that contradicts what the caller plainly did, and
 /// sends it looking for a bug in its own call shape rather than its arg type.
 fn arg_str_strict<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
@@ -1053,7 +1051,7 @@ fn todo_scope(
 /// and an id outside it is refused with the SAME wording an id that never
 /// existed gets. That sameness is the point: a distinct "not yours" would let
 /// a caller probe another project's list for which ids exist, which is
-/// `require_in_group`'s "unknown agent" posture applied to items. A group with
+/// the "unknown agent" posture applied to items. A group with
 /// no repo simply sees the global list and nothing else — the missing
 /// workspace narrows what is visible, it never widens it.
 ///
@@ -1261,9 +1259,8 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // surface can answer a question: `OrchRegistry::answer_question` is
         // reachable only from the trusted `orch_question_answer` command, and
         // an agent that could settle a question the human was asked would be
-        // answering its own gate. `no_agent_token_can_answer_a_question_through_the_mcp_surface`
-        // and `the_mcp_surface_has_no_path_to_the_answer_entry_point` are what
-        // keep that true as this file grows.
+        // answering its own gate. `the_mcp_surface_has_no_path_to_the_answer_entry_point`
+        // is what keeps that true as this file grows.
         "list_questions" => {
             let (rows, omitted_settled) = reg.question_list(&caller.group)?;
             Ok(json!({ "questions": rows, "omitted_settled": omitted_settled }).to_string())
@@ -1317,9 +1314,8 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // a text scan can check, and the row would still be sitting there on the
         // day the comment became code. `needsyou.rs`'s module doc sets this
         // precedent for the question registry's equivalent type, for this reason.
-        // `no_agent_token_can_resolve_a_needs_you_item_through_the_mcp_surface`
-        // and `the_mcp_surface_has_no_path_to_the_item_resolve_entry_point` are
-        // what keep that true as this file grows.
+        // `the_mcp_surface_has_no_path_to_the_item_resolve_entry_point` is what
+        // keeps that true as this file grows.
         //
         // Withdrawing is NOT that fourth tool: it settles a row as
         // `withdrawn:<agent>`, which is visibly not an acknowledgement — the
@@ -1521,14 +1517,6 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
                 // row for this tool says the listing excludes them, so it does
                 // — the human's Completed view is the pane's surface for
                 // those, not this.
-                //
-                // The residual stated here at S2 (review round 1, finding 6) —
-                // that nothing in the tree could build an archived item, so
-                // deleting this filter reddened nothing — is DISCHARGED by the
-                // slice that gave the field a writer:
-                // `mcp_todo_list_omits_an_archived_row_while_todo_get_still_returns_it`
-                // in `tests/todo.rs` is the case that paragraph asked for, with
-                // the pre-archive listing as its control.
                 .filter(|i| i.archived_ms.is_none())
                 .filter(|i| todo_matches(i, query))
                 .collect();

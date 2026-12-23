@@ -36,14 +36,12 @@ thread_local! {
     /// between the two is a few instructions wide — too narrow for a test to
     /// force a second rotator into it, which is why the lock's rotation-race
     /// protection would otherwise ship unverified. Widening the window on demand
-    /// makes the race a real reproducer (see
-    /// `concurrent_rotations_keep_the_retained_generation`).
+    /// makes the race a real reproducer.
     ///
     /// Zero in production, and read only when a rotation actually fires (an 8 MB
     /// rollover), so the production path pays one thread-local read per rollover
     /// and nothing else. Thread-local rather than a global so it can't leak into
-    /// the other tests cargo runs in parallel in this process. Mirrors the
-    /// existing `set_claude_projects_dir` test seam.
+    /// the other tests cargo runs in parallel in this process.
     static ROTATE_CHECK_PAUSE: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
@@ -51,11 +49,11 @@ thread_local! {
 /// it once and covers rotate+append with a single acquisition (the lock is not
 /// reentrant).
 ///
-/// A *cross-process* writer (the gh/git shims' `>>`) can still open the log a
+/// A writer in another process can still open the log a
 /// moment before this rename and write through the handle afterwards. That's
 /// accepted, not a defect: the handle keeps pointing at the same file, so the
 /// line lands at the tail of `audit.1.jsonl` instead of the fresh `audit.jsonl`
-/// — never lost, and the viewer reads both generations (`audit_log`). Only its
+/// — never lost, and the viewer reads both generations. Only its
 /// position in the timeline shifts, and only for a record that raced an 8 MB
 /// rollover.
 fn rotate_audit_locked(dir: &Path, cap: u64) {
@@ -121,17 +119,11 @@ pub(in crate::orchestration) fn append_durable(path: &Path, bytes: &[u8]) -> std
 ///    own append — so the atomicity rests on the file not short-writing, not on
 ///    a contract. For a regular file on our baselines (Windows, Linux) a
 ///    blocking write of a record-sized buffer is issued as one write and returns
-///    complete or fails; short writes are a pipe/socket/`ENOSPC` behavior. That
+///    complete or fails; short writes are a pipe or socket behavior, or a full disk. That
 ///    is the practice this relies on, and it is worth restating rather than
 ///    claiming a guarantee the API doesn't make: audit records can be large
 ///    (full prompt texts land here).
 /// 2. **`AUDIT_LOCK` for in-process writers**, so appends don't race rotation.
-///
-/// The *other* writers are the gh/git shims (`gh_shim_sh`, `git_shim_sh`), in
-/// other processes and beyond any mutex of ours. They rely on rule 1 alone, and
-/// satisfy it the same way: one `printf` of one whole line, appended with `>>`.
-/// Any shim audit line must stay a single `printf`; building a line across two
-/// redirections would reintroduce exactly this bug across processes.
 ///
 /// #904: the group id arrives here **already validated** — the parameter is a
 /// [`GroupId`], and the path is built by [`group_dir_at`], the one assembly
@@ -162,8 +154,7 @@ pub(in crate::orchestration) fn append_audit(root: &Path, group: &GroupId, actor
 /// Directive ledger (#329 expansion): append one line to a pane's ledger
 /// file. Same single-`write_all` rule as `append_audit` (rule 1 in its doc)
 /// is what makes the append atomic — but unlike `audit.jsonl`, a ledger file
-/// has exactly one writer (the owning agent, self-scoped via `note_directive`)
-/// and no rotation, so there is no second process or rotate-vs-append race to
+/// has exactly one writer and no rotation, so there is no second process or rotate-vs-append race to
 /// guard against and no need for `AUDIT_LOCK`-style serialization.
 pub(in crate::orchestration) fn append_ledger_line(path: &Path, line: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -178,8 +169,7 @@ pub(in crate::orchestration) fn append_ledger_line(path: &Path, line: &str) -> s
 /// The usage series' file name inside a group directory (#2011 slice B).
 ///
 /// A **persisted schema** — `docs/design/token-charts.md` is its contract. It is
-/// append-only, has **exactly one writer at a time** (see
-/// [`OrchRegistry::series_sample`]: the usage tick, whichever thread is running
+/// append-only, has **exactly one writer at a time** (the usage tick, whichever thread is running
 /// it, serialized per group by the usage memo cell), is **never rotated** and
 /// is **never rebuilt** from `audit.jsonl` or a
 /// transcript. Rotation is what the audit log needs and what this file must not

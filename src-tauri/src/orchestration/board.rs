@@ -25,12 +25,11 @@ pub const MERGE_GATE_STATUSES: [&str; 2] = ["pr", "human-testing"];
 
 /// The demo-gate status (#147): a prototype the human is evaluating before
 /// deciding whether to promote it to a full production build. Its board action
-/// is **Proceed** (not the merge-gate approve/changes) — see `proceed_task`.
+/// is **Proceed** (not the merge-gate approve/changes).
 pub const PROTOTYPE_STATUS: &str = "prototype";
 
 /// The statuses that park a task on a human's LOOK — `src/taskboard.ts`'s
-/// `DEMO_STATUSES`, mirrored on this side the way `ensure_at_merge_gate` mirrors
-/// `canApprove`. A task entering this set auto-raises a `demo` needs-you item
+/// `DEMO_STATUSES`, mirrored on this side. A task entering this set auto-raises a `demo` needs-you item
 /// and leaving it auto-resolves one (#1151; see [`needsyou`] and
 /// `OrchRegistry::sync_demo_item`).
 ///
@@ -101,8 +100,7 @@ pub const MAX_TASK_LINK_LABEL: usize = 120;
 /// Max `description` length (#3261) — one or two sentences of plain prose
 /// saying what a row IS, for a human scanning a board they did not build.
 ///
-/// REFUSED when it is over, never truncated, which is `raise_attention`'s rule
-/// rather than `title`'s: a cut description loses its last sentence silently,
+/// REFUSED when it is over, never truncated, unlike `title`: a cut description loses its last sentence silently,
 /// and a caller that wrote 900 characters meant all of them. The error names
 /// the cap and the length, so the fix is one edit rather than a guess.
 ///
@@ -532,12 +530,6 @@ pub struct Task {
     /// every row of a file humans read and diff. Skipping keeps the additive
     /// promise total: a board that never uses the feature is unchanged by its
     /// existence, on disk and not just at load.
-    ///
-    /// Both halves are pinned by `pre_1091_boards_load_with_demo_path_absent`
-    /// (`tests/orchestration/`), which holds the only assertion in the tree
-    /// that names this key as text — so deleting `skip_serializing_if` below
-    /// reddens exactly that one test and nothing else. Run, not reasoned: see
-    /// the mutation evidence on #996.
     ///
     /// DISPLAY METADATA ONLY, the `pr_base` rule applied here: nothing gates on
     /// it, and it is agent-written, so a stale or wrong value misleads a human
@@ -1031,8 +1023,8 @@ pub struct BoardTask {
     /// The board hides it behind the row's expand, but that is a RENDERING
     /// decision made in `tasksview.ts`, not a wire one: gating it here would
     /// mean the human's own board could not show them their own text without a
-    /// second round trip, and would need a `has_description` companion for the
-    /// same reason `notes` needs `note_count` (absent ≠ empty).
+    /// second round trip, and would need a companion flag for the same
+    /// reason `notes` needs `note_count` (absent ≠ empty).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub updated_ms: u64,
@@ -1375,11 +1367,8 @@ pub(in crate::orchestration) fn normalize_links(raw: Vec<String>, self_id: &str,
 /// exactly where it always pointed, and silently deleting it would be worse
 /// than leaving it.
 ///
-/// That non-strip is held by
-/// `a_links_target_naming_a_live_board_task_is_refused_and_names_deps_related`,
-/// which deletes a row whose id IS a live link target. If you ever make
-/// `strip_deleted_links` symmetric across all three arrays, that test is the
-/// one that will tell you — it is written to go red for exactly that change.
+/// That non-strip is deliberate. Making `strip_deleted_links` symmetric across
+/// all three arrays would delete external targets that look like task ids.
 pub(in crate::orchestration) fn normalize_task_links(raw: Vec<TaskLink>, board: &[Task], field: &str) -> Result<Vec<TaskLink>, String> {
     if raw.len() > MAX_TASK_LINKS {
         return Err(format!("{field}: too many links ({}) — at most {MAX_TASK_LINKS} per task", raw.len()));

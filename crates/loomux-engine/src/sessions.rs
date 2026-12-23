@@ -224,8 +224,7 @@ pub fn yaml_field(text: &str, key: &str) -> Option<String> {
 
 /// Root of copilot's per-session state, honoring `COPILOT_HOME` so tests and
 /// the spawn and trust paths agree on where copilot keeps its
-/// files. `COPILOT_HOME` names the `.copilot` directory itself (matching
-/// `pre_trust_copilot_folder`), under which sessions live in `session-state`.
+/// files. `COPILOT_HOME` names the `.copilot` directory itself, under which sessions live in `session-state`.
 pub fn copilot_session_state_root() -> Option<PathBuf> {
     // Test seam wins over COPILOT_HOME (see `set_copilot_session_state_root_for_test`).
     if let Some(r) = COPILOT_SESSION_STATE_ROOT_OVERRIDE.with(|c| c.borrow().clone()) {
@@ -248,7 +247,7 @@ pub fn copilot_session_state_root() -> Option<PathBuf> {
 /// # What it replaced, and why a predicate was not enough
 ///
 /// This join used to be a bare `root.join(session_id)` guarded, at a distance,
-/// by `digest::is_safe_session_id` — a predicate that rejected `/`, `\`, `.`
+/// by a predicate that rejected `/`, `\`, `.`
 /// and `..` and nothing else. `"C:"` passed it, and on Windows `Path::join`
 /// **replaces** the receiver when the argument carries a `Prefix` component, so
 /// the "session directory" became `C:` and every read below it resolved
@@ -557,7 +556,7 @@ pub fn claude_projects_root() -> Option<PathBuf> {
 /// FILE exists but its first ≤60 lines carry no `cwd` (0 of 691 real sessions
 /// on the machine this was verified against, but a lie either way: the
 /// session is NOT "not found", it's found with an unknown workspace, and the
-/// caller (`resolve_resume_cwd`) already has a tag for exactly that —
+/// caller already has a tag for exactly that —
 /// `resume-workspace-missing`, since an empty string is never a real
 /// directory — rather than the misleading `resume-not-found`.
 fn find_claude_session_cwd(root: &Path, session_id: &PathSegment) -> Result<Option<String>, String> {
@@ -702,7 +701,7 @@ fn pi_file_suffix(session_id: &PathSegment) -> String {
 ///
 /// Same `Ok(Some(""))` vs `Ok(None)` distinction as the claude half, for the
 /// same reason: a session whose header carries no `cwd` is FOUND with an unknown
-/// workspace, not absent, and `resolve_resume_cwd` has a distinct tag for that.
+/// workspace, not absent, and the caller has a distinct tag for that.
 ///
 /// **A never-prompted session has no file at all.** pi defers file creation to
 /// the first assistant response (`SOURCE` `session-manager.ts`), so an id this
@@ -1218,12 +1217,10 @@ pub fn walk_codex_session_files<T>(
 /// opened.
 ///
 /// The ONE derivation of "read this file's header line and nothing else",
-/// shared by [`find_codex_session_cwd`] here and by
-/// `orchestration::pi_session_cwd_in_dir`, which is where it was extracted from
-/// (#2515 C2). Both answer the same question about a JSONL transcript -- what
-/// does its first line say -- for CLIs whose transcripts are append-only and
-/// unbounded, and both are reached from a listing path that runs on every
-/// session-browser refresh. Reading the whole file to answer a question the
+/// used by [`find_codex_session_cwd`]. It answers a question about a JSONL
+/// transcript -- what does its first line say -- for CLIs whose transcripts
+/// are append-only and unbounded, and it is reached from a listing path that
+/// runs on every session-browser refresh. Reading the whole file to answer a question the
 /// first line answers makes the cost of a listing scale with how much WORK a
 /// session did, which is the wrong axis entirely.
 ///
@@ -1331,7 +1328,7 @@ fn codex_header(path: &Path) -> Option<Value> {
 /// Same `Ok(Some(""))` vs `Ok(None)` distinction as every other half, for the
 /// same reason: a session whose header carries no `cwd` -- or whose rollout has
 /// been compressed and so cannot be read here at all -- is FOUND with an unknown
-/// workspace, not absent, and `resolve_resume_cwd` has a distinct tag for that.
+/// workspace, not absent, and the caller has a distinct tag for that.
 ///
 /// **The file name proposes and the header disposes.** The name is matched first
 /// because it is free (`codex_rollout_thread_id`, no read at all), and a name
@@ -1717,7 +1714,7 @@ pub enum CodexIdentified {
 /// derives its own ids the same way before it opens anything.
 ///
 /// An unreadable store yields an EMPTY set, which is the dangerous direction
-/// and is why the caller does not use this alone: `capture_session_baseline`
+/// and is why the caller does not use this alone: the session watcher
 /// refuses to watch at all when it cannot take a real snapshot, because an
 /// empty baseline makes every pre-existing session a candidate. What is empty
 /// here is only ever "codex has never run", which `find_codex_session_cwd`
@@ -1756,7 +1753,7 @@ pub fn codex_session_ids(root: &Path) -> HashSet<String> {
 /// rather than a degrade.
 ///
 /// `claimed` is what stops two panes in one directory both binding the same
-/// id, and it is only half the guard: `associate_session` refuses the same
+/// id, and it is only half the guard: the association step refuses the same
 /// collision again under the lock that performs the write, because two watchers
 /// can both read this exclusion before either writes.
 pub fn newest_new_codex_session(

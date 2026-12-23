@@ -371,7 +371,7 @@ fn dialog_header_above(rows: &[&str], norm: &[String], keep: &[bool], from: usiz
 ///
 /// **Exactly one row per marker, and never the rows around it.** The tempting
 /// version masks the marker's whole wrap-run: a notice is one logical line
-/// (`truncate_notice` strips control characters, so it cannot contain a
+/// (a notice carries no control characters, so it cannot contain a
 /// newline), a terminal wraps one logical line into a contiguous run of
 /// non-blank rows, and only the first row carries the marker — so a run-mask
 /// would also catch a `(y/n)` that wrapped onto row two. It is rejected because
@@ -529,8 +529,8 @@ fn reconstructs_to_end(rows: &[String], from: usize, line: &str, at: usize) -> O
 ///   mid-session prompt body that another party delivered, and no agent can
 ///   address one of those to itself. The two routes that could let an agent
 ///   reach its own pane — the post-compact re-grounding notice and
-///   `resume_kickoff_notice`, both of which paste the agent's own directive
-///   ledger — are refused by [`prompt_record_admits_kind`] and by
+///   any other marker-led notice that embeds the agent's own text — are
+///   refused by [`prompt_record_admits_kind`] and by
 ///   [`delivered_prompt_lines`]'s first-line rule respectively.
 /// - **Every record claim now owes `dialog_header_above`**, not only the
 ///   pointer-stripped ones. That is a strictly smaller set of claims than the
@@ -792,8 +792,8 @@ pub fn delivered_prompt_lines(text: &str) -> Vec<String> {
     // multi-line notice would enter this record.
     //
     // That is a one-party hole, not a cosmetic one. A notice that embeds the
-    // agent's own directive ledger (the post-compact re-grounding notice,
-    // `resume_kickoff_notice`) pastes that ledger VERBATIM into the SAME
+    // agent's own directive ledger (the post-compact re-grounding notice)
+    // pastes that ledger VERBATIM into the SAME
     // agent's pane, below its marker-led first line. So one agent could put a
     // line of its own choosing into its own session's record — exactly the
     // capability the notice record is default-closed to withhold.
@@ -841,7 +841,7 @@ pub fn delivered_prompt_lines(text: &str) -> Vec<String> {
 ///
 /// Each pair is still admitted on its own merits downstream — both #903 B1 terms
 /// run per contribution — so a re-grounding notice riding in a batch is refused
-/// by its kind and a `resume_kickoff_notice` by its marker-led first line,
+/// by its kind and any other notice by its marker-led first line,
 /// whatever they are flushed alongside.
 #[doc(hidden)] // pub for integration tests
 pub fn record_contributions_for(batch: &[queue::QueuedDelivery]) -> Vec<(String, Delivery)> {
@@ -871,7 +871,7 @@ pub fn record_contributions_for(batch: &[queue::QueuedDelivery]) -> Vec<(String,
 ///
 /// This is the SECOND of two independent terms, and neither is redundant:
 /// `ResumeKickoff` carries both a brief (admitted here) and, at the resume
-/// call site, `resume_kickoff_notice`'s ledger embed —
+/// call site, a marker-led notice —
 /// which only TERM 1 refuses. Kind alone would let that through; content alone
 /// would let a future non-marker-led embed through.
 #[doc(hidden)] // pub for integration tests
@@ -913,8 +913,8 @@ pub(in crate::orchestration) fn delivered_lines(reg: &Option<Arc<OrchRegistry>>,
 /// by fragments that were never good evidence.
 const R_TOP_MIN_ANCHOR_CHARS: usize = 24;
 
-/// Longest recorded line, in chars. `notify::NOTICE_TOTAL_CAP` already caps a
-/// composed notice at 400; 512 leaves room for the framing a producer adds
+/// Longest recorded line, in chars. A composed notice is already capped well
+/// below this; 512 leaves room for the framing a producer adds
 /// around one without ever letting an unbounded payload in. A line longer than
 /// this is truncated, which costs the tail of that one notice its wrap masking
 /// (it can no longer reconstruct to its end) and nothing else — fail-closed, in

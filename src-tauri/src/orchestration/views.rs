@@ -85,9 +85,9 @@ pub const VIEW_USAGE_MAX_AGE: Duration = USAGE_POLL_MAX_AGE;
 /// them is made from.
 #[derive(Debug, Clone)]
 pub struct GroupView {
-    /// `orch_group_summary`'s payload.
+    /// The group summary payload.
     pub summary: Value,
-    /// `orch_group_usage`'s payload.
+    /// The group usage payload.
     pub usage: Value,
     /// The instant the pass that produced this group STARTED. Every
     /// `age_ms`/`stale` decision reads this, never the snapshot's own

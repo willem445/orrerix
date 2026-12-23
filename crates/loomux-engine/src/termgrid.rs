@@ -68,7 +68,7 @@ pub const DEFAULT_ROWS: u16 = 24;
 
 /// Ceiling on retained scrolled-off rows. The input is a bounded ring
 /// (256 KB), so this can only bind on a pathological stream of very short
-/// lines — where the byte cap in `format_output_tail` is the real answer
+/// lines — where the byte cap in the output-tail formatter is the real answer
 /// anyway. Present so replay cost stays O(ring), not O(ring) memory *and* an
 /// unbounded Vec of empty strings.
 const MAX_HISTORY_ROWS: usize = 4096;

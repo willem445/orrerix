@@ -117,8 +117,8 @@ pub struct AgentCliConfig {
     /// The generated file. Named on argv by the CLIs that can (`--mcp-config`,
     /// `--additional-mcp-config`); an audit artifact for the ones that can't.
     pub path: PathBuf,
-    /// Extra pane environment, on top of [`OrchRegistry::agent_pane_env`]'s
-    /// shims. Empty for an argv-seam CLI.
+    /// Extra pane environment, on top of the base pane
+    /// environment. Empty for an argv-seam CLI.
     pub env: Vec<(String, String)>,
 }
 

@@ -11,7 +11,7 @@
 //!    backtrace work, so a death during symbolication — which aborts the
 //!    process outright, with no unwind and no second hook call — still leaves
 //!    the record it exists to leave. A thread-local latch diverts a re-entrant
-//!    run to a single emergency line. See `write_crash_log_in`, `HookGuard`,
+//!    run to a single emergency line. See `write_crash_log_in`
 //!    and `docs/design/crash-observability.md`.
 //! 2. A **breadcrumb log** (`breadcrumbs.log`, rotated once at ~2 MB) of
 //!    timestamped one-liners for lifecycle events — pane/PTY open/close/resize,
@@ -2285,9 +2285,8 @@ mod tests {
     }
 
     /// The crash-log FORMAT, driven through the two shipped phases rather than
-    /// through a test-only one-shot wrapper — `record_crash` was exactly such a
-    /// wrapper and #1219 removed it, because a format pinned on a path the app
-    /// does not take is a format free to drift.
+    /// through a test-only one-shot wrapper, because a format pinned on a path
+    /// the app does not take is a format free to drift.
     #[test]
     fn records_crash_file_with_context() {
         let tmp = tempfile::tempdir().unwrap();

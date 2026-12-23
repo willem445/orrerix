@@ -31,8 +31,7 @@ use super::*;
 /// A literal rather than a value built from [`brand::ENV_PREFIX`] for the
 /// reason [`brand::MCP_TOOL_PREFIX`] is one: a `const` cannot be assembled
 /// from another `const` string, and the pairing is kept honest by a test that
-/// derives it from the prefix instead
-/// (`the_codex_token_env_var_is_the_brand_prefix_plus_agent_token`).
+/// derives it from the prefix instead.
 ///
 /// **Deliberately NOT exported under the legacy prefix as well.** Every other
 /// `ORRERIX_`/`LOOMUX_` pair in the pane environment exists because something

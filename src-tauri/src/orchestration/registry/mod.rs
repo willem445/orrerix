@@ -74,7 +74,7 @@ pub struct OrchRegistry {
     ///
     /// Never read or bumped directly: `mint_agent_seq` is the only way to take
     /// a value from it, because a mint that is not persisted is the #524
-    /// defect. Seeded lazily from disk on the first mint (`seed_agent_seq`),
+    /// defect. Seeded lazily from disk on the first mint (`seed_agent_seq_locked`),
     /// so `new()` stays I/O-free for the many registries the test suite builds
     /// and never uses.
     pub(super) seq: AtomicU32,
@@ -138,7 +138,7 @@ pub struct OrchRegistry {
     /// path, and `plain_pane_attention` — `by_pty` then `agents` are taken and
     /// released as statement temporaries first, so the order is still `agents`
     /// before this one and nothing nests. Same order
-    /// [`OrchRegistry::mark_notice_maskable`] already uses.
+    /// the delivery path already uses.
     pub(super) delivered_prompts: Arc<TrackedMutex<HashMap<String, DeliveredPrompts>>>,
     /// Per-pane FIFO delivery queue (#445): a hold-cap expiry in
     /// `deliver_now` enqueues here instead of destroying the payload. `Arc`
@@ -259,7 +259,7 @@ pub struct OrchRegistry {
     /// a `HashSet` of "already warned" panes would latch, and a pane that
     /// drained, recovered and backed up again would be silent the second time
     /// — which is exactly the failure mode
-    /// [`OrchRegistry::hold_episodes`]'s `question_stale_notified` predecessor
+    /// [`OrchRegistry::hold_episodes`]'s one-shot-flag predecessor
     /// had to fix by clearing itself (#560 replaced that flag with the episode
     /// record, but the failure mode it names is unchanged).
     /// Storing the state instead makes both directions fall
@@ -439,8 +439,8 @@ pub struct OrchRegistry {
     /// statement about what is running. Invalidate where being late is wrong,
     /// not everywhere something changed.
     ///
-    /// **Bounded by LIVE groups**: `end_group` drops the entry, so the map does
-    /// not accumulate one per group this process ever opened.
+    /// **Bounded by groups**: one cell per group this process has read, and
+    /// `invalidate_usage_memo` drops an entry when a fresh snapshot lands.
     ///
     /// **Two values per cell, one computation** (#1317): the full whole-roster
     /// value and [`live_usage_view`] of it, derived together and stamped with
@@ -463,8 +463,8 @@ pub struct OrchRegistry {
     /// **Bound, stated exactly, because the easy comparison is wrong** (#2941
     /// review round 2). One entry per group this process has sampled, holding
     /// one [`usageseries::Sample`] (~300 B) per usage key ever sampled for that
-    /// group. Nothing prunes it — there is no `invalidate_series_state` the way
-    /// [`Self::usage_memo`] has `invalidate_usage_memo`, so this is NOT "the
+    /// group. Nothing prunes it, unlike [`Self::usage_memo`], which sheds entries
+    /// through `invalidate_usage_memo`, so this is NOT "the
     /// same population and lifetime" as that map: the memo sheds entries and
     /// this does not. A long-lived group that recycles agents therefore grows
     /// this map by one key per recycled session, for the process's life.
@@ -482,7 +482,7 @@ pub struct OrchRegistry {
     /// Mirrors `claude_projects_dir`.
     pub(super) series_bucket_override: TrackedMutex<Option<u64>>,
     /// Test-only override of every poll-path read ceiling
-    /// ([`AUDIT_READ_LIMIT_BYTES`], [`SERIES_READ_LIMIT_BYTES`]) (#3469), so
+    /// ([`AUDIT_READ_LIMIT_BYTES`] and its siblings) (#3469), so
     /// the refusal path is driven through the reader's own limit rather than
     /// by exhausting memory. `None` in production.
     pub(super) poll_read_limit_override: TrackedMutex<Option<u64>>,
@@ -510,7 +510,7 @@ pub struct OrchRegistry {
     /// and `AUDIT_LOCK` are taken under it, never the reverse. One lock for
     /// all groups, not one per group: these fire on a human's click.
     pub(super) marker_io: TrackedMutex<()>,
-    /// Test seam (#791): when set, `gh_capture` runs THIS program on THIS
+    /// Test seam (#791): when set, the `gh` capture runs THIS program on THIS
     /// deadline instead of the resolved `gh` on `GH_CAPTURE_TIMEOUT`.
     ///
     /// The property it exists for — the `gh` reads on the MCP request path are
@@ -588,13 +588,13 @@ pub struct OrchRegistry {
     /// dedupe set, which is ids only.
     pub(super) usage_cursors: crate::usage::TranscriptCursors,
     /// Test-only override of the Claude transcript root (`~/.claude/projects`).
-    /// `None` in production. Set via `set_claude_projects_dir` so the usage
+    /// `None` in production. Tests set it so the usage
     /// reader can be pointed at a fixture tree without touching global env —
     /// safe under parallel test execution.
     pub(super) claude_projects_dir: TrackedMutex<Option<PathBuf>>,
     /// Test-only override of codex's own home (`$CODEX_HOME`, else
     /// `~/.codex`) — the generated per-agent profile file (#2515 C1) writes
-    /// here. `None` in production. Mirrors `copilot_agents_dir_override`.
+    /// here. `None` in production. Mirrors `claude_projects_dir`.
     ///
     /// A whole HOME rather than a subdirectory, unlike its two neighbours,
     /// because that is the shape codex's own knob has: the profile file sits
@@ -604,7 +604,7 @@ pub struct OrchRegistry {
     /// measuring the developer's real config for exposure.
     pub(super) codex_home_override: TrackedMutex<Option<PathBuf>>,
     /// Per-group count of unreadable audit lines already breadcrumbed (#240).
-    /// The viewer re-polls `audit_log` in follow mode, so a log that already
+    /// The viewer re-polls the audit log in follow mode, so a log that already
     /// carries torn lines — every log written before the append fix — would
     /// otherwise emit a breadcrumb per poll and flood out the crash-forensics
     /// history it shares the file with. Report only when the count *changes*.

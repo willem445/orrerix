@@ -191,13 +191,11 @@ impl OrchRegistry {
     ///
     /// That is structural, not a convention: `mcp.rs`'s `call_tool` is a closed
     /// match on tool names and no arm of it reaches here, so there is no name an
-    /// agent can call. Two tests hold that shut —
-    /// `no_agent_token_can_answer_a_question_through_the_mcp_surface` (every
-    /// tool the surface offers, dispatched, question still carrying no answer —
-    /// not "still pending", since `withdraw_question` is on that surface and
-    /// legitimately settles one as `withdrawn`) and
-    /// `the_mcp_surface_has_no_path_to_the_answer_entry_point` (a source scan,
-    /// so a future slice cannot wire one in quietly).
+    /// agent can call. A source scan holds that shut:
+    /// `the_mcp_surface_has_no_path_to_the_answer_entry_point`, so a future
+    /// slice cannot wire one in quietly. `withdraw_question` is on that surface
+    /// and legitimately settles a question as `withdrawn`; that is not the same
+    /// power.
     ///
     /// `source` is a **closed enum supplied by the entry point**, never a
     /// caller-supplied string: `orch_question_answer` hard-codes
@@ -279,9 +277,7 @@ impl OrchRegistry {
     ///
     /// **No agent may reach this method.** `mcp.rs`'s `call_tool` is a closed
     /// match on tool names and no arm of it reaches here, so there is no name
-    /// an agent can call; `no_agent_token_can_dismiss_a_question_through_the_mcp_surface`
-    /// dispatches every tool the surface offers and asserts the question is
-    /// still not dismissed afterwards, and
+    /// an agent can call.
     /// `the_mcp_surface_has_no_path_to_the_dismiss_entry_point` scans the
     /// source so a future slice cannot wire one in quietly.
     ///
@@ -441,7 +437,7 @@ impl OrchRegistry {
     /// and there is nothing here that could touch an unsettled one even if it
     /// did not.
     ///
-    /// Under [`Self::marker_io`], `set_notify`'s shape: two clears racing must
+    /// Under [`Self::marker_io`]: two clears racing must
     /// not land their file writes in the opposite order to the stamps they
     /// minted, or the earlier watermark would survive the later one and rows the
     /// human just cleared would come back.

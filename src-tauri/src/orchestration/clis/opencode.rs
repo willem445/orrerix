@@ -212,7 +212,7 @@ pub fn opencode_permission_json(containment: Containment, unattended: bool) -> V
     // "should I do X?" would come back as a permission error instead of a
     // question. The other direction is just as deliberate: an unattended pane
     // has nobody to answer, and a question it cannot get an answer to is a
-    // stall, which is the deadlock `forces_unattended` exists to prevent.
+    // stall that deadlocks the run.
     perm.insert("question".into(), if unattended { json!("deny") } else { json!("allow") });
     Value::Object(perm)
 }
@@ -323,9 +323,7 @@ pub fn opencode_config_json(
 /// produced `config_json`. The posture is deliberately restated here rather
 /// than lifted out of the document (a parse that could fail would have to fail
 /// *open*, dropping the very override that exists to survive everything else),
-/// so the agreement is a call-site obligation — pinned end-to-end by
-/// `an_opencode_spawn_delivers_its_config_and_containment_by_env`, which
-/// asserts the document's `permission` and this override are one object.
+/// so the agreement is a call-site obligation.
 #[doc(hidden)] // pub for integration tests
 pub fn opencode_pane_env(
     config_json: &str,

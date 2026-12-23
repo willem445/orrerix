@@ -35,7 +35,7 @@ const GRID_MIN_RENDERED_ROWS: usize = 2;
 /// based (is the menu still on screen?), not activity-based (did a keystroke
 /// arrive?) — a single false read could be a transient mid-redraw miss, so
 /// two in a row is the bar. Only applies once a hold has genuinely started
-/// (`question_hold_predicate`'s `ever_shown` gate) — a checkpoint that was
+/// (`question_hold_predicate_sampled`'s `ever_shown` gate) — a checkpoint that was
 /// never shown a question releases on its very first check, no extra delay.
 const QUESTION_RELEASE_CONSECUTIVE_CLEAR_POLLS: u32 = 2;
 
@@ -150,7 +150,7 @@ pub fn grid_evidence_for(m: &QuestionMatch, visible: Option<Composed<'_>>) -> Gr
 /// forbid weakening the guard but nothing asks us to strengthen it here.
 ///
 /// A release still is not a write. This reading feeds
-/// `question_hold_predicate`, which requires
+/// `question_hold_predicate_sampled`, which requires
 /// [`QUESTION_RELEASE_CONSECUTIVE_CLEAR_POLLS`] consecutive clear reads; the
 /// write that follows is admitted by `write_admission`, which re-reads box
 /// occupancy at the instant of the write (#532). "The question is gone AND the
@@ -245,7 +245,7 @@ pub fn witness_audit(seen: Option<&QuestionWitnessed>) -> Value {
     }
 }
 
-/// [`question_hold_predicate`], generalized over a sample that may carry
+/// The question-hold predicate, over a sample that may carry
 /// composed-screen evidence, and able to record what it saw (#534).
 pub fn question_hold_predicate_sampled<T>(
     sample: T,
@@ -363,9 +363,9 @@ where
 /// Production wrapper: hold prompt delivery to `pty_id` while a live
 /// interactive question is on screen (#420), reusing `hold_for_human_input`'s
 /// generic block-until-clear-or-capped loop exactly like `wait_for_box_clear`
-/// does, just with `question_hold_predicate` (bound to this pane, via
+/// does, just with `question_hold_predicate_sampled` (bound to this pane, via
 /// `output_tail_bounded` — rev-15 N4) as the "still occupied" predicate.
-/// `pasted_text` is threaded straight through — see `question_hold_predicate`'s
+/// `pasted_text` is threaded straight through — see `question_hold_predicate_sampled`'s
 /// doc for what `None` vs `Some` means at each call site. Owns the
 /// delivery-held badge around the wait (the SAME shape every other hold in
 /// this function uses: pre-check with zero elapsed hold, so the badge only

@@ -65,8 +65,8 @@ pub fn parse_statusline_snapshot(text: &str) -> Option<StatuslineSnapshot> {
         model_id: s(v.get("model").and_then(|m| m.get("id"))),
         model_name: s(v.get("model").and_then(|m| m.get("display_name"))),
         effort: s(v.get("effort").and_then(|e| e.get("level"))),
-        // A zero window is not a window: `context_percent_used` would divide
-        // by it (it guards, but reports 0%, which reads as "empty").
+        // A zero window is not a window: a percent computed against it would
+        // divide by zero or report 0%, which reads as "empty".
         window_tokens: cw.and_then(|c| c.get("context_window_size")).and_then(Value::as_u64).filter(|&w| w > 0),
         input_tokens: if usage_live {
             cw.and_then(|c| c.get("total_input_tokens")).and_then(Value::as_u64)
@@ -227,7 +227,7 @@ impl WindowSource {
 /// The clamp never applies to an override. A human who set 200K on a pane that
 /// reads 250K has a deployment the override exists to describe, and silently
 /// overruling them would make the escape hatch conditional; the percent still
-/// saturates at 100 (`context_percent_used` clamps), which escalates — the
+/// saturates at 100, which pushes toward compacting — the
 /// direction that override chose.
 pub fn context_window_ladder(
     override_tokens: Option<u64>,
@@ -260,11 +260,11 @@ pub fn label_rounded_report((window, source): (u64, WindowSource), reported_roun
 }
 
 /// The window a percent may be computed against for one reading (#993 S3,
-/// #413 S4) — the one answer `group_summary` publishes AND
-/// `agent_context_percents` escalates on: the ladder's answer, unless nothing
+/// #413 S4) — the one answer the context panel publishes AND the compact
+/// nudge acts on: the ladder's answer, unless nothing
 /// but a guess decided it for a `source` whose table rung does not apply
 /// ([`ContextSource::table_rung_applies`]) — then `None`, the panel shows
-/// tokens without a percent, and the reading never escalates. A guess is the `table` rung,
+/// tokens without a percent, and the reading never triggers a nudge. A guess is the `table` rung,
 /// or a `clamped` one with no report under it (the clamp then widened the
 /// table's answer, not the CLI's). An override still stands: a human set it.
 /// An unknown source (no reading cached yet) keeps the ladder's answer, which
@@ -425,7 +425,7 @@ pub fn codex_compaction_signal_in(
 }
 
 /// [`codex_compaction_signal_in`] for a rollout already resolved — the half
-/// `OrchRegistry::agent_context_signals` calls with a REMEMBERED path, so a
+/// the registry's context-signal read calls with a REMEMBERED path, so a
 /// tick does not walk the whole store to find a file it found last tick
 /// (#3531, #413 S4; see [`reuse_remembered_rollout`]).
 pub fn codex_compaction_signal_at(path: &std::path::Path) -> Option<crate::usage::CompactionSignal> {

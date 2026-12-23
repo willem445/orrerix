@@ -98,7 +98,7 @@ impl OrchRegistry {
                         group,
                         brand::AUDIT_ACTOR,
                         "codex-worktree-gitdir-unrecognised",
-                        // Capped like `codex_gh_token_env`'s reason: the
+                        // Capped, because the
                         // text can quote `commondir`, which the pane can
                         // write (#3456 review N1).
                         json!({
@@ -143,7 +143,7 @@ impl OrchRegistry {
             // write that would fail for the same cause, instead of surfacing
             // several turns later as a session pi could not persist. The
             // resume lookup is separately tolerant of the directory being
-            // absent (`pi_session_cwd_in_dir` answers "not found"), so nothing
+            // absent (the pi resume lookup answers "not found"), so nothing
             // downstream depends on this having run.
             fs::create_dir_all(self.pi_sessions_dir(group)).map_err(|e| e.to_string())?;
             // Measure-and-warn, once per spawn, and NEVER a refusal — see

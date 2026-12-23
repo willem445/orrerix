@@ -6,7 +6,7 @@
 //! these items through `orchestration::model` and the flat spellings
 //! (`orchestration::cli_caps`, …) its call sites use.
 //!
-//! [`Role::prefix`], [`Role::as_str`] and `sanitize_model_opt` are `pub`
+//! [`Role::prefix`] and [`Role::as_str`] are `pub`
 //! because `src-tauri` calls them. All are total functions over a closed enum
 //! or a `&str`. `loomux-engine` is `publish = false`, so `pub` here means
 //! "reachable by a sibling crate in this workspace", not a compatibility
@@ -111,13 +111,13 @@ impl Containment {
             Containment::ReadOnly => 2,
         }
     }
-    /// Deny the CLI's file-editing tools (`CLAUDE_EDIT_DENY_TOOLS` /
-    /// `COPILOT_EDIT_DENY_TOOLS`).
+    /// Deny the CLI's file-editing tools (the per-CLI
+    /// `*_EDIT_DENY_TOOLS` lists).
     pub fn denies_edits(self) -> bool {
         !matches!(self, Containment::None)
     }
     /// Deny `git commit` / `git push` through the CLI's shell tool
-    /// (`CLAUDE_READONLY_DENY_GIT` / `COPILOT_READONLY_DENY_GIT`).
+    /// (the per-CLI `*_READONLY_DENY_GIT` lists).
     pub fn denies_git_mutation(self) -> bool {
         matches!(self, Containment::ReadOnly)
     }
@@ -617,10 +617,10 @@ pub const CONTEXT_VARIANTS: &[&str] = &["1m"];
 ///
 /// - **claude** — [CLI reference](https://code.claude.com/docs/en/cli-reference)
 ///   (`--mcp-config`, `--strict-mcp-config`, `--disallowedTools`); the deny
-///   list is what `CLAUDE_EDIT_DENY_TOOLS` rests on.
+///   list is what claude's edit denial rests on.
 /// - **copilot** — [CLI configuration guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/configure-copilot-cli)
-///   (`--additional-mcp-config`, `--deny-tool`); see
-///   `KNOWN_COPILOT_DENY_CATEGORIES`.
+///   (`--additional-mcp-config`, `--deny-tool`) for the
+///   deny categories.
 /// - **gemini** — MCP servers are a `settings.json` key with no CLI-flag
 ///   equivalent ([configuration reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md)),
 ///   hence `mcp_argv_seam: false`; containment comes from the
@@ -1299,7 +1299,7 @@ mod tests {
     /// serde form is an attribute — so nothing stopped one from drifting.
     ///
     /// They are not interchangeable in practice, which is why both matter:
-    /// `session_roles` records a session row through `as_str`, while
+    /// a session record is written through `as_str`, while
     /// `list_agents` emits the same agent's class through `Serialize`. A drift
     /// between them is a session browser and the agent list disagreeing about
     /// what one agent is.

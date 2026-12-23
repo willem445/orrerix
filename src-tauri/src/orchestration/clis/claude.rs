@@ -35,6 +35,5 @@ pub fn claude_permission_mode(unattended: bool) -> &'static str {
 /// own example: `"Bash(git log *)" "Bash(git diff *)" "Read"`), so a value list
 /// ends at the next flag. #417 inserted `--settings` between the tool prefix and
 /// these patterns, which silently demoted them from allow rules to stray
-/// positional arguments on every real spawn. Pinned by
-/// `claude_allow_patterns_are_not_severed_from_the_allowedtools_flag`.
+/// positional arguments on every real spawn.
 pub const CLAUDE_UNATTENDED_ALLOW: &str = "\"Bash(git *)\" \"Bash(gh *)\"";

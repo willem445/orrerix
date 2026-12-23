@@ -141,8 +141,8 @@ pub fn start_view_publisher(reg: Arc<OrchRegistry>) {
 /// independent bodies, and they are supervised separately rather than as one
 /// pass: a panic in the janitor is not a reason to stop emitting attention
 /// badges, and `obs::TickSupervisor`'s consecutive-panic latch would otherwise
-/// take all three down for one broken one. `spawn_tick_loop` cannot express
-/// that, which is why this loop is still written out.
+/// take all three down for one broken one. A single supervised tick loop cannot express
+/// that, which is why this loop is written out.
 pub fn start_attention(reg: Arc<OrchRegistry>) {
     std::thread::spawn(move || {
         let mut tick: u64 = 0;

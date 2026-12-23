@@ -332,7 +332,7 @@ impl OrchRegistry {
         let _ = self.deliver_prompt(&a.id, &direction_note(ch.sender == a.id, &b_label), brand::AUDIT_ACTOR, Delivery::MidSession);
         let _ = self.deliver_prompt(&b.id, &direction_note(ch.sender == b.id, &a_label), brand::AUDIT_ACTOR, Delivery::MidSession);
 
-        // Same shape as `channel_list`/`channel_for_pane` (`id`, `created_ms`,
+        // Same shape as `channel_for_pane` (`id`, `created_ms`,
         // `members`) — the frozen `OrchChannel` contract the UI slice builds
         // against. This is the command's RETURN VALUE, distinct from the
         // `channel-connect` audit record and the `orch-channel` event above,

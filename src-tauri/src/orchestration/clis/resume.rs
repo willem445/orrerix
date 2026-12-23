@@ -36,9 +36,8 @@ use super::*;
 ///
 /// **The rules now live in `loomux_engine::pathseg` (#925), and two arrive with
 /// them.** This was one of four near-identical copies of the same check; the
-/// weakest of the four (`digest::is_safe_session_id`, which this comment used to
-/// name as a downstream guarantee) was the one actually guarding the copilot
-/// digest's `Path::join`, and it is gone. Consolidating adds two rules here that
+/// weakest of the four was the one actually guarding the copilot digest's
+/// `Path::join`, and it is gone. Consolidating adds two rules here that
 /// were not written above: a **leading `-`** is refused (an id is interpolated
 /// into a command line, where `-foo` is an option), and a **Windows reserved
 /// device name** is refused. Neither can occur in a real session id — Claude

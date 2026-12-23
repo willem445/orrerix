@@ -521,11 +521,11 @@ thread_local! {
     ///
     /// The first version of this closed that race by RETIRING permits rather
     /// than removing them, exempting a thread for the rest of its life. That
-    /// was wrong (#1722 review B1): `e2ehold`'s permitting thread is the
-    /// long-lived `watch` loop, not a dedicated one-shot, so one injection
-    /// would have exempted the E2E lane's busiest thread for the whole
-    /// process — the enforcement staying green over exactly the holds that
-    /// lane most wants watched.
+    /// was wrong (#1722 review B1): a permitting thread can be a long-lived
+    /// polling loop, not a dedicated one-shot, so one injection would have
+    /// exempted that busy thread for the whole process — the enforcement
+    /// staying green over exactly the holds an end-to-end lane most wants
+    /// watched.
     ///
     /// So the permit is stamped onto the HOLD instead, at release, from this
     /// counter. `TrackedGuard::drop` may not take a global lock (see its doc)
@@ -562,11 +562,11 @@ fn permitted_now() -> bool {
 ///
 /// **The exemption is as wide as the GUARD, not as the thread**, and that
 /// distinction is load-bearing rather than pedantic (#1722 review B1). A
-/// permitting thread is not necessarily dedicated: `e2ehold`'s is the
-/// long-lived `watch` loop, which keeps polling and writing state files after
-/// its injection is over. So a permit that outlived its guard — by exempting
-/// the thread rather than the hold — would have left that loop's every later
-/// hold invisible, on the one thread the E2E lane most wants watched, and the
+/// permitting thread is not necessarily dedicated: it can be a long-lived
+/// polling loop that keeps writing state files after its injection is over.
+/// So a permit that outlived its guard — by exempting the thread rather than
+/// the hold — would have left that loop's every later hold invisible, on the
+/// thread an end-to-end lane most wants watched, and the
 /// site scan could not have seen it because a scan bounds construction sites
 /// and not thread lifetimes.
 ///
@@ -597,7 +597,7 @@ impl LongHoldPermit {
     /// through the drain that reports it, via the stamp `TrackedGuard::drop`
     /// takes; a hold this thread takes AFTER the drop is not exempt at all.
     ///
-    /// Deliberately NOT `#[doc(hidden)]` or `cfg(test)`-gated: `e2ehold`'s
+    /// Deliberately NOT `#[doc(hidden)]` or `cfg(test)`-gated: a hold
     /// injector is a `#[cfg(debug_assertions)]` production path rather than a
     /// test, and gating this on `cfg(test)` would put the one caller that most
     /// needs it outside the mechanism.
@@ -813,7 +813,7 @@ pub fn assert_no_disallowed_hold_over(fail_ms: u64) {
 /// belonging to a neighbouring row, taken by a thread that was itself parked
 /// on the `agents` wedge that row had deliberately installed.
 ///
-/// The neighbour's HOLDER is exempt — `hold_lock_for_test` takes a permit —
+/// The neighbour's HOLDER is exempt — a test hold takes a permit —
 /// but its VICTIM is not, and a victim that parks while holding a lock of its
 /// own is a real long hold by every measure this module has. So a row that
 /// wants to say "no tick of MINE held a lock too long" scopes to the threads it
@@ -2433,8 +2433,7 @@ mod bounded_tests {
     /// deadline on the holder, the same neuter returns late with the wrong
     /// answer and the assertion says so (the #744 idiom).
     ///
-    /// Four seconds is the same value `hold_lock_for_test` uses in
-    /// `tests/liveness.rs`, and a 40-80x margin over the budgets below.
+    /// Four seconds is a 40-80x margin over the budgets below.
     const HOLD_MAX: Duration = Duration::from_secs(4);
     /// Hold `lock` on its own thread until the returned sender is dropped —
     /// or until [`HOLD_MAX`], whichever comes first — returning only once the
@@ -3292,8 +3291,8 @@ mod rank_tests {
         // The other half, and the reason the stamp is per-HOLD rather than
         // per-thread (#1722 review B1): the SAME thread, with no permit, is NOT
         // exempt. The retired-permit design this replaced would have exempted
-        // it — which is what would have made `e2ehold`'s long-lived `watch`
-        // thread permanently invisible after one injection.
+        // it — which is what would have made a long-lived polling thread
+        // permanently invisible after one injection.
         {
             let _held = lock.lock_safe();
             std::thread::sleep(Duration::from_millis(3));

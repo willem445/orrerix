@@ -19,13 +19,7 @@
 //! no timeout, no sender action required.
 //!
 //! Everything in this module is a plain function over plain data — no
-//! registry, no `gh`. Pre-#470, this module carried one deliberate
-//! exception (`queue_is_non_empty`, taking the live queue-map lock
-//! directly) because two SEPARATE checkpoints — the front door and
-//! `deliver_now`'s pre-paste recheck — both had to consult the identical
-//! live state or drift to different definitions of "this pane is already
-//! spoken for." #470 removes the exception by removing the SECOND
-//! checkpoint's reason to exist: every delivery is now admitted into the
+//! registry, no `gh`. Every delivery is admitted into the
 //! queue at arrival, in `registry/deliveryqueue.rs`'s `enqueue_text` (impure, as admission
 //! necessarily is — it mutates the live queue), and nothing downstream ever
 //! needs to re-ask "is someone else already ahead of me," because the
@@ -184,8 +178,8 @@ pub enum EnqueueReason {
     /// and a blocked pane are different facts, and the flush header at drain
     /// time has to say which one it was (see [`FlushCause`]).
     GroupPaused,
-    /// #569 rev-128: the resume-time notice naming what a pause LOST
-    /// (`announce_pause_suppression`). The ONE admission allowed past
+    /// #569 rev-128: the resume-time notice naming what a pause LOST.
+    /// The ONE admission allowed past
     /// `QUEUE_MAX_PER_PANE`, by `PAUSE_LOSS_NOTICE_HEADROOM`.
     ///
     /// **Why an exception, and why this one.** The notice exists because the
@@ -195,7 +189,7 @@ pub enum EnqueueReason {
     /// many senders write into (the case #569 is actually about) the pane is
     /// still at capacity at resume, so the notice is not merely at risk, it is CERTAIN to be
     /// refused. Worse, the pane already carries `note_queue_capacity`'s
-    /// at-capacity badge by then, so `pause_badge_decision`'s
+    /// at-capacity badge by then, so the
     /// never-stomp-another-badge rule suppresses the fallback too, leaving the
     /// audit tally as the only trace.
     ///
@@ -244,7 +238,7 @@ pub enum EnqueueReason {
     /// an `Ok` nobody could check.
     PaneSendFailed,
     /// #658: the drain-time roster naming deliveries this pane REFUSED while
-    /// its queue was full (`announce_refusal_roster`).
+    /// its queue was full.
     ///
     /// **No headroom, deliberately — this is the opposite call to
     /// [`EnqueueReason::PauseLossNotice`] and the difference is the trigger.**
@@ -256,10 +250,10 @@ pub enum EnqueueReason {
     /// weakening "the cap is 8". A roster that is nonetheless refused (its slot
     /// taken by a concurrent arrival) is recorded `delivered: false`, does not
     /// advance the roster watermark, and is simply re-derived at the next
-    /// drain — see `OrchRegistry::announce_refusal_roster`.
+    /// drain.
     ///
     /// Its own variant, rather than `Arrival`, for one load-bearing reason
-    /// beyond audit honesty: `refusal_roster` EXCLUDES refusals carrying this
+    /// beyond audit honesty: the refusal roster EXCLUDES refusals carrying this
     /// reason, which is half of what stops a refused roster from becoming a
     /// line in the next roster and then in the one after that (the other half
     /// covers the refusal shapes that record no reason at all — see that
@@ -415,7 +409,7 @@ pub struct QueuedDelivery {
     /// A pre-#468 snapshot has no `group` key at all. `GroupId` has no `Default`
     /// (deliberately — the default would be the empty string the constructor
     /// exists to refuse), so making this a bare `GroupId` would have made such an
-    /// entry fail to deserialize, and `read_snapshot`'s per-entry
+    /// entry fail to deserialize, and `parse_snapshot`'s per-entry
     /// `Err(_) => skipped += 1` would have swallowed it into an anonymous count.
     /// That is a REGRESSION, not hardening:
     /// `an_entry_from_an_older_build_parses_but_has_no_durable_identity` exists
@@ -430,7 +424,7 @@ pub struct QueuedDelivery {
     /// `deserialize_with` (rev-440 N3): `Option<GroupId>` handles the *absent*
     /// key, but a plain derive would still hard-fail on a **present but
     /// unparseable** one — a leading-dash id from the old minter, say — and
-    /// `read_snapshot`'s `Err(_) => skipped += 1` would swallow the whole entry
+    /// `parse_snapshot`'s `Err(_) => skipped += 1` would swallow the whole entry
     /// into an anonymous number. That is verbatim the regression this field's
     /// doc argues is unacceptable, arriving through the other door. An id that
     /// does not parse maps to `None`, which is exactly what `None` already means
@@ -529,7 +523,7 @@ pub fn queue_full_error(agent_id: &str, depth: usize, blocked_reason: &str) -> S
     )
 }
 
-/// The `[orrerix]` notice built for `notify_queue` the FIRST time a delivery
+/// The `[orrerix]` notice built the FIRST time a delivery
 /// genuinely becomes held: a fresh delivery's OWN pre-paste/pre-Enter hold
 /// (#111/#420) caps out (`BoxOccupied`/`Question` — `drainer.rs`'s
 /// `run_queue_drainer` gates this to that entry's very first attempt only,
@@ -976,7 +970,7 @@ pub fn still_queued_notice(agent_id: &str, depth: usize, minutes: u64) -> String
 /// `notify_when` notice, a channel note, a compact nudge, a kickoff brief.
 ///
 /// Not forgeable by an agent, which is the whole reason it is worth reading:
-/// an MCP-relayed `message_agent` carries the CALLING agent's id here, never
+/// a relayed agent-to-agent message carries the CALLING agent's id here, never
 /// this string, because `mcp.rs` passes `&caller.agent_id` and no tool lets a
 /// caller choose the field.
 ///
@@ -1002,7 +996,7 @@ pub const SENDER: &str = crate::brand::AUDIT_ACTOR;
 ///   [`crate::brand::NOTICE_MARKER`]'s own doc states the limit in these
 ///   words: a marker row is evidence that *someone wrote a notice-shaped
 ///   row*, never proof that loomux wrote this one. An agent that opens a
-///   `message_agent` with `[orrerix]` would otherwise be able to make loomux
+///   message with `[orrerix]` would otherwise be able to make loomux
 ///   report its own text as a stuck host notice.
 ///
 /// Requiring both means the answer rests on a field an agent cannot set AND a
@@ -1149,9 +1143,8 @@ pub fn clamp_preview(one_line: &str, max: usize) -> String {
 /// check, never as a fact — and the backlog itself, which depth does establish,
 /// is what the sentence asserts.
 ///
-/// Goes out through `notify_queue`, which delivers it to no pane today. That
-/// is exactly why this notice is never the only channel: the caller also
-/// raises an attention badge. See `StrandedBlocker::QueueNearFull`.
+/// It reaches no pane today. That is exactly why this notice is never the
+/// only channel: the caller also raises an attention badge. See `StrandedBlocker::QueueNearFull`.
 pub fn pressure_notice(agent_id: &str, depth: usize, cap: usize) -> String {
     format!(
         "[orrerix] {agent_id}'s delivery queue is {depth}/{cap} and backing up — deliveries are \
@@ -1971,7 +1964,7 @@ pub struct QueueAuditLine<'a> {
     pub ts_ms: u64,
 }
 
-/// Scan a group's audit lines (oldest first, as `parse_audit_lines` already
+/// Scan a group's audit lines (oldest first, as the audit reader already
 /// returns them) for `delivery-queued` ids with no later
 /// `delivery-dequeued`/`delivery-dropped`/`delivery-recovered` for that SAME
 /// id — a queue entry that a restart caught mid-wait. `delivery-coalesced`
@@ -2213,7 +2206,7 @@ mod tests {
     }
 
     /// The negative control the test above needs: dual-accept widens WHOSE
-    /// name counts, not WHAT counts. An agent's own `message_agent` text can
+    /// name counts, not WHAT counts. An agent's own message text can
     /// open with a marker — pane output is not sanitized — and the `from`
     /// field is what stops it being read as a host notice. That has to keep
     /// holding for the legacy marker too, or the rename reopens the forgery
@@ -2499,7 +2492,7 @@ mod tests {
         assert!(out.contains("45s ago"), "queue time must survive: {out}");
         // #3040 N3: the queue id and the raw `t=` epoch left the banner.
         // They were framing nobody acted on; the audit `delivery-dequeued`
-        // row (`id` + `queued_ms`, `OrchRegistry::pop_dequeued`) is the
+        // row (`id` + `queued_ms`, `OrchRegistry::pop_front_dequeued`) is the
         // joinable record, and it always was. Pinned ABSENT so the fat
         // form cannot come back silently.
         assert!(!out.contains("id 11") && !out.contains("t="), "trimmed banner: {out}");
@@ -2580,7 +2573,7 @@ mod tests {
         //
         // What LEFT: `queued ` before the age, and `(id 12, t=...)`. The id and
         // the enqueue epoch are recoverable from the audit `delivery-dequeued`
-        // row, which carries `id` and `queued_ms` (`OrchRegistry::pop_dequeued`).
+        // row, which carries `id` and `queued_ms` (`OrchRegistry::pop_front_dequeued`).
         let now = 600_000u64;
         let items = [FlushConstituent {
             id: 12,
@@ -2958,7 +2951,7 @@ mod tests {
 /// queued could still paste directly once ITS OWN hold cleared — "now go"
 /// landing before "here's the context." The fix is the pre-paste recheck in
 /// `deliver_now` (`registry/delivery.rs`): immediately before pasting, re-consult
-/// `queue_is_non_empty` and defer to the queue if it now says yes.
+/// the queue and defer to it if it is now non-empty.
 ///
 /// `deliver_now`'s live pipeline cannot run in this test suite (no real
 /// pty/`AppHandle` — see the module doc's "Scope" section and every other
@@ -3011,7 +3004,7 @@ mod tests {
 ///
 /// **Mutation-verified** (rev-35's ask): `defer_check_upheld_for_two_
 /// contenders` runs the search with the actual fix's decision rule and must
-/// find zero violations; `defer_check_disabled_finds_a_real_inversion` runs
+/// find zero violations; `defer_check_disabled_finds_a_real_inversion_for_two_contenders` runs
 /// the IDENTICAL search with the recheck neutralized (always "paste, never
 /// defer" — base-branch behavior) and must find at least one. If the
 /// second test ever started passing (zero violations even with the recheck
@@ -3220,21 +3213,10 @@ mod b1_ordering_property {
 
     #[test]
     fn pre_470_algorithm_three_way_contention_inverted_arrival_order() {
-        // #470 review (rev-31), B3: renamed from
-        // `three_way_contention_can_still_invert_arrival_order_known_residual`.
-        // That name was accurate the day it was written but became a
-        // claim-vs-reality hazard the moment #470 shipped a REPLACEMENT
-        // algorithm (`unified_admission_property`, this file) that closes
-        // this exact gap: a passing test whose name says an inversion "can
-        // still" happen, read by `cargo test` output, CI logs, or a grep
-        // for "residual" with no other context, states the bug is LIVE in
-        // current code. It is not — it describes the algorithm THIS PR
-        // REPLACED. The assertion body is intentionally unchanged (the
-        // model, and the defect it demonstrates, are still exactly as real
-        // as they were the day this was written — see the module doc's new
-        // "Superseded by #470" note above); only the name and this comment
-        // are updated so the claim travels correctly wherever the name
-        // alone is read.
+        // The name says this models the pre-#470 algorithm, which
+        // `unified_admission_property` (this file) replaced. The defect it
+        // demonstrates is real for that algorithm, not for current code —
+        // see the module doc's "Superseded by #470" note above.
         //
         // What this still proves, past tense: with 3 simultaneous
         // contenders, this exhaustive search found an inversion even with
@@ -3680,7 +3662,7 @@ mod unified_admission_property {
                     } else {
                         // Round-1 pre-fix split: decided to stop, but the
                         // (still generation-checked) removal is a
-                        // SEPARATE, later event — `CommitDeregisters`,
+                        // SEPARATE, later event — the pending-commit event,
                         // below.
                         s.instances[idx].commit_pending = true;
                     }

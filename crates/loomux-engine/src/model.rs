@@ -1,326 +1,67 @@
-//! The orchestration **data model** — the closed capability classes, the deny
-//! tiers they map to, the per-CLI capability table, and the pure functions that
-//! read them (#888 slice A2 batch 4).
+//! The agent **data model** — the capability class, the deny tiers, the
+//! per-CLI capability table, and the pure functions that read them.
 //!
 //! Everything here is data plus `match`: no I/O, no registry state, no
-//! `AppHandle`. It moved ahead of the `workflow` cluster on purpose. `workflow`
-//! is the next batch, and it reaches for exactly these symbols — `CLI_CAPS` for
-//! its knob remedies, `EFFORT_LEVELS`/`CONTEXT_VARIANTS` for its closed
-//! vocabularies, `sanitize_model_opt` for a block's `model:`, and [`Role`] for a
-//! block's `kind:`. Had they stayed behind, moving `workflow` would have pointed
-//! the arrow back into `src-tauri`, which is the one thing this crate exists to
-//! prevent. Batch 3's finding applies again: an edge into `mod.rs` is not an
-//! edge into the registry, and a pure callee is cut by moving the callee.
+//! `AppHandle`. The crate has no Tauri dependency, so `src-tauri` re-exports
+//! these items through `orchestration::model` and the flat spellings
+//! (`orchestration::cli_caps`, …) its call sites use.
 //!
-//! # What deliberately did NOT come with `Role`
-//!
-//! `Role::template()` and `Role::instructions_file()` were inherent methods on
-//! this enum. Batch 4 turned both into free functions (`role_template`,
-//! `role_instructions_file`) and left both in
-//! `src-tauri/src/orchestration/mod.rs`, next to the `include_str!` templates
-//! they load (`role_template` and the templates now sit in
-//! `orchestration/templates.rs`, #3498 P2).
-//!
-//! An inherent impl has to live in the crate that defines the type, so keeping
-//! them as methods would have dragged `templates/*.md` — and with them the
-//! byte-golden fixture root `src-tauri/tests/fixtures/pre222/` that pins those
-//! four files — into this crate as a side effect of a data move. Role templates
-//! are product content governed by their own design notes and their own
-//! re-bless procedure; relocating their fixture root silently, as a consequence
-//! of a refactor, is a failure mode nothing catches. Rewriting the call sites
-//! is the other option, and it is one the compiler checks exhaustively: every
-//! missed site is a build error, on CI, before review. A mechanical failure the
-//! compiler finds beats a silent one no test watches. Same question batch 2
-//! asked of `GroupId`'s tripwire, answered the other way round: there, the
-//! guard had to follow the type; here, the content must not.
-//!
-//! **Batch 5 split that pair, and the split is the sharper reading of the same
-//! rule.** `role_template` stays: it loads the fixture-pinned bytes, so it is
-//! the half the argument above is actually about. [`role_instructions_file`]
-//! came across, because it loads nothing — it maps a class onto the file name
-//! the *group directory* carries, and `workflow::Block::instructions_file`
-//! calls it from inside this crate. Batch 4 kept them together on the ground
-//! that "the name and the bytes are one mapping"; that pairing turned out to be
-//! the weaker half of its own argument. What must not travel silently is
-//! content and the procedure that blesses it, and a bare `"worker.md"` is
-//! neither. The pin is unmoved either way: see this function's own doc comment
-//! for the test that would redden.
-//!
-//! # Widened on the way in
-//!
-//! `Role::prefix`, `Role::as_str`, `default_model` and `sanitize_model_opt`
-//! were `pub(crate)` in `src-tauri`. Their callers stayed there, so no
-//! visibility narrower than `pub` still reaches them — the same conversion
-//! batch 3 made for `notify::check_is_pending`/`check_is_failing`, and the same
-//! question to ask of it: whether the item is one this crate is content to
-//! expose, not merely whether it compiles. All four are total functions over a
-//! closed enum or a `&str`, with no state and no invariant a caller could
-//! violate by holding them. [`role_instructions_file`] joined them in batch 5
-//! on the same terms and for the same reason — `pub` here so both `workflow`
-//! and `mod.rs` can reach it.
-//!
-//! **What a `pub(crate) use` on the other side does and does not buy**, because
-//! the convenient phrasing for this is wrong and was written twice before it
-//! was caught. `orchestration` re-exports these `pub(crate)`, which governs the
-//! FLAT spelling — `orchestration::default_model`,
-//! `orchestration::role_instructions_file`, the ones every existing call site
-//! uses — and nothing else. It does not narrow the item, because `mod.rs` also
-//! re-exports this whole module publicly (`pub use loomux_engine::model::{self,
-//! …}`), so every `pub` item here is reachable as `orchestration::model::…`
-//! too. `role_instructions_file` was `pub(crate)` before batch 5 and is
-//! publicly reachable by that path now. So the accurate claim is **"no existing
-//! spelling widened"**, not "the public surface is unchanged".
-//!
-//! That reachability change is forced and harmless, which is why the answer is
-//! to state it rather than to contort the re-export chasing a literal
-//! "unchanged". Forced: the function has to be `pub` here for `src-tauri`'s
-//! call sites to reach it at all, and `model::` was already a public re-export
-//! before this batch. Harmless: `loomux-engine` is `publish = false` — an
-//! internal workspace boundary, not a shipped library API — so "public" here
-//! means reachable by a sibling crate in this repo, not a compatibility promise
-//! to anyone outside it.
+//! [`Role::prefix`], [`Role::as_str`] and `sanitize_model_opt` are `pub`
+//! because `src-tauri` calls them. All are total functions over a closed enum
+//! or a `&str`. `loomux-engine` is `publish = false`, so `pub` here means
+//! "reachable by a sibling crate in this workspace", not a compatibility
+//! promise.
 
 use serde::{Deserialize, Serialize};
 
-/// An agent's **capability class** — the closed enum (#222).
+/// An agent's **capability class** — a closed enum.
 ///
-/// Before the block model this enum *was* an agent's identity: it decided the
-/// persona, the template, the model, the CLI and the capabilities all at once.
-/// Now identity is a `workflow::BlockId` and this enum carries only the part
-/// that must stay closed: **what an agent is structurally allowed to do**.
-///
-/// That closure is the security spine of #222. Personas are unbounded data
-/// authored in a repo file; capabilities are not. A workflow file *selects* a
-/// class here — it can never define one, and there is no `read_only: false`
-/// escape hatch. So a repo can declare five reviewers with five prompts and five
-/// models, and it cannot make one of them anything but a reviewer: the deny-flags
-/// (`build_agent_command`), the cwd rule (`spawn_agent_ex`) and the MCP tool
-/// scope (`mcp::tool_defs`) all key off this enum, and its values are a closed,
-/// hand-written list — five a workflow file may name ([`workflow::kind_from_str`](crate::workflow::kind_from_str))
-/// plus [`Role::Solo`] and [`Role::Lead`], which no workflow can reach.
-///
-/// What each class *is* varies, and the enum should not be read as promising more
-/// than it enforces — read [`Role::containment`] for the exact per-class tier. A
-/// planner is structurally read-only ([`Role::is_read_only`] — editing tools AND
-/// `git commit`/`git push` denied at the CLI). A reviewer (#462) is structurally
-/// denied the CLI's *file-editing tools*, but keeps the shell, so its "never
-/// pushes" stays instruction-backed; a manager (#1161) rides that same tier for
-/// the same reason. The guarantee is over which posture a block gets, not that
-/// every posture is a sandbox.
-///
-/// The name `Role` survives because ~72 call sites and the persisted wire
-/// format use it; read it as "capability class".
+/// One class remains: [`Role::Solo`], a single agent pane the human launched.
+/// The enum stays a closed type, and not a bare string, for two reasons. The
+/// class is persisted by name (`agents.json` and the audit log carry the
+/// lowercase form), and every consumer that needs a class takes this type, so
+/// a non-solo caller is unrepresentable. Roles removed with the multi-agent
+/// groups still appear as plain strings in old files; those rows decode as
+/// strings and never reach this type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    Orchestrator,
-    Worker,
-    Reviewer,
-    /// Read-only explorer: investigates the codebase and writes a structured
-    /// implementation plan (as a GitHub issue comment), then reports and
-    /// exits. A planner NEVER writes code, branches, or PRs. It counts as a
-    /// delegate against the live-agent cap, like a worker/reviewer.
-    Planner,
-    /// **The human's own interface to the group** (#1161) — a pane the human
-    /// converses with: project discussion, status, and the requirements
-    /// engineering that turns a rough feature request into a groomed brief
-    /// before the orchestrator ever sees it.
-    ///
-    /// A fifth capability class rather than a `role_hint` on a reviewer,
-    /// because what distinguishes it is *structural* and a hint cannot express
-    /// it: `docs/design/liaison.md` states its own promotion trip-wire — a third
-    /// capability tool granted off "faces the human" — and this class fires it.
-    ///
-    /// Optional and **workflow-only**: a manager exists only when a repo's
-    /// `.loomux/workflow.yml` declares `kind: manager`. The built-in roster is
-    /// still exactly four blocks (`builtin_roster`), so a group with no workflow
-    /// file never constructs one and behaves exactly as it did before this
-    /// variant existed. `spawn_agent` refuses it for the same reason it refuses
-    /// `orchestrator`: the manager is the human's fixture, not a delegate an
-    /// orchestrator opens.
-    Manager,
-    /// A standalone (non-orchestration) pane given an MCP identity (#271 W3
-    /// addendum, part A; #3968). It holds no orchestration power: no delegates,
-    /// no merge queue, no `report`. In the shared `__solo__` pseudo-group
-    /// (no usable folder, or no token) its surface is exactly `channel_send` +
-    /// `channel_status`. A pane started with Orrerix tools lives in a
-    /// per-repository group instead and also holds that repository's task
-    /// board, decision inbox and to-do tools (`mcp/solotools.rs`). Never counts
-    /// against a live-agent cap (there is none for either group) and never
-    /// traverses `spawn_agent_ex`/`build_agent_command` — it has no block, no
-    /// persona, no role template.
+    /// A standalone agent pane given an MCP identity. It holds no power over
+    /// other panes: in the shared `__solo__` pseudo-group (no usable folder,
+    /// or no token) its surface is `channel_send` + `channel_status`. A pane
+    /// started with Orrerix tools lives in a per-repository group and also
+    /// holds that repository's task board, decision inbox and to-do tools
+    /// (`mcp/solotools.rs`). It never traverses `build_agent_command` — it has
+    /// no block and no role template.
     Solo,
-    /// **A human-driven pane that may open helper panes of its own** (#2519) —
-    /// the "orrerix subagents" toggle. An ordinary agent pane the human
-    /// configured and types into, given the fleet-control slice of the
-    /// orchestrator's surface (`spawn_agent`, `send_prompt`, `get_output`,
-    /// `kill_agent`, `focus_agent`, `rename_agent`, `list_agents`) so that "go
-    /// research X and Y in parallel" becomes two watchable orrerix panes
-    /// instead of two invisible harness subagents.
-    ///
-    /// A sixth capability class rather than an orchestrator with tools
-    /// stripped, and the reason is #222's own rule: stripping tools by
-    /// `role_hint` would make capability a function of *data*. It is also not a
-    /// widened [`Role::Solo`], whose contract is "no orchestration power" (it
-    /// may use the repository's board and inbox, never spawn or drive a pane)
-    /// and whose token every Orrerix-tools pane already holds. What
-    /// distinguishes a lead is structural and no hint can express it: it holds
-    /// fleet tools, it is **not** a delegate (no `report`, no
-    /// `message_orchestrator` — there is no orchestrator), it is never reaped
-    /// and never counted against the delegate cap ([`Role::is_fixture`]), and
-    /// it IS a legitimate mid-session delivery target, because a child's report
-    /// is what the human turned the toggle on to receive.
-    ///
-    /// **Never nameable by a workflow file, and that is the no-recursion
-    /// enforcement.** [`workflow::kind_from_str`](crate::workflow::kind_from_str)
-    /// has no `lead` arm, so `kind: lead` in a `.orrerix/workflow.yml` is an
-    /// unknown kind (rejected, never coerced) and `spawn_agent`, which parses
-    /// its `kind` through that same function, cannot mint one either. A lead is
-    /// minted only by the launcher path that the human themselves toggled.
-    ///
-    /// The root of its group: a lead group has no orchestrator, and a lead pane
-    /// is what a child's `report` is typed into ([`Role::is_root`]).
-    Lead,
-    /// The **quick root** (#3679): the one agent of a DESCRIBED quick run. It
-    /// opens idle and the human gives it its tasks in its pane (#3723); for
-    /// each it decides whether the task wants a plan and a review, opens the
-    /// worker, reviewer and planner panes it needs, reads what they report,
-    /// and ends the task with its own `report`.
-    ///
-    /// **A class of its own, and neither of the two it resembles.** It is not
-    /// a [`Role::Lead`]: a lead is a pane the HUMAN launched and drives, so it
-    /// never reports and may open workers only; the quick root is opened by
-    /// orrerix for a run the human started, may open the three delegate
-    /// classes, and its `report` is the end of a task with limits. It
-    /// is not a [`Role::Orchestrator`] with tools stripped by a hint either —
-    /// that would make capability a function of data, which #222 forbids, and
-    /// an orchestrator holds exactly what a quick run must not: a board, a
-    /// merge queue, verdicts, issue comments, the human-question tools. What a
-    /// quick root may call is an enumerated surface, listed and re-checked.
-    ///
-    /// It shares two things with the other two, and both are predicates rather
-    /// than arms so they cannot be forgotten at one site: it is the ROOT of its
-    /// group ([`Role::is_root`] — a delegate's `report` is typed into it), and
-    /// it is a FIXTURE ([`Role::is_fixture`] — never reaped, never counted
-    /// against the cap it spends on its own delegates, never LISTED to an
-    /// agent as a block it could spawn, and never given a repo-authored
-    /// persona). That listing is cosmetic: what REFUSES a spawn of the root's
-    /// own block is the quick root's spawn rule in `src-tauri`, which admits
-    /// three classes and nothing else.
-    ///
-    /// **Never nameable by a workflow file, and that is the no-nesting
-    /// enforcement**, exactly as for a lead:
-    /// [`workflow::kind_from_str`](crate::workflow::kind_from_str) has no
-    /// `quick` arm, so `kind: quick` in a `.orrerix/workflow.yml` is an unknown
-    /// kind, and `spawn_agent`, which parses its `kind` through the same
-    /// function, cannot mint one. A quick root is minted by one path: the quick
-    /// drive opening the pane of a run a human started from the launcher.
-    Quick,
 }
 
 impl Role {
-    /// Agent-id prefix (`w-3`). Reached through `workflow::Block::prefix` at
-    /// the spawn sites — a block's prefix is derived from its class so ids stay
-    /// short and the roster/badge conventions that parse them keep working.
+    /// Agent-id prefix. Solo panes mint their id as `solo-N` in
+    /// `OrchRegistry::solo_prepare`; the persisted ids and the badge parser
+    /// both rely on this spelling.
     pub fn prefix(self) -> &'static str {
         match self {
-            Role::Orchestrator => "orch",
-            Role::Worker => "w",
-            Role::Reviewer => "rev",
-            Role::Planner => "plan",
-            // `mgr`, not `man`/`m`: the badge and roster conventions parse
-            // `<prefix>-<seq>`, and a prefix that reads as a word is what makes
-            // `mgr-3` legible next to `w-7`/`rev-5` in a task board row.
-            Role::Manager => "mgr",
-            // Same reasoning, and the word is already short: `lead-1` beside
-            // the `w-N` children it opened.
-            Role::Lead => "lead",
-            // `quick-1`: the word, like `lead`, because the pane is one of a
-            // kind in its group and the badge reads the prefix as its tag.
-            Role::Quick => "quick",
-            // Solo panes mint their id as `solo-N` directly (see
-            // `OrchRegistry::solo_prepare`), never through `block.prefix()` —
-            // they have no block. Never reached in practice.
             Role::Solo => "solo",
         }
     }
-    /// Lowercase wire/label name (matches the `Serialize` rename). Unlike
-    /// `role_template` (which stayed in `src-tauri` with the templates it loads)
-    /// and [`role_instructions_file`] (which came here in batch 5 — see this
-    /// module's doc), this one IS reached for a solo member —
+    /// Lowercase wire/label name (matches the `Serialize` rename).
     /// `channel_member_label` formats it into the identity line every channel
-    /// message/notice carries.
+    /// message and notice carries.
     pub fn as_str(self) -> &'static str {
         match self {
-            Role::Orchestrator => "orchestrator",
-            Role::Worker => "worker",
-            Role::Reviewer => "reviewer",
-            Role::Planner => "planner",
-            Role::Manager => "manager",
             Role::Solo => "solo",
-            Role::Lead => "lead",
-            Role::Quick => "quick",
         }
     }
-    /// The **deny tier** this class launches its CLI under — the single place
-    /// that decides what `build_agent_command`/`build_agent_argv` clamp (#462).
+    /// The **deny tier** this class launches its CLI under.
     ///
-    /// This is a `match` on the closed enum on purpose: a fifth capability class
-    /// cannot be added without deciding, at compile time, what it may do. That is
-    /// the same property that makes `Role` the security spine of #222 — a
-    /// containment tier is never *defaulted into*, and a workflow file selects a
-    /// class, never a tier.
+    /// A solo pane is an ordinary human-launched CLI that loomux only lends a
+    /// channel identity to, so there is no spawn of ours to clamp. The `match`
+    /// on the closed enum stays on purpose: a new class cannot be added
+    /// without deciding, at compile time, what it may do.
     pub fn containment(self) -> Containment {
         match self {
-            // Both exist to change the repo: an orchestrator drives git/gh and a
-            // worker writes the code. Denying either anything here would only
-            // break the flow the group is for.
-            Role::Orchestrator | Role::Worker => Containment::None,
-            // #462. A reviewer reads a diff and judges it — it never has a
-            // legitimate reason to reach for an editing tool, so that reach is
-            // structurally removed rather than merely discouraged. Its shell
-            // stays whole: running the tests and `gh pr checkout <n> --detach`
-            // ARE the job (see `Containment::NoEdits` for what that costs).
-            Role::Reviewer => Containment::NoEdits,
-            // #1161. The reviewer's tier, chosen for the reviewer's reason: a
-            // manager must READ the codebase to ground its questioning, and
-            // must not write it. `ReadOnly` is the wrong rung and not merely a
-            // stricter one — it forces unattended mode
-            // (`Containment::forces_unattended`), which is hostile to a pane
-            // whose entire purpose is a human sitting in front of it. As with a
-            // reviewer, "the manager never pushes" therefore stays
-            // instruction-backed; what is structural is the denied editing
-            // tools (see `Containment::NoEdits` for the exact size of that).
-            Role::Manager => Containment::NoEdits,
-            Role::Planner => Containment::ReadOnly,
-            // Solo panes never traverse `spawn_agent_ex`/`build_agent_command`
-            // (see the variant's doc) — an arbitrary human-launched CLI loomux
-            // only lends a channel identity to, so there is no spawn of ours to
-            // clamp. Unreachable rather than a policy statement.
             Role::Solo => Containment::None,
-            // #2519. `None` for the ORCHESTRATOR's reason, not the solo pane's
-            // — and the distinction matters, because this arm IS reached. A
-            // lead pane is a full working pane the human drives: they type into
-            // it, it edits their code and runs their commands, and it opens
-            // helpers to do more of the same. Clamping it would deny the human
-            // their own CLI in their own pane, which is not something a toggle
-            // that ADDS a capability may do. What bounds the fan-out is the
-            // group's live-agent cap and the spawn-rate backstop, not a deny
-            // tier.
-            Role::Lead => Containment::None,
-            // #3679. `None`, for the orchestrator's reason. The quick root's job
-            // is an orchestrator's in miniature — open delegates, read their
-            // reports, decide what is next — and nothing about that is a file
-            // edit a deny tier could usefully forbid: it has no worktree of
-            // its own and its instructions send the work to a worker. What
-            // bounds it is not a tier but the three things a tier cannot
-            // express: the enumerated tool surface (no board, no merge queue,
-            // no verdict, no issue comment), the delegate classes it may open,
-            // and the run's own time bound. It also means every CLI can host
-            // it (`cli_can_host` is a question about the tier), which is why a
-            // described run is not limited to the CLIs that can be held
-            // read-only.
-            Role::Quick => Containment::None,
         }
     }
 }
@@ -1398,104 +1139,6 @@ pub fn pane_only_refusal(cli: &str) -> String {
     )
 }
 
-/// Default model for a capability class on a given CLI. Copilot picks its own
-/// best model ("auto"); on Claude the reasoning-heavy classes (orchestrator,
-/// planner, manager) get the strong tier and the executing ones (worker,
-/// reviewer) the mid tier.
-pub fn default_model(cli: &str, role: Role) -> &'static str {
-    if cli == "copilot" {
-        return "auto";
-    }
-    // Gemini: `pro` for every class, deliberately, unlike claude's strong/mid
-    // split. Its documented alias set is `pro` ("for complex reasoning tasks")
-    // against `flash`/`flash-lite` (speed tiers) — per the
-    // [CLI reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md)'s
-    // model-alias table — so there is no mid reasoning tier to map a worker or
-    // reviewer onto. Defaulting a cross-model reviewer (#267) onto a speed tier
-    // would hand back exactly the weakened second opinion the whole feature
-    // exists to avoid. A block pins its own `model:` when it wants otherwise.
-    //
-    // An ALIAS, not a model id (`gemini-2.5-pro`): the alias is what tracks the
-    // vendor's current best, and #329's lesson was that hardcoding a model
-    // table ages badly.
-    if cli == "gemini" {
-        return "pro";
-    }
-    // OpenCode: EMPTY, deliberately — read by every emit path as "say nothing",
-    // so the pane inherits whatever model the human configured (their
-    // `opencode.json`, their `/models` pick). Unlike claude's strong/mid pair
-    // or gemini's single `pro`, opencode has no vendor-neutral alias at all:
-    // its ids are `provider_id/model_id` against a catalog of dozens of
-    // providers, so any default loomux picked would be a hardcoded model table
-    // — the thing #329 says ages badly — and would also silently override a
-    // human who had already chosen. A block that wants a specific model pins
-    // its own `model:`, and the launcher offers a curated list.
-    if cli == "opencode" {
-        return "";
-    }
-    // pi: EMPTY, for the same argument as opencode's above and none of its
-    // own. Its `--model <pattern>` takes `provider/id` (optionally with a
-    // `:<thinking>` suffix) against 15+ providers, so it has no
-    // vendor-neutral alias to map a class onto — any default loomux picked
-    // would be the hardcoded model table #329 says ages badly, and would also
-    // silently override a human who had already set `defaultModel` in their
-    // own pi settings. A block that wants a specific model pins its own
-    // `model:`; the launcher offers whatever `pi --list-models` reports.
-    if cli == "pi" {
-        return "";
-    }
-    // codex (#2515 C1): EMPTY, for the same argument as opencode's and pi's,
-    // and with one of its own that makes it the clearest case of the three.
-    // codex's `model` key in the human's `~/.codex/config.toml` IS the
-    // "frontend-inherit" row — it is where they already chose, and the profile
-    // loomux layers on top deliberately does not name a model, so an unpinned
-    // block inherits it. Emitting `-m` here would override that choice
-    // silently, and any id loomux picked would be the hardcoded model table
-    // #329 says ages badly. A block that wants a specific model pins its own
-    // `model:`, and only then does `-m` appear on the line.
-    //
-    // Ahead of the `match` for the reason opencode's and pi's are: the role
-    // fallthrough below returns claude's aliases (`opus`/`sonnet`), which are
-    // not model ids codex could resolve at all. Falling through would put a
-    // flag on the line that fails at the CLI rather than a silence that
-    // inherits — the mistype shape #2515's per-CLI sweep classifies this site
-    // under.
-    if cli == "codex" {
-        return "";
-    }
-    match role {
-        // #1161: the manager joins the strong tier. Its output IS a
-        // conversation with the human — eliciting requirements, spotting the
-        // ambiguity nobody stated — so conversational quality is the product
-        // here rather than a nicety. A block pins its own `model:` to disagree.
-        //
-        // #3679: the quick root is in it for the orchestrator's reason — what
-        // it produces is decisions about other panes' work, and it is opened by
-        // orrerix, so unlike a lead it needs a default here. (A lead's is empty
-        // below because the human picked its model in their own launcher.)
-        Role::Orchestrator | Role::Planner | Role::Manager | Role::Quick => "opus",
-        Role::Worker | Role::Reviewer => "sonnet",
-        // A solo pane's model is whatever the human picked in the launcher —
-        // loomux never spawns or models it. Never reached.
-        Role::Solo => unreachable!("solo panes are never spawned through the model-resolution path"),
-        // #2519: EMPTY, on the opencode/pi argument above and NOT the solo
-        // pane's `unreachable!`. A lead's model is what the human picked in
-        // their own launcher, so loomux has no default to offer — but this arm
-        // IS reached, which is what rules the panic out: `Guardrails::clamped`
-        // normalizes every block's effective model, so it runs the moment a
-        // lead block exists in a roster, before any pane is opened. An
-        // `unreachable!` there would be a public normalization path that
-        // aborts the process on a class the same crate defines.
-        //
-        // Empty means "no `--model` flag and no model suffix", i.e. the CLI's
-        // own default — which for a pane the human configured is the only
-        // answer that is not an override of a choice they already made. (Its
-        // CHILDREN are ordinary workers and resolve `Role::Worker` here, as
-        // they always did.)
-        Role::Lead => "",
-    }
-}
-
 // #888 slice A3 batch 8 — four small pure items lifted out of
 // `src-tauri/src/orchestration/mod.rs`, joining this module because each is
 // data (a wire-form enum, two tunable defaults) rather than registry state.
@@ -1615,13 +1258,6 @@ impl Delivery {
     pub fn wait_ready(self) -> bool {
         matches!(self, Delivery::FreshKickoff | Delivery::ResumeKickoff)
     }
-    /// Whether this delivery should watch for and answer copilot's "Enable
-    /// autopilot mode" consent dialog (#364): true for EITHER kickoff — a
-    /// fresh boot or a resume — since both can show the dialog; false
-    /// mid-session, which is long past boot and has nothing to confirm.
-    pub fn confirms_autopilot_dialog(self) -> bool {
-        matches!(self, Delivery::FreshKickoff | Delivery::ResumeKickoff)
-    }
     /// Whether a delivery of this kind may be RE-DELIVERED by the late
     /// monitor when it turns out never to have reached the pane (#517).
     ///
@@ -1667,54 +1303,31 @@ pub const DEFAULT_IDLE_TICK_MINUTES: u32 = 5;
 mod tests {
     use super::*;
 
-    /// Every capability class, listed once. The match is the check: a new
-    /// `Role` variant stops this compiling until it is named here.
-    fn every_role() -> [Role; 8] {
-        let roles = [
-            Role::Orchestrator,
-            Role::Worker,
-            Role::Reviewer,
-            Role::Planner,
-            Role::Manager,
-            Role::Solo,
-            Role::Lead,
-            Role::Quick,
-        ];
-        for role in roles {
-            match role {
-                Role::Orchestrator
-                | Role::Worker
-                | Role::Reviewer
-                | Role::Planner
-                | Role::Manager
-                | Role::Solo
-                | Role::Lead
-                | Role::Quick => {}
-            }
-        }
-        roles
-    }
-
     /// The wire/label name of every capability class, written out once as
     /// literals rather than derived from either producer.
     ///
     /// Deriving the expectation from `as_str()` would pin `Serialize` to
-    /// whatever `as_str` happens to say, and vice versa — the table has to be a
+    /// whatever `as_str` happens to say, and the reverse; the table has to be a
     /// third party or neither test means anything. These strings are a
-    /// **persisted and cross-process contract**: they are what `agents.json`
-    /// carries between app launches, what `list_agents`/`session_roles` hand
-    /// the webview, and what the frontend matches on to decide a roster row's
-    /// badge. Changing one is a breaking change to a state file, not a rename.
-    const WIRE_NAMES: [(Role, &str); 8] = [
-        (Role::Orchestrator, "orchestrator"),
-        (Role::Worker, "worker"),
-        (Role::Reviewer, "reviewer"),
-        (Role::Planner, "planner"),
-        (Role::Manager, "manager"),
-        (Role::Solo, "solo"),
-        (Role::Lead, "lead"),
-        (Role::Quick, "quick"),
-    ];
+    /// **persisted contract**: `agents.json` and the audit log carry them
+    /// between app launches. The match below is the check that a new variant
+    /// gets a row.
+    const WIRE_NAMES: [(Role, &str); 1] = [(Role::Solo, "solo")];
+
+    #[test]
+    fn every_role_has_a_wire_name_row() {
+        for (role, _) in WIRE_NAMES {
+            match role {
+                Role::Solo => {}
+            }
+        }
+    }
+
+    #[test]
+    fn solo_ids_keep_their_persisted_prefix() {
+        assert_eq!(Role::Solo.prefix(), "solo");
+        assert_eq!(Role::Solo.containment(), Containment::None);
+    }
 
     /// `Role`'s serde form is `rename_all = "lowercase"`, and this states it
     /// per variant in one place instead of leaving it to whichever behavioural
@@ -1799,7 +1412,6 @@ mod delivery_tests {
         // to one of the `matches!` lists.
         for probe in [
             (Delivery::wait_ready as fn(Delivery) -> bool, "wait_ready"),
-            (Delivery::confirms_autopilot_dialog, "confirms_autopilot_dialog"),
             (Delivery::recovers_lost_kickoff, "recovers_lost_kickoff"),
         ] {
             let (f, name) = probe;

@@ -704,12 +704,6 @@ impl OrchRegistry {
             );
             removed
         };
-        // Outside the tasks lock: notify is best-effort and can block on delivery.
-        let n = removed.len();
-        self.notify_board_edit(
-            group,
-            &format!("deleted {n} done task{}", if n == 1 { "" } else { "s" }),
-        );
         Ok(removed)
     }
 
@@ -730,13 +724,9 @@ impl OrchRegistry {
     ///   rewrite which twenty the orchestrator sees on its next `list_tasks` —
     ///   a human view action reaching into an agent's read. Clearing composes
     ///   with that cap by leaving its input alone.
-    /// - **No board-change notice.** `notify_board_edit` exists to tell the
-    ///   orchestrator its queue moved, and this moves nothing: no status, no
-    ///   priority, no link, and nothing `TaskSummary` even carries. It is the
-    ///   `reorder_tasks` precedent (a board write the orchestrator is
-    ///   deliberately not interrupted for), not the `delete_done_tasks` one,
-    ///   and on a 250-row batch the alternative is a prompt about a view
-    ///   preference. The audit log is where it is recorded.
+    /// - **No agent is told.** This moves nothing an agent reads: no status,
+    ///   no priority, no link, and nothing `TaskSummary` even carries. The
+    ///   audit log is where it is recorded.
     pub fn clear_done_tasks(&self, group: &GroupId, actor: &str) -> Result<Vec<String>, String> {
         let _guard = self.tasks_lock.lock_safe();
         let mut tasks = self.tasks(group);
@@ -832,12 +822,6 @@ impl OrchRegistry {
             );
             removed
         };
-        // Outside the tasks lock: notify is best-effort and can block on delivery.
-        let n = removed.len();
-        self.notify_board_edit(
-            group,
-            &format!("deleted {n} selected task{}", if n == 1 { "" } else { "s" }),
-        );
         Ok(removed)
     }
 
@@ -856,16 +840,6 @@ impl OrchRegistry {
         self.write_tasks(group, &ordered)?;
         self.audit(group, actor, "task-reorder", json!({ "order": ids }));
         Ok(())
-    }
-
-    /// Tell the orchestrator the human touched the board (best-effort; the
-    /// board itself is the source of truth via list_tasks).
-    pub(in crate::orchestration) fn notify_board_edit(&self, group: &GroupId, summary: &str) {
-        let _ = self.deliver_to_orchestrator(
-            group,
-            &format!("[orrerix] the human updated the task board: {summary}. Call list_tasks to sync."),
-            "human",
-        );
     }
 
 }

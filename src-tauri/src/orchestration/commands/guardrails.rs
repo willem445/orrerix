@@ -26,8 +26,8 @@ use super::*;
 /// so the per-tick IPC fan-out collapses from 2xN to 1 and stops growing with
 /// the human's tab count.
 ///
-/// Served from the same published snapshot as [`orch_group_view`], with the
-/// same no-registry-lock property and the same L6 enforcement. Its `meta`
+/// Served from the published snapshot, with no registry lock and the same L6
+/// enforcement. Its `meta`
 /// reports the OLDEST group's age, so `stale` means "nothing on this strip is
 /// older than this" — the strip's job is to be right about the tab that is in
 /// trouble, and a payload-wide average would report it fresh because one tab

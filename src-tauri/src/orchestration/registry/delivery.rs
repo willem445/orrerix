@@ -1,5 +1,5 @@
-//! Prompt delivery: the registry's delivery path (`deliver_prompt` /
-//! `deliver_to_orchestrator` and their `_as` forms), the per-delivery body
+//! Prompt delivery: the registry's delivery path (`deliver_prompt` and its
+//! `_as` form), the per-delivery body
 //! (`deliver_now`) and its late-confirmation monitor, the pane queues'
 //! read side (`queue_*`), and the stranded-prompt janitor and re-admission
 //! passes, as an `impl OrchRegistry` block (#3498). The queue's design is
@@ -46,7 +46,6 @@ fn run_late_confirmation_monitor(
     pasted_text: String,
     delivery_from: String,
     submit_sent_ms: u64,
-    target_is_orchestrator: bool,
     already_failed: bool,
     last_delivery: Arc<TrackedMutex<HashMap<u32, DeliveryOutcome>>>,
     reg: Option<Arc<OrchRegistry>>,
@@ -336,7 +335,7 @@ fn run_late_confirmation_monitor(
                     // refer to a message that does not exist — one more turn
                     // spent, about nothing.
                     if correction && !withdrawn {
-                        r.notify_delivery_confirmed_late(&group, &agent, target_is_orchestrator);
+                        r.notify_delivery_confirmed_late(&group, &agent);
                     }
                     // #496 PR-C: the prompt landed after all — whatever
                     // badge the failure raised is stale, drop it.
@@ -506,7 +505,7 @@ fn run_late_confirmation_monitor(
                     "delivery_id": submit_sent_ms,
                 }));
                 if let Some(r) = &reg {
-                    r.notify_unconfirmed_delivery(&group, &agent, target_is_orchestrator, false, eaten, submit_sent_ms);
+                    r.notify_unconfirmed_delivery(&group, &agent, false, eaten, submit_sent_ms);
                 }
                 // #518: bounded (see `human_input_block`). Once this releases,
                 // precedence carries the decision straight into the EXISTING
@@ -664,12 +663,10 @@ pub(in crate::orchestration) fn deliver_now(
     pty_id: u32,
     text: String,
     delivery_from: String,
-    confirm_autopilot: bool,
     wait_ready: bool,
     cli: String,
     lock: Arc<TrackedMutex<()>>,
     last_delivery: Arc<TrackedMutex<HashMap<u32, DeliveryOutcome>>>,
-    target_is_orchestrator: bool,
     reg: Option<Arc<OrchRegistry>>,
     // #517: `Some(brief)` when this is a FRESH spawn's kickoff — the brief
     // itself, so the late-confirmation monitor can re-deliver it if it turns
@@ -808,24 +805,6 @@ pub(in crate::orchestration) fn deliver_now(
     // common no-op case where the box was already clear.
     let emit_held = |reason: HeldReason| {
         let _ = app.emit("orch-delivery-held", delivery_held_event(&agent, &group, pty_id, reason));
-        // #946 Q4 / #1091 slice H — the latched-attention belt. A blocking
-        // dialog held on the ORCHESTRATOR's own pane (never a delegate's —
-        // that stays a passive badge, since a human answering a delegate's
-        // dialog in person never stalls anyone else) strands every delegate
-        // report queued behind it: the `--disallowedTools` deny closes this
-        // for Claude, but a CLI with no tool-level deny can still land here.
-        // The `orch-delivery-held` event above only ever reaches a frontend that is
-        // subscribed and rendering AT THIS INSTANT; mirroring it into
-        // `attn_question_held` instead gives a client a state it can read at
-        // any later point too, the same way every other attention reason is
-        // polled rather than event-only. `reg` is `None` for a delivery with
-        // no registry behind it (see this function's doc) — no belt without
-        // one, same as every other `reg`-gated behavior here.
-        if target_is_orchestrator && reason == HeldReason::InteractiveQuestion {
-            if let Some(r) = &reg {
-                r.latch_question_held(&agent);
-            }
-        }
     };
     let emit_held_cleared = || {
         let _ = app.emit("orch-delivery-held-cleared", delivery_held_cleared_event(pty_id));
@@ -1493,28 +1472,6 @@ pub(in crate::orchestration) fn deliver_now(
     );
     let _ = ptys.write_bytes(pty_id, submit);
 
-    // Copilot autopilot consent (#101/#179): a fresh --autopilot copilot
-    // opens its "Enable autopilot mode" dialog in response to this FIRST
-    // submit (not at boot). Answer it now — Enter selects the default
-    // "Enable all permissions", which enables autopilot AND lets the brief
-    // we just submitted proceed (verified live: the pending message is not
-    // discarded). Gated to a kickoff (fresh OR resumed, #364) of an
-    // unattended copilot boot; fail-soft, so if the dialog never shows
-    // (already consented, flow changed) delivery just continues to the
-    // retries. Must run before the confirm window so the dialog's Enter
-    // has landed before we judge whether the turn began.
-    //
-    // NOT gated by the interactive-question guard above (#420): this dialog
-    // can only appear AFTER the kickoff Enter this thread already sent
-    // (`submit`, above), while both question-guard checkpoints run BEFORE
-    // that Enter — pre-paste and pre-first-Enter — so they never see it. Kept
-    // exempt on purpose, not by omission: this watcher answering the dialog
-    // IS a deliberate programmatic answer to a pending question, exactly the
-    // shape the general guard exists to hold for everyone else.
-    if confirm_autopilot {
-        confirm_copilot_autopilot_dialog(&ptys, pty_id, &root, &group, &agent, AUTOPILOT_DIALOG_WAIT);
-    }
-
     // Confirm the submit landed (#112 round 2 — three-state redesign,
     // see the design note section of the same name). Tier 1 (box
     // consumption) governs TWO-SIDEDLY — confirmed OR definitively
@@ -1893,7 +1850,7 @@ pub(in crate::orchestration) fn deliver_now(
                 // #539: this pane's in-window alarm coalesces with any raised
                 // by a still-live monitor for an EARLIER delivery — same
                 // (group, agent, eaten) bucket, which is the point.
-                r.notify_unconfirmed_delivery(&group, &agent, target_is_orchestrator, false, false, submit_sent_ms);
+                r.notify_unconfirmed_delivery(&group, &agent, false, false, submit_sent_ms);
             }
         }
         DeliveryConfirmState::Pending => {}
@@ -1926,7 +1883,7 @@ pub(in crate::orchestration) fn deliver_now(
             run_late_confirmation_monitor(
                 app_for_monitor, root_for_monitor, group_for_monitor, agent_for_monitor,
                 pty_id, hook_marker_path_for_monitor, hook_baseline, pasted_text_for_monitor,
-                delivery_from_for_monitor, submit_sent_ms, target_is_orchestrator,
+                delivery_from_for_monitor, submit_sent_ms,
                 already_failed, last_delivery_for_monitor, reg_for_monitor,
                 recoverable_kickoff, submit_baseline, ready_observed,
             );
@@ -2359,18 +2316,9 @@ impl OrchRegistry {
             return Err("registry not shared".into());
         };
 
-        // A booted group copilot agent is launched with `--autopilot`, so it
-        // opens the "Enable autopilot mode" consent dialog; the worker thread
-        // answers it before pasting the brief. Both kickoff deliveries can show
-        // it — a fresh boot AND (#364) a resume, which does NOT reliably
-        // restore the consent as previously assumed — while mid-session is long
-        // past boot, and only an unattended copilot agent passes --autopilot —
-        // so the confirm (and its fail-soft wait) is gated to exactly those cases.
-        let confirm_autopilot = false;
         let fresh_first = FreshFirstAttempt {
             id: admitted.id,
             wait_ready: delivery.wait_ready(),
-            confirm_autopilot,
             fresh_kickoff: delivery.recovers_lost_kickoff(),
         };
         reg.ensure_drainer(app, a.group.clone(), pty_id, Some(fresh_first));
@@ -2522,16 +2470,4 @@ impl OrchRegistry {
     pub(in crate::orchestration) fn queue_archive_path(&self, group: &GroupId) -> PathBuf {
         self.group_dir(group).join("queue-orphans-archive.jsonl")
     }
-
-    pub fn deliver_to_orchestrator(&self, group: &GroupId, text: &str, from: &str) -> Result<(), String> {
-        let orch = self
-            .agents
-            .lock_safe()
-            .values()
-            .find(|a| a.group == group && a.role == Role::Orchestrator && a.status != AgentStatus::Dead)
-            .map(|a| a.id.clone())
-            .ok_or("no live orchestrator in this group")?;
-        self.deliver_prompt(&orch, text, from, Delivery::MidSession)
-    }
-
 }

@@ -515,15 +515,11 @@ pub fn kickoff_recovery_action(
 /// (1.5s) on a pane that is already ready, which is nothing against a lost
 /// brief.
 ///
-/// The other two flags are deliberately NOT copied from the original:
-/// - `confirm_autopilot: false` — copilot's consent dialog is triggered by
-///   the FIRST submit and has either been answered already or will never
-///   appear; re-arming that watcher would put a stray Enter into a pane
-///   whose state we are trying to recover.
-/// - `fresh_kickoff: false` — this is what bounds the whole feature at ONE
-///   recovery. A re-delivery that is itself eaten degrades to the loud
-///   pre-#517 badge instead of triggering another recovery, so there is no
-///   re-send loop even if every budget check were removed.
+/// `fresh_kickoff` is deliberately NOT copied from the original: `false` is
+/// what bounds the whole feature at ONE recovery. A re-delivery that is itself
+/// eaten degrades to the loud pre-#517 badge instead of triggering another
+/// recovery, so there is no re-send loop even if every budget check were
+/// removed.
 ///
 /// `None` when the re-delivery did NOT land alone at the front of the queue:
 /// kickoff treatment belongs to whichever entry the drainer's first pass
@@ -533,16 +529,14 @@ pub fn kickoff_recovery_action(
 pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
     was_first.then_some(KickoffTreatment {
         wait_ready: true,
-        confirm_autopilot: false,
         fresh_kickoff: false,
     })
 }
 
-/// The three flags `redelivery_treatment` and `paused_flush_treatment` decide,
-/// named rather than a bare `(bool, bool, bool)`: they are the same type and
-/// mean opposite things, so a positional tuple is one transposed edit away
-/// from arming the autopilot watcher on a recovery, or making a re-delivery
-/// recoverable and unbounding the feature. The public mirror of the private
+/// The two flags `redelivery_treatment` and `paused_flush_treatment` decide,
+/// named rather than a bare `(bool, bool)`: they are the same type and mean
+/// opposite things, so a positional tuple is one transposed edit away from
+/// making a re-delivery recoverable and unbounding the feature. The public mirror of the private
 /// `FreshFirstAttempt` fields they populate.
 ///
 /// #620 renamed this from `RedeliveryTreatment`: it is no longer the shape of
@@ -552,8 +546,6 @@ pub fn redelivery_treatment(was_first: bool) -> Option<KickoffTreatment> {
 pub struct KickoffTreatment {
     /// Hold the paste until the CLI has painted.
     pub wait_ready: bool,
-    /// Watch for copilot's autopilot-consent dialog (#101/#364).
-    pub confirm_autopilot: bool,
     /// Whether THIS delivery may itself be re-delivered by the late monitor
     /// if it turns out never to have landed (#517).
     pub fresh_kickoff: bool,

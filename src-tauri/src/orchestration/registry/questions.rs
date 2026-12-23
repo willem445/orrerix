@@ -59,24 +59,20 @@ impl OrchRegistry {
 
     /// Tell the pane that asked a question how the human settled it.
     ///
-    /// An orchestration group has one asker that matters, its orchestrator, and
-    /// the notice goes there. A standalone pane's group (#3968) has none: the
-    /// asker is a live `Role::Solo` pane in this very group, so the notice goes
-    /// to IT. That asker is looked up by the id the question recorded, in this
-    /// group, never by role alone — another repository's pane cannot be reached
-    /// through a question it did not ask. A dead or unknown asker falls through
-    /// to the orchestrator lookup, which fails the same quiet way it always did:
-    /// the question is settled durably and `list_questions` has the answer.
-    fn deliver_question_notice(&self, group: &GroupId, asker: &str, text: &str) -> Result<(), String> {
+    /// The asker is a live solo pane in this very group (#3968). It is looked
+    /// up by the id the question recorded, in this group — another
+    /// repository's pane cannot be reached through a question it did not ask. A dead or unknown asker gets no notice: the question is
+    /// settled durably and `list_questions` has the answer. A failed delivery
+    /// is dropped for the same reason.
+    fn deliver_question_notice(&self, group: &GroupId, asker: &str, text: &str) {
         let solo = self
             .agents
             .lock_safe()
             .get(asker)
-            .filter(|a| a.role == Role::Solo && &a.group == group && a.status != AgentStatus::Dead)
+            .filter(|a| &a.group == group && a.status != AgentStatus::Dead)
             .map(|a| a.id.clone());
-        match solo {
-            Some(id) => self.deliver_prompt(&id, text, "human", Delivery::MidSession),
-            None => self.deliver_to_orchestrator(group, text, "human"),
+        if let Some(id) = solo {
+            let _ = self.deliver_prompt(&id, text, "human", Delivery::MidSession);
         }
     }
 
@@ -274,7 +270,7 @@ impl OrchRegistry {
         // durably either way and a cold orchestrator finds it through
         // `list_questions`. That the registry is the record and the notice is
         // only a notification is the entire point of this design.
-        let _ = self.deliver_question_notice(
+        self.deliver_question_notice(
             group,
             &question.asker,
             &humanq::answer_notice(&question.id, &tag, &answer),
@@ -381,7 +377,7 @@ impl OrchRegistry {
         // leave that task blocked on a question that no longer exists.
         // Delivery failure never fails the dismissal — the row is settled
         // durably and a cold orchestrator finds it through `list_questions`.
-        let _ = self.deliver_question_notice(
+        self.deliver_question_notice(
             group,
             &question.asker,
             &humanq::dismiss_notice(&question.id, &tag, question.reason.as_deref()),
@@ -719,19 +715,8 @@ impl OrchRegistry {
             "id": item.id, "source": tag, "kind": item.kind.label(),
             "task": item.task, "raiser": item.raiser, "resolution": item.resolution,
         }));
-        // A note is the only thing worth a pane notice: a note-less resolve is
-        // the human tidying their own queue, and one delivery per tidy is noise
-        // the orchestrator pays for. A delivery failure — no live orchestrator, a
-        // full queue, a restart mid-click — never fails the resolve; the item is
-        // settled durably either way and a cold orchestrator finds it through
-        // the list. The registry is the record, the notice only a notification.
-        if let Some(note) = item.resolution.as_deref() {
-            let _ = self.deliver_to_orchestrator(
-                group,
-                &needsyou::resolve_notice(&item.id, item.task.as_deref(), note),
-                "human",
-            );
-        }
+        // No pane is told: the notice had one recipient, the group's orchestrator,
+        // and there is none. The item is settled durably and the list shows it.
         Ok(item)
     }
 
@@ -835,13 +820,8 @@ impl OrchRegistry {
             "id": item.id, "source": tag, "kind": item.kind.label(),
             "task": item.task, "raiser": item.raiser, "reason": item.resolution,
         }));
-        // ALWAYS delivered — see this method's doc for why this differs from a
-        // note-less resolve. A delivery failure never fails the dismissal.
-        let _ = self.deliver_to_orchestrator(
-            group,
-            &needsyou::dismiss_notice(&item.id, item.task.as_deref(), item.resolution.as_deref()),
-            "human",
-        );
+        // No pane is told: the notice had one recipient, the group's orchestrator,
+        // and there is none. The item is settled durably and the list shows it.
         Ok(item)
     }
 

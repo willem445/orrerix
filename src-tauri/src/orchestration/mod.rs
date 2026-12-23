@@ -39,7 +39,6 @@ pub use loomux_engine::model::{
     self, cli_caps, cli_pane_only, pane_only_refusal, CliCaps, Containment, ForkSeam, ReadyMarker, Role,
     CLAUDE_FORK_PREMINTS_CHILD_ID, CLI_CAPS, CONTEXT_VARIANTS, EFFORT_LEVELS, SUPPORTED_CLIS,
 };
-pub(crate) use loomux_engine::model::default_model;
 pub use loomux_engine::model::Delivery;
 pub use loomux_engine::brand;
 pub use loomux_engine::brand::NOTICE_MARKER;

@@ -78,9 +78,6 @@ impl OrchRegistry {
         self.attn_quiet.lock_safe().remove(agent_id);
         self.attn_waiting_ack.lock_safe().remove(agent_id);
         self.attn_emitted.lock_safe().remove(agent_id);
-        // Notification backend (#243): a dead agent's watches are garbage —
-        // the pane they'd fire into is gone — covering idle-kill, kill_agent,
-        // a crash, and planner auto-close identically (they all funnel here).
         // Cross-workspace channels (#271): a dead agent's channel membership
         // is garbage the same way — the pane a peer's `channel_send` would
         // land in is gone. Tears the channel down (and notifies the

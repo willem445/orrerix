@@ -153,7 +153,6 @@ pub async fn orch_upsert_task(
                 ..Default::default()
             },
         )?;
-        reg.notify_board_edit(&group_id, &format!("{} \"{}\" is now {}", task.id, task.title, task.status));
         Ok(task)
     })
     .await
@@ -177,9 +176,7 @@ pub async fn orch_delete_task(app: AppHandle, group_id: String, id: String) -> R
     let reg = reg_of(&app);
     let group_id = command_group(&group_id)?;
     run_blocking(move || {
-        reg.delete_task(&group_id, "human", &id)?;
-        reg.notify_board_edit(&group_id, &format!("deleted task {id}"));
-        Ok(())
+        reg.delete_task(&group_id, "human", &id)
     })
     .await
 }

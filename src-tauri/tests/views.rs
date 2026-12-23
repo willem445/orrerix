@@ -145,7 +145,6 @@ fn restored_group_on_disk(reg: &OrchRegistry, dir: &std::path::Path, id: &str, c
 // and re-argued instead of silently re-deriving its own expectations from the
 // value it is checking (the repo's "a pin must not build its expectation from
 // the code under test" rule).
-const VIEW_LEASE_MS_FOR_TEST: u64 = 10_000;
 const STRIP_LEASE_MS_FOR_TEST: u64 = 10_000;
 const VIEW_STALE_AFTER_MS_FOR_TEST: u64 = 5_000;
 
@@ -155,11 +154,6 @@ fn the_published_constants_are_the_ones_these_tests_were_written_against() {
         loomux_lib::orchestration::views::STRIP_LEASE_MS,
         STRIP_LEASE_MS_FOR_TEST,
         "the strip lease moved; the lapse test's arithmetic was written against the old value"
-    );
-    assert_eq!(
-        loomux_lib::orchestration::views::VIEW_LEASE_MS,
-        VIEW_LEASE_MS_FOR_TEST,
-        "the view lease moved; the lapse test's arithmetic was written against the old value"
     );
     assert_eq!(
         loomux_lib::orchestration::views::VIEW_STALE_AFTER_MS,

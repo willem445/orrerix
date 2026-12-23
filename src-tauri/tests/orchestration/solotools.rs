@@ -616,3 +616,21 @@ fn a_pane_with_a_board_still_channels_with_another_repository() {
         .unwrap_or_default();
     assert!(repo.ends_with("other"), "channel_status names the peer's real repository, not `(standalone)`: {repo}");
 }
+
+#[test]
+fn the_listing_describes_every_tool() {
+    // The board tools take their description from one table (`solotools::describe`)
+    // and fall back to nothing, so a tool added to the surface without a row would
+    // list with an empty description. Positive control: the listing is not empty.
+    let (reg, _d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_id, _group, caller) = spawn_solo_in(&reg, &repo_dir(tmp.path(), "app"), 871);
+    let listing = dispatch(&reg, &caller, "tools/list", &Value::Null).unwrap();
+    let tools = listing["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), SOLO_SURFACE.len(), "the listing is the whole surface");
+    for t in tools {
+        let name = t["name"].as_str().unwrap_or("");
+        let description = t["description"].as_str().unwrap_or("");
+        assert!(!description.trim().is_empty(), "{name} lists with an empty description");
+    }
+}

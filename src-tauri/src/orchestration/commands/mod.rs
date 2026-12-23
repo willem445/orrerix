@@ -159,11 +159,7 @@ pub const COMMAND_REFUSED: &str = "loomux refused that to avoid deadlocking itse
 /// throw was uncaught and left the panel half-drawn, which is precisely what the
 /// comment claimed to prevent. Verified per site, the shapes are:
 ///
-/// - `orch_group_watches` -> `json!([])`. Success is an array; the panel calls
-///   `.filter` on it, and `{}` has no `.filter`.
-/// - `orch_group_summary`, `orch_group_usage`, `orch_autonomy`,
-///   `orch_lock_state`, `orch_workflow_status`, `orch_merge_queue`,
-///   `orch_channel_for_pane` -> `Value::Null`. Every consumer already guards
+/// - `orch_channel_for_pane` -> `Value::Null`. Every consumer already guards
 ///   with `?.`/`??`/`if (!x)`, and `null` takes those guards where `{}` walks
 ///   straight past them. `orch_channel_for_pane`'s own absent sentinel is
 ///   already `Value::Null`, and `{}` is truthy, so `{}` answered "yes, there is

@@ -54,9 +54,8 @@
 use serde_json::Value;
 
 use super::boardtools::{
-    ask_human_tool_for, get_task, list_needs_you, list_questions, list_tasks, remove_task,
-    request_attention_tool_for, todo_tool_defs, upsert_task, withdraw_attention, withdraw_question,
-    Prose,
+    ask_human_tool, get_task, list_needs_you, list_questions, list_tasks, remove_task,
+    request_attention_tool, todo_tool_defs, upsert_task, withdraw_attention, withdraw_question,
 };
 use super::{channel_tool_defs, Caller, OrchRegistry};
 
@@ -79,19 +78,18 @@ fn name_of(tool: &Value) -> &str {
 /// queue and the review and plan drivers, `notify_when`, the lock tools,
 /// `get_state`/`set_state`, `group_usage`, `post_issue_comment`.
 pub(super) fn tool_defs() -> Vec<Value> {
-    let p = Prose::Solo;
     let mut tools = channel_tool_defs().to_vec();
     tools.extend([
-        list_tasks(p),
-        get_task(p),
-        upsert_task(p),
-        remove_task(p),
-        ask_human_tool_for(p),
-        list_questions(p),
-        withdraw_question(p),
-        request_attention_tool_for(p),
-        withdraw_attention(p),
-        list_needs_you(p),
+        list_tasks(),
+        get_task(),
+        upsert_task(),
+        remove_task(),
+        ask_human_tool(),
+        list_questions(),
+        withdraw_question(),
+        request_attention_tool(),
+        withdraw_attention(),
+        list_needs_you(),
     ]);
     tools.extend(todo_tool_defs());
     tools

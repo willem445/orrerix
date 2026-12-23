@@ -469,19 +469,3 @@ fn the_startup_sweep_leaves_the_profile_of_a_pane_this_process_holds() {
     assert!(held.exists(), "a live pane's profile is not an orphan");
 }
 
-// ---------- who may call the tools ----------
-
-#[test]
-fn a_token_that_is_not_a_solo_pane_is_refused_even_in_a_repository_group() {
-    let (reg, _d, _t, _id, group, solo) = one_pane(961);
-    for role in [Role::Orchestrator, Role::Worker, Role::Reviewer, Role::Planner, Role::Manager, Role::Lead, Role::Quick] {
-        let forged = Caller { agent_id: "w-1".to_string(), group: group.clone(), role };
-        let (err, text) = solo_call(&reg, &forged, "list_tasks", json!({}));
-        assert!(err && text.contains("permission denied"), "{role:?} must be refused: {text}");
-        let listing = dispatch(&reg, &forged, "tools/list", &Value::Null).unwrap();
-        assert!(listing["tools"].as_array().unwrap().is_empty(), "{role:?} is listed no tools");
-    }
-    // Control: the solo caller of the same group is served.
-    let (err, text) = solo_call(&reg, &solo, "list_tasks", json!({}));
-    assert!(!err, "{text}");
-}

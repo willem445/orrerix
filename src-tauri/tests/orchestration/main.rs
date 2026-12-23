@@ -136,7 +136,7 @@ use loomux_lib::orchestration::{
     Task, TaskNote, TaskSummary,
     PasteGate, Role, TaskPatch, UsageSnapshot, CLAUDE_UNATTENDED_ALLOW, COPILOT_AUTOPILOT_CONFIRM_KEYS,
     COPILOT_GROUP_AUTOPILOT_FLAGS, 
-    SOLO_GROUP, solo_group_id, AUTOPILOT_DIALOG_WAIT, SOLO_AUTOPILOT_DIALOG_WAIT,
+    SOLO_GROUP, solo_group_id, SOLO_AUTOPILOT_DIALOG_WAIT,
     SUPPORTED_CLIS,
     // #267 stage 2: gemini as a reviewer-capable CLI, and the capability table
     // that decides which classes any CLI may host.

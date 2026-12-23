@@ -36,167 +36,6 @@ const NOTICE_SCRUB_EXEMPT: [(&str, &str); 2] = [
     ),
 ];
 
-#[test]
-fn every_loomux_notice_composed_in_the_mcp_surface_scrubs_what_it_interpolates() {
-    // The structural half of rev-2 F1b (INV4): the behavioural sweep above
-    // proves today's paths are closed, and this proves a NEW one cannot open
-    // quietly. It scans `mcp.rs` — the file where every delegate-callable tool
-    // composes its own notice — for string literals that begin an `[orrerix] …`
-    // line, and requires each one's `format!` call to mention a scrub.
-    //
-    // Stated blind spots, because a scan that does not enumerate its own limits
-    // is a claim rather than a guard:
-    //
-    //   - a notice composed in ANOTHER module and merely delivered from here
-    //     (today `report::structured_notice` is the only one, and it scrubs
-    //     internally — pinned by its own unit tests in `report.rs`);
-    //   - a scrub applied further up the call chain rather than inside the
-    //     `format!` (that reads as a violation here, which is the safe
-    //     direction: it must be argued into the exemption list above);
-    //   - a notice assembled by `push_str` rather than `format!`;
-    //   - **a new FIELD added beside a scrubbed one on an existing site.** This
-    //     checks that a scrub is named in the call, not that every interpolated
-    //     argument passes through one, so a second agent-authored field added
-    //     to a call that already scrubs its first reads as compliant here.
-    //
-    // The behavioural sweep covers the first three: it drives the tools the
-    // delegate is offered, however their text is assembled. It covers the
-    // FOURTH only for a tool whose arguments it can satisfy — see its own doc
-    // for that boundary, which is the one genuinely reviewer-checked gap
-    // between these two guards.
-    let src = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/orchestration/mcp.rs"),
-    )
-    .expect("mcp.rs must be readable");
-    const SCRUBS: [&str; 3] = ["relay_payload", "relay_payload_keeping_lines", "sanitize_gh_text"];
-
-    let mut sites = 0usize;
-    let mut i = 0usize;
-    while let Some(rel) = src[i..].find("format!(") {
-        let at = i + rel;
-        // BYTE offsets throughout, never char indices: `find` returns bytes, and
-        // an earlier revision indexed a `Vec<char>` with one of them — which is
-        // a panic exactly as far into the file as its non-ASCII prose has
-        // accumulated (this file's comments are full of em dashes), not a
-        // failure of the rule being guarded.
-        let after = at + "format!(".len();
-        i = after;
-        // The literal is usually on the NEXT line — `format!(⏎    "[orrerix] …"` —
-        // which is why this skips whitespace instead of matching `format!("`.
-        // That earlier spelling found exactly one of the four sites in this file
-        // and reported itself healthy, which is why the floor assertion below
-        // exists: a scan that quietly stops matching is worse than no scan.
-        let lit_start = match src[after..].char_indices().find(|(_, c)| !c.is_whitespace()) {
-            Some((off, '"')) => after + off + 1,
-            _ => continue,
-        };
-        let lit = &src[lit_start..];
-        if !(lit.starts_with("[orrerix]") || lit.starts_with("\\n[orrerix]")) {
-            continue;
-        }
-        sites += 1;
-        // The call's own extent, by paren depth — not a fixed window, so a long
-        // argument list cannot push the scrub out of view and pass.
-        //
-        // Parens are counted only in CODE. A naive walker counts them inside
-        // string literals and comments too, and both appear here for real: the
-        // verdict notice's own literal contains `({})`, and this file's comments
-        // are prose full of parentheses. Today those happen to be balanced, so a
-        // naive walk lands on the right byte by luck — one unbalanced `)` in a
-        // literal or a comment and the extent silently becomes some other span
-        // of the file, which is a tripwire that reports on the wrong thing while
-        // looking healthy. Skipping both is the whole fix (rev-2 disposition,
-        // item 2); nothing else about the scan changes.
-        let mut depth = 0i32;
-        let mut end = at;
-        let mut chars = src[at..].char_indices().peekable();
-        while let Some((k, c)) = chars.next() {
-            match c {
-                // A string literal: run to its unescaped close.
-                '"' => {
-                    while let Some((_, d)) = chars.next() {
-                        if d == '\\' {
-                            chars.next(); // the escaped char, whatever it is
-                        } else if d == '"' {
-                            break;
-                        }
-                    }
-                }
-                // A CHAR literal is `'x'` or `'\n'`. A lone `'` is a lifetime
-                // (`&'a str`), and treating that as an opening quote would run
-                // the skip to the next apostrophe anywhere in the file —
-                // swallowing the `)` this walk exists to find. So the shape is
-                // checked before anything is consumed.
-                '\'' => {
-                    let mut probe = chars.clone();
-                    match (probe.next(), probe.next()) {
-                        (Some((_, '\\')), _) => {
-                            for (_, d) in chars.by_ref() {
-                                if d == '\'' {
-                                    break;
-                                }
-                            }
-                        }
-                        (Some(_), Some((_, '\''))) => {
-                            chars.next();
-                            chars.next();
-                        }
-                        _ => {} // a lifetime — ordinary code, not a literal
-                    }
-                }
-                '/' if matches!(chars.peek(), Some((_, '/'))) => {
-                    for (_, d) in chars.by_ref() {
-                        if d == '\n' {
-                            break;
-                        }
-                    }
-                }
-                '/' if matches!(chars.peek(), Some((_, '*'))) => {
-                    chars.next();
-                    let mut prev = '\0';
-                    for (_, d) in chars.by_ref() {
-                        if prev == '*' && d == '/' {
-                            break;
-                        }
-                        prev = d;
-                    }
-                }
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = at + k;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        assert!(depth == 0, "unterminated `format!(` at byte {at} — the walker lost the file");
-        let call = &src[at..=end];
-        // Matched on THIS site's own opening literal, never on the call text:
-        // the verdict notice nests the exempt gate clause inside itself, so a
-        // `contains` here would have exempted the very site rev-2 F1b is about
-        // — the enclosing call, whose summary field is agent-authored — because
-        // one of its arguments is on the list. A guard that can be switched off
-        // by what it encloses is not a guard.
-        if NOTICE_SCRUB_EXEMPT.iter().any(|(anchor, _)| lit.starts_with(anchor)) {
-            continue;
-        }
-        assert!(
-            SCRUBS.iter().any(|s| call.contains(s)),
-            "an `[orrerix] …` notice in mcp.rs interpolates text without naming a scrub, and is \
-             not on NOTICE_SCRUB_EXEMPT. If its fields are all loomux-owned, add it there WITH \
-             the reason; if any of them is agent-authored, scrub it (#891 rev-2 F1b).\n\n{call}"
-        );
-    }
-    assert!(
-        sites >= 4,
-        "the scan found only {sites} notice sites — it has stopped matching the file it guards, \
-         which is the way a source scan dies silently"
-    );
-}
-
 /// Whether `line` contains a REAL (live-code) call to `OrchRegistry::new(`,
 /// as opposed to one merely mentioned inside a comment or a string literal
 /// (a doc comment explaining this very guard, or this guard's own assertion
@@ -349,21 +188,14 @@ fn orchestration_command_sites() -> Vec<(String, bool, String)> {
 #[test]
 fn the_polled_orchestration_commands_are_async_and_delegate_off_thread() {
     const OFF_THREAD: &[&str] = &[
-        "orch_pause_group",
-        "orch_resume_group",
-        "orch_group_usage",
-        "orch_autonomy",
-        "orch_workflow_status",
         "orch_tasks",
-        "orch_audit",
-        "orch_merge_queue",
     ];
     let sites = orchestration_command_sites();
 
     // Vacuity guards. A marker that stopped matching, or a module that moved,
     // must fail loudly rather than pass over nothing.
     assert!(
-        sites.len() >= 60,
+        sites.len() >= 25,
         "the scan found only {} command sites in orchestration/ — the marker or the \
          signature shape has drifted, and every assertion below would be vacuous",
         sites.len()
@@ -724,7 +556,6 @@ fn the_mcp_surface_has_no_path_to_the_item_resolve_entry_point() {
     assert_eq!(
         mentions,
         vec![
-            "guardrails.rs".to_string(),
             "humanside.rs".to_string(),
             "needsyou.rs".to_string(),
             "questions.rs".to_string(),

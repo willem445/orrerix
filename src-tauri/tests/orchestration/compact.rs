@@ -35,20 +35,6 @@ use super::*;
 // text under an induced failure and assert the real process exit code, rather than
 // reasoning about shell semantics from the Rust side only.
 
-/// `sh` to run a hook script with — `locate_sh_exe`'s absolute Windows path, or a bare `sh`
-/// (a POSIX guarantee) everywhere else. `None` only when Windows genuinely has no `sh.exe`
-/// anywhere (same "skip, don't fail" precedent as the #335 shim tests).
-pub(crate) fn resolve_test_sh() -> Option<String> {
-    #[cfg(windows)]
-    {
-        locate_sh_exe()
-    }
-    #[cfg(not(windows))]
-    {
-        Some("sh".to_string())
-    }
-}
-
 // ─────── #112: the `promptsubmit` hook arm — real-execution safety + content tests ───────
 //
 // SAFETY-CRITICAL (see `COMPACT_HOOK_SCRIPT`'s doc): `UserPromptSubmit` exit code 2

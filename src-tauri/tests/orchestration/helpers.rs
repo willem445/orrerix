@@ -257,3 +257,38 @@ pub(crate) fn relaunch_registry(dir: &Path) -> OrchRegistry {
     reg.set_port(45999);
     reg
 }
+
+/// A solo pane in a fresh temporary repository, bound to a fake pty — the
+/// fixture every test about a standalone pane with Orrerix tools starts from.
+/// No CLI runs: the pane is a registry entry with a token, which is all a
+/// solo pane is to the backend.
+pub(crate) struct SoloPane {
+    pub(crate) reg: OrchRegistry,
+    /// The registry's state directory. Held so it outlives the registry.
+    pub(crate) state: tempfile::TempDir,
+    /// The directory the repository lives under. Held for the same reason.
+    pub(crate) repo: tempfile::TempDir,
+    pub(crate) id: String,
+    /// The pane's repository group.
+    pub(crate) group: GroupId,
+    pub(crate) pty: u32,
+    /// The identity the pane's token resolves to — what the MCP dispatch sees.
+    pub(crate) caller: Caller,
+}
+
+/// One solo pane, bound to fake pty `pty`, in a fresh repository named `app`.
+pub(crate) fn solo_pane(pty: u32) -> SoloPane {
+    let (reg, state) = test_registry();
+    let repo = tempfile::tempdir().unwrap();
+    let dir = super::solotools::repo_dir(repo.path(), "app");
+    let (id, group, caller) = super::solotools::spawn_solo_in(&reg, &dir, pty);
+    SoloPane { reg, state, repo, id, group, pty, caller }
+}
+
+/// A second pane in the same repository — so the same group — bound to `pty`.
+pub(crate) fn add_solo_pane(pane: &SoloPane, pty: u32) -> (String, Caller) {
+    let dir = super::solotools::repo_dir(pane.repo.path(), "app");
+    let (id, group, caller) = super::solotools::spawn_solo_in(&pane.reg, &dir, pty);
+    assert_eq!(group, pane.group, "a second pane in one repository joins the same group");
+    (id, caller)
+}

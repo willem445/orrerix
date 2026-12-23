@@ -207,6 +207,8 @@ use loomux_lib::orchestration::{
 mod cacheage;
 mod promptcost;
 mod usagestore;
+mod strip_view;
+mod solo_delivery;
 
 use helpers::*;
 use registry::*;

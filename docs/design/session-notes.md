@@ -19,10 +19,9 @@ JSON at all, an opaque string it never parses further — and
 | Alternative | Why not |
 | --- | --- |
 | A key inside `settings.json` | The #887/#1270 argument: a multi-entry keyed structure with its own lifecycle does not belong in a flat bag of app-wide scalars. |
-| The orchestration group directory | A basic (non-orchestration) pane has no group. A note would then have two homes depending on how its pane was started, and the commonest pane would have none. |
+| The group directory | A pane started without Orrerix tools has no group. A note would then have two homes depending on how its pane was started, and the commonest pane would have none. |
 | The harness's own session files | Not ours to write. A note is orrerix's record, and a harness that rewrites its transcript must not be able to destroy it. |
 | `localStorage` | Must survive a webview data clear — the same argument that moved the tab set out of it in #63. |
-| Reusing `orch_session_roles` / `SessionRoleInfo` for the pane name | Orchestration panes only. A basic pane has no roster row, which is exactly the gap this fills. |
 
 ### Schema v1
 
@@ -70,8 +69,8 @@ list.
 ### The cap, and why it has two tiers
 
 `MAX_SESSIONS = 500`, evicted at encode. Without a cap the file grows forever:
-a group mints a session per delegate and a fresh one on every rejoin, so a
-machine that has run a few fleets accumulates thousands of records for panes
+every launch and every fork mints a session, so a
+machine that has run many panes accumulates thousands of records for panes
 nobody named and nobody wrote about.
 
 Eviction is **two-tier** (`evictionRank`): a record carrying notes ranks ahead
@@ -177,7 +176,7 @@ record. Only notes written strictly *before* it are exposed.
 app restart.** It is in memory only, because there is nothing durable to key it
 to — `PersistedPane` has no stable per-pane key. This is reachable only for a
 copilot/opencode pane written to before its first prompt (claude ids are minted
-at spawn; an orchestration pane's id arrives within the watcher window). The
+at spawn; a pane whose id the session watcher learns arrives within the watcher window). The
 notes dialog says so on a pending record. Persisting them would need a stable
 key on `PersistedPane` — a `tabs.json` schema widening plus `tabstore` decode /
 encode / tests — which was rejected for v1 and is the named follow-up.
@@ -191,43 +190,6 @@ opencode; claude and pi (`docs/design/pi.md`) pre-mint a UUID and pass it as
 because the list has already moved once: pi arrived while this change was in
 review, and a sentence naming three CLIs would have gone quietly false rather
 than simply out of date.
-
-## The sessions tab: two controls, not one
-
-The human asked for an explicit "my own sessions" ⇄ "orchestration sessions"
-split. #1592 already had a toggle that hid delegate rows. These are different
-questions and they **compose**:
-
-| Control | Question it answers | Where it lives |
-| --- | --- | --- |
-| **Mode** (`SessionMode = "mine" \| "orchestration"`) | Whose sessions am I looking at? | `partitionSessions`, step 1 |
-| **The #1592 delegate toggle** | Within an orchestration, do I want the worker/reviewer rows too? | `partitionSessions`, step 2 — inside `orchestration` only |
-
-`partitionSessions(sessions, roleOf, mode, showDelegates)` runs both in one
-pass. The mode picks the population — `mine` keeps rows with no recorded
-orchestration identity at all, `orchestration` keeps the rest — and the delegate
-rule then acts inside `orchestration`. In `mine` there are no delegates by
-construction, so the toggle is inert there and `delegateToggleLabel` returns
-`null`.
-
-`hidden` counts **only** what the delegate rule held back. A row the mode
-excluded is not hidden, it is somewhere else — one click away on a control that
-names where — so counting it would put a number on a toggle that cannot reveal
-it.
-
-Both rules are stated as **properties**, never as role lists: a row belongs to
-an orchestration when it has a recorded role *at all*, and within one it is a
-delegate unless the role is `orchestrator`. A workflow file naming a new role
-must not silently move its sessions into the human's own view.
-
-**Rejected:** folding the mode into a third state of the #1592 button. It
-conflates two questions, and the human asked for an explicit control.
-
-**Chosen, with a consequence worth naming:** the Orchestrations section
-(#1563 — the primary restart surface for a recorded *group*) renders only in
-`orchestration` mode. The alternative was to show it always, which would keep
-that surface in a view the human asked to be "my own sessions". The user docs
-say where it went.
 
 ## What is bounded, and what is not
 
@@ -291,7 +253,7 @@ text outranks the one being restored.
 an agent pane only. Three gates, and only the first is a CSS class:
 
 1. `pty-only` — the stylesheet hides the class on `.is-content`, so files /
-   editor / git / workflow panes never show it.
+   editor / git panes never show it.
 2. a **harness** must be running (`facts().harness !== null`). A plain shell has
    no agent session, so a note would have no key at all.
 3. **not an SSH pane.** It may well have a CLI at the far end — `facts()`
@@ -348,7 +310,7 @@ what the human *chose*; an auto-name is not that. The cost, accepted: a human
 who renames a pane to exactly its auto-name sees no line.
 
 Comparison is on the trimmed strings and **case-sensitive**: a human who
-renames `worker` to `Worker` has renamed it, and this is a report of what they
+renames `build` to `Build` has renamed it, and this is a report of what they
 wrote rather than a guess at what they meant.
 
 ## The notes chip, and what a row is shaped like
@@ -429,7 +391,7 @@ Three outcomes, and the first is the one that must not be got wrong:
 | --- | --- | --- |
 | not in the list | `none` | A render fires on a pane rename and on any grid gesture, so the human is usually typing in a terminal. Nothing is stolen, ever — including when the list is empty, where the temptation to "just focus the search box" is strongest. |
 | on a row still shown | `row`, same control | The chip and the restore button are different controls on one row; landing on the wrong one is landing in the wrong place. |
-| on a row now gone | `search` | A note write can drop a row out of the current search and a mode switch drops many. The search box is where a keyboard traversal of this panel starts, so it is somewhere to carry on from rather than somewhere focus fell to. |
+| on a row now gone | `search` | A note write can drop a row out of the current search. The search box is where a keyboard traversal of this panel starts, so it is somewhere to carry on from rather than somewhere focus fell to. |
 
 Keyed by **session id**, off `data-session-id` on the wrapper, never by
 position: the list is re-sorted on every refresh, so an index would land the
@@ -451,14 +413,12 @@ open, and nothing can move it.
 | 1 | `sessionlog.json` — schema v1, key, cap, eviction tiers, passthrough | Landed (slice C) |
 | 2 | `load_session_log` / `save_session_log` — opaque string, quarantine on corrupt | Landed (slice C) |
 | 3 | `PaneEvents.onSessionIdentified` — fires at most once per pane per adopted id, from `adoptSessionId` only (the spawn-time id path records directly and never fires it). `PaneEvents.onOpenNotes` alongside it. | Landed (slice D) |
-| 4 | `partitionSessions(sessions, roleOf, mode, showDelegates)` — internal; tests | Landed (slice E1) |
-| 5 | `localStorage` key `loomux.sessions.mode`, decoded totally, default `mine` | Landed (slice E1) |
-| 6 | `paneNameLine(paneName, title, source)` — internal; tests | Landed (slice E2's pure half) |
-| 7 | `notesChipLabel(count, loaded)` — internal; tests | Landed (slice E2) |
-| 8 | `SessionNotesHost` — the read port `SessionBrowser` takes; internal | Landed (slice E2) |
-| 9 | `.session-row` wraps `.session-item` on every session row, carrying `data-session-id` — internal DOM/CSS shape | Landed (slice E2) |
-| 10 | `SessionLogStore.paneName(sessionId)` — a scalar read beside `notesCount` | Landed (slice E2) |
-| 11 | `refocusAfterRender(held, shownSessionIds)` — internal; tests | Landed (slice E2) |
+| 4 | `paneNameLine(paneName, title, source)` — internal; tests | Landed (slice E2's pure half) |
+| 5 | `notesChipLabel(count, loaded)` — internal; tests | Landed (slice E2) |
+| 6 | `SessionNotesHost` — the read port `SessionBrowser` takes; internal | Landed (slice E2) |
+| 7 | `.session-row` wraps `.session-item` on every session row, carrying `data-session-id` — internal DOM/CSS shape | Landed (slice E2) |
+| 8 | `SessionLogStore.paneName(sessionId)` — a scalar read beside `notesCount` | Landed (slice E2) |
+| 9 | `refocusAfterRender(held, shownSessionIds)` — internal; tests | Landed (slice E2) |
 
 ## Where the pieces live
 
@@ -468,8 +428,6 @@ open, and nothing can move it.
 | Note text rules, ordering, empty-state wording | `src/notesmodel.ts` | DOM-free. `test/notesmodel.test.ts`. Split out so the dialog and the store cannot disagree about the cap. |
 | The file, the two commands, the sibling-path guard | `src-tauri/src/uistate.rs` | Inline `#[cfg(test)]` tests; ACL registration in `tests/acl_manifest.rs`. |
 | Typed IPC wrappers | `src/pty.ts` | `loadSessionLog` / `saveSessionLog`. |
-| Mode + delegate composition | `src/sessionfilter.ts` | Pure. `test/sessionfilter.test.ts` pins all four crossings plus the negative control. |
-| The mode control | `src/sessions.ts` | DOM wiring, hand-validated. Inside the fixed-width `.sessions-inner` column, so it moves no layout column (hard constraint 1). |
 | The notes overlay | `src/notesdialog.ts` | DOM wiring, hand-validated. Built on the `.launcher-overlay` / `.agent-dialog` kit, not on `modal()` — that is a button-confirm, and this needs a live list with a per-row delete. |
 | The unsubmitted draft | `NoteDrafts` in `src/notesmodel.ts` | DOM-free. The editor is a VIEW of the book, seeded on open and written on every `input`, so a re-render cannot eat what the human was typing. |
 | The pane-name line | `paneNameLine` in `src/sessionmeta.ts` | Pure. `test/sessionmeta.test.ts`. |

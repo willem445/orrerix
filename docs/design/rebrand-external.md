@@ -139,7 +139,7 @@ phase 4 and is not keyed on the product name.
 | The GitHub repo slug | A human button, coordinated separately from *this* phase's product/binary rename — #1153 called the repo rename "a human-only action" and this phase's edits did not speculate about its target ahead of time. The human has since renamed the repo and #1334 swept every in-tree occurrence; see "The human runbook" below for the classification that guided that sweep. `test/reposlug.test.ts` is what stopped a partial rename from shipping. |
 | npm trusted-publishing config | A human button on npmjs.com, and a security-relevant one. `release.yml` already reads `PKG` out of `package.json` rather than hardcoding it, so the workflow needed no edit for the package rename. It does need the runbook's step 2 to have happened first. |
 | ~~The bundle identifier `dev.loomux.app`~~ — **reversed by #1562, and it is now `dev.orrerix.app`.** | The reason for leaving it — that flipping it orphans every user's webview profile — was real, and the reversal is what answered it rather than what overrode it: the profile is *moved* once, on the same rule as the data root, so nothing is orphaned. [rebrand-bundle.md](rebrand-bundle.md) carries the design, the one deliberate asymmetry in it, and the residual it does not close (macOS, where the storage is not a Tauri-managed path). |
-| Cargo crate names (`loomux`, `loomux_lib`, `loomux-engine`, `loomux-server`) | Internal. `symbolicate.yml`, `ci.yml`'s E2E exe path, and the `.pdb` filename all name the cargo axis, and none of them is an external identity. **Partly reversed in #1562**: the `[package]` name IS the executable, so it became `orrerix` — the lib and the two `loomux-*` crates stay. See [rebrand-bundle.md](rebrand-bundle.md). |
+| Cargo crate names (`loomux`, `loomux_lib`, `loomux-engine`) | Internal. `symbolicate.yml`, `ci.yml`'s E2E exe path, and the `.pdb` filename all name the cargo axis, and none of them is an external identity. **Partly reversed in #1562**: the `[package]` name IS the executable, so it became `orrerix` — the lib and the `loomux-engine` crate stay. See [rebrand-bundle.md](rebrand-bundle.md). |
 | Internal prose still saying "Loomux" in `src/` comments | Phase 2's surface, not this one. |
 
 ## Where `loomux-desktop` actually went
@@ -168,8 +168,7 @@ Three consequences the rest of this note depends on:
 
 A user who ran `npm install -g loomux-desktop` before the unpublish still has the
 `loomux` command on their machine — an unpublish removes the package from the registry,
-not from anyone's disk. That is why the docs still tell them to uninstall it, and why
-the self-launch shim still refuses `loomux` as well as `orrerix`.
+not from anyone's disk. That is why the docs still tell them to uninstall it.
 
 ## The human runbook
 

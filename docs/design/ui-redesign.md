@@ -109,7 +109,7 @@ role table below sanctioning it — that table already lists "an awaiting-human 
 `--state-*` consumer. Live examples at the commit this was measured on:
 `.task-row.awaiting-human` is attention at 7% (12% on hover), `.decisions-card.urgent` at 8% over
 `--surface-2`, `.diff-line.add`/`.del` jade and rose at 8%, `.tab.needs-attention` attention
-at 10%, `.wf-blocked` danger at 8%. Of 388 `background`/`background-color` declarations below
+at 10%. Of 388 `background`/`background-color` declarations below
 `:root`, 25 carry the accent — all of them marks, all argued in the guard's allow-list — and
 107 carry a `--state-*`/`--id-*`/`--cli-*` hue, most of those chips and pills rather than
 grounds under content. (Counted as DECLARATIONS, not matching lines, with `@`-prelude rules
@@ -124,8 +124,8 @@ That previous version said the rule was "now literally true rather than nearly t
 was false the day it shipped. The gap is worth keeping written down because of the shape of
 it. #1320 de-blued `slate` and `mist`, pinned `r === g === b` on every step of both, and in
 the same slice handed `--selection` a deep **gold** wash (`#38321f`) — and `--selection` is a
-ground: it is what sits under every selected file row, every open editor row, every active
-workflow row, the find-panel chips, and every text selection in every terminal. Four chrome
+ground: it is what sits under every selected file row, every open editor row,
+the find-panel chips, and every text selection in every terminal. Four chrome
 rules did the same thing a different way, painting the accent straight into a `background`:
 two icon-button hovers, the side dock's full-height resize grip, and the chosen decision
 card's fill. The pin stayed green through all of it because its POPULATION stopped at the
@@ -249,7 +249,7 @@ the failure mode the whole token layer exists to prevent.
 | --- | --- | --- |
 | **state** | what is this agent doing? | the **state positions** only: the warp thread, the status chip, the state dot |
 | **interaction** | what can I act on? | focus ring, caret, active tab, primary action — one accent, nothing else |
-| **identity** | *which* thing is this? | icon strokes and their role table, per-CLI marks (its own `--cli-*` sub-table — §The per-CLI hues), git-graph lanes, diff add/delete, task-board columns, workflow-mode chrome, project tabs, resource meters, the syntax sub-palette |
+| **identity** | *which* thing is this? | icon strokes and their role table, per-CLI marks (its own `--cli-*` sub-table — §The per-CLI hues), git-graph lanes, diff add/delete, task-board columns, project tabs, resource meters, the syntax sub-palette |
 
 Identity is the channel this revision adds, and it is what makes the app colourful. It says
 which *thing* you are looking at — a surface, an action family, a CLI, a git lane — as
@@ -312,8 +312,8 @@ refuses.
 | `source` | `--id-amber` | code you edit | source-file rows, the two ways into an editor |
 | `content` | `--id-jade` | data and documents you read | config, markup, images, lockfiles, text |
 | `vcs` | `--id-lime` | the repository's history | the branch chip, the git overlay |
-| `fleet` | `--id-violet` | the agents themselves | group view, fold-group, and the per-pane agent mark of a CLI with no `--cli-*` hue |
-| `board` | `--id-orchid` | the group's work surfaces | tasks, issues, audit, timeline |
+| `fleet` | `--id-violet` | the agents themselves | fold-group, and the per-pane agent mark of a CLI with no `--cli-*` hue |
+| `board` | `--id-orchid` | the work surfaces | tasks, issues |
 | `danger` | `--id-rose` | destructive actions | delete |
 | `live` | `--id-azure` | capture in progress | push-to-talk |
 
@@ -445,7 +445,7 @@ nobody had thought to check. Two rules came out of it, and both generalise past 
   allowlist would quietly undo the total fallback above.
 
 **The generated tier is a clamp, not an escape.** Its one variable byte comes from a launch
-command — human-typed, or supplied by a workflow file — and the result is injected with
+command — human-typed — and the result is injected with
 `innerHTML` in a webview that can reach the IPC bridge. So the badge admits one character and
 only if it is `[A-Z0-9]`, else `?`. Nothing else is expressible, so there is nothing to
 escape, and the rule cannot decay into "we escaped the characters we thought of".
@@ -559,9 +559,9 @@ the closest it comes.
 
 **One CLI, one answer, everywhere.** The session list already dyed its CLI chips — claude
 amber, copilot azure, opencode jade — so loomux had two colour tables for one question, and a
-Copilot chip was the same azure as the *orchestrator role* chip beside it on the same row.
+Copilot chip was the same azure as an unrelated chip beside it on the same row.
 Those three rules now name `--cli-*`, and `test/theme.test.ts` checks both surfaces against
-the table the way it already does for the four agent roles.
+the table.
 
 **Either the CLI's class or the fleet's, never both.** `src/agenticons.ts` stamps
 `cli-<program>` on a mark whose program is on the roster and `ic-fleet` on one that is not, so
@@ -675,7 +675,7 @@ cards get `--space-7` inside.
 │      │ v1.2.0                            ⟲ sessions   ◫   ⬓   │
 │ rail ├────────────────────────────────────────────────────────┤
 │      │ tabs ················································· │
-│ (see │ ┃ orchestrator        ⋯ │ ┃ w-386  ui/879-tokens    ⋯ │
+│ (see │ ┃ claude              ⋯ │ ┃ w-386  ui/879-tokens    ⋯ │
 │  X10)│ ┃                       │ ┃                           │
 │      │ ┃     terminal          │ ┃     terminal              │
 │      │ ┃                       │ ┃                           │
@@ -686,7 +686,7 @@ cards get `--space-7` inside.
 ```
 
 - **The grid is the content** and takes every pixel it can.
-- **Overlays are overlays.** Git view, task board, audit, issues, file manager and the
+- **Overlays are overlays.** Git view, task board, issues, file manager and the
   session browser open *over* the grid and close again. No overlay becomes a split, and no
   overlay changes a pane's size: panes have exactly one geometry authority and it is the pane
   system (#885), not the chrome. This is `CLAUDE.md` constraint 1, and it is not a limitation
@@ -738,7 +738,7 @@ Three rules keep it safe and one keeps it honest:
 
 The human widened the ask past colour, so this section proposes the experience in the new
 language. **None of it is built in slice A.** Each item is either mapped to a slice the plan
-already has, or flagged **NEW-SLICE-NEEDED** for the orchestrator to take back to plan-380 —
+already has, or flagged **NEW-SLICE-NEEDED** to take back to plan-380 —
 the two flagged items change behaviour or geometry, which is not a restyle and must not be
 smuggled into one.
 
@@ -749,7 +749,7 @@ smuggled into one.
 | X3 | Tab bar quieted: status as a dot, close on hover, chips only where the word is the information | **C** |
 | X4 | Pane header goes two-tier: agent name in sans, path and branch in dim mono, state moves to the thread | **D** |
 | X5 | The dock reads as a row of status chips rather than mini-windows | **D** |
-| X6 | Boards (task, audit, timeline) adopt eyebrow + card, losing most of their borders | **E** |
+| X6 | Boards (task and decisions) adopt eyebrow + card, losing most of their borders | **E** |
 | X7 | A status-chip primitive in the shared kit — dot, label, one subtle fill — used by C, D, E, F | **G** |
 | X8 | Welcome, restore and session surfaces become floating cards with a stat tile row | **F** |
 | X9 | The two bottom bars collapse into one; keyboard hints become on-demand | **NEW-SLICE-NEEDED** |
@@ -982,8 +982,7 @@ onto the new layer, so everything that consumed one moved to the new palette and
 broke. Everything that hard-coded a colour instead was untouched: **401 colour literals** sat
 below the token block (249 hex, 152 `rgb()`/`rgba()`), **175 of them the retired Tokyo Night
 palette** this brief renounces — 59 of the old amber, 39 red, 35 blue, 21 green, 14 cyan, 7
-magenta — concentrated in the task board, the audit log, the workflow pane and its mode
-chrome, project tabs, session restore, and the attention badge. Until slice B those surfaces
+magenta — concentrated in the task board, project tabs, session restore, and the attention badge. Until slice B those surfaces
 stayed visibly on the old palette while the rest moved, which was a transitional state, not
 the design.
 
@@ -1004,26 +1003,12 @@ they were asked of every literal:
 | --- | --- | --- |
 | something failed, needs you, finished, or is live | `--state-*` | error banners and toasts, the attention chip and its pulse, blocked findings, an awaiting-human task row, a running agent's row edge |
 | something the human can act on | `--accent` / `--focus` (a mark, an edge, a ring — never a ground), or `--selection` for the ground under the chosen row (achromatic, #1340) | the active pane's ring, primary buttons, keyboard-selected rows, on-state toggles, the drop indicator, editor search matches |
-| *which* thing this is | `--id-*` | git-graph lanes, per-CLI and per-role badges, task-board columns, timeline lanes, workflow node kinds, action families, project-tab and channel colours, diff add/delete, the git status letters |
-
-**One role table, applied everywhere.** The four agent roles were coloured by two surfaces
-that disagreed with each other — the session browser painted a reviewer green and an
-orchestrator violet, the group roster painted an orchestrator azure and a reviewer violet.
-They now share one table: **orchestrator azure, worker jade, reviewer violet, planner amber,
-manager orchid** (#1161 added the fifth row, and its rules on every role surface with it),
-used by the session badges, the group roster, and the workflow pane's role chips and nodes
-alike — and `test/theme.test.ts` reads all four of those surfaces and fails on a role that
-disagrees with the table or is missing from a surface that renders every role. A role's colour
-is the same thing wherever it appears or it is not identity, it is decoration; that sentence
-is a claim, so it is measured rather than asserted.
+| *which* thing this is | `--id-*` | git-graph lanes, per-CLI badges, task-board columns, action families, project-tab and channel colours, diff add/delete, the git status letters |
 
 **Where the eight hues landed.** `lime` and `orchid` had no consumer at all before this
-slice: lime now marks a *human* actor in the audit log and the GitHub lane in the timeline
-(the two places the app distinguishes "a person did this" from "we did"), and orchid carries
-the prototype task column and its `proceed` action — and, since #1161, the MANAGER role,
-chosen because the constraint that governs a role hue is distinctness from the other role
-hues (a roster shows them side by side) and orchid is the furthest from azure/jade/violet/
-amber; rose is the destructive-action dye and lime sits too close to the worker’s jade.
+slice: lime now marks a *human* actor and the GitHub lane (the places the app
+distinguishes "a person did this" from "we did"), and orchid carries
+the prototype task column and its `proceed` action; rose is the destructive-action dye.
 `cyan` is the "ready / start / human testing" family, `violet` everything review- and
 PR-shaped.
 
@@ -1050,7 +1035,7 @@ would be the opposite of the argument. The delivery-held badge deliberately keep
 attention dye it has always had (see its own comment in the stylesheet); the *thread* is where
 `held` becomes visible.
 
-**What changed on screen beyond the swap.** Six things, each a consequence of the design
+**What changed on screen beyond the swap.** Five things, each a consequence of the design
 rather than a preference:
 
 - The glows are gone (`--accent-glow` was the bridge's one literal). Three rules carried one:
@@ -1062,16 +1047,12 @@ rather than a preference:
   than landing on its own rest colour.
 - Eighteen hand-rolled alpha-black shadows collapse onto `--shadow-card` and `--shadow-float`,
   which is the rationing §Elevation asks for.
-- A follow/live toggle is interaction, not a state, so `.audit-follow.on` and
-  `.timeline-follow.on` take the accent instead of the old green.
+- A follow/live toggle is interaction, not a state, so follow toggles take the
+  accent instead of the old green.
 - Text and marks sitting **on** a filled hue take `--surface-0`. The eight hues are chosen to
   be legible *as ink* on the dark grounds, so light-on-hue is the pairing that loses
   contrast: the mic button, the voice overlay badge with its dot and spinner, and the
   merged-PR chip move off white onto the dark ink every other filled chip already used.
-- The planner's session badge is coloured **at all**. `sessions.ts` emits a role chip for
-  every `OrchRole` and the stylesheet had rules for three of the four, so a planner session
-  rendered uncoloured — the one role whose colour was not the same wherever it appeared, on
-  the surface the role table names first.
 
 **The rule is now measured, not written down.** `test/theme.test.ts` fails on any hex, any
 CSS colour function, or any named colour below the token block; on a hue buried inside a
@@ -1080,15 +1061,10 @@ and nothing else); on any surviving value from the retired palette anywhere in `
 any reference to a deleted bridge name. Rule 1 was prose while 401 literals contradicted it;
 it is a test now.
 
-**Three of those tests measure the ROLE rather than the value, which is the harder half.**
+**Two of those tests measure the ROLE rather than the value, which is the harder half.**
 A migration that puts the right pigment in the wrong channel looks perfect and reads wrong,
 and no contrast or distinctness check can see it:
 
-- *One role table.* All four surfaces that name an agent role — session badges, the group
-  roster, the workflow pane's nodes and its chips — are read and compared against the table
-  written above, and the role list itself comes from the `OrchRole` union so a fifth role
-  cannot be added and silently skipped. A role missing from a surface that renders every
-  role fails too: that is how a planner badge went uncoloured for as long as it did.
 - *No position mixes channels.* A rule and its variants (`.x` and `.x.warn`) paint the same
   element in the same property, so they are one position; if one answers "what is this
   doing" and another "which thing is this", the position has two channels and one of them

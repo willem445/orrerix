@@ -182,18 +182,6 @@ running, which the kernel rejects with `ETXTBSY`; `download()` translates that
 errno into the same advice the other two platforms give rather than letting a raw
 `Error: ETXTBSY` reach the user.
 
-## Agents never run this
-
-`orrerix` on an agent pane's PATH is shimmed to refuse unconditionally, and so is
-the pre-rename `loomux` a stale global install leaves behind
-(`orchestration::loomux_shim_sh` / `loomux_shim_cmd` — Rust symbols on the cargo
-axis, which #1153 does not rename). There is no grant path, no
-delegation and no fallback — unlike the `gh`/`git` gates, there is no authorized
-agent use of the launcher at all, because agents reach Orrerix through its MCP
-tools. The shim's refusal message describes what the launcher does, so it is
-pinned by a test: a message that goes stale is a false claim in the one place an
-agent is guaranteed to read.
-
 ## The rename (#1153 phase 5)
 
 The package and its command became `orrerix`, with no `loomux-desktop` shim. The

@@ -13,13 +13,12 @@ This note is a **public contract**. Everything a driver may rely on is here;
 anything not here is not agreed. Changing a name or a shape below is an edit to
 this file first.
 
-Amends: `docs/design/engine-extraction.md` §2 (what `PaneHost` hands back) and
-`docs/design/remote-engine-protocol.md` §4 (two additive events, one roster
-field). Amended by #2850/#2891: six additive `HarnessEvent` variants (§1.2),
-extension-UI dialogs (§3.5), and §5's two projections. Reads on: `docs/design/opencode.md` (how a harness is driven today),
+Amended by #2850/#2891: six additive `HarnessEvent` variants (§1.2),
+extension-UI dialogs (§3.5), and §5's projection. Reads on:
+`docs/design/opencode.md` (how a harness is driven today),
 `docs/design/session-id-learning.md` (#440), `docs/design/human-questions.md`
-(#946), `docs/design/needs-you-items.md` (#1151),
-`docs/design/group-cost-tracking.md` (#42), `docs/design/workflows.md` (#222).
+(#946), `docs/design/needs-you-items.md` (#1151) and
+`docs/design/group-cost-tracking.md` (#42).
 
 **Every Claude Code fact below is cited to the official docs by URL, read
 2026-09-03.** No CLI was run (CLAUDE.md constraint 3). Where the docs do not
@@ -36,13 +35,12 @@ guessed.
 | how orrerix learns what happened | scrape the pane's ring: readiness markers, question grids, statusline | the child's NDJSON stdout |
 | what the human sees | the vendor's TUI, byte for byte | orrerix's own renderer over the same events, in the same grid cell (§5.1) |
 | who admits a delivery | `loomux_engine::queue` | **unchanged** — `queue` is the front door for both |
-| what a block may grant | nothing (#222 capability closure) | **unchanged** — `driver:` selects a transport, never a capability |
+| what a pane may grant | nothing | **unchanged** — a transport never grants a capability |
 
-**The one-line summary of the cut:** `PaneHost::request_pane` hands back a
+**The one-line summary of the cut:** the spawn path hands back a
 `Box<dyn AgentPane>` — a driver object — instead of a byte pipe. A PTY pane and
-a structured pane are two implementations of one trait, so there is one spawn
-path, one delivery door, one idle model, and one thing the daemon's `PaneHost`
-(#888 C3) has to implement.
+a structured pane are two implementations of one trait, so there is one delivery
+door and one idle model.
 
 ---
 
@@ -124,8 +122,7 @@ pub enum NoteKind { Retry, Error, Ui }
 **The six additive variants (#2850).** Each carries something a harness
 REPORTS and the human requires visible (#2891), and none of them is a fact any
 pane can infer — so none of them is spelled `Observed(..)`, and §1.3's rule is
-unchanged. Additive means the same thing here as in
-`remote-engine-protocol.md` §4.4: a consumer that does not match them keeps
+unchanged. Additive means that a consumer that does not match them keeps
 compiling and keeps working, minus what it does not read.
 
 | variant | what it says | decoder source |
@@ -237,91 +234,22 @@ the ring, because that is the machinery this issue exists to retire.
 
 ---
 
-## 2. The `driver:` block key
+## 2. The roster field
 
-### 2.1 The key
+`agents.json` carries `pane_kind` per agent row — additive, absent means `pty`,
+so every roster written before it existed reads correctly. It is a **record of
+what was spawned**, not a control: nothing reads it to decide how to drive a
+pane, only to render it and to answer `PaneKind` for a pane this process did not
+spawn.
 
-```yaml
-blocks:
-  - id: worker-adv
-    kind: worker
-    cli: claude
-    driver: structured      # pty | structured   — default: pty
-```
-
-`.orrerix/workflow.yml`, with `.loomux/` still read as the legacy name
-(`brand::pick_repo_path`, unchanged by this note).
-
-### 2.2 What it changes
-
-- Which `AgentPane` implementation `PaneHost::request_pane` returns for panes
-  spawned from that block.
-- The argv that implementation builds (§6).
-- Whether the attention scan and the screen-scraped question gate run for that
-  pane: **off** for `Structured` (§5.4).
-- Whether `write_pty` is accepted for that pane: **refused** for `Structured`
-  (§5.5).
-
-### 2.3 What it must NOT change, and why each is mechanical
-
-**It can never grant a capability.** `workflows.md`'s rule is absolute and this
-key is inside it: `driver:` is a selection from a closed two-value enum, and
-`Role::containment()` — the deny flags, the cwd/worktree rule, the MCP tool scope
-— is selected by `kind:`, never by a repo file. Both drivers emit the same
+**A transport can never grant a capability.** Both drivers emit the same
 `--disallowedTools`/`--allowedTools`/containment argv for a given class. A
 structured driver that dropped a deny flag would be a capability grant by
-transport, so R2 owes a test that the containment argv for one block is
-byte-identical across both driver values.
-
-**It is refused, never coerced, and the accepted set is a CLI capability rather
-than a list in the parser.** `CliCaps` gains
-`structured_driver: Option<Harness>` — `Some(Harness::Pi)` on pi's row, `None`
-everywhere else — so "which CLIs can be driven structurally" is answered in the
-one table that already answers every other per-CLI question, and adding a
-harness is a row edit rather than a second enumeration to keep in step. Two
-stages then apply, the `cli:`/`effort:` precedent: `parse_workflow` refuses
-`driver: structured` on a `cli:` whose `CLI_CAPS` row has `None`, and
-`spawn_agent` refuses it again at spawn. An unknown value (`driver: acp`,
-before R4 exists) is a `deny_unknown_fields`-class validation error, not a
-fall-through to `pty`.
-
-**Accepted on `pi` only.** Refused on `claude`, `copilot`, `gemini` and
-`opencode`. claude's row turns `Some(Harness::Claude)` when R2 wires the
-stream-json driver (§8.2) — the enum variant exists (§1.1), the capability row
-is what gates it, and that is exactly the seam this shape was chosen for.
-
-**It is pinned at launch (#222 consent).** `create_group` reads
-`.orrerix/workflow.yml` on `Launch::Fresh` only; a resume runs the blocks
-persisted in `group.json`. So editing `driver:` in the repo cannot change the
-pane kind of a running or resumed group — the human sees the new roster at the
-launcher, or at the live toggle, before it takes effect, and drift on resume is
-audited (`workflow-changed-since-launch`), never applied. **A `driver:` change is
-exactly the kind that must not arrive silently**: it changes what the human's own
-pane shows them.
-
-**It joins the schema manifest, and the name is already taken at the top
-level.** `workflow-schema.json` carries a top-level `driver` — the review
-driver (#1778) — so the block-section key is only unambiguous if the manifest
-is scoped by SECTION. The slice that adds the key (#2850 S3a) verifies that
-`workflow_schema_keys()` and `workflow_schema_field_facts()` are keyed on
-`(section, name)` and not on `name` alone; if either is flat, the fix is to
-key it on the pair, never to rename one of the two live keys — a schema key is
-a public surface and the top-level one ships today.
-
-With that settled, `src/workflow-schema.json` gains a `driver`
-field on the block section — `values: ["pty","structured"]`, `default: "pty"` —
-and both enforcers apply: `src-tauri/tests/orchestration/` (field names off
-`workflow_schema_keys()`, values off `workflow_schema_field_facts()`, and the
-refuse-vs-clamp behaviour driven through `parse_workflow`) and
-`test/workflowschema.test.ts` (parsed, serialized, and either claimed by a form
-control or explicitly listed as not yet having one).
-
-### 2.4 The roster field
-
-`agents.json` gains `pane_kind` per agent row — additive, absent means `pty`, so
-every roster written before R2 reads correctly. It is a **record of what was
-spawned**, not a control: nothing reads it to decide how to drive a pane, only to
-render it and to answer `PaneKind` for a pane this process did not spawn.
+transport. `CliCaps` carries `structured_driver: Option<Harness>` —
+`Some(Harness::Pi)` on pi's row, `None` everywhere else — so "which CLIs can be
+driven structurally" is answered in the one table that already answers every
+other per-CLI question, and adding a harness is a row edit rather than a second
+enumeration to keep in step.
 
 ---
 
@@ -348,7 +276,7 @@ closed source enum, audited settles and refusals):
 
 ### 3.2 The decision ladder
 
-1. **Deny rules first**, from the block's class containment. A deny here is final
+1. **Deny rules first**, from the pane's containment. A deny here is final
    and is never raised to the human — a human cannot grant what the class
    forbids, and offering the choice would be the self-served-gate shape CLAUDE.md
    constraint 9 refuses.
@@ -371,17 +299,14 @@ permission request has a gate that is theatre. R2 owes the boundary test
 (`no_agent_token_can_answer_a_permission_request_through_the_mcp_surface`, ending
 in a positive control that settles one through the trusted path).
 
-**Why not a dialog in the pane:** INVARIANT 2. A dialog on an orchestrator's
-screen stops that pane taking *any* delivery, which strands every agent reporting
-to it — the #946 incident. A structured pane has no dialog to draw, and this
-design must not reintroduce one on the orrerix side.
+**Why not a dialog in the pane:** INVARIANT 2. A dialog on a pane's screen stops
+that pane taking *any* delivery — the #946 incident. A structured pane has no
+dialog to draw, and this design must not reintroduce one on the orrerix side.
 
-**Parking is scoped by role, and the asymmetry is deliberate:**
-
-| block kind | undecided prompt | why |
-|---|---|---|
-| `worker`, `reviewer`, `planner` | the tool call **parks** until answered; that pane's turn waits | one pane waits on a decision only a human may make — the correct scope, and the same shape as `ask_human` |
-| `orchestrator`, `manager` | **denied immediately**, with a message naming the registry, and a needs-you item raised | a parked orchestrator is #946 one level down: machine progress must never stop on human absence |
+**An undecided prompt parks.** The tool call waits until answered, and that
+pane's turn waits with it: one pane waits on a decision only a human may make,
+which is the correct scope and the same shape as `ask_human`. No other agent
+reports to a standalone pane, so a parked pane strands nothing.
 
 A parked request is bounded by a **per-pane cap** on pending entries; past the
 cap, further prompts are denied with a message naming the cap. It is **not**
@@ -412,8 +337,8 @@ though somebody had.
   spawn loudly if it is not, rather than producing a pane whose every prompt
   times out.
 
-**`AskUserQuestion` stays denied** for adapter agents, as it is for the
-orchestrator today, and clarifying questions go through `ask_human`. Whether that
+**`AskUserQuestion` stays denied** for adapter agents, and clarifying questions
+go through `ask_human`. Whether that
 tool even reaches `--permission-prompt-tool` is undocumented — §9.
 
 ---
@@ -442,12 +367,9 @@ could answer its own dialog has a gate that is theatre. The slice that builds it
 owes the boundary test, ending in a positive control that settles one through
 the trusted path.
 
-**The role asymmetry is §3.3's, and for §3.3's reason:**
-
-| block kind | a dialog | why |
-|---|---|---|
-| `worker`, `reviewer`, `planner` | **parks** — a needs-you item is raised and that pane waits | one pane waiting on a decision only a human may make is the correct scope, and the same shape as `ask_human` |
-| `orchestrator`, `manager` | **cancelled immediately**, audited `by: Policy`, and a needs-you item raised anyway | a parked orchestrator is #946: machine progress must never stop on human absence, and the human still gets to see what was asked |
+**A dialog parks, as an undecided prompt does (§3.3).** A needs-you item is raised
+and that pane waits: one pane waiting on a decision only a human may make is the
+correct scope, and the same shape as `ask_human`.
 
 **Bounded by a cap, never by an orrerix timer.** Pending dialogs per pane are
 capped; past the cap a further request is answered `Cancelled` and audited. A
@@ -482,8 +404,7 @@ exactly that reason.
 Each line carries a monotonic `seq`, a wall-clock `ts`, and the `HarnessEvent` as
 emitted.
 
-**Unknown harness message types are ignored, not fatal** (the protocol note's
-§4.4 rule applied inward) — but the raw line is written to this log, truncated to
+**Unknown harness message types are ignored, not fatal** (additive variants applied inward) — but the raw line is written to this log, truncated to
 4 KiB, under an `unknown` kind. A silently discarded message is a message nobody
 can add support for later.
 
@@ -494,8 +415,7 @@ section deliberately does not pretend otherwise.
 
 **Contracted — the ceiling.** Size-based: **8 MiB per segment, 4 segments
 retained**, so a 32 MiB per-pane ceiling. Deleted with the group directory; no
-separate retention policy and no compaction. §4.4's "stronger than H4" claim is
-scoped to exactly this ceiling.
+separate retention policy and no compaction.
 
 **Contracted — a segment is never renamed.** Segments are
 `<agent-id>.events.<n>.jsonl` with a monotonically increasing `n`; the live
@@ -556,56 +476,20 @@ population went 11 → 17: five variants in the contract as first written, plus
 `Note`, which S1b adds on discovering the decoder has three things to report
 and nowhere to put them.
 
-### 4.4 Relationship to the remote protocol's H4
-
-H4's reattach contract — "the live screen and a recent tail (256 KiB per pane),
-not infinite scrollback" — is a fact about the **PTY ring**. A structured pane
-can replay from this log instead, so #888's C5 reattach is *stronger* for
-structured panes: full transcript back to the oldest retained segment. That is a
-ceiling, stated: 32 MiB of events, not infinite either. This is the one place
-this roadmap raises a #888 contract rather than consuming one.
-
 ---
 
 ## 5. The rendering contract
 
 ### 5.1 Two projections, one log
 
-**The event log is the record; a projection is a view of it, and there are
-two.** Both are fed from the same `events()` stream by the same drainer, in
-that order, so neither can show what the other has not seen.
+**The event log is the record; the VT projection is a view of it.** It is fed from
+the `events()` stream by the drainer.
 
 | projection | consumer | mechanism |
 |---|---|---|
-| **VT bytes** | `get_output`, termgrid replay, thumbnails, `last_exit_tail`, C5 replay-on-attach | a pure `transcript::Renderer` in the engine turns each `HarnessEvent` into VT bytes, into that pane's `OutputBuf` ring through the same coalescer that feeds `pty-output` today |
-| **the human's surface** | the pane cell | a designed DOM renderer, fed the events themselves over `orch-pane-event` |
+| **VT bytes** | `get_output`, termgrid replay, thumbnails, `last_exit_tail` | a pure `transcript::Renderer` in the engine turns each `HarnessEvent` into VT bytes, into that pane's `OutputBuf` ring through the same coalescer that feeds `pty-output` today |
 
-The ring projection is why every one of those five keeps working with no API
-change; the forward-only rule below (§5.2) is a property of THAT projection and
-is unchanged by anything here.
-
-**What R1 promised, and why it changes.** §5.1 as R1 wrote it said a structured
-pane renders into the existing xterm surface, and rejected "a DOM transcript
-view beside the terminal" precisely because it would break those five
-consumers. The rejection was right about the CONSEQUENCE and wrong about the
-CHOICE it was forced into: keeping the ring and putting the human on a DOM
-surface are not alternatives, because the ring is fed from the log rather than
-from the screen. The human's standing requirement (#2891) is a renderer that
-shows thinking, tool calls with streamed output, commands with exit codes, and
-orrerix's own events as distinguishable, animated, designed things — none of
-which survives being flattened to VT and re-parsed by a terminal emulator. So
-the DOM renderer is the visible surface and the ring keeps its five consumers,
-which is what "two projections" buys.
-
-**Still a pane.** The renderer lives in the grid cell the terminal would, on
-the existing `Pane.contentKind` mechanism — same header, attention chrome,
-thumbnails, focus and sizing. There is no PTY behind it and nothing about it
-reaches a resize (constraint 1).
-
-**One risk this shape creates, and where it is closed:** two projections of one
-log can disagree. The slice that builds the DOM renderer owes a parity control
-comparing block counts by kind derived from each projection over the same
-recorded log.
+The forward-only rule below (§5.2) is a property of that projection.
 
 ### 5.2 Constraint 1 is satisfied by construction, and by one rule
 
@@ -623,17 +507,13 @@ grepping for the resize call.
 
 ### 5.3 H4's ring rules apply unchanged
 
-The coalescer bound (at most one emit per pane per 16 ms, 64 KiB batch), the
-**tee ordering** (append to the ring *before* sending to the pump channel, so no
-client's link quality can affect orchestration), and the remote translation of P6
-(a bounded per-client send buffer; on overflow, drop that client's stream and send
-a `0x02` resync marker) are properties of the **sink**, not of the source. They
-hold for renderer output verbatim. The two new event names join
-`test/perfpolicy.test.ts`'s `STREAMS` manifest with a rate class and a bound
-(§5.6) — INV-3 is keyed by event name, and a stream that arrives undeclared is the
-failure that manifest exists to stop. Those bounds are properties of the SINK,
-so they hold for the DOM projection's batches exactly as they held for the VT
-one: the coalescer does not know what it is coalescing.
+The coalescer bound (at most one emit per pane per 16 ms, 64 KiB batch) and the
+**tee ordering** (append to the ring *before* sending to the pump channel) are
+properties of the **sink**, not of the source. They hold for renderer output
+verbatim: the coalescer does not know what it is coalescing. A new event name
+joins `test/perfpolicy.test.ts`'s `STREAMS` manifest with a rate class and a
+bound — INV-3 is keyed by event name, and a stream that arrives undeclared is
+the failure that manifest exists to stop.
 
 ### 5.4 The attention scan and question gate are OFF for `Structured`
 
@@ -641,18 +521,15 @@ orrerix must never scrape what orrerix itself rendered. Beyond being pointless,
 it is forgeable by construction: model prose shaped like a question grid would be
 read as one. Attention and pending-request state for a structured pane come from
 the event stream, from `permissions.json` and from a pending `UiRequest`
-(§3.5), which is also what makes them answerable from the board and from a
-remote client — the thing scraping could never give #888.
+(§3.5), which is also what makes them answerable from the board.
 
 ### 5.5 Input
 
 `write_pty` on a structured pane is **refused**, not silently accepted: there is
 no PTY, and a write that appears to succeed and reaches nothing is the worst of
 the three options. Human input arrives as `Turn::Human` from the #43 compose
-strip, which is already the serialized human path for the orchestrator pane. On
-the wire this is a typed refusal (`invalid_argument`), and the roster's
-`pane_kind` lets a client grey the keyboard out rather than discover it by
-trying.
+strip, which is already the serialized human path. The roster's `pane_kind`
+lets the UI grey the keyboard out rather than discover it by trying.
 
 A dialog is answered through `answer_pane_ui` (§3.5), never by typing into the
 pane: the harness is reading a JSON reply on stdin, not a keystroke, and a
@@ -662,97 +539,6 @@ Notices are `Turn::Notice`. Nothing scrapes a structured pane, so nothing needs
 masking: `mask_loomux_notices_with_record` and the one-row maskability contract
 stay PTY-only, and the `[orrerix]` marker survives on a structured pane as a
 display prefix.
-
-### 5.6 The two additive protocol events
-
-`remote-engine-protocol.md` §4.4 is additive-only, and these are additive:
-
-| event | rate class | bound |
-|---|---|---|
-| `orch-pane-event` | `producer` | backend-coalesced — at most one emit per pane per 16 ms, carrying at most 64 events or 64 KiB, whichever binds first |
-| `orch-pane-request` | `lifecycle` | one event per permission request and one per settle, and the same for a `UiRequest`/`UiSettled` pair (§3.5); a pane cannot produce them faster than it produces tool calls |
-
-**`orch-pane-event` REPLACES `orch-pane-transcript`** (#2891). The transcript
-event carried rendered VT bytes for a client to write into a terminal; the DOM
-renderer needs the events (§5.1), and shipping both would be two copies of one
-log on the wire with no consumer for the first. Nothing has emitted
-`orch-pane-transcript` — no structured pane has ever been spawned — so this is
-a rename of an unimplemented contract, not a wire break. It carries
-`{group_id, agent_id, events[]}`; `orch-pane-request` is unchanged.
-
-No new **frame kind**: both ride the existing `{"t":"ev","name":…}` shape. A
-client that does not know them ignores them, which is §4.4's rule doing its job.
-
-### 5.7 The parity record (#2891 S4)
-
-Two projections of one log can disagree, and nothing about having one log stops
-them: they are separate code, written at different times, in different
-languages. §5.1 names that risk and assigns the control to the slice that builds
-the DOM renderer. This is it.
-
-**It is a table, not an equality.** The obvious control — "both projections draw
-the same set of kinds" — is false by design, in **three** places over this log.
-The VT renderer draws nothing for `Thinking` or `ToolOutput`, and argues why at
-each arm: thinking is meant to be quietable, which a VT stream cannot offer, and
-streaming a pi tool's bytes into the ring would put the highest-volume thing pi
-produces into every thumbnail *and* make one session look different by harness
-for no reported difference. And it has **no turn row at all** — a boundary there
-is a blank line, emitted only where the previous event left the cursor mid-line,
-with the turn number deliberately unprinted because it is loomux's own counter.
-The DOM projection draws all three, because it can afford what a byte stream
-cannot. An equality assertion would have to be weakened until it caught nothing.
-
-So the record is **per kind**, and every divergence carries its reason:
-
-- `test/fixtures/structuredview/parity.json` — the record.
-- `test/fixtures/structuredview/session.harness.jsonl` — the log both
-  projections are run over; 28 events covering 16 of the 17 `HarnessEvent`
-  kinds (all but `Observed`, which is PTY-only) plus one `delivery`, which is
-  not a `HarnessEvent` at all.
-- `the_two_projections_diverge_only_where_the_record_says_they_do`
-  (`crates/loomux-engine/src/harness/transcript.rs`) asserts the VT column.
-- `the DOM projection draws exactly what the parity record says it does`
-  (`test/structuredrows.test.ts`) asserts the DOM column, and
-  `every divergence in the parity record carries an argument` pins the set of
-  divergences from that side too — a reason only one side demanded is a reason
-  the other side could delete.
-
-"Draws" is the same question of both: *did this projection show the human
-anything about this event* — non-empty bytes on the VT side, a changed `State`
-on the DOM side — asked **per kind**, meaning "at least once over this log".
-Both sides run ONE projection over the log in order, because the VT renderer is
-stateful in exactly the way that decides this: a fresh renderer per event would
-report a fact about the instrument rather than about the projection. A **new** divergence cannot be added silently, and an existing
-one cannot be closed without editing the record.
-
-**And the record has to be the wire, not a re-declaration of it.** The DOM
-projection re-declares this crate's vocabulary in TypeScript, and the fixture
-claims to be "`HarnessEvent` as it serializes". Nothing checked either claim
-until this slice, and **four lines were wrong**: a `ui_settled` answer spelled
-`{"Value":…}` where `UiAnswer` carries `rename_all = "snake_case"`; the frontend
-type that agreed with it; a `compacted` trigger of `"threshold"`, which is not a
-`CompactTrigger`; and a tool call's `input` written in source order, where
-`serde_json` without `preserve_order` emits a `Value` object's keys sorted.
-Every reader of a settled dialog matched the capitalised keys, so a real
-settlement would have rendered as "cancelled" on every dialog — under a green
-suite on both sides, because the fixture carried the same error and the frontend
-read it through an unchecked `as` cast.
-
-Two mechanisms close that class rather than those four lines:
-
-1. `the_frontend_fixture_is_byte_for_byte_what_serde_emits` round-trips every
-   fixture line through `serde` in **this** crate. A serde attribute changed
-   here reddens the file the frontend runs on, and the round trip pins the key
-   spelling *and* the field order without a second hand-written copy of the
-   sequence to drift.
-2. `decodeProjectionInput` (`src/structuredview.ts`) replaces the cast at every
-   reader — the fixture readers, the replay page, and the `orch-pane-event`
-   listener. It refuses a payload spelling this contract does not allow, while
-   an unknown **`kind`** still passes through untouched: those are different
-   unknowns. An additive variant is §1.2's contract and must not cost a batch;
-   a value nothing may emit is a fact nobody reported, and rendering it is the
-   failure. In the listener a refusal drops that event and logs it, never the
-   batch it rode in on.
 
 
 ---
@@ -965,10 +751,9 @@ own file list rather than have a reviewer discover it.
 child's lifetime; the VT renderer (`HarnessEvent` → bytes).
 
 **Does NOT ship, and R1 is not done by shipping any of it:** an edit to
-`src-tauri/src/orchestration/mod.rs` (**zero** — this is what makes R1 parallel
-with the A4 chain); a `#[tauri::command]`; the `driver:` key or any `CLI_CAPS`
-change that makes it parseable; `permissions.json`; the MCP tool; any wiring into
-a spawn path; any role-template edit (so no `pre222` re-bless).
+`src-tauri/src/orchestration/mod.rs` (**zero**); a `#[tauri::command]`; any
+`CLI_CAPS` change; `permissions.json`; the MCP tool; any wiring into a spawn
+path.
 
 **Dependencies: none.** `serde_json` and `std` only. Nothing that pulls
 `getrandom` (constraint 2) — the pane's `--session-id` UUID is minted by the
@@ -1040,52 +825,6 @@ miss: a `thinking_delta` (which must not become transcript text), a **failing**
 message type no build knows, an unrecognized `capabilities` entry, and **two**
 models in `modelUsage` — so a reader that folds only the first is caught.
 
-### 8.2 R2 — `feat/harness-claude-wire`
-
-Waits on A4-18′ (`PaneHost::request_pane -> Box<dyn AgentPane>`) and edits
-`registry/spawn.rs`'s spawn path, so it serializes against the A4 chain.
-
-**Ships:** `driver: structured` honoured at parse and at spawn, with the
-`CLI_CAPS` row (`structured_driver: Option<Harness>`) and the schema-manifest
-entry (§2); the drainer's last step becoming `pane.send(turn)`; the
-`permission_prompt` MCP tool (five-place registration per the `add-orch-tool`
-skill) and `permissions.json` (§3); the needs-you wiring for an undecided prompt;
-the per-pane event log (§4); renderer output into the ring plus the two additive
-events (§5.6); `pane_kind` on `agents.json`; the usage collector's `stream` source
-(§7); and a `docs/` page for the workflow key.
-
-**The contract between the two slices:** R1 defines the types; **R2 may not
-change a name or a shape in §1, §4.1 or §5.6 without amending this note in the
-same PR.** That is what makes R0 worth reviewing before R1 exists.
-
-**#2850 moves four of R2's items ahead of it, and the rule above is why they
-appear here rather than in R2's PR.** The `CLI_CAPS` row, the schema-manifest
-entry, the drainer's `pane.send(turn)` step and the two additive events are
-built by the pi slices against §1, §2.3, §3.5 and §5 as amended — so R2's list
-is now the Claude-specific remainder: `Harness::Claude` on the `CLI_CAPS` row,
-the `permission_prompt` MCP tool, `permissions.json`, and the `stream-json`
-decoder. The shared surfaces are amended in THIS note first, which is the rule
-holding rather than being waived.
-
-**And §8.1's three lists — Ships, Does NOT ship, Tests — are protected the same
-way**, which the earlier wording did not say. They are where a slice's *bar*
-lives, and a bar is the one thing whose removal nothing can redden: the note IS
-the test, so a deleted clause reads as compliance rather than as a gap. This
-paragraph exists because that fired inside this note's own history — the
-fake-harness-script sentence left §8.1 in a commit whose change list said "two
-things" and enumerated the other two, and it survived eight review rounds
-because every round checked the note's figures and citations and none diffed a
-change list against its own diff. So: **a commit that edits any of those lists
-states, in its own summary, every clause it removed** — not only the ones it
-replaced.
-
-**Behavioural-silence bar, inherited from the extraction note:** the existing
-integration suite green with **zero test edits** for everything that is not a
-structured pane. A group with no `driver:` key is byte-for-byte what it is today
-— `default_roster_command_lines_now_carry_the_durable_contract_via_a_generated_claude_agent_file`
-(`src-tauri/tests/workflow/roster.rs`) is the pin that says so, and the `pre222` fixture
-pins are the other half.
-
 ---
 
 ## 9. Live-validation items for the human
@@ -1120,9 +859,8 @@ rather than inherited, and it is stated as a debt against R1's own evidence.
 3. **Do the containment flags compose with the stream-json line?** `--agent`,
    `--settings`, `--allowedTools`, `--disallowedTools` and `--effort` are
    documented as flags with no stated mode restriction, but no page shows them
-   alongside `-p --input-format stream-json --output-format stream-json`. §2.3's
-   "byte-identical containment argv across both drivers" test only means something
-   if the CLI honours them there.
+   alongside `-p --input-format stream-json --output-format stream-json`. A containment
+   argv only means something if the CLI honours it there.
 4. **Interrupt on Windows.** The docs prescribe SIGINT before SIGTERM
    ([headless](https://code.claude.com/docs/en/headless#stop-a-run-with-sigterm)),
    which this project's Windows baseline does not have as such. Whether the

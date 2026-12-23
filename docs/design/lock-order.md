@@ -339,29 +339,25 @@ a diff in which every line changed is one nobody can review for order.
 | rank | lock | where the claim comes from |
 | --- | --- | --- |
 | 100 | `marker_io` | "taken FIRST and outermost — the set locks and `AUDIT_LOCK` are taken under it" |
-| 200 | `group_file_io` | "taken FIRST and outermost — the `groups` lock and `AUDIT_LOCK` may be taken under it" |
 | 300 | `queue_persist` | "this BEFORE `queues`, never the reverse" |
 | 400 | `queues` | "`queues` -> `recovered_queue` -> `recovered_markers`" |
 | 410 | `recovered_queue` | same claim, plus `archive_staged_overflow` |
 | 420 | `recovered_markers` | same claim |
 | 500 | `by_pty` | `session_for_pty` takes it, then `agents`, releasing this one first (stated from the code, not from that doc — see lock-liveness §6) |
 | 510 | `agents` | same claim; and `delivered_prompts` below |
-| 520 | `groups` | `group_file_io`'s claim puts it under that one |
+| 520 | `groups` | the core three's innermost |
 | 600 | `delivered_prompts` | a caller resolving pty -> session takes `by_pty` then `agents` and releases both before this map; one holding a snapshot takes neither (stated from the code — see lock-liveness §6) |
 | 610 | `delivered_notices` | "takes no other registry lock while held" |
 | 700 | `agent_seq_persist` | "takes no other registry lock while held" |
 | 800 | `tasks_lock` | `needs_you_lock`'s claim puts that one under it |
 | 810 | `needs_you_lock` | "`tasks_lock` -> `needs_you_lock`, never the reverse" |
 | 820 | `questions_lock` | "a leaf of its own" |
-| 830 | `mailbox_lock` | "Lock order: nothing. It is taken alone" |
 | 840 | `usage_lock` | "takes no other registry lock while held" except `AUDIT_LOCK` |
-| 860 | `qd_state_lock` | "the load-modify-store it spans is pure file I/O" — the quick drive's `quick_drive.json` (#3679); never held across a spawn or a delivery, which is what `qdtick::QdClaim` is for instead |
-| 870 | `qd_mem` | "every access is a lookup or an insert, released before anything else is taken" — the quick drive's in-memory maps (#3679) |
-| 900 | `audit` (`AUDIT_LOCK`) | the innermost leaf; four of the file locks above name it as the one thing they take while held |
+| 900 | `audit` (`AUDIT_LOCK`) | the innermost leaf; the file locks above name it as the one thing they take while held |
 
 Two things the table does **not** claim.
 
-**The order among the four file leaves (820/830/840 against 800) is arbitrary.**
+**The order among the file leaves (820/840 against 800) is arbitrary.**
 Each of them is documented as taking nothing but `AUDIT_LOCK` and the app
 handle, so nothing today nests any pair of them; the numbers had to be *some*
 order, and an inversion report on one of those pairs would be a genuinely new
@@ -373,7 +369,7 @@ holds one when it calls in" is not a rank question, and nothing here checks it.
 
 ### What is deliberately unranked
 
-About sixty-five registry fields, including `app`, `mq_state_lock`, the
+About sixty-five registry fields, including `app`, the
 attention cluster, the consent-flag sets, the intake maps and the per-pane
 delivery locks. That is the plan's design rather than an unfinished edge: an
 unranked lock may nest under anything, and it breadcrumbs `lock-rank-unranked`

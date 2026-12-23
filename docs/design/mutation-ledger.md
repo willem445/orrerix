@@ -15,7 +15,7 @@ points at which one**. No test goes red, no grep finds a stale hit, the prose st
 perfectly, and `git range-diff` reports `=`. The defect surfaces only when a reviewer
 re-derives a number by hand, which costs a review round with the code unchanged.
 
-That cost was measured: receipt churn was the second-largest orchestrator cost of the beta8
+That cost was measured: receipt churn was the second-largest review cost of the beta8
 round (#2321), and #2239 and #2308 each spent three or more review rounds on it. On the
 ten-PR corpus classified for #2168, 12 of 23 blocking rounds were a number or a statement in
 the body rather than a defect in the code, and 7 of those 12 were collateral of the previous

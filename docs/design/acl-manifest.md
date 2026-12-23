@@ -57,7 +57,7 @@ exists to catch — see below.
 **`main` is the only trusted webview.** It is the whole reason ACL wasn't
 gating anything before this change, and it stays fully capable after: every
 registered command is reachable from `main`, because `main` is the
-trusted UI and frontend code across `git.ts`, `pty.ts`, `orchestration.ts`,
+trusted UI and frontend code across `git.ts`, `pty.ts`, `boardapi.ts`,
 `fileapi.ts`, `filemgr.ts`, `editor.ts`, `issues.ts`, and more legitimately
 invokes across every module. There is no "should main have this" question —
 registered means main may call it, so main is granted it. Tiering
@@ -155,7 +155,7 @@ breaks main" into "CI is red." Three tests:
    same resolution `build.rs` feeds the shipped binary. This is not a
    reimplementation of ACL resolution; it exercises Tauri's real resolver.
    It registers a stub for every command in `APP_COMMANDS`, sharing the real commands' bare names
-   (zero-arg no-ops — no PTYs, no git/gh calls, no orchestration side
+   (zero-arg no-ops — no PTYs, no git/gh calls, no registry side
    effects), invokes every one of them against the `main` window label and
    asserts none are denied, then invokes the plan's representative dangerous
    spread (`orch_grant_merge`, `git_push`, `ft_write_file`, `spawn_pty`,
@@ -195,8 +195,8 @@ non-main webview" case. It is a **partial** answer, deliberately:
   the app CSP (`tauri.conf.json`'s `app.security.csp`) is still `null`. A
   script injected *into main* — e.g. via the frontend's own XSS surface —
   still reaches every command exactly as before this change. And #189's core
-  threat, prompt injection into orchestration agents via untrusted
-  issue/PR/comment text steering role instructions, is a surface ACL doesn't
+  threat, prompt injection into agents via untrusted
+  issue/PR/comment text steering their instructions, is a surface ACL doesn't
   touch at all.
 
 **#189 stays open** for the agent-injection threat model and for tightening

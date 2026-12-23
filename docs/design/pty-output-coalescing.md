@@ -70,10 +70,10 @@ input-path defect explains only one.
 - **Bytes and their order.** Only the number of events changes. A terminal
   cannot survive a reordered or truncated escape sequence, so this is pinned
   by test at both layers, not merely intended.
-- **The orchestration output ring.** `PtyManager`'s `OutputBuf` is still teed
+- **The output ring.** `PtyManager`'s `OutputBuf` is still teed
   on the reader thread the instant bytes arrive, *ahead* of the coalescer.
-  Orchestration reads panes through that ring — the attention scan, question
-  detection, `get_output` — so none of its timing moves. Coalescing the ring
+  The backend reads panes through that ring — the attention scan, question
+  detection — so none of its timing moves. Coalescing the ring
   as well would have been simpler and would have quietly delayed every
   attention decision by up to a window; the split is the point.
 - **The wire shape.** `pty-output` still carries `{id, data: base64}`. `data`

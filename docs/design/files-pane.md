@@ -9,7 +9,7 @@ explorers."* The user wants to **park a file manager next to their agents** —
 browse a project, open a file in the app that owns it, make a folder, rename
 something — without leaving loomux or opening an OS Explorer window per repo.
 
-So #214 adds a **pane kind**: a fourth peer to Agent, Orchestrator and Terminal in
+So #214 adds a **pane kind**: a peer to Agent and Terminal in
 the welcome screen, whose content is a native-style file manager.
 
 ## What it is NOT (and the course correction)

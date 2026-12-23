@@ -16,7 +16,7 @@ had — then the finished ones, most recently updated first.
 Three properties make this safe to turn on for everyone with no opt-in:
 
 - **It is a stable partition, so priority order survives.** Board order *is*
-  priority order and "top = next" is a contract the orchestrator reads. A stable
+  priority order and "top = next" is a contract an agent reads. A stable
   partition never reorders within a class, so no two live rows ever swap.
 - **It sinks *subtrees*, not statuses.** A row sinks only when it is `done`
   **and nothing unfinished is nested inside it**. Sinking a container takes its
@@ -82,7 +82,7 @@ and pane that shows the board. That is board data by the same test `status` is.
 > sibling blob, still not board data, still invisible to every agent. Durability
 > was never the load-bearing half of the argument, and #1270 is what proves it:
 > a view preference can be durable without becoming board data, as long as it is
-> stored somewhere the orchestrator does not read. What remains true unchanged
+> stored somewhere an agent does not read. What remains true unchanged
 > is the rest — a human-authored decision *about the work item* belongs on the
 > item. See `board-tree-view.md`.
 
@@ -90,7 +90,7 @@ and pane that shows the board. That is board data by the same test `status` is.
 
 - **`updated_ms`.** `filter_done_rows` picks the newest `LIST_TASKS_DONE_CAP`
   `done` rows *by* `updated_ms` (#865). Stamping a fresh `updated_ms` onto 250
-  rows would silently rewrite which twenty the orchestrator sees on its next
+  rows would silently rewrite which twenty an agent sees on its next
   `list_tasks` — a human view action reaching into an agent's read. Clearing
   composes with that cap by leaving its input alone, and a test pins the kept
   set as identical across a clear.
@@ -100,12 +100,6 @@ and pane that shows the board. That is board data by the same test `status` is.
   `AgentTaskView` (see below) rather than serializing the stored `Task`. Nothing
   agent-facing can start gating on the archive because nothing agent-facing can
   see it.
-- **The orchestrator's attention.** `notify_board_edit` exists to say the queue
-  moved, and this moves nothing: no status, no priority, no link, nothing
-  `TaskSummary` even carries. This follows the `reorder_tasks` precedent (a
-  board write the orchestrator is deliberately *not* interrupted for), not the
-  `delete_done_tasks` one. It is recorded in the audit log, which is where a
-  view action belongs.
 
 ### Human-only, by construction
 
@@ -125,10 +119,9 @@ is worth recording exactly how it failed, because the shape recurs.
 `get_task` returned `serde_json::to_string(&task)` — the stored `Task`, straight
 onto the MCP surface. `cleared_ms` carries `skip_serializing_if =
 "Option::is_none"`, which omits the key while the stamp is *absent* and emits it
-the moment one *exists*. So every claim on this page, in `docs/orchestration.md`,
-in `Task::cleared_ms`'s own doc block, and in the name of the test meant to pin
-it was true right up until the human clicked 📥 — at which point any agent
-calling `get_task` on that row got `"cleared_ms": <ts>` back. Four surfaces
+the moment one *exists*. So every claim on this page, in `Task::cleared_ms`'s
+own doc block, and in the name of the test meant to pin it was true right up until the human clicked 📥 — at which point any agent
+calling `get_task` on that row got `"cleared_ms": <ts>` back. Three surfaces
 agreed with each other and disagreed with the code.
 
 The fix is not a filter, because a filter is only as good as the next person

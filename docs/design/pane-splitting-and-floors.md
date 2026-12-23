@@ -259,18 +259,3 @@ deliberately still open:
   (zero PTY resizes — `openPaneMinimized` never fits) rather than being
   refused outright: the dock preserves the human's intent, and attention
   routing (#6) means a docked agent's ask is never lost.
-
-**Carried in from another review, for slice B to settle.** rev-645 (on the S3
-workflow-pane slice) deferred a geometry finding to "#885's floors decision",
-which is this note's slice B: a pane's **fixed chrome is far larger than the
-60px floor** — an inspector-bearing pane budgets on the order of 210px + 340px
-of non-negotiable furniture against a `MIN_PANE_PX` of 80 — so a pane can pass
-the floor and still have no usable content area at all. That is a real gap in
-"what is a usable pane", and it is the same question slice B has to answer when
-it picks its constants: a floor expressed as one number for every pane kind
-cannot be right when the kinds have order-of-magnitude different chrome.
-
-Recorded here rather than fixed: this slice sets **who pays** for a split, not
-**when a split is refused**, and no constant in it is the one that finding is
-about. Slice B owns it, with the human at the demo — which is also the only
-place the numbers can honestly be tuned.

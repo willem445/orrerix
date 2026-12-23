@@ -7,7 +7,7 @@ disk**, and those three are not one problem with one answer:
 | Identity | Whose is it? | Policy |
 | --- | --- | --- |
 | `<platform data dir>/loomux` — the app's own state root | **Ours.** Only orrerix writes it. | **Moved once**, on the first launch that finds only the old name. |
-| `<repo>/.loomux/` — `workflow.yml`, `lessons.md`, `workflow.layout.json` | **The user's**, and it is *committed* — it lives in their git history, on their branches. | **Discovered, never moved.** `.orrerix/` preferred, `.loomux/` read forever. |
+| `<repo>/.loomux/` — the repo's committed config dir | **The user's**, and it is *committed* — it lives in their git history, on their branches. | **Discovered, never moved.** `.orrerix/` preferred, `.loomux/` read forever. |
 | `%LOCALAPPDATA%\loomux\whisper\` — the opt-in voice runtime | **The user's** — a whisper.cpp build and a ggml model they downloaded by hand. | **Discovered, never moved.** |
 | `LOOMUX_*` environment variables | **The operator's** — shell profiles, CI configs, wrapper scripts we cannot edit. | `ORRERIX_X` preferred, `LOOMUX_X` read forever. |
 
@@ -47,7 +47,7 @@ Three properties do the work:
 
 - **It is one `fs::rename`.** A directory rename within a volume is atomic: either
   the whole profile moved or none of it did. There is no copy loop to be
-  interrupted halfway through somebody's orchestration history, and no
+  interrupted halfway through somebody's history, and no
   half-migrated state to recover from.
 - **A refused rename falls back to the OLD root, not to a fresh one.** This is the
   arm that matters most and the one an obvious implementation gets wrong: starting
@@ -116,8 +116,8 @@ first would pin the old root for the whole process and defer the move a launch.
 
 It is *not* called from `obs::data_root()`. A rename of the user's live profile is
 not something a getter invoked on every breadcrumb write should be able to trigger
-— and concretely, `data_root()` is reachable from unit tests, integration tests and
-the daemon's config probing, so a lazy migration would mean running the test suite
+— and concretely, `data_root()` is reachable from unit tests, and integration tests,
+so a lazy migration would mean running the test suite
 could rename the profile of the app the developer has open.
 
 The contract is *enforced*, not merely requested: `init_data_root()` and the
@@ -126,11 +126,6 @@ runs first decides, exactly once, and the answer cannot change under a running
 process. If something reads the root before startup reaches `init_data_root()`, no
 move happens that launch and the old root keeps being used — the same safe state as
 a refused rename.
-
-`crates/loomux-server` does **not** call it. Its `state_root()` is documented to
-touch no disk, because `--check-config` must be free of side effects, and the
-daemon has no serve loop yet. When it grows one, `init_data_root()` belongs at the
-top of that loop.
 
 **An explicit `ORRERIX_DATA_DIR` / `LOOMUX_DATA_DIR` is never migrated** and never
 probed for a sibling. An operator who names a root has named the root, and an E2E
@@ -191,45 +186,22 @@ they were doing.
 Two details are load-bearing:
 
 - **Resolution is per FILE, not per directory.** A repo may legitimately hold
-  `.loomux/lessons.md` and `.orrerix/workflow.yml` at once, and both are read. The
-  alternative — pick a config *dir* first, then look only inside it — means adding
-  `.orrerix/workflow.yml` to a repo silently stops its `.loomux/lessons.md` from
-  being read. Silently ignoring a file the user still has is worse than a mixed
-  directory, and it lets a repo migrate one file at a time and see each move take
-  effect immediately.
+  `.loomux/a` and `.orrerix/b` at once, and both are read. The alternative — pick a
+  config *dir* first, then look only inside it — means adding `.orrerix/b` to a repo
+  silently stops its `.loomux/a` from being read. Silently ignoring a file the user
+  still has is worse than a mixed directory, and it lets a repo migrate one file at a
+  time and see each move take effect immediately.
 - **With both present, the preferred one wins.** If the legacy file won, adding
-  `.orrerix/workflow.yml` would have no effect until its author *also* deleted
-  `.loomux/` — the "why is my edit being ignored" trap a fallback exists to prevent.
+  `.orrerix/b` would have no effect until its author *also* deleted `.loomux/` — the
+  "why is my edit being ignored" trap a fallback exists to prevent.
 
 ### Naming what was actually read
 
-`workflow::workflow_path(repo)` and `lessons::lessons_path(repo)` return the
-spelling that repo really uses, and every surface that *reports* a path calls them:
-the audit records (`workflow-loaded`, `workflow-invalid`, `workflow-ignored`,
-`workflow-changed-since-launch`), the launcher's preview, the workflow-mode toggle's
-refusals, the orchestrator's roster and lessons notes, and the workflow section of
-its instructions. A resolver that reads the right file while *reporting* the wrong
-one sends a human — or an agent — to edit a file that does not exist. Where no repo
-is in hand at all (the generated merge-gate file's header comment), the text names
-the file generically rather than guessing.
-
-The canvas layout file follows the same rule by construction:
-`layoutFileFor(workflowRel)` derives it as the workflow file's **sibling**, so the
-two cannot separate whichever spelling — or explicit path — the pane is showing.
-That is a fix as well as a rename: the previous hard-coded constant would have
-written a `.loomux/`-repo's canvas positions into `.orrerix/`.
-
-In the pane, the fallback is conditional on the legacy read *succeeding*. A repo
-with neither file stays on the preferred path, so the "no workflow yet" empty state
-offers to create `.orrerix/workflow.yml` — never the deprecated name. A
-`binary`/permission error is not a fallback trigger either: that file *is* there,
-and quietly opening a different one would hide it.
-
-**This repo's own `.loomux/` is deliberately untouched.** Renaming it is a
-human-owned repo change, and doing it here would have swapped the workflow file out
-from under every orchestration group running against this checkout. A useful side
-effect: the existing backend suite, which creates `.loomux/` fixtures throughout,
-now exercises the legacy path end to end without a line of it changing.
+`brand::resolve_repo_file` and `brand::resolve_repo_dir` return the spelling that a
+repo really uses, and every surface that *reports* a path calls them. A resolver that
+reads the right file while *reporting* the wrong one sends a human — or an agent — to
+edit a file that does not exist. A `binary`/permission error is not a fallback
+trigger: that file *is* there, and quietly opening a different one would hide it.
 
 ---
 
@@ -286,8 +258,7 @@ the current name first.
 Phase 3 owns the protocol identities — the notice marker (`[loomux]`, not
 `(loomux)`: the parenthesised form is what the anti-forgery sanitizer PRODUCES,
 and the phase-0 plan's spelling of it was wrong), the MCP server name and token
-header, the audit actor, the shim internals, and the agent-visible group-dir /
-agent-id exports. Nothing here anticipated that; it has since landed — see
+header, the audit actor, and the agent-visible group-dir / agent-id exports. Nothing here anticipated that; it has since landed — see
 [`rebrand-protocol.md`](rebrand-protocol.md), which states the rule this phase's
 dual-discovery could not use: emit one spelling, accept every spelling. Phase 5
 owns the published identities (`productName`, the bundle identifier, the npm package, the

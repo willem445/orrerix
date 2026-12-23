@@ -1,6 +1,6 @@
 # Self-observability: what the app can say about its own hang
 
-Status: implemented (#1601, Phase 0 of `docs/plans/responsiveness-root-cause.md`).
+Status: implemented (#1601).
 
 This note is about an instrument, not a feature. Nothing here bounds anything,
 refuses anything, or changes a single user-visible behaviour. What it changes is
@@ -14,10 +14,10 @@ evidence for three consecutive incidents (#1592, #1595, and the beta6 field
 report) was a human saying "it froze", plus an agent reading tens of thousands
 of lines of Rust to construct a story that fit. Each story was plausible,
 partially right, and shipped as a remedy; each remedy relocated the stall to a
-different scarce resource. The plan's §2.3 names this as the highest-leverage
-gap in the system, and the shape of the missing artifact precisely:
+different scarce resource. This is the highest-leverage gap in the system, and
+the missing artifact has a precise shape:
 
-> One breadcrumb reading *"`mq_state_lock` held 340 s by `queue_merge_with`, 87
+> One breadcrumb reading *"`<lock>` held 340 s by `<function>`, 87
 > waiters, pool in-flight 512"* would have collapsed beta4, beta5 and beta6 into
 > a single diagnosis.
 
@@ -34,7 +34,7 @@ to write that line.
 | whether the webview thread is being scheduled at all | `liveness_stamp` ← `src/liveness.ts` | on divergence, once per episode |
 
 All four are breadcrumbs (`obs::breadcrumb`) — a deliberate non-decision. The
-plan's §3 Phase 0.2 says to use the existing mechanism, and a second log would
+existing mechanism is the right one, and a second log would
 be a second thing to find, rotate, and remember exists.
 
 ## 3. The decisions worth arguing
@@ -112,11 +112,10 @@ runs **before** the struct's fields drop, and the `MutexGuard` is a field, so al
 of it executed with the reported mutex still locked. And a hold long enough to be
 worth reporting is precisely the one with waiters queued behind it — so the file
 write was not on the holder's latency path, it was on **every waiter's**, which
-is the path this whole plan is about. `performance.md` X4's `mq_state_lock` makes
-it concrete: a merge-queue tick whose `gh` call takes more than five seconds is
-routine, and it would have appended a breadcrumb inside that lock's critical
-section with every MCP request thread waiting behind it. The feedback ran the
-wrong way — the worse the app behaved, the more IO inside contended sections.
+is the path this whole plan is about. A concrete case: a tick whose `gh` call
+takes more than five seconds is routine, and it would have appended a breadcrumb
+inside that lock's critical section with every MCP request thread waiting
+behind it. The feedback ran the wrong way — the worse the app behaved, the more IO inside contended sections.
 
 So the release path now only *stamps*, in atomics, and
 `lockwatch::drain_completed_holds` composes it on the watchdog thread. The repo
@@ -136,7 +135,7 @@ Two decisions in that sentence. The ticket is taken **before** the hand-off and
 moved into the task, so the depth counts work that is still *queued* as well as
 work that is running — a counter incremented inside the closure would read 512
 at saturation and go no higher, hiding the queue behind it, which is the number
-the plan's §1.2 mechanism actually turns on. And there is **one door** rather
+the pool-starvation mechanism actually turns on. And there is **one door** rather
 than eight wrapped sites, because a depth reading means something only if it is
 complete: `in-flight 480` is a diagnosis, and `in-flight 480 plus however many
 sites nobody wrapped` is not. Eight wrapped sites is a convention somebody has
@@ -186,7 +185,7 @@ against a real requirement rather than against a convenience.
 ## 4. What this does not do
 
 It does not bound a wait, refuse an acquisition, or isolate the pty write path
-from the shared pool. Those are Phases 1 and 2 of the plan and each is a
+from the shared pool. Those are later phases and each is a
 behaviour change with its own argument to make. (The pty half is no longer
 pending: #1607 landed Phase 2.3 in parallel with this, putting the input path
 on a thread per pane — `docs/design/pty-input-path.md` § "719 revisited on

@@ -17,7 +17,7 @@ with the real ordering — B before K before L, B before M, A before C — left 
 never reflect true slice-level startability, and a human reading the board saw one blob instead
 of a feature's actual shape.
 
-**Thesis:** give the orchestrator a way to create a container task (an Epic or Feature) and
+**Thesis:** give an agent a way to create a container task (an Epic or Feature) and
 hang concrete slices beneath it as ordinary child tasks, each with its own `deps`. That turns
 "what's startable right now" into a real per-slice signal instead of something re-derived from
 notes after every restart, and it gives a human glancing at the board the feature's shape —
@@ -74,7 +74,7 @@ walks `parent`, and nothing downstream became simpler. Reparenting and kind-less
 did need care — §2.1 and §3 are that care. What the argument got wrong is the premise underneath
 all three: that the value of a level is what a *reader* can compute from it. The human's verdict
 after using the shipped board is that the value is what a level makes a *writer* commit to. An
-advisory `feature` label is a word an orchestrator picks per row, so the board accumulated a flat
+advisory `feature` label is a word an agent picks per row, so the board accumulated a flat
 list of confidently-labelled rows whose labels described no relationship to each other, and a
 human glancing at it could not tell a real decomposition from a pile. Enforcing the ladder does
 not make the tree more accurate; it makes the tree *mean something*, because the only way to
@@ -270,14 +270,14 @@ means. Slice R makes that change: `ready` is now `queued` ∧ every own dep `don
 ancestor's deps `done`**, derived by `blocking_ancestor`, which returns the *nearest* container
 above the row that is still waiting (an id, not a boolean, so a caller can name what is holding
 the row). The argument is the failure direction: a slice inside a feature that could not itself
-start used to read `ready: true`, so the one call the orchestrator makes to answer "what can
+start used to read `ready: true`, so the one call an agent makes to answer "what can
 begin now" answered with work that could not begin.
 
 Three things that rule deliberately does **not** do, each of which is the more obvious reading:
 
 - **An ancestor's `status` is never read — only its `deps`.** A container sitting at
   `in-progress` is the *normal* state while the work inside it runs, and `blocked` is by this
-  repo's own convention the status for blockers *outside* the board (see `orchestrator.md`),
+  repo's own convention the status for blockers *outside* the board,
   which says nothing about whether the subtree can proceed. Reading either would make a slice's
   readiness a function of how promptly someone maintains the container row, where `deps` is a
   machine-checked ordering primitive. So a child of a `blocked` container *is* still startable,
@@ -299,7 +299,7 @@ and a row is never its own blocking ancestor.
 
 **Auto-status rollup is rejected, not deferred.** A Feature automatically flipping to `done`
 once every child is `done` was considered and rejected outright: `status` already has two
-authors (a human and the orchestrator, each behind its own claim/approve guard and audit trail),
+authors (a human and an agent, each behind its own guard and audit trail),
 and a derived write-back would recreate the exact wedge class the #582 design avoided by making
 `ready` a pure read-time projection instead of a stored status. Instead, the board UI badges a
 container whose children are all done but whose own status lags, as a **nudge** — never a status
@@ -311,10 +311,9 @@ mutation.
 action may happen is ever allowed to read them.** This is the same argument CLAUDE.md constraint
 6 and the existing `Task::pr_base` field already establish: the task board is agent-writable, so
 a gate that trusted board data would be a gate the thing being checked gets to answer. Nothing
-in the merge gate, the `gh` shim, or any future merge queue reads hierarchy fields, and nothing
-should ever be added that does. What hierarchy legitimately buys is a more accurate story for a
-human glancing at the board, and a queueing hint for the orchestrator — neither is an
-authorization.
+reads hierarchy fields to authorize anything, and nothing should ever be added that does. What
+hierarchy legitimately buys is a more accurate story for a human glancing at the board, and a
+queueing hint for an agent — neither is an authorization.
 
 Slice R's readiness rule (§6) is on the **hint** side of that line and is the boundary case
 worth stating outright, since it is the first thing to read `parent` at all: `ready` decides
@@ -332,8 +331,7 @@ decides whether some action elsewhere may happen on the strength of what the boa
 board is agent-writable, so an authorization that read it would be a check the thing being
 checked gets to answer — which is why the rule is about authorizations and not about strictness.
 After #1156 the set of things that read `kind`/`parent` to decide whether an action may happen is
-still empty: not `claim` (still the row's own deps), not the merge gate, not the `gh` shim, not
-the merge queue. What an agent gained is the ability to be told its own board write was
+still empty: not `claim` (still the row's own deps). What an agent gained is the ability to be told its own board write was
 malformed; what it did not gain is the ability to open anything by labelling a row.
 
 ## 8. Surface (MCP + board)
@@ -391,7 +389,7 @@ is what shipped.
   silent fifth level, and is treated as exempt by the ladder for the same reason the backend
   exempts it: no rule can say where a fifth level belongs.
 - **Rollup chip + nudge.** A `done/total` chip for **direct** children — the same two numbers
-  the orchestrator's own `list_tasks` row carries, so a human's board and the orchestrator's
+  an agent's own `list_tasks` row carries, so a human's board and an agent's
   view of the same container never disagree. A separate "all inside done" nudge requires the
   **whole subtree** done, not just the direct children, because it makes an unqualified claim
   ("everything under here is finished") that direct-children-only could get wrong with an open
@@ -472,12 +470,3 @@ Filed as follow-ups rather than built here, each for a stated reason:
   either") is one line away and deliberately unshipped: `blocked` is this repo's status for
   blockers *outside* the board, so it is a claim about the container's own situation rather than
   about its subtree. It is the human's to opt into.
-- **Role-template edits** — none were needed for this feature; the MCP tool descriptions are the
-  teaching surface for the orchestrator, so no `pre222` fixture re-bless was owed by this work.
-
-  That reason is about the KIND of thing being taught, and it does not generalise to every
-  board-model addition. #1272's sprints did owe a template edit and a re-bless: a *selection*
-  rule — the order in which the orchestrator picks up its own work — is not something a tool
-  description can carry, because it is not about how to call a tool. A field's semantics can
-  live in the tool description (as `parent`/`kind` do); a rule about what to do first cannot.
-  See `board-sprints-and-links.md` §7.

@@ -204,8 +204,7 @@ p95 by name, import cycles new at head, added lines with their comment share, ne
 only, and the `modRs` file-line delta. Every row says it is report-only; the tracked-file
 budget itself is enforced by `test/filebudget.test.ts`, not emitted by this report.
 
-`.github/agents/rev-std.md` and `rev-final.md` each carry one section telling the
-reviewer to read the comment and treat a new function over the base p95, a new cycle,
+A reviewer reads the comment and treats a new function over the base p95, a new cycle,
 or a new product `unwrap` as a finding to **raise** — reproduced like any other, never
 a verdict on its own.
 
@@ -272,10 +271,7 @@ Worst functions at that run:
 | TS | `WelcomeForm.constructor` | `src/launcher.ts` | 479 lines |
 | TS | `openActionPane` | `src/main.ts` | 471 lines |
 | Rust | `call_tool` | `src-tauri/src/orchestration/mcp.rs` | 991 code lines |
-| Rust | `gh_shim_sh` | `src-tauri/src/orchestration/ghshim.rs` | 579 code lines |
 | Rust | `deliver_now` | `src-tauri/src/orchestration/registry/delivery.rs` | 526 code lines |
-| Rust | `parse_workflow` | `crates/loomux-engine/src/workflow/parse.rs` | cognitive 85 |
-| Rust | `create_orchestration` | `src-tauri/src/orchestration/commands/launch.rs` | 19 arguments |
 
 Roots, same run:
 
@@ -287,10 +283,8 @@ Roots, same run:
 | `src-tauri/src` | 32 | 88,461 | 49% | 3,902 | 57,085 |
 | `src-tauri/tests` | 40 | 101,815 | 28% | 6,376 | 59,528 |
 | `crates/loomux-engine/src` | 33 | 44,014 | 44% | 4,902 | 5,316 |
-| `crates/loomux-server/src` | 4 | 952 | 28% | 503 | 503 |
 
-One TypeScript import cycle: a single strongly-connected component of 28 modules
-(`pane` ↔ `orchestration` ↔ `workflowmodel` and 25 more). 324 exports have no
+One TypeScript import cycle: a single strongly-connected component of 28 modules. 324 exports have no
 importer in `src/`, `test/` or `e2e/`. The report-only `modRs` row reports only
 `src-tauri/src/orchestration/mod.rs`'s line count and delta. Its path was selected
 from the matching `FILE_BUDGETS` row until #3498 P4 took `mod.rs` under the class

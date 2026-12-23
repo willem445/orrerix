@@ -1,7 +1,7 @@
 # Design: bounded, cached session discovery
 
 Status: implemented (issue #493). Pairs with #479/#484 — same user-visible
-complaint ("quite a bit of lag when I click restore on an orchestrator agent
+complaint ("quite a bit of lag when I click restore on an agent
 session"), a different code path.
 
 ## Problem
@@ -187,7 +187,7 @@ fast disk while a regression re-parsed everything.
 | Changed transcript re-parsed; deleted one never resurrects (#440) | `a_rewritten_session_is_reparsed_and_a_deleted_one_never_resurrects` |
 | The limit/index bound the LIST, never resume-by-id (#412/#440) | `the_row_limit_never_gates_resume_by_id` |
 | Corrupt or foreign-version index → full parse, never a wrong row | `a_corrupt_or_foreign_index_degrades_to_a_full_parse` |
-| Cached rows keep their orchestration identity (sidebar chips) | `cached_rows_keep_their_orchestration_identity` |
+| Cached rows keep the role a transcript names (sidebar chips) | `cached_rows_keep_the_role_a_transcript_names` |
 | Copilot ids come from `workspace.yaml`, incomplete dirs skipped | `copilot_rows_are_indexed_by_their_recorded_id_and_incomplete_dirs_are_skipped` |
 
 `test/sessionstore.test.ts` pins the frontend half the same way — as a **scan

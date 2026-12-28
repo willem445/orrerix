@@ -23,6 +23,7 @@ import { statusWordsFor, type StatusWords } from "./machinepresets.ts";
 
 export * from "./machinepowertext.ts";
 import { sshDestinationOrNull, type SshProfile } from "./sshprofile.ts";
+import { keptSessionsPhrase } from "./tmuxkeep.ts";
 
 /** What `run_machine_command` returns — the wire shape, mirrored from
  *  `src-tauri/src/machinecmd.rs`. */
@@ -249,6 +250,17 @@ function failure(message: string): PrepareResult {
   return { ok: false, cancelled: false, message };
 }
 
+/** The refusal of an automatic reconnect on a stopped machine (#3980). One paragraph. */
+export const MACHINE_STOPPED_NO_AUTO =
+  "This machine is stopped. An automatic reconnect never starts a machine. Click Reconnect to start it and reconnect.";
+
+/** What a caller of `prepareMachine` may allow. */
+export interface PrepareOptions {
+  /** False for an automatic reconnect (#3980): a stopped machine is a refusal with a
+   *  sentence, and the start command does not run. Absent means true. */
+  mayStart?: boolean;
+}
+
 /** Get a machine ready for a launch, and return the machine to connect to.
  *
  *  A machine with no status command behaves as it did before this step — the same profile
@@ -269,11 +281,15 @@ function failure(message: string): PrepareResult {
  *      or host-key problem counts as "up" (`sshAnswered`).
  *
  *  Cancel is checked after every step. A start command already running cannot be taken
- *  back; the flow stops waiting for it. */
+ *  back; the flow stops waiting for it.
+ *
+ *  With `opts.mayStart` false, a machine that reads `stopped` is refused with
+ *  `MACHINE_STOPPED_NO_AUTO` before the start command could run. */
 export async function prepareMachine(
   profile: SshProfile,
   deps: PrepareDeps,
-  limits: PrepareLimits = DEFAULT_PREPARE_LIMITS
+  limits: PrepareLimits = DEFAULT_PREPARE_LIMITS,
+  opts: PrepareOptions = {}
 ): Promise<PrepareResult> {
   const statusCmd = profile.powerStatus;
   const resolveCmd = profile.resolveHost;
@@ -331,6 +347,7 @@ export async function prepareMachine(
         known = true;
       }
       if (status === "stopped" && !started) {
+        if (opts.mayStart === false) return failure(MACHINE_STOPPED_NO_AUTO);
         if (!profile.powerStart) {
           return failure("This machine is stopped, and it has no start command. Add one in Remote machines, or start it yourself.");
         }
@@ -416,6 +433,33 @@ export interface IdleMachine {
 }
 
 export const IDLE_GRACE_MS = 60_000;
+
+/** One machine in the idle warning: its name, its limit and how many kept agent sessions
+ *  may still run on it (#3980). */
+export interface IdleWarningEntry {
+  name: string;
+  minutes: number;
+  kept: number;
+}
+
+/** The idle warning toast. A detached kept session does not count as use (only a connected
+ *  pane does), so a machine can stop under one; the warning names how many may still run. */
+export function idleWarningText(entries: readonly IdleWarningEntry[], graceMs: number): string {
+  const list = entries
+    .map((w) => (w.kept > 0 ? `${w.name} (${w.minutes} min; ${keptSessionsPhrase(w.kept).replace(/\.$/, "")})` : `${w.name} (${w.minutes} min)`))
+    .join(", ");
+  return `No open panes on ${list}. Stopping in ${Math.round(graceMs / 1000)} seconds.`;
+}
+
+/** The Stop question of the Remote machines dialog. `live` panes lose their connection;
+ *  `kept` panes may have an agent session on the machine that stops with it (#3980). */
+export function stopQuestionText(name: string, live: number, kept: number): string {
+  const parts = [`Stop “${name}”?`];
+  if (live > 0) parts.push(`${live} pane${live === 1 ? " is" : "s are"} open on it and will lose the connection.`);
+  const phrase = keptSessionsPhrase(kept);
+  if (phrase) parts.push(phrase.replace(" there.", " on it and will stop with it."));
+  return parts.join(" ");
+}
 
 /** The idle-stop rule, with the clock passed in.
  *

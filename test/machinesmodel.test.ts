@@ -17,6 +17,8 @@ import {
   machineSubtitle,
   machineTestArgs,
   machineWriteFeedback,
+  keepaliveHint,
+  MACHINE_TEXT_FIELDS,
   type MachineDraft,
   type SshTestResult,
 } from "../src/machinesmodel.ts";
@@ -57,7 +59,7 @@ test("the predicate's field list is exactly the draft's keys", () => {
 test("an unchanged draft is pristine, and EVERY field's edit makes it not", () => {
   const seed = draft();
   assert.equal(machineDraftIsPristine({ ...seed }, seed), true, "the control: unchanged reads pristine");
-  const edits: Record<keyof MachineDraft, string> = {
+  const edits: Record<keyof MachineDraft, string | boolean> = {
     name: "other name",
     destination: "other@host",
     port: "2223",
@@ -74,6 +76,7 @@ test("an unchanged draft is pristine, and EVERY field's edit makes it not", () =
     powerStatus: "status-it",
     resolveHost: "host-it",
     idleStopMinutes: "30",
+    keepSessions: false,
   };
   // The loop must cover every field the draft has, or it certifies a subset.
   assert.deepEqual(Object.keys(edits).sort(), [...MACHINE_DRAFT_FIELDS].sort());
@@ -107,6 +110,7 @@ test("a draft built from a profile shows every field of it", () => {
     powerStatus: "",
     resolveHost: "",
     idleStopMinutes: "",
+    keepSessions: true,
   });
   const bare = machineDraftFromProfile(
     profile({ port: null, identityFile: null, proxyJump: null, remoteCwd: null, defaultCli: null, keepaliveSeconds: null, extraArgs: [] })
@@ -428,4 +432,34 @@ test("a preset id is kept only beside a command, and \"custom\" is not stored", 
   assert.ok(bare.ok && bare.profile.powerPreset === undefined, "a preset with no command says nothing");
   const custom = machineFromDraft("p1", draft({ powerPreset: "custom", powerStatus: "st" }));
   assert.ok(custom.ok && custom.profile.powerPreset === undefined);
+});
+
+// ---------- #3980: the keep switch ----------
+
+test("#3980 the text fields are every draft field but the checkbox", () => {
+  assert.deepEqual([...MACHINE_TEXT_FIELDS, "keepSessions"].sort(), [...MACHINE_DRAFT_FIELDS].sort());
+});
+
+test("#3980 a draft goes not pristine when ONLY the checkbox changed", () => {
+  const seed = draft();
+  assert.equal(machineDraftIsPristine({ ...seed }, seed), true, "the control");
+  assert.equal(machineDraftIsPristine({ ...seed, keepSessions: !seed.keepSessions }, seed), false);
+});
+
+test("#3980 the switch is shown as the default when absent, and written only when it differs", () => {
+  assert.equal(machineDraftFromProfile(profile()).keepSessions, true, "absent shows the default (on)");
+  assert.equal(machineDraftFromProfile(profile({ keepSessions: false })).keepSessions, false);
+  const off = machineFromDraft("p1", draft({ keepSessions: false }));
+  assert.ok(off.ok && off.profile.keepSessions === false);
+  const on = machineFromDraft("p1", draft({ keepSessions: true }));
+  assert.ok(on.ok && !("keepSessions" in on.profile), "the default is not written, so a change of default reaches it");
+});
+
+test("#3980 the keepalive hint shows only with the switch on, a POSIX machine and no keepalive", () => {
+  const blank = draft({ keepaliveSeconds: "" });
+  assert.notEqual(keepaliveHint(blank), "", "the control: the hint shows");
+  assert.equal(keepaliveHint({ ...blank, keepSessions: false }), "");
+  assert.equal(keepaliveHint({ ...blank, remoteShell: "cmd" }), "");
+  assert.equal(keepaliveHint(draft({ keepaliveSeconds: "15" })), "");
+  assert.ok(!keepaliveHint(blank).includes("\n"));
 });

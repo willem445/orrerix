@@ -169,12 +169,19 @@ export interface SshProfile {
   powerPreset?: string;
   /** Stop the machine this many minutes after its last pane closes. Absent = never. */
   idleStopMinutes?: number;
+  /** Keep agents running when the connection drops (#3980): a remote agent launch runs
+   *  inside a named tmux session on the machine (`src/tmuxkeep.ts`). Absent means the
+   *  default, `KEEP_SESSIONS_DEFAULT`; the Remote machines dialog writes the field only
+   *  when the box differs from that default. Only an exact boolean survives decode. */
+  keepSessions?: boolean;
 }
 
-/** The power fields alone (#3952), each one optional. */
+/** The fields only the Remote machines dialog edits, each one optional: the power fields
+ *  (#3952) and the keep switch (#3980). The launcher's SSH form shows none of them, so a save
+ *  from it carries them over from the stored machine (`withPowerFrom`). */
 export type SshPowerFields = Pick<
   SshProfile,
-  "powerStart" | "powerStop" | "powerStatus" | "resolveHost" | "powerPreset" | "idleStopMinutes"
+  "powerStart" | "powerStop" | "powerStatus" | "resolveHost" | "powerPreset" | "idleStopMinutes" | "keepSessions"
 >;
 
 export interface SshProfileStore {
@@ -240,7 +247,7 @@ function powerPresetOrNull(v: unknown): string | null {
   return typeof v === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(v) ? v : null;
 }
 
-/** The power fields of `r` that survive their guards, and ONLY those: an absent field
+/** The dialog-only fields of `r` (`SshPowerFields`) that survive their guards, and ONLY those: an absent field
  *  is an absent key (not `undefined`), so a profile with no power config deep-equals
  *  one decoded before these fields existed. */
 function powerFieldsOf(r: Record<string, unknown>): SshPowerFields {
@@ -253,6 +260,8 @@ function powerFieldsOf(r: Record<string, unknown>): SshPowerFields {
   if (preset) out.powerPreset = preset;
   const idle = boundedInt(r.idleStopMinutes, MIN_IDLE_STOP_MINUTES, MAX_IDLE_STOP_MINUTES);
   if (idle !== null) out.idleStopMinutes = idle;
+  // #3980: an exact boolean, or absent. A hand-edited "yes" reads as the default.
+  if (typeof r.keepSessions === "boolean") out.keepSessions = r.keepSessions;
   return out;
 }
 
@@ -268,13 +277,13 @@ export function cloneSshProfile(p: SshProfile): SshProfile {
   return { ...p, extraArgs: [...p.extraArgs], ...sshPowerFields(p) };
 }
 
-/** `p` with its power fields replaced by those of `source` (or removed when there is
- *  none). A launch from the form saves what the human typed in the SSH fields; the form
+/** `p` with its dialog-only fields (`SshPowerFields`: power and the keep switch) replaced by
+ *  those of `source` (or removed when there is none). A launch from the form saves what the human typed in the SSH fields; the form
  *  has no power fields, so they come from the machine as it is stored NOW and a stale
  *  snapshot cannot revert an edit made in the Remote machines dialog. */
 export function withPowerFrom(p: SshProfile, source: SshProfile | undefined | null): SshProfile {
   const rest: Record<string, unknown> = { ...p, extraArgs: [...p.extraArgs] };
-  for (const key of [...POWER_ARGV_FIELDS, "powerPreset", "idleStopMinutes"]) delete rest[key];
+  for (const key of [...POWER_ARGV_FIELDS, "powerPreset", "idleStopMinutes", "keepSessions"]) delete rest[key];
   return { ...(rest as unknown as SshProfile), ...sshPowerFields(source) };
 }
 

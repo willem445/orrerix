@@ -23,6 +23,8 @@ import {
   sshRemoteCwdWarning,
   type PaneKind,
   type PaneSetupInput,
+  sshKeepIdFor,
+  SSH_ATTACH_NOTHING,
 } from "../src/panesetup.ts";
 import type { SshProfile } from "../src/sshprofile.ts";
 
@@ -1024,4 +1026,87 @@ test("a typed jump host the store would discard is refused by name, not dropped 
   const clean = planPaneSetup(input({ kind: "ssh", sshProfile: sshProfile({ proxyJump: "bastion" }) }));
   assert.ok(clean.ok && clean.plan.kind === "ssh");
   assert.equal(clean.ok && clean.plan.kind === "ssh" ? clean.plan.profile.proxyJump : "", "bastion");
+});
+
+// ---------- #3980: the kept session on Reconnect ----------
+
+const KEPT_ID = "orx-0123456789abcdef";
+const MINT_KEEP = () => "orx-fedcba9876543210";
+
+/** The keep script's positional words, decoded from a kept remote command. */
+function keptArgs(line: string): string[] {
+  const prefix = `exec "$SHELL" -l -i -c `;
+  const core = line.slice(prefix.length + 1, -1).split(`'\\''`).join("'");
+  const m = /^exec sh -c '[^']*' orrerix-keep (.*)$/s.exec(core);
+  assert.ok(m, `a kept core: ${core.slice(0, 80)}`);
+  return [...m[1].matchAll(/'((?:[^']|'\\'')*)'/g)].map((x) => x[1]);
+}
+
+test("#3980 a kept Reconnect wraps the RESUME words and returns the recorded keep id", () => {
+  const r = sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude", remoteCwd: "/srv/app" }), "remote-sess-1", MINT, null, {
+    recordedId: KEPT_ID,
+    attachOnly: false,
+    mint: MINT_KEEP,
+  });
+  assert.equal(r.keepId, KEPT_ID, "the recorded id is reused");
+  const args = keptArgs(r.argv[r.argv.length - 1]);
+  assert.deepEqual(args.slice(1), [KEPT_ID, "/srv/app", "create", "7", "claude", "--resume", "remote-sess-1"]);
+});
+
+test("#3980 attachOnly reaches the script as mode attach", () => {
+  const r = sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude" }), "s1", MINT, null, {
+    recordedId: KEPT_ID,
+    attachOnly: true,
+    mint: MINT_KEEP,
+  });
+  assert.equal(keptArgs(r.argv[r.argv.length - 1])[3], "attach");
+});
+
+test("#3980 no recorded id: the switch on mints one, the switch off launches exactly as before", () => {
+  const on = sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude" }), null, MINT, null, { recordedId: null, attachOnly: false, mint: MINT_KEEP });
+  assert.equal(on.keepId, "orx-fedcba9876543210");
+  const off = sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude", keepSessions: false }), null, MINT, null, {
+    recordedId: null,
+    attachOnly: false,
+    mint: MINT_KEEP,
+  });
+  assert.equal(off.keepId, null);
+  assert.deepEqual(off.argv, sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude" }), null, MINT).argv, "byte for byte");
+  // A recorded id wins over the switch: the session that exists is the one to attach to.
+  const recorded = sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude", keepSessions: false }), null, MINT, null, {
+    recordedId: KEPT_ID,
+    attachOnly: false,
+    mint: MINT_KEEP,
+  });
+  assert.equal(recorded.keepId, KEPT_ID);
+});
+
+test("#3980 an attach-only Reconnect with nothing to attach to throws instead of launching", () => {
+  const keep = { recordedId: null, attachOnly: true, mint: MINT_KEEP };
+  assert.throws(() => sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude" }), null, MINT, null, keep), (e: Error) => e.message === SSH_ATTACH_NOTHING);
+  assert.throws(
+    () => sshReconnectArgv("ssh", sshProfile({ defaultCli: "claude", remoteShell: "cmd" }), null, MINT, null, { ...keep, recordedId: KEPT_ID }),
+    (e: Error) => e.message === SSH_ATTACH_NOTHING,
+    "a cmd machine has no kept session"
+  );
+  assert.throws(
+    () => sshReconnectArgv("ssh", sshProfile({ defaultCli: null }), null, MINT, null, { ...keep, recordedId: KEPT_ID }),
+    (e: Error) => e.message === SSH_ATTACH_NOTHING,
+    "a plain login shell has no kept session"
+  );
+});
+
+test("#3980 sshKeepIdFor follows keepFor with the launch's own CLI", () => {
+  const p = sshProfile({ defaultCli: null });
+  assert.equal(sshKeepIdFor(p, null, null, MINT_KEEP), null, "no CLI, no keep");
+  assert.equal(sshKeepIdFor(p, { cli: "pi", flags: [], cwd: null }, null, MINT_KEEP), "orx-fedcba9876543210", "a Run on CLI counts");
+  assert.equal(sshKeepIdFor(sshProfile({ defaultCli: "claude", keepSessions: false }), null, null, MINT_KEEP), null);
+});
+
+test("#3980 sshLaunchParams carries keep only with a remote command, and adds no key otherwise", () => {
+  const keep = { id: KEPT_ID, attachOnly: false };
+  assert.deepEqual(sshLaunchParams(sshProfile({ defaultCli: "claude" }), null, null, keep).keep, keep);
+  const plain = sshLaunchParams(sshProfile({ defaultCli: null }), null, null, keep);
+  assert.ok(!("keep" in plain), "a login shell has nothing to wrap");
+  assert.ok(!("keep" in sshLaunchParams(sshProfile({ defaultCli: "claude" }), null)), "no keep, no key");
 });

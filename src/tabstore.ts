@@ -30,6 +30,7 @@
 import type { ShellKind } from "./panesetup";
 import { isPlainHookKey } from "./agyhook.ts";
 import { decodeSshRemote, type SshRemoteLaunch } from "./remoteagent.ts";
+import { decodeKeepId } from "./tmuxkeep.ts";
 
 /** Bump when the persisted shape changes in a way decode must branch on. v1 was
  *  the pre-#194 {tabs,activeIndex} blob; v2 adds layout + restorePref. */
@@ -224,6 +225,11 @@ export interface PersistedPane {
    *  every snapshot written before #3951; a value that is not a launch reads as
    *  absent (`decodeSshRemote`), and Reconnect then uses the profile's own CLI. */
   sshRemote?: SshRemoteLaunch;
+  /** The kept tmux session an "ssh" pane runs in (#3980): `orx-` and 16 hex digits.
+   *  Reconnect attaches to it, and closing the pane ends it. Absent for every other kind,
+   *  for a launch that was not kept, and for every snapshot written before #3980; a value
+   *  that is not an id reads as absent (`decodeKeepId`). */
+  sshKeepId?: string;
 }
 
 /** A tab's pane layout: the split tree with PersistedPane leaves. Mirrors grid's
@@ -327,6 +333,12 @@ function sshRemoteField(kind: PersistedPaneKind, v: unknown): { sshRemote?: SshR
   return remote ? { sshRemote: remote } : {};
 }
 
+/** The `sshKeepId` key of a leaf, or nothing: only an ssh leaf has one. */
+function sshKeepIdField(kind: PersistedPaneKind, v: unknown): { sshKeepId?: string } {
+  const id = kind === "ssh" ? decodeKeepId(v) : null;
+  return id ? { sshKeepId: id } : {};
+}
+
 /** Validate one persisted pane leaf, returning null on any malformation so its
  *  whole layout tree degrades (see decodeLayout).
  *
@@ -373,6 +385,8 @@ function decodePane(v: unknown): PersistedPane | null {
     ...(typeof r.agyHookKey === "string" && isPlainHookKey(r.agyHookKey) ? { agyHookKey: r.agyHookKey } : {}),
     // #3951: only an ssh leaf carries one, and only an allowlisted launch survives.
     ...sshRemoteField(kind as PersistedPaneKind, r.sshRemote),
+    // #3980: only an ssh leaf carries one, and only a well-formed id survives.
+    ...sshKeepIdField(kind as PersistedPaneKind, r.sshKeepId),
   };
 }
 

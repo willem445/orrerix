@@ -21,6 +21,7 @@ import {
   SSH_TEST_OPTIONS,
   type SshCommandParams,
 } from "../src/sshcommand.ts";
+import { KEEP_SCRIPT } from "../src/tmuxkeep.ts";
 
 const FAKE_SSH = "./fake-ssh.sh"; // the test/hand-validation program-injection seam
 
@@ -1069,4 +1070,42 @@ test("the non-interactive options come FIRST, because ssh keeps the first value 
 
 test("a connection test still refuses a dashed destination", () => {
   assert.throws(() => sshTestArgv(FAKE_SSH, { destination: "-oProxyCommand=x", remoteShell: "posix" }), /refusing/);
+});
+
+// ---------- #3980: a kept launch ----------
+
+const KEEP = { id: "orx-0123456789abcdef", attachOnly: false };
+
+test("#3980 with keep, the last word is the login wrap around exec sh -c and the keep script", () => {
+  const argv = buildSshArgv(FAKE_SSH, {
+    destination: "h",
+    remoteShell: "posix",
+    remoteCwd: "/srv/app",
+    remoteCommand: ["claude", "--resume", "abc"],
+    keep: KEEP,
+  });
+  const line = argv[argv.length - 1];
+  const prefix = `exec "$SHELL" -l -i -c `;
+  assert.ok(line.startsWith(prefix), line);
+  const core = line.slice(prefix.length + 1, -1).split(`'\\''`).join("'");
+  assert.ok(core.startsWith(`exec sh -c '${KEEP_SCRIPT}' orrerix-keep `), "the script is quoted once, as one word");
+  assert.ok(core.endsWith(`'orx-0123456789abcdef' '/srv/app' 'create' '7' 'claude' '--resume' 'abc'`), core.slice(-120));
+  assert.ok(!core.includes("cd '/srv/app' &&"), "the cd moves into the script");
+  assert.deepEqual(argv.slice(0, -1), [FAKE_SSH, "-t", "h", "--"], "the ssh options are what they were");
+});
+
+test("#3980 an attach-only keep passes mode attach", () => {
+  const argv = buildSshArgv(FAKE_SSH, { destination: "h", remoteShell: "posix", remoteCommand: ["c"], keep: { ...KEEP, attachOnly: true } });
+  assert.match(argv[argv.length - 1], /'\\''attach'\\''/);
+});
+
+test("#3980 a cmd shell ignores keep, and so do a login shell, the connection test and the probe args", () => {
+  const cmd: SshCommandParams = { destination: "h", remoteShell: "cmd", remoteCwd: "C:\\w", remoteCommand: ["copilot"] };
+  assert.deepEqual(buildSshArgv(FAKE_SSH, { ...cmd, keep: KEEP }), buildSshArgv(FAKE_SSH, cmd));
+  const login: SshCommandParams = { destination: "h", remoteShell: "posix" };
+  assert.deepEqual(buildSshArgv(FAKE_SSH, { ...login, keep: KEEP }), buildSshArgv(FAKE_SSH, login));
+  const posix: SshCommandParams = { destination: "h", remoteShell: "posix", remoteCommand: ["claude"] };
+  assert.deepEqual(sshTestArgv(FAKE_SSH, { ...posix, keep: KEEP }), sshTestArgv(FAKE_SSH, posix));
+  // The control: on a posix machine with a command, keep DOES change the line.
+  assert.notDeepEqual(buildSshArgv(FAKE_SSH, { ...posix, keep: KEEP }), buildSshArgv(FAKE_SSH, posix));
 });

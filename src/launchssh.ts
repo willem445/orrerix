@@ -8,11 +8,13 @@
 // order of steps below can be read, and tested, without a DOM.
 
 import {
+  sshKeepIdFor,
   sshLaunchArgv,
   sshMintsSessionId,
   SSH_NO_CLIENT,
   type SshPlan,
 } from "./panesetup.ts";
+import { mintKeepId } from "./tmuxkeep.ts";
 import type { PrepareResult } from "./machinepowermodel.ts";
 import { planRemoteAgent, REMOTE_NO_MACHINE, REMOTE_UNREADABLE, type RemoteAgentInput, type SshRemoteLaunch } from "./remoteagent.ts";
 import { sshAddRefusal, sshPassphraseGate, type SshAddOutcome } from "./sshagent.ts";
@@ -33,7 +35,8 @@ import type { SshProfile } from "./sshprofile.ts";
  *  cannot express it: `argv[0]` is the local ssh client and the remote command is
  *  one opaque quoted string after `--`. The pane's header mark needs the real agent
  *  (#992). `remote` is set by a Run on launch only: what it ran, kept so Reconnect
- *  rebuilds the same line. */
+ *  rebuilds the same line. `keepId` is the kept session the launch runs in (#3980),
+ *  set when the machine's switch is on and the launch has a remote command. */
 export interface SshWelcomeResult {
   kind: "ssh";
   name: string;
@@ -42,6 +45,7 @@ export interface SshWelcomeResult {
   defaultCli: string | null;
   sessionId?: string;
   remote?: SshRemoteLaunch;
+  keepId?: string;
 }
 
 /** What a launch needs from the form. */
@@ -92,9 +96,12 @@ export async function launchSshPane(
   // Web Crypto, NOT a getrandom crate — constraint 2 governs the src-tauri
   // dependency graph, not the webview (same call the agent path makes).
   const sessionId = sshMintsSessionId(plan.profile.defaultCli) ? crypto.randomUUID() : undefined;
+  // The kept session (#3980), minted with the same Web Crypto; null when not kept.
+  const keepId = sshKeepIdFor(plan.profile, null, null, () => mintKeepId());
+  const keep = keepId ? { id: keepId, attachOnly: false } : null;
   let argv: string[];
   try {
-    argv = sshLaunchArgv(program, plan.profile, sessionId ?? null);
+    argv = sshLaunchArgv(program, plan.profile, sessionId ?? null, null, keep);
   } catch (err) {
     host.refuse(String(err instanceof Error ? err.message : err), "folder");
     return null;
@@ -132,7 +139,7 @@ export async function launchSshPane(
     return null;
   }
   if (ready && ready.machine.destination !== plan.profile.destination) {
-    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null);
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null, null, keep);
   }
   return {
     kind: "ssh",
@@ -141,6 +148,7 @@ export async function launchSshPane(
     profileId: plan.profile.id,
     defaultCli: plan.profile.defaultCli,
     sessionId,
+    ...(keepId ? { keepId } : {}),
   };
 }
 
@@ -202,9 +210,11 @@ export async function launchRemoteAgent(
     return null;
   }
   const sessionId = sshMintsSessionId(plan.remote.cli) ? crypto.randomUUID() : undefined;
+  const keepId = sshKeepIdFor(plan.profile, plan.remote, null, () => mintKeepId());
+  const keep = keepId ? { id: keepId, attachOnly: false } : null;
   let argv: string[];
   try {
-    argv = sshLaunchArgv(program, plan.profile, sessionId ?? null, plan.remote);
+    argv = sshLaunchArgv(program, plan.profile, sessionId ?? null, plan.remote, keep);
   } catch (err) {
     host.refuse(String(err instanceof Error ? err.message : err), "folder");
     return null;
@@ -217,7 +227,7 @@ export async function launchRemoteAgent(
   }
   // The same words with the destination this launch resolved. The saved machine is not touched.
   if (ready && ready.machine.destination !== plan.profile.destination) {
-    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null, plan.remote);
+    argv = sshLaunchArgv(program, ready.machine, sessionId ?? null, plan.remote, keep);
   }
   return {
     kind: "ssh",
@@ -227,5 +237,6 @@ export async function launchRemoteAgent(
     defaultCli: plan.remote.cli,
     sessionId,
     remote: plan.remote,
+    ...(keepId ? { keepId } : {}),
   };
 }

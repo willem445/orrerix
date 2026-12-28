@@ -31,6 +31,9 @@ import { decodeSettings, encodeSettings, setSettings, DEFAULT_SETTINGS } from ".
 import { modal } from "./modal";
 import { SubmitLatch, SSH_PROFILE_GONE } from "./panesetup";
 import { reconnectSshPane } from "./sshreconnect";
+import { endKeptSession, flushPendingEnds } from "./tmuxend";
+import { KEPT_DETACHED_BODY, KEPT_GONE_BODY, classifyKeptExit, type KeptExit } from "./tmuxkeep.ts";
+import { KeepRetry, RestoredAttempt, countdownText, type RetryStep, type SpawnOrigin } from "./keepretry.ts";
 import {
   dirtyBuffers,
   dirtyBufferLines,
@@ -98,12 +101,8 @@ import {
   type SessionRecord,
 } from "./sessionreconcile";
 import { startLiveness } from "./liveness";
-import {
-  IDLE_RESTORE_CARD_STATE,
-  errorRestoreCardState,
-  nextRestoreCardState,
-  type RestoreCardState,
-} from "./restorecard";
+import { errorRestoreCardState } from "./restorecard";
+import { addDormantCardAction, dormantCard, quietCardButton, type RestoreCardResult } from "./dormantcard";
 import { SessionLogStore } from "./sessionlog";
 import { forkCrumbLabel, gatherForkPointers, unrecordedMayBind } from "./forklineage";
 import { SingleFlight } from "./singleflight";
@@ -432,6 +431,7 @@ tabs.onChange(() => {
   if (!isActiveTabChange(lastActiveTabId, next)) return;
   lastActiveTabId = next;
   sideDock?.followActivePane();
+  fireRestoredAttempts(); // a kept pane restored into this tab is now on screen (#3980)
 });
 
 // The Agents tab, in contrast, wants the WHOLE tab-set stream unfiltered
@@ -1327,18 +1327,23 @@ async function openActionPane(
         file: null,
         sshProfileId: a.profileId,
         ...(a.remote ? { sshRemote: a.remote } : {}),
+        ...(a.keepId ? { sshKeepId: a.keepId } : {}),
       };
       let pane: Pane;
       /** One reconnect attempt. `useRecordedSession: false` forces the fresh
        *  path — the "Reconnect fresh" escape (review NB3), for a remote
-       *  conversation that is gone and so can never be resumed. */
-      const attempt = (useRecordedSession: boolean): Promise<RestoreCardResult> =>
-        reconnectSshPane(
+       *  conversation that is gone and so can never be resumed. Fresh also ends
+       *  the recorded kept session first (#3980), or "fresh" would attach to the
+       *  old conversation. `origin` "restored" is the one automatic attach. */
+      const attempt = (useRecordedSession: boolean, origin: SpawnOrigin = "human"): Promise<RestoreCardResult> => {
+        if (!useRecordedSession && a.keepId && a.profileId) endKeptSession(a.profileId, a.keepId);
+        return reconnectSshPane(
           pane,
           a.profileId,
           useRecordedSession ? a.sessionId : null,
           a.remote,
           async (argv, sessionId, ssh) => {
+            spawnOrigins.set(pane, origin);
             try {
               await pane.startFromDormant({
                 name: a.name,
@@ -1361,8 +1366,11 @@ async function openActionPane(
             // wiring this pane — otherwise its exit sits unclaimed in
             // `earlyExits` and the pane looks alive over a dead PTY.
             reapIfExited(ws, pane);
-          }
+          },
+          { keepId: useRecordedSession ? a.keepId : null, auto: origin !== "human" }
         );
+      };
+      let runAuto: ((action: () => Promise<RestoreCardResult>) => void) | null = null;
       const content = dormantCard({
         action: "Reconnect",
         pendingLabel: "Connecting…",
@@ -1376,8 +1384,15 @@ async function openActionPane(
         initial: a.profileId ? undefined : errorRestoreCardState(SSH_PROFILE_GONE),
         onClick: () => attempt(true),
         secondary: sshFreshEscape(a.profileId, a.sessionId, () => attempt(false)),
+        onReady: (run) => (runAuto = run),
       });
       pane = ws.grid.openDormantPane(events, record, content, dir, anchor);
+      // A restored kept pane attaches once by itself when it is first on screen (#3980).
+      // Attach-only: a session that is gone exits 76 and the card says so.
+      if (a.keepId && a.profileId) {
+        restoredAttempts.set(pane, { ws, gate: new RestoredAttempt(), run: () => runAuto?.(() => attempt(true, "restored")) });
+        if (!booting) fireRestoredAttempts();
+      }
       return pane;
     }
     case "open-todo": {
@@ -1499,191 +1514,6 @@ async function openActionPane(
       return openWelcomeIn(ws, dir, anchor);
     }
   }
-}
-
-/** What a dormant card's action resolves to: success (the caller almost
- *  always tears the whole card down right after, replacing it with a live
- *  pane) or a failure with the diagnostic to show. Every call site below
- *  catches its OWN known failure points into this shape, and `dormantCard`'s
- *  own click handler ALSO has a rejection handler on `onClick` itself (#479
- *  review finding 1) as a structural backstop — so a restore failure lands on
- *  the card's error state whether or not a given call site remembered to
- *  catch it locally, not only when it did. This type/contract covers every
- *  `dormantCard`'s primary action; the separate #440 D2 "Resume last
- *  session" secondary button (`addDormantCardAction`) is NOT wired through
- *  it — that action predates this state machine and still falls back to the
- *  pre-#479 behavior (an uncaught rejection reaching the global error
- *  banner) on failure, same as before this PR, not silently worse and not
- *  newly better either. */
-type RestoreCardResult = { ok: true } | { ok: false; message: string };
-
-/** Options for `dormantCard` (#479 rework): the same small card a dormant
- *  restore placeholder renders — title, one-line explanation, single action —
- *  now driven by `restorecard.ts`'s pure state machine instead of a bare
- *  disable/re-enable, so BOTH halves of #479 are one component:
- *   (A) the click is acknowledged immediately (pending: spinner, disabled,
- *       "click did nothing" is no longer a real possibility to worry about);
- *   (B) a failure lands on a persistent, visually distinct error card — red
- *       accent, warning icon, a heading that says so — carrying the
- *       diagnostic `message` (never traded away for a cleaner-looking card,
- *       #440) and a retry of the same action, never a spinner that just
- *       quietly reverts to looking like nothing happened.
- *  `initial` lets a card that already KNOWS at mount time it has nothing to
- *  resume (the dormant-agent "no resumable session" card) start directly in
- *  the error visual — no click needed to discover that. */
-function dormantCard(opts: {
-  action: string;
-  title: string;
-  body: string;
-  onClick: () => Promise<RestoreCardResult>;
-  initial?: RestoreCardState;
-  /** Heading shown while in the error state; defaults to `title`. */
-  errorTitle?: string;
-  /** Button label while pending; defaults to `action`. */
-  pendingLabel?: string;
-  /** A second action driven by THIS SAME state machine (#887 S4 / PR #926
-   *  review round 2 B1). Distinct from `addDormantCardAction` below, which
-   *  appends a button that runs OUTSIDE it: that is right for #440's
-   *  asynchronously-discovered "Resume last session" (it races a local agent
-   *  start — visible, killable, cheap), and wrong for the SSH card, where the
-   *  two actions race a REMOTE one. Sharing the machine means a click on either
-   *  puts BOTH into pending: no button stays live looking clickable while a
-   *  connection is being made, and the fresh path gets the same "Connecting…"
-   *  acknowledgement the primary has always had. */
-  secondary?: { action: string; tooltip: string; onClick: () => Promise<RestoreCardResult> };
-}): HTMLElement {
-  let state = opts.initial ?? IDLE_RESTORE_CARD_STATE;
-
-  const wrap = document.createElement("div");
-  wrap.className = "dormant-card";
-  const icon = document.createElement("div");
-  icon.className = "dormant-icon";
-  icon.textContent = "⚠"; // warning triangle — CSS shows it only in the error tone
-  icon.setAttribute("aria-hidden", "true");
-  const h = document.createElement("div");
-  h.className = "dormant-title";
-  const p = document.createElement("div");
-  p.className = "dormant-body";
-  const btn = document.createElement("button");
-  btn.className = "dormant-btn";
-  btn.type = "button";
-  const spinner = document.createElement("span");
-  spinner.className = "dormant-spinner";
-  spinner.setAttribute("aria-hidden", "true");
-  const label = document.createElement("span");
-  label.className = "dormant-btn-label";
-  btn.append(spinner, label);
-  // The optional second action (see `opts.secondary`). Quiet tone: it sits
-  // beside a primary that IS the recommended click, so it must not compete with
-  // it the way `dormant-btn-secondary`'s green accent would.
-  const secondBtn = opts.secondary ? document.createElement("button") : null;
-  if (secondBtn && opts.secondary) {
-    secondBtn.className = "dormant-btn dormant-btn-quiet";
-    secondBtn.type = "button";
-    secondBtn.textContent = opts.secondary.action;
-    secondBtn.title = opts.secondary.tooltip;
-  }
-
-  const render = (): void => {
-    // #479 review finding 2: a failure can arrive after the caller has
-    // already torn this card's element out of the document (the dormant-
-    // agent Start card removes its placeholder before `onClick`'s own
-    // work finishes — panelifecycle.ts's `startFromDormant` awaits the spawn before
-    // tearing down as of this same fix, but a future teardown-then-fail
-    // ordering elsewhere is exactly the class of bug that closes over, not
-    // just the two named instances). Rendering an error into a detached
-    // element is invisible — worse than the pre-PR uncaught rejection,
-    // which at least reached the global banner. A toast is the fallback
-    // surface so a caught failure is never silently swallowed by its own
-    // element being gone.
-    if (state.status === "error" && !wrap.isConnected) {
-      showToast(`${opts.errorTitle ?? opts.title}: ${state.message ?? ""}`, "error");
-      return;
-    }
-    wrap.classList.toggle("dormant-card-error", state.status === "error");
-    h.textContent = state.status === "error" ? (opts.errorTitle ?? opts.title) : opts.title;
-    // The diagnostic detail (#440) IS the error message once one exists;
-    // outside "error" this is just the card's normal one-line explanation.
-    p.textContent = state.status === "error" && state.message ? state.message : opts.body;
-    btn.disabled = state.status === "pending";
-    // Round 2 B1: the SECOND action is gated by the same state, in both
-    // directions. A button left live during another action's spawn is exactly
-    // how two ssh clients got started against one pane.
-    if (secondBtn) secondBtn.disabled = state.status === "pending";
-    label.textContent =
-      state.status === "pending" ? (opts.pendingLabel ?? opts.action) : opts.action;
-  };
-  render();
-
-  /** One click, whichever button it came from: the pending transition, the
-   *  render, and the settle/fail handling are identical — only which action
-   *  runs differs. */
-  const runAction = (action: () => Promise<RestoreCardResult>): void => {
-    const next = nextRestoreCardState(state, { type: "click" });
-    if (next === state) return; // already pending — ignore the re-entrant click (#194 P4 MED-3)
-    state = next;
-    render();
-    // #479 review finding 1: `.then` with no rejection handler left the
-    // card stuck at "pending" forever on any throw outside onClick's own
-    // internal catches — the DoD's named anti-goal ("never a stuck
-    // spinner"). The second callback below is the structural fix: every
-    // path out of `onClick` — resolve ok, resolve not-ok, or reject —
-    // reaches a `nextRestoreCardState` transition and a `render()`, so
-    // "pending" can never be a terminal state by omission. Wrapping the
-    // CALL itself in `Promise.resolve().then(...)` (not just chaining off
-    // its result) means even a synchronous throw from a future non-async
-    // `onClick` becomes a rejection this handles too, not an uncaught
-    // exception escaping the click handler.
-    void Promise.resolve()
-      .then(action)
-      .then(
-        (result) => {
-          state = result.ok
-            ? nextRestoreCardState(state, { type: "settle" })
-            : nextRestoreCardState(state, { type: "fail", message: result.message });
-          render();
-        },
-        (err) => {
-          state = nextRestoreCardState(state, { type: "fail", message: String(err) });
-          render();
-        }
-      );
-  };
-
-  btn.addEventListener("click", () => runAction(() => opts.onClick()));
-  if (secondBtn && opts.secondary) {
-    const secondary = opts.secondary;
-    secondBtn.addEventListener("click", () => runAction(() => secondary.onClick()));
-  }
-
-  wrap.append(icon, h, p, btn);
-  if (secondBtn) wrap.appendChild(secondBtn);
-  return wrap;
-}
-
-/** Append a second action button to an ALREADY-RENDERED dormant card (#440
- *  D2) — the resume-candidate lookup this feeds resolves asynchronously,
- *  off the background session prefetch, strictly after `dormantCard` above
- *  has already built and returned the card (never blocking the pane's own
- *  open on it — #342). Styled distinctly (`dormant-btn-secondary`) so the
- *  smarter "we found your last session" option reads as the recommended
- *  one next to plain Start, without demoting Start to a smaller button
- *  (each still spawns nothing until clicked). `tooltip` carries the
- *  identifying detail (CLI · title · age · folder) the button label itself
- *  has no room for. */
-function addDormantCardAction(
-  card: HTMLElement,
-  label: string,
-  tooltip: string,
-  onClick: (btn: HTMLButtonElement) => void
-): void {
-  const btn = document.createElement("button");
-  btn.className = "dormant-btn dormant-btn-secondary";
-  btn.type = "button";
-  btn.textContent = label;
-  btn.title = tooltip;
-  btn.addEventListener("click", () => onClick(btn));
-  card.appendChild(btn);
 }
 
 // PTYs whose exit event arrived before their pane finished starting.
@@ -1809,8 +1639,15 @@ async function handleWelcomeSubmit(
       sessionId: result.sessionId,
       // `defaultCli` rides along so the pane's header mark can name the agent running on
       // the far end rather than the ssh client carrying it (#992 review B1).
-      ssh: { profileId: result.profileId, defaultCli: result.defaultCli, remote: result.remote ?? null },
+      ssh: {
+        profileId: result.profileId,
+        defaultCli: result.defaultCli,
+        remote: result.remote ?? null,
+        keepId: result.keepId ?? null,
+      },
     });
+    // The machine answered a launch: send any end that could not reach it before (#3980).
+    flushPendingEnds(result.profileId);
     reapIfExited(ws, pane);
     // Converted in place — no grid open/close fired, so notify explicitly, same
     // as the terminal arm above.
@@ -1991,7 +1828,7 @@ function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenRea
   if (keep) {
     pane.notifyExited(exit.exit_code, keep);
     onGridChanged(); // a kept-open pane is now dead → drop it from the live count
-    offerSshReconnect(ws, pane, keep);
+    offerSshReconnect(ws, pane, keep, exit);
   } else ws.grid.closePane(pane, false);
 }
 
@@ -2005,13 +1842,70 @@ function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenRea
  *  (`keepOpenOnExit`'s ssh arm: unexpected, non-zero — a dropped link, a refused
  *  auth), and it still wins the label when a dirty buffer is present too.
  *
- *  Human-driven, never automatic (plan part 4b): a surprise reconnect re-enters
- *  a remote TUI in a state nobody looked at, and the pane underneath is where
- *  the evidence of what happened is. The card floats over that terminal rather
- *  than replacing it, so the human reads the reason and then decides. */
-function offerSshReconnect(ws: Workspace, pane: Pane, keep: KeepOpenReason): void {
+ *  Human-driven by default (plan part 4b): a surprise reconnect re-enters a remote
+ *  TUI in a state nobody looked at, and the pane underneath is where the evidence
+ *  of what happened is. The card floats over that terminal rather than replacing
+ *  it, so the human reads the reason and then decides.
+ *
+ *  The one exception is a KEPT pane whose connection dropped under a running tmux
+ *  session (#3980): it makes a bounded run of ATTACH-ONLY attempts by itself
+ *  (`src/keepretry.ts`). An attach re-enters the conversation that was running,
+ *  never a new one, and it never starts a machine. The card stays on screen with
+ *  the countdown, Reconnect now and Stop retrying. */
+function offerSshReconnect(ws: Workspace, pane: Pane, keep: KeepOpenReason, exit: PtyExit): void {
   if (!pane.isSshPane || keep !== "output") return;
-  mountSshReconnectCard(ws, pane);
+  const facts = { keepId: pane.sshKeepId, code: exit.exit_code, expected: exit.expected, report: pane.sshKeepReport };
+  const kind = classifyKeptExit(facts);
+  const step = keepRetryOf(pane).afterExit({ ...facts, origin: spawnOrigins.get(pane) ?? "human" });
+  mountSshReconnectCard(ws, pane, undefined, { kind, step });
+}
+
+/** How each pane's last spawn was started (#3980): a click, a retry, or a restored pane's
+ *  one attach. Only a retry may continue a run of attempts without a report. */
+const spawnOrigins = new WeakMap<Pane, SpawnOrigin>();
+
+/** The automatic-attempt policy per kept pane (#3980), made on first use. */
+const keepRetries = new WeakMap<Pane, KeepRetry>();
+function keepRetryOf(pane: Pane): KeepRetry {
+  let r = keepRetries.get(pane);
+  if (!r) {
+    r = new KeepRetry(() => Date.now());
+    keepRetries.set(pane, r);
+  }
+  return r;
+}
+
+/** Restored kept panes waiting to be on screen for their one attach (#3980). A Map, not a
+ *  WeakMap, because it is walked; an entry leaves once it fires or its pane is gone. */
+const restoredAttempts = new Map<Pane, { ws: Workspace; gate: RestoredAttempt; run: () => void }>();
+
+/** Fire the one attach of every restored kept pane that is on screen now: in the active
+ *  tab and not docked. Called after boot and on every active-tab change. */
+function fireRestoredAttempts(): void {
+  for (const [pane, entry] of restoredAttempts) {
+    if (pane.isDisposed || !pane.isDormant) {
+      restoredAttempts.delete(pane);
+      continue;
+    }
+    const onScreen = tabs.activeWorkspace === entry.ws && !entry.ws.grid.isDocked(pane);
+    if (entry.gate.take(onScreen)) {
+      restoredAttempts.delete(pane);
+      entry.run();
+    }
+  }
+}
+
+/** How often the Reconnect card's countdown repaints and checks whether an attempt is due. */
+const KEEP_COUNTDOWN_MS = 1000;
+
+/** The card body for a kept pane, by how its spawn ended (#3980), or null for today's. */
+function keptCardBody(kind: KeptExit, step: RetryStep): string | null {
+  if (kind === "detached") return KEPT_DETACHED_BODY;
+  if (kind === "gone") return KEPT_GONE_BODY;
+  if (kind !== "dropped") return null;
+  return step.kind === "wait"
+    ? "The connection dropped. The agent keeps running on the machine, and this pane attaches to it again by itself."
+    : "The connection dropped. The agent may still be running on the machine; the automatic attempts are used up. Reconnect attaches to it again.";
 }
 
 /** Build and mount the floating Reconnect card. Split from the gate above so a
@@ -2028,16 +1922,36 @@ function offerSshReconnect(ws: Workspace, pane: Pane, keep: KeepOpenReason): voi
  *  tail over the new one's first bytes, because `reset()` clears synchronously
  *  while `term.write` parses asynchronously). Stated rather than quietly traded:
  *  see the design note. */
-function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string): void {
+function mountSshReconnectCard(
+  ws: Workspace,
+  pane: Pane,
+  initialError?: string,
+  kept?: { kind: KeptExit; step: RetryStep }
+): void {
   const profileId = pane.sshProfile;
   const recordedSessionId = pane.sessionId;
   // Assigned by the mount below; the click that reads it cannot happen before
   // the card is on screen.
   let dismiss: () => void = () => {};
+  let countdown: number | undefined;
+  const stopCountdown = (): void => {
+    if (countdown !== undefined) window.clearInterval(countdown);
+    countdown = undefined;
+  };
   /** One reconnect attempt, in place. `sessionId` null forces the fresh path —
-   *  that is the whole of the "Reconnect fresh" escape below. */
-  const attempt = (useRecordedSession: boolean): Promise<RestoreCardResult> =>
-    reconnectSshPane(pane, profileId, useRecordedSession ? recordedSessionId : null, pane.sshRemote, async (argv, sessionId, ssh) => {
+   *  that is the whole of the "Reconnect fresh" escape below, which also ends the
+   *  recorded kept session first (#3980). A human attempt takes over from any
+   *  automatic run; an automatic one that is refused (a stopped machine, a missing
+   *  connection) ends the run, and the card keeps the reason. */
+  const attempt = (useRecordedSession: boolean, origin: SpawnOrigin = "human"): Promise<RestoreCardResult> => {
+    const keepId = pane.sshKeepId;
+    if (origin === "human") {
+      stopCountdown();
+      keepRetryOf(pane).humanReconnect();
+    }
+    if (!useRecordedSession && keepId && profileId) endKeptSession(profileId, keepId);
+    return reconnectSshPane(pane, profileId, useRecordedSession ? recordedSessionId : null, pane.sshRemote, async (argv, sessionId, ssh) => {
+      spawnOrigins.set(pane, origin);
       try {
         // In place, in the same pane: `respawnFresh` wipes the dead session's
         // output, clears this very card, and starts the new ssh client on the
@@ -2063,17 +1977,53 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
       // path (`handleWelcomeSubmit`) has always reaped here; both reconnect
       // paths now do too.
       reapIfExited(ws, pane);
+    }, { keepId: useRecordedSession ? keepId : null, auto: origin !== "human" }).then((result) => {
+      if (!result.ok && origin !== "human") keepRetryOf(pane).stop();
+      return result;
     });
+  };
+  const step = kept?.step ?? { kind: "none" as const };
+  let runAuto: ((action: () => Promise<RestoreCardResult>) => void) | null = null;
   const card = dormantCard({
-    action: "Reconnect",
+    action: step.kind === "wait" ? "Reconnect now" : "Reconnect",
     pendingLabel: "Connecting…",
     errorTitle: "Couldn't reconnect",
     title: pane.name,
-    body: "The SSH connection closed. Reconnect opens it again. Claude Code and pi resume their session, and so do Copilot and Codex once their session id is known; another agent starts a new conversation.",
+    body:
+      (kept && keptCardBody(kept.kind, step)) ??
+      "The SSH connection closed. Reconnect opens it again. Claude Code and pi resume their session, and so do Copilot and Codex once their session id is known; another agent starts a new conversation.",
     initial: initialError ? errorRestoreCardState(initialError) : undefined,
     onClick: () => attempt(true),
     secondary: sshFreshEscape(profileId, recordedSessionId, () => attempt(false)),
+    onReady: (run) => (runAuto = run),
   });
+  // The automatic run (#3980): one countdown line, one timer that repaints it and fires
+  // the attempt when it is due, and Stop retrying. The timer lives only while this card
+  // is on screen: a reconnect, a dismiss or a close removes the card and the next tick
+  // clears it.
+  if (step.kind === "wait") {
+    const line = document.createElement("div");
+    line.className = "dormant-body dormant-countdown";
+    const stopBtn = quietCardButton("Stop retrying", "Stop the automatic attempts — the agent keeps running on the machine");
+    const tick = (): void => {
+      if (!card.isConnected || pane.isDisposed) return stopCountdown();
+      const now = Date.now();
+      line.textContent = countdownText(step, now);
+      if (now >= step.dueAt) {
+        stopCountdown();
+        runAuto?.(() => attempt(true, "retry"));
+      }
+    };
+    stopBtn.addEventListener("click", () => {
+      keepRetryOf(pane).stop();
+      stopCountdown();
+      line.textContent = "Automatic attempts stopped. The agent keeps running on the machine; Reconnect attaches to it.";
+      stopBtn.remove();
+    });
+    card.append(line, stopBtn);
+    countdown = window.setInterval(tick, KEEP_COUNTDOWN_MS);
+    window.setTimeout(tick, 0); // paint the first line at once
+  }
   // A pane the human would rather just read (or close) shouldn't have to keep a
   // card over it. Dismiss removes the OFFER, not the pane — the scrollback,
   // which is the thing worth keeping, is untouched either way, and closing the
@@ -2088,20 +2038,6 @@ function mountSshReconnectCard(ws: Workspace, pane: Pane, initialError?: string)
   dismissBtn.addEventListener("click", () => dismiss());
   card.appendChild(dismissBtn);
   dismiss = pane.showReconnectCard(card);
-}
-
-/** A secondary card button that is NOT a recommendation. `addDormantCardAction`
- *  is the #440 "we found your last session" button and carries its green
- *  recommended-action accent; Dismiss and "Reconnect fresh" both sit beside a
- *  primary Reconnect that IS the recommended click, so they get a quiet tone
- *  instead of competing with it. */
-function quietCardButton(label: string, tooltip: string): HTMLButtonElement {
-  const btn = document.createElement("button");
-  btn.className = "dormant-btn dormant-btn-quiet";
-  btn.type = "button";
-  btn.textContent = label;
-  btn.title = tooltip;
-  return btn;
 }
 
 /** The "Reconnect fresh" escape, as the card's SECOND state-machine-driven
@@ -2880,6 +2816,8 @@ void (async () => {
 
   // Boot rebuild done: from here every pane open/close re-renders + re-persists.
   booting = false;
+  // Restored kept panes in the tab now on screen make their one attach (#3980).
+  fireRestoredAttempts();
   // The restore above ran entirely under the `booting` guard, so `onGridChanged`
   // never fired for any of it — one sweep here is what records the pane names
   // of a restored session (#2116). After this, the hook covers everything.

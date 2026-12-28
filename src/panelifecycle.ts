@@ -96,6 +96,7 @@ export class PaneLifecycle {
     this.pane.sshProfileId = opts.ssh?.profileId ?? null;
     this.pane.sshDefaultCli = opts.ssh?.defaultCli ?? null;
     this.pane.sshRemote = opts.ssh?.remote ?? null;
+    this.pane.sshKeepId = opts.ssh?.keepId ?? null; // the kept session, when there is one (#3980)
     seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
     this.pane.setName(opts.name ?? "shell");
     this.pane.views.syncTransferBtn(); // the file transfer button is for SSH panes (#3962)
@@ -245,6 +246,8 @@ export class PaneLifecycle {
    *  fresh-session backstop (`respawnFresh`) can reuse it without re-opening the
    *  terminal (#194 BUG-1). */
   private async attachPty(opts: PaneOptions): Promise<void> {
+    // The keep report is per spawn (#3980): the process about to start has said nothing.
+    this.pane.sshKeepReport = null;
     try {
       await ensureOutputRouter();
       const cols = Number.isFinite(this.pane.term.cols) && this.pane.term.cols > 1 ? this.pane.term.cols : 80;
@@ -464,6 +467,7 @@ export class PaneLifecycle {
       this.pane.sshProfileId = opts.ssh.profileId;
       this.pane.sshDefaultCli = opts.ssh.defaultCli ?? null;
       this.pane.sshRemote = opts.ssh.remote ?? null;
+      this.pane.sshKeepId = opts.ssh.keepId ?? null;
       seedRemoteCwd(this.pane, opts.ssh.remote);
     }
     // #887 S4: this pane is coming back to life, so any floating Reconnect card

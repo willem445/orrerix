@@ -22,6 +22,9 @@ import { voiceController, type VoiceTargetPane, type VoicePhase } from "./voicec
 import { pathTail, type ShellKind } from "./panesetup";
 import type { SshRemoteLaunch } from "./remoteagent";
 import { noteRemotePaneGone, reportRemoteCwd } from "./remotecwd";
+import { KEEP_REPORT_OSC, parseKeepReport, type KeepReport } from "./tmuxkeep.ts";
+import { endKeptSession, noteKeepReport } from "./tmuxend";
+import { showToast } from "./toast";
 import { FONT, TERM_METRICS, TERMINAL_THEME } from "./theme";
 import { createOrderedWriter } from "./ptywrite";
 import { recordedForkOf } from "./forklineage.ts";
@@ -277,8 +280,11 @@ export interface PaneOptions {
    *  the callers that already hold the profile, because the store read that resolves it
    *  is async and the header mark is drawn synchronously. Optional and nullable: a
    *  profile with no default CLI is a plain remote shell, and a caller that cannot cheaply
-   *  supply it degrades to the neutral badge rather than to a wrong one (#992 review B1). */
-  ssh?: { profileId: string; defaultCli?: string | null; remote?: SshRemoteLaunch | null };
+   *  supply it degrades to the neutral badge rather than to a wrong one (#992 review B1).
+   *
+   *  `keepId` is the kept tmux session the launch runs in (#3980), or absent when the
+   *  launch is not kept. */
+  ssh?: { profileId: string; defaultCli?: string | null; remote?: SshRemoteLaunch | null; keepId?: string | null };
   /** Recorded resumable agent session id (#194): so a restored Agent pane can
    *  `--resume <id>` back into its prior context (resuming into an idle TUI
    *  costs nothing until a prompt is sent). Set by the launcher for
@@ -467,6 +473,18 @@ export class Pane implements VoiceTargetPane {
   sshDefaultCli: string | null = null;
   /** What a Run on launch ran on the far host (#3951), kept for the saved record. */
   sshRemote: SshRemoteLaunch | null = null;
+  /** The kept tmux session this SSH pane runs in (#3980), or null. Set only by this app,
+   *  from a launch it composed: it is what an explicit close ends, and it is never read
+   *  from the machine. */
+  sshKeepId: string | null = null;
+  /** The last keep report the CURRENT spawn printed (#3980), or null. Cleared at every
+   *  spawn, so a report from the process before can never allow attempts for a process
+   *  that never reported. Untrusted: any program on the machine can print one. */
+  sshKeepReport: KeepReport | null = null;
+  /** A notice to show if the next keep report says a NEW session was created (#3980): set
+   *  by a human Reconnect of a CLI whose conversation cannot be resumed, so the notice is
+   *  shown only when the kept session was gone and a new agent really started. */
+  keepNoticeOnNew: string | null = null;
   /** Where this SSH pane is on the REMOTE machine, as a POSIX path (#3953). Never a local path. */
   remoteCwd: string | null = null;
   /** Standalone pane's channel-scoped identity (#271 W3 addendum). Set at
@@ -888,6 +906,13 @@ export class Pane implements VoiceTargetPane {
     // payload is the raw path; consume it and refresh the toolbar.
     this.term.parser.registerOscHandler(7, (payload) => {
       this.onCwdReported(payload);
+      return true;
+    });
+    // The keep report (#3980): how a kept launch entered tmux, printed once by the
+    // launch script before tmux starts. Consumed either way, so a stray payload is
+    // never drawn as text.
+    this.term.parser.registerOscHandler(KEEP_REPORT_OSC, (payload) => {
+      this.onKeepReport(payload);
       return true;
     });
 
@@ -1334,6 +1359,27 @@ export class Pane implements VoiceTargetPane {
 
   // Delegated to PaneLifecycle (panelifecycle.ts), which carries the doc (#3498 F1).
   start(opts: PaneOptions = {}, takeFocus = true): Promise<void> { return this.lifecycle.start(opts, takeFocus); }
+
+  /** Record a keep report from the current spawn (#3980). Only an SSH pane reads one.
+   *  A launch that ran without tmux says so once per machine per app run. */
+  private onKeepReport(payload: string): void {
+    if (!this.isSshPane) return;
+    const report = parseKeepReport(payload);
+    if (report === null) return;
+    this.sshKeepReport = report;
+    if (this.sshProfileId !== null) noteKeepReport(this.sshProfileId, report);
+    const notice = this.keepNoticeOnNew;
+    this.keepNoticeOnNew = null;
+    if (notice !== null && report === "tmux-new") showToast(notice, "info");
+  }
+
+  /** The kept tmux session this pane runs in and its machine, or null (#3980). Read off
+   *  the ids this app set: the live fields, or a dormant pane's record. */
+  get keptSession(): { machine: string; id: string } | null {
+    const id = this.sshKeepId ?? this.dormantRecord?.sshKeepId ?? null;
+    const machine = this.sshProfileId ?? this.dormantRecord?.sshProfileId ?? null;
+    return id !== null && machine !== null ? { machine, id } : null;
+  }
 
   /** True when this pane's process is a local ssh client (#887 S3) — the one
    *  fact every local-filesystem suppression in this file reads. */
@@ -2782,6 +2828,13 @@ export class Pane implements VoiceTargetPane {
     if (this.disposed) return;
     this.disposed = true;
     if (this.isSshPane) noteRemotePaneGone(); // let the machine's probe session go (#3953)
+    // An explicit close ends the kept remote session (#3980). `killBackend` is false
+    // only when the process already ended on its own, and app exit never reaches
+    // `dispose`, so a quit leaves the agent running. Read off the ids this app set (a
+    // dormant pane holds them in its record), never off the report. Fire-and-forget:
+    // `endKeptSession` never throws and a failure is a toast.
+    const kept = this.keptSession;
+    if (killBackend && kept !== null) endKeptSession(kept.machine, kept.id);
     this.resizeObs.disconnect();
     this.headerObs.disconnect(); // #2191 header-overflow observer
     this.closeOverflowMenu(); // drops its document-level click-away listener

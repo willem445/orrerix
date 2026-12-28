@@ -21,6 +21,7 @@ import { argvToText, textToArgv, unfilledPlaceholders } from "./machinepowertext
 import { CUSTOM_PRESET_ID } from "./machinepresets.ts";
 import { sshDiscardedFieldError, sshLaunchParams, SSH_NO_CLIENT } from "./panesetup.ts";
 import { sshTestArgv } from "./sshcommand.ts";
+import { KEEPALIVE_HINT, KEEP_SESSIONS_DEFAULT, keepSessionsOn } from "./tmuxkeep.ts";
 import {
   DEFAULT_REMOTE_SHELL,
   MAX_IDLE_STOP_MINUTES,
@@ -61,7 +62,12 @@ export interface MachineDraft {
   resolveHost: string;
   /** Minutes, as typed. Blank = never stop it on idle. */
   idleStopMinutes: string;
+  /** Keep agents running when the connection drops (#3980): the checkbox, as shown. */
+  keepSessions: boolean;
 }
+
+/** The draft fields the form shows as text inputs or selects. */
+export type MachineTextField = Exclude<keyof MachineDraft, "keepSessions">;
 
 /** Every key of `MachineDraft`, in form order. The pristine predicate and the
  *  tests iterate THIS list, and a test pins it equal to the keys of an empty
@@ -83,7 +89,13 @@ export const MACHINE_DRAFT_FIELDS: readonly (keyof MachineDraft)[] = [
   "powerStatus",
   "resolveHost",
   "idleStopMinutes",
+  "keepSessions",
 ];
+
+/** The fields of `MACHINE_DRAFT_FIELDS` that are text: every one but the checkbox. */
+export const MACHINE_TEXT_FIELDS: readonly MachineTextField[] = MACHINE_DRAFT_FIELDS.filter(
+  (k): k is MachineTextField => k !== "keepSessions"
+);
 
 /** The draft of a machine that does not exist yet. */
 export function emptyMachineDraft(): MachineDraft {
@@ -104,6 +116,7 @@ export function emptyMachineDraft(): MachineDraft {
     powerStatus: "",
     resolveHost: "",
     idleStopMinutes: "",
+    keepSessions: KEEP_SESSIONS_DEFAULT,
   };
 }
 
@@ -126,7 +139,15 @@ export function machineDraftFromProfile(p: SshProfile): MachineDraft {
     powerStatus: argvToText(p.powerStatus ?? []),
     resolveHost: argvToText(p.resolveHost ?? []),
     idleStopMinutes: p.idleStopMinutes === undefined ? "" : String(p.idleStopMinutes),
+    keepSessions: keepSessionsOn(p),
   };
+}
+
+/** The keepalive hint for the form, or "" (#3980). Shown when the keep switch is on, the
+ *  machine is POSIX and no keepalive is set: a dropped link is noticed by ssh's own
+ *  keepalive, and the profile adds nothing to the command line the human did not set. */
+export function keepaliveHint(draft: MachineDraft): string {
+  return draft.keepSessions && draft.remoteShell === "posix" && draft.keepaliveSeconds.trim() === "" ? KEEPALIVE_HINT : "";
 }
 
 /** Whether `draft` says what `seed` says, in every field. Compared as typed:
@@ -305,6 +326,9 @@ export function machineFromDraft(id: string, draft: MachineDraft): MachineFromDr
     ...power.fields,
     ...(preset && preset !== CUSTOM_PRESET_ID && Object.keys(power.fields).length ? { powerPreset: preset } : {}),
     ...(idleStop !== null ? { idleStopMinutes: idleStop } : {}),
+    // #3980: written only when the box differs from the default, so a machine whose owner
+    // never changed it follows a change of default.
+    ...(draft.keepSessions !== KEEP_SESSIONS_DEFAULT ? { keepSessions: draft.keepSessions } : {}),
   };
   const kept = normalizeSshProfile(raw);
   if (!kept) return { ok: false, error: "That machine could not be saved. Check the name and destination.", field: "name" };

@@ -11,6 +11,8 @@
 // substitute a local fake-ssh stub, the same seam src-tauri/tests/ uses for
 // fake agent CLIs.
 
+import { KEEP_ARGV0, KEEP_SCRIPT, keepScriptArgs, type KeepLaunch } from "./tmuxkeep.ts";
+
 /** The remote's default shell, as the user DECLARES it — never detected.
  *  Detecting a remote shell from here would mean probing the remote host
  *  before we can even build the connect command; the field exists so the
@@ -48,6 +50,10 @@ export interface SshCommandParams {
    *  plain login shell: ssh allocates its own tty, no `-t`, no trailing
    *  `--`/command. */
   remoteCommand?: string[];
+  /** A kept launch (#3980): the remote command runs inside the named tmux session (see
+   *  `src/tmuxkeep.ts`). Read by the POSIX builder only, and only with a remote command.
+   *  Absent means the command line is byte-for-byte what it was before this field. */
+  keep?: KeepLaunch;
 }
 
 /** Escapes one token for a POSIX remote shell: wrap in single quotes, and
@@ -166,10 +172,27 @@ function cmdQuoteCwd(token: string): string {
  *  The cost, accepted because `-t` is already forced and a TUI is expected: an
  *  interactive login shell can print MOTD/banner/rc chatter before the TUI
  *  paints. Documented in docs/features/ssh-panes.md. */
-function buildPosixRemoteCommand(remoteCwd: string | undefined, remoteCommand: string[]): string {
+function buildPosixRemoteCommand(remoteCwd: string | undefined, remoteCommand: string[], keep?: KeepLaunch): string {
   const cmd = remoteCommand.map(posixQuote).join(" ");
-  const core = remoteCwd ? `cd ${posixQuote(remoteCwd)} && exec ${cmd}` : `exec ${cmd}`;
+  const core = keep
+    ? keptCore(remoteCwd, remoteCommand, keep)
+    : remoteCwd
+      ? `cd ${posixQuote(remoteCwd)} && exec ${cmd}`
+      : `exec ${cmd}`;
   return `exec "$SHELL" -l -i -c ${posixQuote(core)}`;
+}
+
+/** The core of a kept launch (#3980): `exec sh -c '<KEEP_SCRIPT>' orrerix-keep <args…>`.
+ *
+ *  The login shell above still supplies `PATH` (for `tmux` and for the CLI), and `sh`
+ *  runs the script, so the account's own shell (zsh, fish) parses only this one line of
+ *  quoted words and never the script. `KEEP_SCRIPT` is a constant with no single quote,
+ *  and every value — the session id, the folder, the mode and each CLI word — is a
+ *  positional parameter quoted by `posixQuote`. The `cd` moves into the script, which
+ *  does it on every path that runs the CLI. */
+function keptCore(remoteCwd: string | undefined, remoteCommand: string[], keep: KeepLaunch): string {
+  const args = keepScriptArgs(keep, remoteCwd || undefined, remoteCommand).map(posixQuote).join(" ");
+  return `exec sh -c ${posixQuote(KEEP_SCRIPT)} ${KEEP_ARGV0} ${args}`;
 }
 
 /** Builds the cmd.exe-targeted remote command string.
@@ -209,11 +232,17 @@ function buildCmdRemoteCommand(remoteCwd: string | undefined, remoteCommand: str
   return `cd /d ${cmdQuoteCwd(cwd)} && ${cmd}`;
 }
 
-function buildRemoteCommand(remoteShell: RemoteShell, remoteCwd: string | undefined, remoteCommand: string[]): string {
+function buildRemoteCommand(
+  remoteShell: RemoteShell,
+  remoteCwd: string | undefined,
+  remoteCommand: string[],
+  keep?: KeepLaunch
+): string {
   switch (remoteShell) {
     case "posix":
-      return buildPosixRemoteCommand(remoteCwd, remoteCommand);
+      return buildPosixRemoteCommand(remoteCwd, remoteCommand, keep);
     case "cmd":
+      // `keep` is ignored: a cmd.exe machine has no tmux (#3980).
       return buildCmdRemoteCommand(remoteCwd, remoteCommand);
     default: {
       // remoteShell is typed as RemoteShell (two members) but this value can
@@ -279,7 +308,7 @@ export function buildSshArgv(program: string, params: SshCommandParams): string[
 
   if (hasRemoteCommand) {
     argv.push("--");
-    argv.push(buildRemoteCommand(params.remoteShell, params.remoteCwd, params.remoteCommand!));
+    argv.push(buildRemoteCommand(params.remoteShell, params.remoteCwd, params.remoteCommand!, params.keep));
   }
 
   return argv;
@@ -304,7 +333,7 @@ export const SSH_TEST_OPTIONS: readonly string[] = ["-T", "-o", "BatchMode=yes",
  *  a login shell: it proves the network path, the host key and the login, and
  *  nothing else. `remoteCwd` and `remoteCommand` are ignored for that reason. */
 export function sshTestArgv(program: string, params: SshCommandParams): string[] {
-  const argv = buildSshArgv(program, { ...params, remoteCwd: undefined, remoteCommand: undefined });
+  const argv = buildSshArgv(program, { ...params, remoteCwd: undefined, remoteCommand: undefined, keep: undefined });
   return [argv[0], ...SSH_TEST_OPTIONS, ...argv.slice(1), "--", "exit 0"];
 }
 
@@ -314,7 +343,7 @@ export function sshTestArgv(program: string, params: SshCommandParams): string[]
  *  prompt in front, and `--` plus its own fixed command after, so this list holds no
  *  `-t`, no `--` and no command. `remoteShell` does not matter here: nothing is quoted. */
 export function sshProbeArgs(params: SshCommandParams): string[] {
-  return buildSshArgv("ssh", { ...params, remoteCwd: undefined, remoteCommand: undefined }).slice(1);
+  return buildSshArgv("ssh", { ...params, remoteCwd: undefined, remoteCommand: undefined, keep: undefined }).slice(1);
 }
 
 /** Whether a remote command line is being freshly minted or resumed —

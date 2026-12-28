@@ -146,6 +146,9 @@ export type RestoreAction =
       sessionId: string | null;
       /** What a Run on launch ran there (#3951), or null for a pane without one. */
       remote: NonNullable<PersistedPane["sshRemote"]> | null;
+      /** The kept tmux session the pane runs in (#3980), or null. A restored pane with
+       *  one attaches to it once by itself when it is first on screen. */
+      keepId: string | null;
     }
   | {
       // A file-explorer pane (#214), back at its recorded root. Nothing to spawn
@@ -258,6 +261,7 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
         profileId: pane.sshProfileId,
         sessionId: pane.sessionId,
         remote: pane.sshRemote ?? null,
+        keepId: pane.sshKeepId ?? null,
       };
     case "files":
       // Pure content: no process, no credits, no session — it just comes back at

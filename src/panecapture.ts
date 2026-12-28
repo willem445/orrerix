@@ -72,6 +72,8 @@ export function capturePane(pane: Pane): PersistedPane | null {
     sshProfileId: kind === "ssh" ? pane.sshProfileId : null,
     // #3951: what a Run on launch ran there, so Reconnect rebuilds the same line.
     ...(kind === "ssh" && pane.sshRemote ? { sshRemote: pane.sshRemote } : {}),
+    // #3980: the kept session, so a restore attaches to it and a close ends it.
+    ...(kind === "ssh" && pane.sshKeepId ? { sshKeepId: pane.sshKeepId } : {}),
     // The human's watch (#3319). Deliberately NOT gated on `kind`, unlike
     // every field above it: those are per-kind launch inputs that would be
     // meaningless or actively wrong on another kind's record, and this is a

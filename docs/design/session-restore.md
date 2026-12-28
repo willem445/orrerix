@@ -891,7 +891,7 @@ actually controls.
 **Feedback and the error state are one component, not two.** `restorecard.ts`
 (new) is a small, DOM-free state machine — `idle --click--> pending`,
 `pending --fail--> error`, `error --click--> pending` (retry), `* --settle-->
-idle` — unit-tested in `test/restorecard.test.ts`. `main.ts`'s `dormantCard`
+idle` — unit-tested in `test/restorecard.test.ts`. `dormantcard.ts`'s `dormantCard`
 wires it to the actual card DOM:
 
 - A click is acknowledged **immediately**: the button disables and a spinner

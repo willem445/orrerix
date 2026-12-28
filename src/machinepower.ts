@@ -24,6 +24,7 @@ import {
   IDLE_GRACE_MS,
   IdleTracker,
   commandSucceeded,
+  idleWarningText,
   runIdleStop,
   describeCommandFailure,
   normalizeStatus,
@@ -31,6 +32,7 @@ import {
   stageText,
   type MachineCommandResult,
   type MachineStatus,
+  type PrepareOptions,
   type PrepareResult,
   type PrepareStage,
 } from "./machinepowermodel";
@@ -59,6 +61,9 @@ export interface PaneOnMachine {
   isDormant: boolean;
   exited: boolean;
   ptyId: number | null;
+  /** The kept tmux session the pane runs in, and its machine, or null (#3980). Read from
+   *  the ids this app set, so a dormant pane counts too. */
+  keptSession: { machine: string; id: string } | null;
 }
 
 let allPanes: () => readonly PaneOnMachine[] = () => [];
@@ -66,6 +71,13 @@ let allPanes: () => readonly PaneOnMachine[] = () => [];
 /** How many live panes are open on a machine, across every tab. */
 export function livePanesOnMachine(machineId: string): number {
   return allPanes().filter((p) => p.sshProfile === machineId && !p.isDormant && !p.exited && p.ptyId !== null).length;
+}
+
+/** How many panes may have a kept agent session on a machine (#3980), connected or not.
+ *  A detached session does not hold the machine up (it is not a connected pane), so the
+ *  idle warning and the Stop question name this count instead of staying silent. */
+export function keptSessionsOnMachine(machineId: string): number {
+  return allPanes().filter((p) => p.keptSession?.machine === machineId).length;
 }
 
 /** Launches and Reconnects in flight per machine. They have no pane yet while they start
@@ -190,7 +202,11 @@ export interface PrepareUi {
 /** Get `machine` ready for a launch (see `prepareMachine`), showing progress in a toast
  *  that carries a Cancel button. A machine with no power config returns at once and shows
  *  nothing. The caller shows a refusal: this clears its own toast on every ending. */
-export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi = {}): Promise<PrepareResult> {
+export async function prepareMachineForLaunch(
+  machine: SshProfile,
+  ui: PrepareUi = {},
+  opts: PrepareOptions = {}
+): Promise<PrepareResult> {
   resetProbe(machine.id); // a launch is a human acting on this machine (#3953)
   if (!machine.powerStatus && !machine.resolveHost) return { ok: true, machine, started: false };
   let cancelled = false;
@@ -230,7 +246,7 @@ export async function prepareMachineForLaunch(machine: SshProfile, ui: PrepareUi
       },
       progress,
       isCancelled,
-    });
+    }, undefined, opts);
     if (result.ok && result.host) resolvedHosts.set(machine.id, { host: result.host, resolvedAt: Date.now() });
     if (!result.ok) invalidateResolvedHost(machine.id);
     return result;
@@ -257,7 +273,7 @@ const WARN_OWNER = "idle-warning";
 
 /** Machines whose warning is on screen, by id. ONE toast lists them all: the toast is a
  *  single slot, so a toast per machine would replace its neighbour. */
-const warned = new Map<string, { name: string; minutes: number }>();
+const warned = new Map<string, { id: string; name: string; minutes: number }>();
 
 function dropWarned(id: string): void {
   if (warned.delete(id) && warned.size === 0) hideToast(WARN_OWNER);
@@ -265,9 +281,9 @@ function dropWarned(id: string): void {
 
 function showWarning(graceMs: number): void {
   if (warned.size === 0) return;
-  const list = [...warned.values()].map((w) => `${w.name} (${w.minutes} min)`).join(", ");
+  const entries = [...warned.values()].map((w) => ({ name: w.name, minutes: w.minutes, kept: keptSessionsOnMachine(w.id) }));
   showToast(
-    `No open panes on ${list}. Stopping in ${Math.round(graceMs / 1000)} seconds.`,
+    idleWarningText(entries, graceMs),
     "info",
     {
       label: "Keep running",
@@ -305,7 +321,7 @@ async function idleTick(): Promise<void> {
       const p = store.profiles.find((m) => m.id === action.id);
       if (!p) continue;
       if (action.kind === "warn") {
-        warned.set(p.id, { name: p.name, minutes: action.minutes });
+        warned.set(p.id, { id: p.id, name: p.name, minutes: action.minutes });
         graceMs = action.graceMs;
       }
     }
@@ -320,7 +336,7 @@ async function idleTick(): Promise<void> {
       // dismissed it. Warn again and give one more grace instead of stopping.
       if (!warningUp) {
         tracker.rewarn(p.id, Date.now());
-        warned.set(p.id, { name: p.name, minutes: p.idleStopMinutes ?? 0 });
+        warned.set(p.id, { id: p.id, name: p.name, minutes: p.idleStopMinutes ?? 0 });
         showWarning(IDLE_GRACE_MS);
         continue;
       }

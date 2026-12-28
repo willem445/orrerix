@@ -1213,3 +1213,35 @@ test("hasPowerConfig sees every power field", () => {
     assert.equal(hasPowerConfig(fullProfile({ [key]: ["x"] })), true, key);
   }
 });
+
+// ---------- #3980: the keep switch ----------
+
+test("#3980 a profile without keepSessions decodes equal to one from before the field", () => {
+  const before = fullProfile();
+  const decoded = decodeOne(encodeSshProfiles(store(before)));
+  assert.deepEqual(decoded, before);
+  assert.equal("keepSessions" in decoded, false, "absent stays absent: the default decides");
+});
+
+test("#3980 false and true round-trip", () => {
+  for (const v of [false, true]) {
+    const p = fullProfile({ keepSessions: v });
+    assert.equal(decodeOne(encodeSshProfiles(store(p))).keepSessions, v);
+    assert.deepEqual(decodeSshProfiles(encodeSshProfiles(store(p))), store(p));
+  }
+});
+
+test("#3980 a non-boolean reads as absent", () => {
+  for (const bad of ['"yes"', "1", "0", "null", '"false"', "{}"]) {
+    const raw = `{"schemaVersion":1,"profiles":[{"id":"p1","name":"n","destination":"h","keepSessions":${bad}}]}`;
+    assert.equal("keepSessions" in decodeOne(raw), false, bad);
+  }
+  assert.equal(decodeOne(`{"schemaVersion":1,"profiles":[{"id":"p1","name":"n","destination":"h","keepSessions":false}]}`).keepSessions, false, "the control");
+});
+
+test("#3980 the launcher's carry-over keeps the stored switch and never revives a stale one", () => {
+  const stored = fullProfile({ keepSessions: false });
+  const typed = fullProfile({ port: 2200 }); // the launcher's SSH form shows no keep box
+  assert.equal(withPowerFrom(typed, stored).keepSessions, false, "a save from the form must not drop it");
+  assert.equal("keepSessions" in withPowerFrom(fullProfile({ keepSessions: false }), fullProfile()), false, "the stored copy decides");
+});

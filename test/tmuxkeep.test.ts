@@ -631,14 +631,14 @@ test("sh + stubs: a session with no history is attached without a replay", { ski
   assert.ok(r.stdout.includes("\x1b[3J"), "the clear still happens");
 });
 
-test("real tmux under script(1): words ending in ';' and a #( folder reach the CLI exactly, and run nothing", { skip: !SCRIPT }, () => {
+test("real tmux under script(1): words ending in ';', format-looking words and a #( folder reach the CLI exactly, and run nothing", { skip: !SCRIPT }, () => {
   const root = mkdtempSync(path.join(os.tmpdir(), "orrerix-keep-split-"));
   SCRATCH.push(root);
   const folder = path.join(root, "x#(touch pwned)y##z");
   mkdirSync(folder);
   writeFileSync(path.join(root, "fakecli"), `#!/bin/sh\npwd > "${root}/pwd"\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${root}/args"\nexit 0\n`);
   chmodSync(path.join(root, "fakecli"), 0o755);
-  const words = ["a;", "b\\;", ";", "run-shell", "touch pwned"];
+  const words = ["a;", "b\\;", ";", "run-shell", "touch pwned", "#(touch pwned)", "#{pane_id}", "##"];
   const argv = buildSshArgv("ssh", {
     destination: "h",
     remoteShell: "posix",

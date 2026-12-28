@@ -10,6 +10,7 @@ import {
   isPasteKey,
   isCopyKey,
   isConditionalCopyKey,
+  isImagePasteKey,
   keyDisposition,
   selectionIsLive,
   type PasteKeyEvent,
@@ -111,7 +112,10 @@ test("keyDisposition: an unrelated key is 'pass'", () => {
 // call and MUST produce the exact same disposition — there is no branch
 // left anywhere for the two to diverge on. The bug this exists to catch:
 // copy appearing to work in one pane kind and not another despite there
-// being no pane-kind-aware code in this module or in panecompose.ts's wiring.
+// being no pane-kind-aware code in this module or in panecompose.ts's copy and
+// text-paste wiring. (The one pane-kind branch in that handler is the remote
+// Alt+V image paste, #3979, decided by remotepastemodel.ts BEFORE this
+// function and pinned below: it never changes what this function answers.)
 
 interface PaneLikeInput {
   label: string;
@@ -216,4 +220,32 @@ test("#3595: a zero-row viewport shows nothing, so even a selection spanning it 
   // Control: the same range on the real 24-row screen IS live, so the `false`
   // above comes from the empty viewport, not from the range.
   assert.equal(selectionIsLive("x", range(900, 0, 1100, 4), SCREEN), true);
+});
+
+// ---------- #3979: Alt+V, the image-paste key ----------
+
+test("#3979: Alt+V is the image-paste key", () => {
+  assert.equal(isImagePasteKey(key({ altKey: true, code: "KeyV" })), true);
+});
+
+test("#3979: Ctrl+Alt+V (AltGr+V types a character), Alt+Shift+V and plain V are not", () => {
+  assert.equal(isImagePasteKey(key({ ctrlKey: true, altKey: true, code: "KeyV" })), false);
+  assert.equal(isImagePasteKey(key({ altKey: true, shiftKey: true, code: "KeyV" })), false);
+  assert.equal(isImagePasteKey(key({ code: "KeyV" })), false);
+  assert.equal(isImagePasteKey(key({ ctrlKey: true, code: "KeyV" })), false, "Ctrl+V is the text paste key");
+  assert.equal(isImagePasteKey(key({ altKey: true, code: "KeyS" })), false, "another Alt key");
+});
+
+test("#3979: keyDisposition still passes Alt+V, for every setting, selection and pane kind", () => {
+  // The remote decision sits beside keyDisposition, never inside it: a local
+  // pane must keep handing Alt+V to its CLI, which reads the local clipboard.
+  const altV = key({ altKey: true, code: "KeyV" });
+  for (const plain of [true, false]) {
+    for (const sel of [true, false]) {
+      const dispositions = PANE_KINDS.map(() => keyDisposition(altV, plain, sel));
+      assert.deepEqual(dispositions, ["pass", "pass"], `plain=${plain} sel=${sel}`);
+    }
+  }
+  // Control: the same loop sees a paste when the key is one.
+  assert.equal(keyDisposition(key({ ctrlKey: true, shiftKey: true, code: "KeyV" }), false, false), "paste");
 });

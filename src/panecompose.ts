@@ -1,17 +1,22 @@
 // The pane's clipboard paths and voice surface, split out of pane.ts (#3498
-// F1): the OSC 52 copy + clipboard key handling (#65, #370, #402), and the
+// F1): the OSC 52 copy + clipboard key handling (#65, #370, #402), the entry
+// points of image paste into a remote agent pane (#3979), and the
 // voice-prompt indicator (#58). The module keeps the name it had when it also
 // held a compose strip.
 //
 // A satellite of `Pane`: it owns this cluster's DOM and state and reads the rest
 // of the pane through `pane`. DOM glue, hand-validated like pane.ts itself; the
-// pure decisions it calls live in pasteflow.ts and clipboard.ts.
-// Design notes: docs/design/clipboard.md, docs/design/voice.md; layout
+// pure decisions it calls live in pasteflow.ts, remotepastemodel.ts and
+// clipboard.ts. Design notes: docs/design/clipboard.md,
+// docs/design/remote-image-paste.md, docs/design/voice.md; layout
 // conventions: docs/design/module-layout.md.
 
 import type { VoicePhase } from "./voicecontrol";
 import { parseOsc52, writeClipboard, readClipboard } from "./clipboard";
-import { keyDisposition, selectionIsLive } from "./pasteflow";
+import { isImagePasteKey, keyDisposition, selectionIsLive } from "./pasteflow";
+import { remoteImagePasteApplies } from "./remotepastemodel";
+import { pasteFacts, runRemotePaste } from "./remotepaste";
+import { watchPaneForDrops } from "./remotepastedrop";
 import { getSettings } from "./settings";
 import { showToast } from "./toast";
 import { isAppShortcut } from "./shortcuts";
@@ -50,10 +55,18 @@ export class PaneCompose {
     // agent panes but not plain terminal panes) copies too, but ONLY with an
     // active selection — with none, it MUST fall through as the shell's
     // interrupt, unconditionally, since Ctrl+C is the terminal's actual ^C
-    // key. There is no pane-kind branch anywhere here: this handler and
-    // `keyDisposition` are identical for a plain terminal or an agent pane — see keyDisposition's own doc comment
+    // key. There is no pane-kind branch in the copy and text-paste paths:
+    // `keyDisposition` is identical for a plain terminal or an agent pane — see keyDisposition's own doc comment
     // (pasteflow.ts) for why a prior perceived divergence was never a
     // pane-kind difference in this code at all.
+    //
+    // The ONE pane-kind branch is Alt+V in a remote agent pane (#3979). The
+    // CLI there runs on another machine, so its own Alt+V reads that
+    // machine's clipboard, never the human's; Orrerix takes the key and
+    // uploads the local image instead. The decision is synchronous (it must
+    // be, to preventDefault) and reads only pane facts, never the clipboard,
+    // so the key is taken even when the clipboard holds no image — the run
+    // then says so in a toast. No keystroke is replayed to the PTY.
     //
     // preventDefault() on copy/paste is load-bearing, not decoration (#402
     // live-demo finding): returning `false` from attachCustomKeyEventHandler
@@ -66,6 +79,11 @@ export class PaneCompose {
     this.pane.term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       if (isAppShortcut(e)) return false;
+      if (isImagePasteKey(e) && remoteImagePasteApplies(pasteFacts(this.pane), "alt-v")) {
+        e.preventDefault();
+        void runRemotePaste(this.pane, "alt-v");
+        return false;
+      }
       const term = this.pane.term;
       const sel = term.getSelection();
       // Plain Ctrl+C copies only a VISIBLE selection (#3595): one scrolled off
@@ -113,6 +131,11 @@ export class PaneCompose {
       },
       true
     );
+
+    // A file dropped from Explorer on this terminal reaches the remote paste when this is an
+    // SSH pane (#3979). Registered for every pane: the drop listener asks the pane's facts at
+    // drop time, and a local pane answers no.
+    watchPaneForDrops(this.pane);
   }
 
   /** Copy `text` to the system clipboard, surfacing a toast if the write fails
@@ -128,7 +151,12 @@ export class PaneCompose {
    *  and the right-click menu all route here. Never fails silently — a genuine
    *  read failure (readClipboard exhausts its own fallback) surfaces a toast
    *  instead of the prior `.catch(() => {})`, which looked identical to a
-   *  keypress that simply did nothing. An empty clipboard is not a failure. */
+   *  keypress that simply did nothing. An empty clipboard is not a failure.
+   *
+   *  Text always wins. Only when the read succeeded with NO text, in an SSH
+   *  pane, does the paste try the clipboard image (#3979): a cell range copied
+   *  from a spreadsheet carries text and an image, and it must still paste as
+   *  text. That empty-text paste was a no-op before, so nothing is lost. */
   private async pasteFromClipboard(): Promise<void> {
     const res = await readClipboard();
     if (!res.ok) {
@@ -142,6 +170,8 @@ export class PaneCompose {
     if (res.text) {
       this.pane.markFirstInput(); // #440 B2-R: a clipboard paste IS human input, same as a keystroke
       this.pane.term.paste(res.text);
+    } else if (remoteImagePasteApplies(pasteFacts(this.pane), "paste-key")) {
+      void runRemotePaste(this.pane, "paste-key");
     }
   }
 

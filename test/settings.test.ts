@@ -13,7 +13,7 @@ import {
 } from "../src/settings.ts";
 
 test("round-trips a non-default value", () => {
-  const s: AppSettings = { pasteOnPlainCtrlV: false, unfocusedRenderThrottleMs: 250 };
+  const s: AppSettings = { pasteOnPlainCtrlV: false, unfocusedRenderThrottleMs: 250, remoteImagePaste: false };
   assert.deepEqual(decodeSettings(encodeSettings(s)), s);
 });
 
@@ -88,5 +88,35 @@ test("a non-numeric or non-finite unfocusedRenderThrottleMs falls back per-key",
       false,
       `raw ${raw} must not invalidate the sibling key`
     );
+  }
+});
+
+// ---------- remoteImagePaste (#3979) ----------
+
+test("remoteImagePaste defaults to on, so Alt+V in a remote agent pane pastes the local image", () => {
+  assert.equal(DEFAULT_SETTINGS.remoteImagePaste, true);
+});
+
+test("remoteImagePaste: false round-trips — it is the switch that gives Alt+V back to the CLI", () => {
+  const s: AppSettings = { ...DEFAULT_SETTINGS, remoteImagePaste: false };
+  assert.equal(decodeSettings(encodeSettings(s))?.remoteImagePaste, false);
+  // The written file names the key, so a human finds it to edit.
+  assert.match(encodeSettings(s), /"remoteImagePaste": false/);
+});
+
+test("an older settings file without remoteImagePaste reads the default, and keeps its own keys", () => {
+  const older = '{"pasteOnPlainCtrlV":false,"unfocusedRenderThrottleMs":250}';
+  assert.deepEqual(decodeSettings(older), {
+    pasteOnPlainCtrlV: false,
+    unfocusedRenderThrottleMs: 250,
+    remoteImagePaste: true,
+  });
+});
+
+test("a non-boolean remoteImagePaste reads the default without invalidating the siblings", () => {
+  for (const raw of ['"false"', "0", "null", "{}"]) {
+    const d = decodeSettings(`{"pasteOnPlainCtrlV":false,"remoteImagePaste":${raw}}`);
+    assert.equal(d?.remoteImagePaste, true, `raw ${raw} should fall back`);
+    assert.equal(d?.pasteOnPlainCtrlV, false, `raw ${raw} must not invalidate the sibling key`);
   }
 });

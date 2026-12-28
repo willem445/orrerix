@@ -9,6 +9,11 @@
 // sequence is silently dropped: the CLI prints "copied!" but the system
 // clipboard never changes (issue #65). We register a handler that parses the
 // payload and writes it to the clipboard.
+//
+// It also reads an IMAGE off the clipboard for image paste into a remote agent
+// pane (#3979, `readClipboardImage`; docs/design/remote-image-paste.md).
+
+import { pickClipboardImage } from "./remotepastemodel.ts";
 
 /** Max base64 length we'll accept in an OSC 52 payload before decoding — 1 MiB
  *  of base64 (~768 KiB of text). xterm's own OSC length limit only partially
@@ -110,4 +115,44 @@ export async function readClipboard(): Promise<{ ok: true; text: string } | { ok
   const text = ta.value;
   ta.remove();
   return ok ? { ok: true, text } : { ok: false };
+}
+
+/** What `readClipboardImage` found: an image (its type, the extension the backend names,
+ *  and the bytes as a Blob), no image (`unsupported` when an image of another type was
+ *  offered), or a read that failed. */
+export type ClipboardImage =
+  | { kind: "image"; mime: string; ext: string; blob: Blob }
+  | { kind: "none"; unsupported: boolean }
+  | { kind: "failed" };
+
+/** Read an image off the system clipboard with the async Clipboard API (#3979). Never
+ *  throws. PNG is preferred, then JPEG, GIF and WebP (`pickClipboardImage`); Chromium hands a
+ *  copied bitmap over as `image/png`. A webview without `clipboard.read()` answers "failed",
+ *  as does a denied read. A file copied in Explorer is not an image here: the Clipboard API
+ *  does not expose it, and a drop is the gesture for files.
+ *
+ *  No prompt in the packaged app: WebView2 asks the host for the clipboard-read permission,
+ *  and wry answers it with allow (`wry` 0.55, `webview2/mod.rs`, `PermissionRequested`). */
+export async function readClipboardImage(): Promise<ClipboardImage> {
+  const clip = typeof navigator === "undefined" ? undefined : navigator.clipboard;
+  if (!clip || typeof clip.read !== "function") return { kind: "failed" };
+  let items: ClipboardItems;
+  try {
+    items = await clip.read();
+  } catch {
+    return { kind: "failed" };
+  }
+  let unsupported = false;
+  for (const item of items) {
+    const pick = pickClipboardImage(item.types);
+    if (pick !== null) {
+      try {
+        return { kind: "image", mime: pick.mime, ext: pick.ext, blob: await item.getType(pick.mime) };
+      } catch {
+        return { kind: "failed" };
+      }
+    }
+    if (item.types.some((t) => t.startsWith("image/"))) unsupported = true;
+  }
+  return { kind: "none", unsupported };
 }

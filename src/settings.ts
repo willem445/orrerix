@@ -38,6 +38,14 @@ export interface AppSettings {
    *  with how expensive rendering is on your GPU/renderer. Setting it to `0`
    *  and relaunching is the A/B — see docs/design/pane-render-throttle.md. */
   unfocusedRenderThrottleMs: number;
+  /** Image paste into a remote agent pane (#3979). Defaults to true. On, Alt+V in a remote
+   *  agent pane uploads the image on THIS PC's clipboard and types its remote path, and the
+   *  paste key does the same in any SSH pane when the clipboard has an image and no text. Off
+   *  gives Alt+V back to the CLI (whose own Alt+V reads only the far machine's clipboard) and
+   *  stops the image fallback. Same shape and reason as `pasteOnPlainCtrlV`: a multiplexer
+   *  must not take a key from the program in the pane with no way back. See
+   *  docs/design/remote-image-paste.md. */
+  remoteImagePaste: boolean;
 }
 
 /** Upper bound on `unfocusedRenderThrottleMs`. A hand-edit of `10000` would
@@ -55,6 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // single source of truth for the shipped window; panethrottle.ts holds the
   // policy that consumes it and no copy of the number.
   unfocusedRenderThrottleMs: 100,
+  remoteImagePaste: true,
 };
 
 /** Serialize settings for `saveSettings`. Always writes every known key (no
@@ -66,6 +75,7 @@ export function encodeSettings(s: AppSettings): string {
     {
       pasteOnPlainCtrlV: s.pasteOnPlainCtrlV,
       unfocusedRenderThrottleMs: s.unfocusedRenderThrottleMs,
+      remoteImagePaste: s.remoteImagePaste,
     },
     null,
     2
@@ -92,6 +102,8 @@ export function decodeSettings(raw: string | null): AppSettings | null {
     pasteOnPlainCtrlV:
       typeof r.pasteOnPlainCtrlV === "boolean" ? r.pasteOnPlainCtrlV : DEFAULT_SETTINGS.pasteOnPlainCtrlV,
     unfocusedRenderThrottleMs: throttleMs(r.unfocusedRenderThrottleMs),
+    remoteImagePaste:
+      typeof r.remoteImagePaste === "boolean" ? r.remoteImagePaste : DEFAULT_SETTINGS.remoteImagePaste,
   };
 }
 

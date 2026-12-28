@@ -329,13 +329,18 @@ const OSC = (state: string): string => `\x1b]${KEEP_REPORT_OSC};orrerix-keep;${s
 const HOSTILE = ["a b", "$(touch pwned)", "`touch pwned`", ";", '"', "'", "*"];
 
 test("sh + stubs: hostile CLI words arrive exactly through tmux, and nothing is injected", { skip: !SH_AVAILABLE }, () => {
-  const stub = makeStub();
-  stub.set("version", "tmux 3.2a\n");
-  const r = runRemote(stub, keptCommand(["fakecli", ...HOSTILE]));
-  assert.equal(r.status, 0, r.stdout);
-  assert.ok(r.stdout.includes(OSC("tmux-new")), "the tmux path was taken");
-  assert.equal(stub.read("cli.args"), HOSTILE.map((w) => `${w}\n`).join(""), "every word arrives as one argument");
-  assert.ok(!existsSync(path.join(stub.work, "pwned")) && !existsSync(path.join(stub.dir, "pwned")), "no injection");
+  // Both create branches: a fresh server (the options go first) and a running one.
+  for (const running of [false, true]) {
+    const stub = makeStub();
+    stub.set("version", "tmux 3.2a\n");
+    if (running) stub.set("sessions", "work 1 1 1\n");
+    const r = runRemote(stub, keptCommand(["fakecli", ...HOSTILE]));
+    assert.equal(r.status, 0, r.stdout);
+    assert.ok(r.stdout.includes(OSC("tmux-new")), "the tmux path was taken");
+    assert.equal(stub.read("tmux.log").includes("[set]"), !running, "the branch under test was the one taken");
+    assert.equal(stub.read("cli.args"), HOSTILE.map((w) => `${w}\n`).join(""), `every word arrives as one argument (running=${running})`);
+    assert.ok(!existsSync(path.join(stub.work, "pwned")) && !existsSync(path.join(stub.dir, "pwned")), "no injection");
+  }
 });
 
 test("sh + stubs: a hostile folder is entered as one name, and nothing is injected", { skip: !SH_AVAILABLE }, () => {

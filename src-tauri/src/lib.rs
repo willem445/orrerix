@@ -45,6 +45,7 @@ mod sshfind; // the local ssh.exe lookup; `pty::find_ssh` re-exports it
 pub mod sshtest; // pub: the #3950 integration test drives `run_ssh_test` against a stand-in program
 pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser and a session against stand-in children
 pub mod remotexfer; // pub: the #3962 integration test drives the batch, the name checks and a job against stand-in children
+pub mod remotepaste; // pub: the #3979 integration test drives the name rules, the script and an upload against stand-in children
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
 pub mod treekill; // pub: the #3947 tree-teardown integration tests drive it on real process trees
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
@@ -142,6 +143,7 @@ pub fn run() {
         .manage(pty::PtyManager::default())
         .manage(remoteprobe::ProbeManager::default())
         .manage(remotexfer::XferRegistry::default())
+        .manage(remotepaste::PasteRegistry::default())
         .manage(voice::VoiceState::default())
         .manage(Arc::new(gitwatch::GitWatcher::new()))
         .manage(Arc::new(fileedit::SearchRegistry::default()))
@@ -203,6 +205,8 @@ pub fn run() {
             remotexfer::remote_xfer_start,
             remotexfer::remote_xfer_cancel,
             remotexfer::remote_xfer_home,
+            remotepaste::remote_paste_upload,
+            remotepaste::remote_paste_cancel,
             sessions::list_sessions,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,
@@ -331,6 +335,10 @@ pub fn run() {
                 // So do the file transfers of the remote file view (#3962).
                 if let Some(jobs) = window.app_handle().try_state::<remotexfer::XferRegistry>() {
                     jobs.cancel_all();
+                }
+                // And the image uploads of a remote agent pane (#3979).
+                if let Some(pastes) = window.app_handle().try_state::<remotepaste::PasteRegistry>() {
+                    pastes.cancel_all();
                 }
                 // Record a clean exit last, so a crash during teardown still
                 // leaves the sentinel for the next launch to report.

@@ -27,6 +27,8 @@ permissions = [
     "allow-remote-xfer-start",
     "allow-remote-xfer-cancel",
     "allow-remote-xfer-home",
+    "allow-remote-paste-upload",
+    "allow-remote-paste-cancel",
     "allow-load-board-prefs",
     "allow-save-board-prefs",
     "allow-load-session-log",

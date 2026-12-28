@@ -477,3 +477,24 @@ export function decodeTabs(raw: string | null): PersistedTabs | null {
       : 1; // no version → the pre-#194 v1 blob
   return { tabs, activeIndex, restorePref, schemaVersion };
 }
+
+/** Every kept remote session a saved layout names (#3980): the machine and the keep id of
+ *  each "ssh" leaf that has both, in the layout trees and the docks of every tab. A fresh
+ *  start that discards the snapshot for good ends these, so no agent keeps running on a
+ *  machine with no pane left to show or close it. */
+export function keptSessionsOf(state: PersistedTabs): { machine: string; id: string }[] {
+  const out: { machine: string; id: string }[] = [];
+  const visit = (p: PersistedPane): void => {
+    if (p.paneKind === "ssh" && p.sshProfileId && p.sshKeepId) out.push({ machine: p.sshProfileId, id: p.sshKeepId });
+  };
+  const walk = (node: PersistedLayoutNode | null | undefined): void => {
+    if (!node) return;
+    if (node.kind === "leaf") visit(node.pane);
+    else for (const child of node.children) walk(child);
+  };
+  for (const tab of state.tabs) {
+    walk(tab.layout);
+    for (const p of tab.docked ?? []) visit(p);
+  }
+  return out;
+}

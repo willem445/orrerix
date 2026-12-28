@@ -21,7 +21,7 @@ import type { SshRemoteLaunch } from "./remoteagent";
 import { prepareMachineForLaunch } from "./machinepower";
 import { resetProbe } from "./proberesets";
 import { flushPendingEnds } from "./tmuxend";
-import { mintKeepId } from "./tmuxkeep.ts";
+import { KEEP_REPORT_WAIT_MS, mintKeepId } from "./tmuxkeep.ts";
 import type { Pane } from "./pane";
 
 /** What a reconnect card shows: it worked, or why not. Same shape as main.ts's
@@ -176,7 +176,7 @@ async function reconnectSshPaneOnce(
     // session; an attach is the conversation that was running. So the notice waits for the
     // launch's report (`tmux-new`). Set before the spawn, read by the pane's report handler.
     pane.keepNoticeOnNew = null;
-    if (plan.newConversation && !auto && plan.keepId !== null) pane.keepNoticeOnNew = newConversationText(profile.name);
+    if (plan.newConversation && !auto && plan.keepId !== null) pane.keepNoticeOnNew = { text: newConversationText(profile.name) };
     await launch(plan.argv, plan.sessionId, {
       profileId: profile.id,
       defaultCli: remote?.cli ?? profile.defaultCli,
@@ -188,6 +188,16 @@ async function reconnectSshPaneOnce(
   }
   // The machine answered: send any end that could not reach it before (#3980).
   flushPendingEnds(profile.id);
+  // No report at all (an old ConPTY drops the OSC, or a slow login): after a wait the
+  // notice shows anyway, which is what every Reconnect did before kept sessions.
+  const pending = pane.keepNoticeOnNew;
+  if (pending !== null) {
+    window.setTimeout(() => {
+      if (pane.keepNoticeOnNew !== pending || pane.sshKeepReport !== null || pane.isDisposed) return;
+      pane.keepNoticeOnNew = null;
+      showToast(pending.text, "info");
+    }, KEEP_REPORT_WAIT_MS);
+  }
   // A reconnect into a new conversation is the one outcome the human would
   // otherwise misread: the pane comes back looking exactly like a resume, on a
   // conversation the far host has never seen. It happens for every CLI whose

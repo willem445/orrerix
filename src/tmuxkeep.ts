@@ -167,22 +167,34 @@ export const RUN_WRAPPER =
   `printf "\\norrerix: the agent exited with status %s. Press Enter to close this session.\\n" "$s"; ` +
   `read -r x; fi; exit "$s"`;
 
-/** The positional parameters the script reads, in order. */
-export const KEEP_ARG_ORDER = ["wrapper", "id", "dir", "mode", "sweepDays"] as const;
-
 /** One clause per line, joined by a space into ONE line. Reading guide:
  *
  *   1. Check the arguments. A wrong one exits 64 and starts nothing.
  *   2. Detect tmux: missing, or a major version below 3, is plain mode. Plain mode is
  *      today's launch (`cd` then `exec`), after one report. An attach-only launch never
- *      starts the CLI: with no tmux it reports `gone` and exits 76.
+ *      starts the CLI: with no tmux it reports the plain state and exits 76.
  *   3. Sweep: end every session of ours that is not this one, has no client and was
  *      last attached (or created, when never attached) more than the sweep days ago.
- *   4. Attach or create. An existing session: report, print its history, push the
- *      history into the outer scrollback with one line feed per row, attach. None and
- *      mode `attach`: report `gone`, exit 76. None and mode `create`: report, `cd`, and
- *      create it with the CLI words as separate arguments. The options go first in the
- *      same invocation, but only when our server has no session yet.
+ *   4. Attach or create. An existing session: report, clear the screen and the
+ *      scrollback (an automatic attempt does not reset the terminal itself, so a failed
+ *      one leaves the pane's history alone), print the session's history when it has
+ *      any, push it into the outer scrollback with one line feed per row, attach. None
+ *      and mode `attach`: report `gone`, exit 76. None and mode `create`: report, `cd`,
+ *      and create it with the wrapper and the CLI words as separate arguments.
+ *
+ *      Separate arguments are NOT taken verbatim by tmux. tmux splits its whole argument
+ *      list into commands at every argument whose last character is `;`, unless that
+ *      `;` follows a backslash, and then it removes the backslash (`cmd_parse_from_arguments`
+ *      in cmd-parse.y, the same rule in 3.0 and 3.4). So a CLI word `x;` followed by
+ *      `run-shell` would run a tmux command on the machine. The script therefore puts a
+ *      backslash before the final `;` of every such word, which tmux takes back off:
+ *      `a;` is sent as `a\;`, and `b\;` as `b\\;`. The backslash is made with
+ *      `printf "\134"` so the script text holds no doubled backslash. The session's
+ *      folder is the client's (the script `cd`s first) and is never passed as `-c`,
+ *      whose value tmux expands as a format (`#(…)` runs a command).
+ *
+ *      The options go first in the same invocation, but only when our server has no
+ *      session yet.
  *   5. Say how it ended: the session still exists is 75 (detached, alive); otherwise
  *      the tmux client's own status.
  *
@@ -201,8 +213,8 @@ const KEEP_LINES: readonly string[] = [
   `v=$(tmux -V 2>/dev/null) || v="";`,
   `case $v in "tmux "[0-2]|"tmux "[0-2].*) k=plain-old;; "tmux "?*) k=tmux;; *) k=plain-missing;; esac;`,
   `if [ "$k" != tmux ]; then`,
-  `if [ "$mode" = attach ]; then rep gone; exit 76; fi;`,
   `rep "$k";`,
+  `if [ "$mode" = attach ]; then exit 76; fi;`,
   `if [ -n "$dir" ]; then cd -- "$dir" || exit 1; fi;`,
   `exec "$@"; fi;`,
   `now=$(date +%s 2>/dev/null); case $now in ""|*[!0-9]*) now=0;; esac;`,
@@ -220,17 +232,21 @@ const KEEP_LINES: readonly string[] = [
   `done; fi;`,
   `if tm has-session -t "=$id" 2>/dev/null; then`,
   `rep tmux-attached;`,
+  `printf "\\033[H\\033[2J\\033[3J\\033[!p";`,
   `r=$(stty size 2>/dev/null); r=\${r%% *}; case $r in ""|*[!0-9]*) r=24;; esac;`,
-  `tm capture-pane -p -e -J -S - -E -1 -t "=$id:" 2>/dev/null;`,
-  `i=0; while [ "$i" -lt "$r" ]; do printf "\\n"; i=$((i + 1)); done;`,
+  `h=$(tm display-message -p -t "=$id:" "#{history_size}" 2>/dev/null); case $h in ""|*[!0-9]*) h=0;; esac;`,
+  `if [ "$h" -gt 0 ]; then tm capture-pane -p -e -J -S - -E -1 -t "=$id:" 2>/dev/null;`,
+  `i=0; while [ "$i" -lt "$r" ]; do printf "\\n"; i=$((i + 1)); done; fi;`,
   `tm attach-session -d -t "=$id"; s=$?;`,
   `elif [ "$mode" = attach ]; then rep gone; exit 76;`,
   `else rep tmux-new;`,
   `if [ -n "$dir" ]; then cd -- "$dir" || exit 1; fi;`,
+  `b=$(printf "\\134"); n=$#;`,
+  `while [ "$n" -gt 0 ]; do a=$1; shift; case $a in *";") a=\${a%";"}$b";";; esac; set -- "$@" "$a"; n=$((n - 1)); done;`,
   `if tm list-sessions >/dev/null 2>&1; then`,
-  `tm new-session -s "$id" -c "$PWD" sh -c "$w" orrerix-run "$@"; s=$?;`,
+  `tm new-session -s "$id" sh -c "$w" orrerix-run "$@"; s=$?;`,
   `else if infocmp tmux-256color >/dev/null 2>&1; then dt=tmux-256color; else dt=screen-256color; fi;`,
-  `tm ${keepOptionWords()} new-session -s "$id" -c "$PWD" sh -c "$w" orrerix-run "$@"; s=$?; fi; fi;`,
+  `tm ${keepOptionWords()} new-session -s "$id" sh -c "$w" orrerix-run "$@"; s=$?; fi; fi;`,
   `if tm has-session -t "=$id" 2>/dev/null; then exit 75; fi;`,
   `exit "$s"`,
 ];
@@ -252,7 +268,8 @@ export interface KeepLaunch {
   attachOnly: boolean;
 }
 
-/** The positional parameters of one kept launch, in `KEEP_ARG_ORDER`, then the CLI
+/** The positional parameters of one kept launch (the wrapper, the id, the folder, the
+ *  mode, the sweep days), then the CLI
  *  words. Throws on an id that is not one: the id is spliced into nothing, but a wrong
  *  one would name a session the end command cannot reach. */
 export function keepScriptArgs(keep: KeepLaunch, remoteCwd: string | undefined, command: readonly string[]): string[] {
@@ -284,6 +301,10 @@ export function parseKeepReport(payload: string): KeepReport | null {
 export function reportIsTmux(report: KeepReport | null): boolean {
   return report === "tmux-new" || report === "tmux-attached";
 }
+
+/** How long a Reconnect waits for the report before it shows the "new conversation"
+ *  notice anyway (#3980): the report may never arrive (an old ConPTY drops the OSC). */
+export const KEEP_REPORT_WAIT_MS = 10_000;
 
 /** Exit codes the script returns. */
 export const KEEP_EXIT_DETACHED = 75;
@@ -352,4 +373,26 @@ export function keptSessionsPhrase(count: number): string {
   return count === 1
     ? "1 agent session may still be running there."
     : `${count} agent sessions may still be running there.`;
+}
+
+// ---------------------------------------------------------------------------
+// The end of a session
+// ---------------------------------------------------------------------------
+
+/** What one `remote_tmux_end` call did. Mirrors `TmuxEndResult` in
+ *  `src-tauri/src/tmuxend.rs`; the bridge is `src/tmuxend.ts`. */
+export type TmuxEndResult =
+  | { kind: "ended"; ended: string[]; gone: string[] }
+  | { kind: "noTmux" }
+  | { kind: "refused"; detail: string }
+  | { kind: "failed"; detail: string }
+  | { kind: "timedOut" }
+  | { kind: "noSsh" };
+
+/** Whether `result` covers `id`: it was ended, it was already gone, or the machine has
+ *  no tmux and so cannot be running it. Anything else did not reach the session, and the
+ *  id waits for the next connection to that machine. */
+export function endReached(result: TmuxEndResult, id: string): boolean {
+  if (result.kind === "noTmux") return true;
+  return result.kind === "ended" && (result.ended.includes(id) || result.gone.includes(id));
 }

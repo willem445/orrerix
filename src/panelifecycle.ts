@@ -460,8 +460,13 @@ export class PaneLifecycle {
    *  fallback (the caller also makes the fallback one-shot).
    *
    *  "Fresh" describes the PROCESS, not the conversation: the command it is
-   *  handed can perfectly well be `claude --resume <its own id>`. */
-  async respawnFresh(opts: PaneOptions = {}): Promise<void> {
+   *  handed can perfectly well be `claude --resume <its own id>`.
+   *
+   *  `keepScreen` (#3980): an automatic attach attempt of a kept pane does not reset
+   *  the terminal, so an attempt that fails leaves the pane's history where it was. The
+   *  launch script clears the screen and the scrollback itself, on the attach branch
+   *  only, just before it replays the session's history. */
+  async respawnFresh(opts: PaneOptions = {}, keepScreen = false): Promise<void> {
     if (this.pane.disposed) return;
     if (opts.ssh) {
       this.pane.sshProfileId = opts.ssh.profileId;
@@ -516,7 +521,7 @@ export class PaneLifecycle {
     // session. They are bytes `reset()` was always going to erase; the only
     // choice is whether they are erased or resurrected in the wrong place.
     this.discardOutput();
-    this.pane.term.reset(); // wipe the "No conversation found …" error + resume banner
+    if (!keepScreen) this.pane.term.reset(); // wipe the "No conversation found …" error + resume banner
     this.pane.writer = createOrderedWriter(); // a fresh input pipe for the new PTY
     await this.attachPty(opts);
   }

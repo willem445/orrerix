@@ -576,7 +576,9 @@ Orrerix), the agent keeps working, and the pane attaches to it again.
 launcher** ends the tmux session on the machine. When the machine cannot be reached
 at that moment, a notice says the session is still running there; Orrerix ends it
 at the next connection to that machine. **Closing Orrerix ends nothing**: the agents
-keep running, and the panes attach to them when Orrerix starts again.
+keep running, and the panes attach to them when Orrerix starts again. If you start fresh instead and
+choose to remember that, the saved panes are discarded, and so Orrerix ends their kept
+sessions too.
 
 **Automatic attempts.** After a drop, the card shows a countdown and attaches again
 by itself: up to five attempts, after 1, 3, 8, 20 and 45 seconds. An attempt that
@@ -588,7 +590,8 @@ waits for you in the pane, as before.
 **What scrollback looks like after an attach.** The pane is cleared, then tmux's
 history of the session (up to 20,000 lines, with colours) is printed above the
 screen, then the live screen is drawn. So the scrollback is the session's own
-history, not a copy of what the pane showed before.
+history, not a copy of what the pane showed before. An automatic attempt that cannot get in leaves the
+pane as it was, with the old output still readable.
 
 **What differs inside tmux:**
 

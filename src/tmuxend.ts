@@ -20,18 +20,11 @@ import { showToast } from "./toast";
 import {
   KEEP_ID_PATTERN,
   KEEP_SWEEP_DAYS,
+  endReached,
   plainKeepNotice,
   type KeepReport,
+  type TmuxEndResult,
 } from "./tmuxkeep.ts";
-
-/** What one end call did. Mirrors `TmuxEndResult` in `src-tauri/src/tmuxend.rs`. */
-export type TmuxEndResult =
-  | { kind: "ended"; ended: string[]; gone: string[] }
-  | { kind: "noTmux" }
-  | { kind: "refused"; detail: string }
-  | { kind: "failed"; detail: string }
-  | { kind: "timedOut" }
-  | { kind: "noSsh" };
 
 /** End the kept sessions `ids` on the machine reached by `hostArgs`. Resolves with what
  *  happened; never rejects for a machine that answered badly (that is data). */
@@ -48,16 +41,6 @@ function addPending(machineId: string, ids: readonly string[]): void {
     pending.set(machineId, set);
   }
   for (const id of ids) set.add(id);
-}
-
-/** How many ends are waiting for a machine. For tests and the docs' claims. */
-export function pendingEndCount(machineId: string): number {
-  return pending.get(machineId)?.size ?? 0;
-}
-
-/** Whether `result` covers `id`: it was ended, or it was already gone. */
-export function endReached(result: TmuxEndResult, id: string): boolean {
-  return result.kind === "ended" && (result.ended.includes(id) || result.gone.includes(id));
 }
 
 async function machineName(machineId: string): Promise<string> {

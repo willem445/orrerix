@@ -484,7 +484,7 @@ export class Pane implements VoiceTargetPane {
   /** A notice to show if the next keep report says a NEW session was created (#3980): set
    *  by a human Reconnect of a CLI whose conversation cannot be resumed, so the notice is
    *  shown only when the kept session was gone and a new agent really started. */
-  keepNoticeOnNew: string | null = null;
+  keepNoticeOnNew: { text: string } | null = null;
   /** Where this SSH pane is on the REMOTE machine, as a POSIX path (#3953). Never a local path. */
   remoteCwd: string | null = null;
   /** Standalone pane's channel-scoped identity (#271 W3 addendum). Set at
@@ -1360,17 +1360,27 @@ export class Pane implements VoiceTargetPane {
   // Delegated to PaneLifecycle (panelifecycle.ts), which carries the doc (#3498 F1).
   start(opts: PaneOptions = {}, takeFocus = true): Promise<void> { return this.lifecycle.start(opts, takeFocus); }
 
-  /** Record a keep report from the current spawn (#3980). Only an SSH pane reads one.
-   *  A launch that ran without tmux says so once per machine per app run. */
+  /** Record the keep report of the current spawn (#3980). Only an SSH pane reads one.
+   *
+   *  The FIRST report of a spawn wins and later ones are ignored: the launch script
+   *  prints its one report before tmux starts, and `allow-passthrough on` lets a program
+   *  inside the session print a forged one afterwards.
+   *
+   *  A plain-mode report means the machine has no usable tmux, so there is no kept
+   *  session: the keep id is dropped, and the pane is then neither saved, counted nor
+   *  ended as a kept one. Such a launch says so once per machine per app run. */
   private onKeepReport(payload: string): void {
-    if (!this.isSshPane) return;
+    if (!this.isSshPane || this.sshKeepReport !== null) return;
     const report = parseKeepReport(payload);
     if (report === null) return;
     this.sshKeepReport = report;
+    if (report === "plain-missing" || report === "plain-old") this.sshKeepId = null;
     if (this.sshProfileId !== null) noteKeepReport(this.sshProfileId, report);
+    // The "new conversation" notice of a Reconnect: only an attach (or an attach-only
+    // miss, which starts nothing) is the conversation that was running.
     const notice = this.keepNoticeOnNew;
     this.keepNoticeOnNew = null;
-    if (notice !== null && report === "tmux-new") showToast(notice, "info");
+    if (notice !== null && report !== "tmux-attached" && report !== "gone") showToast(notice.text, "info");
   }
 
   /** The kept tmux session this pane runs in and its machine, or null (#3980). Read off
@@ -1393,7 +1403,7 @@ export class Pane implements VoiceTargetPane {
   }
 
   // Delegated to PaneLifecycle (panelifecycle.ts), which carries the doc (#3498 F1).
-  respawnFresh(opts: PaneOptions = {}): Promise<void> { return this.lifecycle.respawnFresh(opts); }
+  respawnFresh(opts: PaneOptions = {}, keepScreen = false): Promise<void> { return this.lifecycle.respawnFresh(opts, keepScreen); }
 
   /** Render the welcome / pane-setup surface in this pane instead of a terminal
    *  (#194). No terminal is opened and no PTY is spawned — the pane is inert

@@ -70,20 +70,46 @@ What the script does, in order:
 1. **Check the arguments.** A wrong id, mode or sweep value exits 64 and starts nothing.
 2. **Detect.** `tmux -V`. Missing, or a major version below 3, is plain mode: report, `cd`
    when a folder was given, `exec "$@"`. This is the launch from before #3980. An attach-only
-   launch never starts the CLI: with no tmux it reports `gone` and exits 76.
+   launch never starts the CLI: with no tmux it reports the plain state and exits 76, so the
+   pane learns "no tmux" rather than "the session ended".
 3. **Sweep.** End every session on our socket named `orx-…` that is not this one, has no
    client, and was last attached (or created, when never attached) more than
    `KEEP_SWEEP_DAYS` (7) days ago. This catches what an end that could not reach the machine
    missed.
 4. **Attach or create.**
-   - The session exists: report `tmux-attached`, print its history above the screen
-     (`capture-pane -p -e -J -S - -E -1`), push the history into the outer scrollback with one
-     line feed per row (`stty size`), then `attach-session -d`.
+   - The session exists: report `tmux-attached`, clear the screen and the scrollback
+     (`ESC[H ESC[2J ESC[3J` and a soft reset), print the session's history above the screen
+     (`capture-pane -p -e -J -S - -E -1`) and push it into the outer scrollback with one line
+     feed per row (`stty size`), then `attach-session -d`. The replay is skipped when
+     `#{history_size}` is 0: with no history, `capture-pane` clamps `-E -1` to visible row 0
+     and would print that row twice. The clear is here, and not in the app, so an automatic
+     attempt that fails leaves the pane's history alone (below).
    - No session and mode `attach`: report `gone`, exit 76. Nothing starts.
    - No session and mode `create`: report `tmux-new`, `cd`, then `new-session -s <id>` with the
-     wrapper and the CLI words as separate arguments, so tmux runs them directly and no shell
-     parses them. The options go first in the same invocation, and only when our server has no
+     wrapper and the CLI words as separate arguments, so tmux runs them directly without a
+     shell. The options go first in the same invocation, and only when our server has no
      session yet, so repeated launches do not grow the append lists.
+
+**tmux does not take its arguments verbatim**, and two of its rules would let a value become a
+tmux command. The script closes both:
+
+- **A word that ends in `;`.** tmux splits its WHOLE argument list into commands at every
+  argument whose last character is `;`; when that `;` follows a backslash, it removes the
+  backslash instead (`cmd_parse_from_arguments` in `cmd-parse.y`, the same rule in 3.0 and
+  3.4). So the CLI words `x;`, `run-shell`, `touch p` would run `run-shell` on the machine.
+  Before `new-session`, the script puts a backslash before the final `;` of every CLI word that
+  ends in one, which tmux then takes back off: `a;` is sent as `a\;`, `b\;` as `b\\;`, `;`
+  as `\;`. The backslash comes from `printf "\134"`, so the script text holds no doubled
+  backslash. Plain mode `exec`s the words unchanged, since no tmux reads them.
+- **A value that tmux expands as a format.** `new-session -c <folder>` passes the folder through
+  tmux's format expander, where `#(cmd)` runs a command and `#{…}` and `##` change the text.
+  The script passes no `-c`: it has already `cd`ed, and a new session takes the client's folder
+  (`server_client_get_cwd` in tmux 3.0). The wrapper, the id and the CLI words reach tmux only
+  as command arguments, which tmux does not format-expand.
+
+A real tmux, through `script(1)` on the Linux CI leg, runs a launch whose words are `a;`, `b\;`,
+`;`, `run-shell` and `touch pwned` in a folder named `x#(touch pwned)y##z`, and checks that the
+CLI gets each word exactly, runs in that folder, and that no `pwned` file exists.
 5. **Say how it ended.** The session still exists: exit 75 (detached, alive). Otherwise the
    tmux client's own status (0 when the agent ended).
 
@@ -109,7 +135,13 @@ One OSC, printed by the script before tmux starts: `ESC ] 7979 ; orrerix-keep ; 
 the state one of `tmux-new`, `tmux-attached`, `plain-missing`, `plain-old` and `gone`. The pane
 registers the handler beside OSC 7 and OSC 52, and the number lives in one constant
 (`KEEP_REPORT_OSC`). The report is cleared at every spawn, so a report from the process before
-can never allow attempts for a process that never reported.
+can never allow attempts for a process that never reported. The FIRST report of a spawn wins:
+`allow-passthrough on` lets a program inside the session print one later, and that one is
+ignored.
+
+A `plain-missing` or `plain-old` report means the machine has no usable tmux, so there is no
+kept session. The pane drops its keep id at once: it is then neither saved with the layout,
+nor counted by the idle warning or the Stop question, nor ended on close.
 
 **The report is untrusted.** Any program on the machine can print it. A forged `tmux-attached`
 buys at most the bounded run of attach-only attempts. The decision to END a session never reads
@@ -152,9 +184,11 @@ pane's current size; tmux takes the client's size on attach and repaints once.
    scrolls by line feeds at the bottom of the region, and clears a region by erasing lines
    rather than by scrolling them into the outer scrollback. Without these overrides xterm would
    sit in its alternate buffer: no scrollback, and the wheel would send arrow keys to the CLI.
-2. **After a reattach** (in the same pane or after an app restart). `respawnFresh` resets the
-   terminal before a reconnect (#720, unchanged). The script replays tmux's history into the
-   fresh buffer and attaches. tmux clears the visible screen when its client starts, which is
+2. **After a reattach** (in the same pane or after an app restart). A human Reconnect resets
+   the terminal before it spawns (`respawnFresh`, #720, unchanged). An AUTOMATIC attempt does
+   not: until it knows it can attach, the dead session's output is the pane's only record, and
+   an attempt that fails must leave it. On the attach branch only, the script clears the screen
+   and the scrollback itself, then replays tmux's history into the empty buffer and attaches. tmux clears the visible screen when its client starts, which is
    why the history is first pushed above the screen. The scrollback after a reattach is the
    session's own history, up to 20,000 lines, colours kept, with no duplicate of what xterm held
    before.
@@ -173,7 +207,8 @@ One path stays: `reconnectSshPane`. It takes `{ keepId, auto }`.
 | --- | --- | --- |
 | Mode | create: attach, or create and resume the conversation | attach: attach, or exit 76 |
 | Machine power | `prepareMachineForLaunch` may start it | `mayStart: false`: a stopped machine is a refusal with a sentence, and the start command does not run |
-| "New conversation" notice | shown; on a kept launch only when the report says the session was created | never (nothing new starts) |
+| "New conversation" notice | shown; on a kept launch it waits for the report, and is shown unless the report says `tmux-attached` or `gone`, or after 10 s when no report arrives | never (nothing new starts) |
+| Terminal reset before the spawn | yes, as before | no: the script clears on the attach branch only |
 
 `sshReconnectArgv` wraps the command in its final, resume form: the session flags are rewritten
 first and the keep script wraps the result. An attach-only request with nothing to attach to
@@ -230,7 +265,14 @@ Reconnect card and a dormant restored pane (its record holds the id). `dispose(f
 A failure (unreachable, a login that needs a prompt, no resolved address) shows one notice: the
 session is still running there. The id joins an in-memory list per machine, and the next
 successful launch or Reconnect to that machine sends the list. The list is not saved; the sweep
-ends whatever it misses.
+ends whatever it misses. A machine with no tmux counts as reached: it cannot be running the
+session.
+
+A **committed fresh start** (a remembered "fresh", or a declined restore with "remember") throws
+the saved layout away for good, so its kept agents would run on with no pane to show or close
+them. It ends every kept session the snapshot names (`keptSessionsOf`), with the same
+in-memory retry. A non-committal fresh start (a decline without "remember") keeps the snapshot
+for the next boot, and so ends nothing.
 
 ## Machine power and the idle limit
 
@@ -246,7 +288,9 @@ silent. An automatic attempt never starts a machine.
 - **Remote shell injection.** Both scripts are constants with no single quote. The id is
   generated here from a closed alphabet and validated at mint, at decode, in the backend and in
   each script. The folder and the CLI words are positional parameters through `posixQuote`, and
-  tmux receives the CLI words as an argument vector. Tests run the whole remote command under a
+  tmux receives the CLI words as command arguments, with every final `;` escaped and no value
+  passed where tmux expands formats (see "tmux does not take its arguments verbatim"). Tests run
+  the whole remote command under a
   real `sh` with hostile words and folders and check that nothing is injected.
 - **The Windows command line.** The script is one argv word to `ssh.exe`, kept free of the
   backslash-before-quote and trailing-backslash hazards.
@@ -259,13 +303,14 @@ silent. An automatic attempt never starts a machine.
 
 | Failure | Result |
 | --- | --- |
-| No tmux, or tmux below 3.0 | Plain mode. One notice per machine per app run. |
+| No tmux, or tmux below 3.0 | Plain mode. One notice per machine per app run. The pane drops its keep id. |
 | `KillUserProcesses=yes` in logind | The session dies with the login. The next attach reports `gone`; the user page names `loginctl enable-linger`. |
 | Machine rebooted or stopped | The automatic attach reports `gone` or cannot connect; the card stays; a human Reconnect resumes. |
 | tmux cannot start (socket folder not writable) | The script prints tmux's error and exits with tmux's status; card. No silent fallback: the command may have started. |
 | Close while the machine is unreachable | Notice, in-memory retry, then the sweep. |
 | Two attaches to one session | `attach-session -d` detaches the older client; its script exits 75. This also clears a client the server has not yet noticed is dead. |
-| The report does not arrive (an old ConPTY drops the OSC) | No automatic attempts; everything else works. |
+| The report does not arrive (an old ConPTY drops the OSC) | No automatic attempts; the "new conversation" notice shows after 10 s, as it did before; everything else works. |
+| A program inside the session prints a report | Ignored: the first report of a spawn wins. |
 | OSC 7 from inside tmux | tmux consumes it. The branch chip keeps the launch folder for a kept pane. An agent CLI emits none anyway. |
 
 ## Facts about tmux, and where each was checked
@@ -279,6 +324,9 @@ wiki's Clipboard page.
 | --- | --- |
 | `new-session`, `new-window`, `split-window` and `respawn-pane` take a command as several arguments and run it directly, without `sh -c`. | CHANGES 1.9a→2.0; `tmux.1` at 3.0 ("executed directly (without `sh -c`)") |
 | `capture-pane -S -` is the start of the history; negative line numbers are history lines. | CHANGES 1.9a→2.0; `tmux.1` at 3.0, `capture-pane` |
+| With an empty history, `capture-pane -E -1` clamps to visible row 0. `#{history_size}` gives the history length. | `cmd-capture-pane.c` at 3.0; `tmux.1` at 3.0, FORMATS |
+| tmux splits its argument list into commands at every argument ending in `;`, and turns a final `\;` into `;`. | `cmd_parse_from_arguments` in `cmd-parse.y` at 3.0 and 3.4; a CI test through `script(1)` |
+| `new-session -c` expands its value as a format; without `-c` a new session takes the client's folder. | `cmd-new-session.c` at 3.0 (`format_single`, `server_client_get_cwd`) |
 | A target prefixed with `=` matches a session exactly. | CHANGES 2.0→2.1; and a CI test that `=<id>` misses a longer name that `<id>` alone matches |
 | `session_last_attached`, `session_attached`, `session_created` formats. | CHANGES 2.0→2.1; `tmux.1` at 3.0, FORMATS |
 | `exit-empty` (default on): the server exits when no session is left. | CHANGES 2.6→2.7 |

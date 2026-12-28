@@ -72,6 +72,7 @@ import { AttentionGate } from "./attentiongate";
 import {
   encodeTabs,
   decodeTabs,
+  keptSessionsOf,
   type PersistedTabs,
   type PersistedLayoutNode,
   type PersistedPane,
@@ -1962,12 +1963,10 @@ function mountSshReconnectCard(
         // In place, in the same pane: `respawnFresh` wipes the dead session's
         // output, clears this very card, and starts the new ssh client on the
         // terminal that is already mounted.
-        await pane.respawnFresh({
-          name: pane.name,
-          argv,
-          sessionId: sessionId ?? undefined,
-          ssh,
-        });
+        await pane.respawnFresh(
+          { name: pane.name, argv, sessionId: sessionId ?? undefined, ssh },
+          origin !== "human" // an automatic attempt keeps the screen until it attaches (#3980)
+        );
       } catch (err) {
         // NB4: the card this click came from is already detached. Put a fresh
         // one back, carrying the reason, so the failure has a persistent home
@@ -2782,6 +2781,13 @@ void (async () => {
     // the preference "ask" so the splash returns next launch.
     if (choice.remember) tabs.setRestorePreference(outcome);
     if (outcome === "fresh" && !choice.remember) committed = false;
+  }
+  // A committed fresh start discards the snapshot for good, so its kept remote agents
+  // would run on with no pane to show or close them: end them (#3980). Unreachable ones
+  // join the in-memory retry list. A non-committal fresh start keeps the snapshot, and
+  // so ends nothing.
+  if (outcome === "fresh" && committed && saved) {
+    for (const kept of keptSessionsOf(saved)) endKeptSession(kept.machine, kept.id);
   }
 
   // The PTY output router must be live before restore spawns any pane.

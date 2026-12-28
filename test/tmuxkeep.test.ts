@@ -30,6 +30,7 @@ import {
   RUN_WRAPPER,
   classifyKeptExit,
   decodeKeepId,
+  endReached,
   keepFor,
   keepOptionWords,
   keepScriptArgs,
@@ -165,7 +166,11 @@ test("the option list: appends with -a, newer options with -q, and only default-
   const words = keepOptionWords();
   assert.match(words, /set -g "status" "off" ";"/);
   assert.match(words, /set -gqa "terminal-features" ",xterm\*:extkeys" ";"/);
-  assert.match(KEEP_SCRIPT, /new-session -s "\$id" -c "\$PWD" sh -c "\$w" orrerix-run "\$@"/);
+  assert.match(KEEP_SCRIPT, /new-session -s "\$id" sh -c "\$w" orrerix-run "\$@"/);
+  // No folder reaches tmux as -c: tmux expands that value as a format, and #(...) runs a command.
+  assert.ok(!/ -c "\$PWD"/.test(KEEP_SCRIPT) && !/new-session -s "\$id" -c/.test(KEEP_SCRIPT));
+  // The wrapper rides through tmux's argument split too, so it must not end in a semicolon.
+  assert.ok(!RUN_WRAPPER.trimEnd().endsWith(";"));
 });
 
 test("keepScriptArgs puts the wrapper, id, folder, mode and sweep days before the CLI words", () => {
@@ -248,6 +253,7 @@ case $cmd in
   list-sessions) if [ -f "$d/sessions" ]; then cat "$d/sessions"; exit 0; fi; exit 1;;
   kill-session) echo "kill $2" >> "$d/kills"; exit 0;;
   capture-pane) echo "HISTORY-LINE"; exit 0;;
+  display-message) if [ -f "$d/hsize" ]; then cat "$d/hsize"; else echo 5; fi; exit 0;;
   attach-session) echo attach >> "$d/attaches"; [ -f "$d/attach-ends" ] && rm -f "$d/alive"; exit 0;;
 esac
 if [ "$cmd" != new-session ]; then
@@ -257,6 +263,14 @@ fi
 id=""
 while [ $# -gt 0 ]; do case $1 in -s) id=$2; shift 2;; -c) shift 2;; *) break;; esac; done
 echo "new $id" >> "$d/news"
+# tmux's own argument rule (cmd-parse.y): a word ending in ";" splits the command list,
+# and a word ending in "\\;" loses the backslash. Emulated so the stub sees what tmux sees.
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift
+  case $a in *'\\;') a="\${a%??};";; *';') echo "split at [$a]" >> "$d/split";; esac
+  set -- "$@" "$a"; n=$((n - 1))
+done
 "$@"
 [ -f "$d/alive-after-new" ] && touch "$d/alive"
 exit 0
@@ -326,7 +340,7 @@ function runRemote(stub: Stub, cmd: string): { status: number | null; stdout: st
 
 const OSC = (state: string): string => `\x1b]${KEEP_REPORT_OSC};orrerix-keep;${state}\x07`;
 
-const HOSTILE = ["a b", "$(touch pwned)", "`touch pwned`", ";", '"', "'", "*"];
+const HOSTILE = ["a b", "$(touch pwned)", "`touch pwned`", ";", "a;", "b\\;", "run-shell", '"', "'", "*"];
 
 test("sh + stubs: hostile CLI words arrive exactly through tmux, and nothing is injected", { skip: !SH_AVAILABLE }, () => {
   // Both create branches: a fresh server (the options go first) and a running one.
@@ -339,6 +353,7 @@ test("sh + stubs: hostile CLI words arrive exactly through tmux, and nothing is 
     assert.ok(r.stdout.includes(OSC("tmux-new")), "the tmux path was taken");
     assert.equal(stub.read("tmux.log").includes("[set]"), !running, "the branch under test was the one taken");
     assert.equal(stub.read("cli.args"), HOSTILE.map((w) => `${w}\n`).join(""), `every word arrives as one argument (running=${running})`);
+    assert.ok(!stub.has("split"), `no word splits tmux's command list: ${stub.read("split")}`);
     assert.ok(!existsSync(path.join(stub.work, "pwned")) && !existsSync(path.join(stub.dir, "pwned")), "no injection");
   }
 });
@@ -405,7 +420,9 @@ test("sh + stubs: attach-only never starts the CLI on a machine without tmux eit
   const stub = makeStub();
   const r = runRemote(stub, keptCommand(["fakecli"], { attachOnly: true }));
   assert.equal(r.status, 76);
-  assert.ok(r.stdout.includes(OSC("gone")));
+  // The report says why: no tmux, not a session that ended. The pane then drops its keep id.
+  assert.ok(r.stdout.includes(OSC("plain-missing")), r.stdout);
+  assert.ok(!r.stdout.includes(OSC("gone")));
   assert.ok(!stub.has("cli.pwd"));
 });
 
@@ -433,6 +450,7 @@ test("sh + stubs: an existing session is attached; still there afterwards is 75,
   assert.equal(r.status, 75);
   assert.ok(r.stdout.includes(OSC("tmux-attached")));
   assert.ok(r.stdout.includes("HISTORY-LINE"), "the session history is replayed first");
+  assert.ok(r.stdout.indexOf("\x1b[3J") >= 0 && r.stdout.indexOf("\x1b[3J") < r.stdout.indexOf("HISTORY-LINE"), "the screen and scrollback are cleared just before the replay");
   assert.ok(alive.has("attaches") && !alive.has("news") && !alive.has("cli.pwd"), "attached, nothing created");
   assert.match(alive.read("tmux.log"), /\[attach-session\]\[-d\]\[-t\]\[=orx-0123456789abcdef\]/);
   const ends = makeStub();
@@ -596,4 +614,55 @@ test("real tmux under script(1): the whole kept launch runs and exits 0 when the
   assert.equal(readFileSync(path.join(root, "ran"), "utf8").trim(), "hello world", r.stdout);
   assert.equal(r.status, 0, r.stdout);
   assert.notEqual(tm("has-session", "-t", `=${id}`).status, 0, "the session ended with its CLI");
+});
+
+test("sh + stubs: a session with no history is attached without a replay", { skip: !SH_AVAILABLE }, () => {
+  // capture-pane clamps -E -1 to visible row 0 when the history is empty, which would
+  // print that row twice. With history_size 0 the script skips the replay.
+  const stub = makeStub();
+  stub.set("version", "tmux 3.4\n");
+  stub.set("alive");
+  stub.set("hsize", "0\n");
+  const r = runRemote(stub, keptCommand(["fakecli"], { attachOnly: true }));
+  assert.equal(r.status, 75);
+  assert.ok(!r.stdout.includes("HISTORY-LINE"));
+  assert.ok(!stub.read("tmux.log").includes("[capture-pane]"));
+  assert.match(stub.read("tmux.log"), /\[display-message\]\[-p\]\[-t\]\[=orx-0123456789abcdef:\]\[#\{history_size\}\]/);
+  assert.ok(r.stdout.includes("\x1b[3J"), "the clear still happens");
+});
+
+test("real tmux under script(1): words ending in ';' and a #( folder reach the CLI exactly, and run nothing", { skip: !SCRIPT }, () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "orrerix-keep-split-"));
+  SCRATCH.push(root);
+  const folder = path.join(root, "x#(touch pwned)y##z");
+  mkdirSync(folder);
+  writeFileSync(path.join(root, "fakecli"), `#!/bin/sh\npwd > "${root}/pwd"\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${root}/args"\nexit 0\n`);
+  chmodSync(path.join(root, "fakecli"), 0o755);
+  const words = ["a;", "b\\;", ";", "run-shell", "touch pwned"];
+  const argv = buildSshArgv("ssh", {
+    destination: "h",
+    remoteShell: "posix",
+    remoteCwd: folder,
+    remoteCommand: ["fakecli", ...words],
+    keep: { id: "orx-2222222222222222", attachOnly: false },
+  });
+  writeFileSync(path.join(root, "cmd.txt"), argv[argv.length - 1]);
+  const env = { ...TMUX_ENV, SHELL: "/bin/sh", HOME: root, PATH: `${root}:${process.env.PATH ?? ""}` };
+  delete (env as Record<string, string | undefined>).ENV;
+  const r = spawnSync("script", ["-qec", `sh -c "$(cat '${root}/cmd.txt')"`, "/dev/null"], { encoding: "utf8", env, cwd: root, timeout: 30_000 });
+  assert.equal(readFileSync(path.join(root, "args"), "utf8"), words.map((w) => `${w}\n`).join(""), r.stdout);
+  assert.equal(readFileSync(path.join(root, "pwd"), "utf8").trim(), folder, "the CLI ran in the folder, by its literal name");
+  for (const dir of [root, folder, process.cwd()]) assert.ok(!existsSync(path.join(dir, "pwned")), `nothing ran in ${dir}`);
+  assert.equal(r.status, 0, r.stdout);
+});
+
+test("endReached: ended, already gone and no tmux reach the session; everything else waits", () => {
+  const id = ID;
+  assert.equal(endReached({ kind: "ended", ended: [id], gone: [] }, id), true);
+  assert.equal(endReached({ kind: "ended", ended: [], gone: [id] }, id), true);
+  assert.equal(endReached({ kind: "noTmux" }, id), true, "a machine with no tmux has no kept session to end");
+  assert.equal(endReached({ kind: "ended", ended: ["orx-1111111111111111"], gone: [] }, id), false, "another id is not this one");
+  for (const r of [{ kind: "failed", detail: "x" }, { kind: "timedOut" }, { kind: "noSsh" }, { kind: "refused", detail: "x" }] as const) {
+    assert.equal(endReached(r, id), false, r.kind);
+  }
 });

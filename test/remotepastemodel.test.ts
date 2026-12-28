@@ -18,6 +18,7 @@ import {
   MAX_FILE_BYTES,
   MAX_DROP_FILES,
   NEEDS_POSIX,
+  UPLOAD_CANCELLED,
   type PasteFacts,
   type PasteGesture,
 } from "../src/remotepastemodel.ts";
@@ -240,4 +241,11 @@ test("the size and count limits equal the constants in src-tauri/src/remotepaste
   assert.equal(MAX_DROP_FILES, rustConst(src, "MAX_DROP_FILES"));
   // Control: the reader really parses a product, so equality is not a coincidence of NaN.
   assert.equal(rustConst("pub const X: u64 = 2 * 3 * 1_0;", "X"), 60);
+});
+
+test("the cancelled sentence equals the backend's, so a cancel reads the same from either side", () => {
+  const src = readFileSync(new URL("../src-tauri/src/remotepaste.rs", import.meta.url), "utf8");
+  const m = /pub const CANCELLED: &str = "([^"]*)";/.exec(src);
+  assert.ok(m, "CANCELLED not found in remotepaste.rs");
+  assert.equal(UPLOAD_CANCELLED, m[1]);
 });

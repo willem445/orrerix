@@ -204,7 +204,15 @@ because every name is the backend's own.
 
 **The target is the pane that started the paste.** The text goes in only if that pane is not
 disposed and still has the `ptyId` it had at the start. Otherwise nothing is typed and a toast
-says so. A focus move does not cancel the paste: the path belongs to the prompt it was asked for.
+says so. While the upload runs, a 500 ms watch cancels it as soon as the pane closes or
+reconnects, so no `ssh` child outlives the prompt it was for. A focus move does not cancel the
+paste: the path belongs to the prompt it was asked for.
+
+**A cancel always wins.** The run keeps its own `cancelled` flag, set by **Cancel** and by the
+pane watch, and reads it after the upload returns. So a cancel that reaches the backend too late
+to stop the child, or before the backend registered the id, still types nothing. The backend
+registers the id first, before it checks or decodes the request, so a cancel during the decode of
+a large image also finds its flag.
 
 ### Per-CLI form
 
@@ -253,12 +261,16 @@ its own tools. Whether the CLI turns it into an attachment is a manual check, no
 | No resolved address for a machine with a resolve-host command | "Connect a pane to this machine first." |
 | A login prompt, an unknown host key, no route, a timeout | One sentence from the end of ssh's stderr, `one_paragraph`-shaped. |
 | A full far disk, a size mismatch | "The upload did not arrive whole, so nothing was pasted." |
-| The pane closed or reconnected during the upload | Nothing typed, one toast. |
-| A second paste in the same pane while one runs | "An upload is already in progress." |
+| The pane closed or reconnected during the upload | The upload is cancelled, nothing is typed, one toast. |
+| The human pressed **Cancel** | "The upload was cancelled, so nothing was pasted." Nothing is typed, even when the upload had already finished. |
+| A second paste in the same pane while one runs | The running upload's progress toast, with **Cancel**, shows again. Before that toast exists: "An upload is already in progress." A held `Alt+V` starts one paste: key repeats stay taken and start nothing. |
 
 An upload that takes longer than 400 ms shows a progress toast with the count, the size of a
-clipboard image, and a **Cancel** button. There is no percent bar: the writer to ssh's stdin
-knows its byte count, so one can be added later without a new protocol.
+clipboard image, and a **Cancel** button. The toast stays until its run ends (its timeout only
+bounds a run that never ends: a full drop at the 15-minute ceiling per file). Each run owns its
+toast by its id, so the end of one pane's upload never hides another pane's toast. There is no
+percent bar: the writer to ssh's stdin knows its byte count, so one can be added later without a
+new protocol.
 
 ## Out of scope
 

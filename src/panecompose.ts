@@ -81,7 +81,8 @@ export class PaneCompose {
       if (isAppShortcut(e)) return false;
       if (isImagePasteKey(e) && remoteImagePasteApplies(pasteFacts(this.pane), "alt-v")) {
         e.preventDefault();
-        void runRemotePaste(this.pane, "alt-v");
+        // A held key repeats: only the first press starts a paste, and the repeats stay taken.
+        if (!e.repeat) void runRemotePaste(this.pane, "alt-v");
         return false;
       }
       const term = this.pane.term;

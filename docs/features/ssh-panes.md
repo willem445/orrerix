@@ -669,8 +669,9 @@ the CLI there reads your clipboard itself.
 - **It never prompts.** The upload runs with `BatchMode`, like the Files view: a machine that needs a
   typed password cannot take one. Load your key with `ssh-add`, then try again. A machine with a
   resolve-host command needs one connected pane first, so Orrerix knows its address.
-- **A long upload shows a message with a Cancel button.** If the pane closes or reconnects during an
-  upload, nothing is typed.
+- **A long upload shows a message with a Cancel button.** It stays until the upload ends. Press the
+  same key again to bring it back. If the pane closes or reconnects during an upload, the upload
+  stops and nothing is typed.
 - **POSIX machines only.** On a machine whose remote shell is `cmd`, the keys work as before and a
   drop says why nothing happened.
 - **The setting.** Set `"remoteImagePaste": false` in `settings.json` (see

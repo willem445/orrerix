@@ -690,15 +690,10 @@ impl PasteRegistry {
 }
 
 /// The body of [`remote_paste_upload`], with the variant name of its outcome for the breadcrumb.
+/// The id is registered FIRST, before the request is checked or decoded, so a cancel that
+/// arrives while a large image is still being decoded finds its flag. The id is released on
+/// every path after that.
 fn upload_blocking(app: &tauri::AppHandle, id: u64, request: &PasteRequest) -> (Result<PasteReply, String>, &'static str) {
-    // Refuse a request that cannot run before anything else, so a refusal never waits on ssh.
-    let prepared = match prepare(request) {
-        Ok(p) => p,
-        Err(e) => return (Err(e), "refused"),
-    };
-    let Some(ssh) = resolve_ssh() else {
-        return (Err(NO_SSH.to_string()), "no-ssh");
-    };
     let Some(registry) = app.try_state::<PasteRegistry>() else {
         return (Err("The paste service is not available.".to_string()), "refused");
     };
@@ -706,10 +701,24 @@ fn upload_blocking(app: &tauri::AppHandle, id: u64, request: &PasteRequest) -> (
         Ok(flag) => flag,
         Err(e) => return (Err(e), "refused"),
     };
-    let result = run_uploads(&prepared, &cancel, |args, upload, cancel, deadline| {
+    let outcome = upload_registered(request, &cancel);
+    registry.end(id);
+    outcome
+}
+
+/// Check the request, find `ssh` and run the uploads, for a paste whose cancel flag is
+/// registered. A refusal never waits on `ssh`.
+fn upload_registered(request: &PasteRequest, cancel: &AtomicBool) -> (Result<PasteReply, String>, &'static str) {
+    let prepared = match prepare(request) {
+        Ok(p) => p,
+        Err(e) => return (Err(e), "refused"),
+    };
+    let Some(ssh) = resolve_ssh() else {
+        return (Err(NO_SSH.to_string()), "no-ssh");
+    };
+    let result = run_uploads(&prepared, cancel, |args, upload, cancel, deadline| {
         upload_with(&ssh, args, &[], upload, cancel, deadline)
     });
-    registry.end(id);
     let variant = match &result {
         Ok(_) => "ok",
         Err(e) if e == CANCELLED => "cancelled",

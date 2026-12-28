@@ -171,6 +171,8 @@ export const CONNECT_FIRST = "Connect a pane to this machine first.";
 export const MACHINE_GONE = "This pane's machine is no longer saved, so nothing was pasted.";
 export const PANE_GONE = "The pane closed or reconnected during the upload, so nothing was pasted.";
 export const BAD_PATH = "The machine returned a path that cannot be typed safely, so nothing was pasted.";
+/** The same sentence the backend answers a cancelled upload with (`CANCELLED` in remotepaste.rs). */
+export const UPLOAD_CANCELLED = "The upload was cancelled, so nothing was pasted.";
 
 /** The refusal of a clipboard image over the limit. */
 export function imageTooLarge(): string {

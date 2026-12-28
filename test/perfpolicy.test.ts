@@ -567,6 +567,20 @@ const TIMERS: TimerRow[] = [
     debt: null,
     overlapGate: null,
   },
+  {
+    key: "src/remotepaste.ts@PANE_WATCH_MS",
+    cadenceMs: 500,
+    policy: "component-scoped",
+    reason:
+      "The pane watch of a running image upload into a remote agent pane (#3979). Armed when the " +
+      "upload starts and cleared in the finally block that ends it, so it exists only while a " +
+      "human-started upload runs, at most one per pane (the per-pane latch). NO IPC AND NO PAINT: " +
+      "a tick reads two fields of the pane (disposed, ptyId) and, when the pane closed or " +
+      "reconnected, calls the cancel once. The cadence bounds how long a closed pane's ssh child " +
+      "lives on, not anything the human reads.",
+    debt: null,
+    overlapGate: null,
+  },
 ];
 
 // ---------- the scanner ----------

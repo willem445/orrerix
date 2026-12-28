@@ -19,11 +19,13 @@ import {
   CONNECT_FIRST,
   IN_FLIGHT,
   MACHINE_GONE,
+  MAX_DROP_FILES,
   MAX_IMAGE_BYTES,
   NO_IMAGE,
   PANE_GONE,
   READ_FAILED,
   UNSUPPORTED_IMAGE,
+  UPLOAD_CANCELLED,
   imageTooLarge,
   pastePathText,
   planDrop,
@@ -122,23 +124,33 @@ function latchFor(pane: Pane): SubmitLatch {
 /** The id of the next upload. The backend refuses an id in use; one window hands out each once. */
 let nextId = 1;
 
-/** The toast owner of the progress line, so its end hides it and no other toast. */
-const PROGRESS_OWNER = "remote-paste";
-
 /** A quick upload ends before this, so its progress line never flashes. */
 const PROGRESS_DELAY_MS = 400;
 
-/** How long the progress line may stay: the backend's longest deadline for one file. */
-const PROGRESS_MAX_MS = 15 * 60 * 1000;
+/** The progress line is hidden when its run ends. This only bounds a line whose run never
+ *  ends: the worst batch, every file of a full drop at the backend's 15-minute ceiling. */
+const PROGRESS_MAX_MS = MAX_DROP_FILES * 15 * 60 * 1000;
+
+/** How often a running upload checks that its pane is still the pane that asked. */
+const PANE_WATCH_MS = 500;
+
+/** For each pane with an upload running: show its progress line (with Cancel) again. A second
+ *  gesture on the same pane calls it, so the Cancel button comes back instead of a refusal. */
+const showRunning = new WeakMap<Pane, () => void>();
 
 /** Upload the clipboard image or the dropped files of `pane`'s machine, then type the remote
  *  paths into `pane`. Every failure ends in one toast and types nothing. A second run on the
- *  same pane while one is in flight is refused with a toast. */
+ *  same pane while one is in flight starts nothing: it shows the running upload's progress line
+ *  again, or says an upload is in progress when that line does not exist yet. */
 export function runRemotePaste(pane: Pane, what: RemotePasteWhat): Promise<void> {
   const gesture: PasteGesture = typeof what === "string" ? what : "drop";
   return withSubmitLatch(
     latchFor(pane),
-    () => showToast(IN_FLIGHT),
+    () => {
+      const again = showRunning.get(pane);
+      if (again) again();
+      else showToast(IN_FLIGHT);
+    },
     () => runOnce(pane, what, gesture)
   );
 }
@@ -209,29 +221,44 @@ async function runOnce(pane: Pane, what: RemotePasteWhat, gesture: PasteGesture)
   const hostArgs = await hostArgsFor(profileId);
   if (hostArgs === null) return void showToast(CONNECT_FIRST);
 
-  // 3. The upload, with a Cancel button once it takes long enough to notice.
+  // 3. The upload, with a Cancel button once it takes long enough to notice. Each run has its
+  // own toast owner, so the end of one pane's upload never hides another pane's line.
   const id = nextId++;
-  const timer = window.setTimeout(() => {
-    showToast(
-      progress,
-      "info",
-      { label: "Cancel", run: () => void remotePasteCancel(id).catch(() => undefined) },
-      { owner: PROGRESS_OWNER, durationMs: PROGRESS_MAX_MS }
-    );
-  }, PROGRESS_DELAY_MS);
-  let paths: string[];
+  const owner = `remote-paste-${id}`;
+  // Set by Cancel and by the pane watch. Read after the upload, so a cancel that reaches the
+  // backend too late to stop it (or before the backend registered the id) still types nothing.
+  let cancelled = false;
+  const cancel = (): void => {
+    if (cancelled) return;
+    cancelled = true;
+    hideToast(owner);
+    void remotePasteCancel(id).catch(() => undefined);
+  };
+  const showProgress = (): void =>
+    showToast(progress, "info", { label: "Cancel", run: cancel }, { owner, durationMs: PROGRESS_MAX_MS });
+  const timer = window.setTimeout(showProgress, PROGRESS_DELAY_MS);
+  showRunning.set(pane, showProgress);
+  // A pane that closes or reconnects cancels its upload: nothing is left to receive the path.
+  const watch = window.setInterval(() => {
+    if (pane.disposed || pane.ptyId !== ptyId) cancel();
+  }, PANE_WATCH_MS);
+  let paths: string[] = [];
+  let failure: string | null = null;
   try {
     paths = (await remotePasteUpload(id, { hostArgs, source })).paths;
   } catch (err) {
+    failure = String(err);
+  } finally {
     window.clearTimeout(timer);
-    hideToast(PROGRESS_OWNER);
-    return void showToast(String(err), "error", undefined, { wrap: true });
+    window.clearInterval(watch);
+    showRunning.delete(pane);
+    hideToast(owner);
   }
-  window.clearTimeout(timer);
-  hideToast(PROGRESS_OWNER);
 
-  // 4. The text, only into the pane that asked.
+  // 4. The text, only into the pane that asked, and only when nobody cancelled.
   if (pane.disposed || pane.ptyId !== ptyId) return void showToast(PANE_GONE);
+  if (cancelled) return void showToast(UPLOAD_CANCELLED, "info");
+  if (failure !== null) return void showToast(failure, "error", undefined, { wrap: true });
   const text = paths.length === 0 ? null : pastePathText(paths, pane.sshDefaultCli);
   if (text === null) return void showToast(BAD_PATH);
   pane.markFirstInput(); // a paste is human input, as in pasteFromClipboard

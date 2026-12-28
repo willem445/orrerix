@@ -577,12 +577,16 @@ mod real_script {
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
 
-    /// Run the script with `home` as `HOME`, no `XDG_CACHE_HOME`, `cwd` as the working folder
-    /// and `input` on stdin. Returns the exit code and stdout.
+    /// Run the far command with `home` as `HOME`, no `XDG_CACHE_HOME` unless `xdg` is given,
+    /// `cwd` as the working folder and `input` on stdin. Returns the exit code and stdout.
+    ///
+    /// It runs [`paste_command`] (`exec sh -c '<script>'`) under an outer `sh -c`, the way a
+    /// login shell receives it from sshd, so the outer single quoting is exercised too, not only
+    /// the script inside it.
     fn run_in(home: &Path, cwd: &Path, xdg: Option<&Path>, input: &[u8]) -> (i32, String) {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(paste_script())
+            .arg(paste_command())
             .current_dir(cwd)
             .env("HOME", home)
             .env_remove("XDG_CACHE_HOME")

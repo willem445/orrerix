@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: all four steps (#3950, #3951, #3952, #3953), and the file transfer view of step 5 (#3962).
+Status: all four steps (#3950, #3951, #3952, #3953), the file transfer view of step 5 (#3962), and image paste of step 6 (#3979).
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -40,6 +40,7 @@ These are settled. Do not reopen them in a step.
 | 3 | #3952 | Machine power: start, stop, status and resolve-host commands with presets (EC2, Azure, GCP, Hyper-V), a start on launch and Reconnect, a Stop button, and an optional maximum idle timeout. Wake-on-LAN is left out. |
 | 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
 | 5 | #3962 | A file transfer view for an SSH pane: this PC and the machine side by side, copy in both directions over `sftp`. |
+| 6 | #3979 | Image paste into a remote agent pane: `Alt+V`, an image-only `Ctrl+V` and a file drop upload to a private folder on the machine and type the remote path. See [`remote-image-paste.md`](remote-image-paste.md). |
 
 Step 1 changes no pane behavior. It gives the later steps a store they can rely
 on and a dialog they can extend.
@@ -730,6 +731,17 @@ transport member, `onFileDrop`, and the view hit-tests the point against the mac
 - **No test against a real host in CI.** The Rust tests use this test binary as a stand-in `sftp` and
   `ssh` (progress, a failure at one command, cancel, the batch that arrives on stdin), and run the real
   listing scripts under a local `sh` on unix. The DOM glue is validated by hand.
+
+## Step 6: image paste (#3979)
+
+The agent CLI of a remote agent pane reads the far machine's clipboard, not the human's. Step 6
+uploads the image on this PC's clipboard (`Alt+V` in a remote agent pane, or a `Ctrl+V` whose
+clipboard has no text) or the files dropped on an SSH pane's terminal to
+`~/.cache/orrerix/paste` on the machine, and types the remote path into the prompt. It reuses the
+transport rules of steps 4 and 5 (`PROBE_OPTIONS`, `check_host_words`, the kill-on-close job) with
+its own short `ssh` child and a constant far script, not `sftp`, because the CLI needs an absolute
+path and the folder needs a private mode and an age sweep. The decisions and their reasons are in
+[`remote-image-paste.md`](remote-image-paste.md).
 
 ## What step 1 leaves out
 

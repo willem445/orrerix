@@ -644,6 +644,50 @@ How it works, and what it will not do:
 Left out on purpose: rename, delete, permissions, editing a remote file in place, and a Windows
 machine on the far end. The design note has the reasons.
 
+## Paste an image into a remote agent
+
+An agent CLI on a remote machine cannot see your clipboard: its own image paste reads the clipboard
+of the machine it runs on. So Orrerix does it for you. It copies the image to the machine over the
+pane's own SSH settings, then types the file's path into the prompt, followed by one space. It does
+not press **Enter**: add your question and send it.
+
+| You do | In | What happens |
+| --- | --- | --- |
+| **Alt+V** | A remote agent pane (an SSH pane started with an agent) | The image on your clipboard is uploaded and its path is typed. With no image on the clipboard, a message says so. |
+| **Ctrl+V** or **Ctrl+Shift+V** | Any SSH pane | Text pastes as before. Only when the clipboard has an image and no text is the image uploaded and its path typed. |
+| Drop files from Windows Explorer on the terminal | Any SSH pane | Each file is uploaded and the paths are typed, in the order you dropped them. To copy folders, use the [Files view](#copy-files-to-and-from-the-machine). |
+
+In a plain SSH shell (no agent), **Alt+V** still goes to the shell. A local pane does not change:
+the CLI there reads your clipboard itself.
+
+- **Where the files go.** `~/.cache/orrerix/paste` on the machine (or `$XDG_CACHE_HOME/orrerix/paste`).
+  The folder is private (`drwx------`) and so is each file (`-rw-------`). Each upload removes the
+  files there that are 7 days old or older. Closing a pane removes nothing, because the agent can
+  still look at an image from an earlier turn.
+- **Limits.** A clipboard image is at most 20 MiB and must be PNG, JPEG, GIF or WebP. A drop is at
+  most 10 files of at most 50 MiB each. A folder or a link is refused.
+- **It never prompts.** The upload runs with `BatchMode`, like the Files view: a machine that needs a
+  typed password cannot take one. Load your key with `ssh-add`, then try again. A machine with a
+  resolve-host command needs one connected pane first, so Orrerix knows its address.
+- **A long upload shows a message with a Cancel button.** If the pane closes or reconnects during an
+  upload, nothing is typed.
+- **POSIX machines only.** On a machine whose remote shell is `cmd`, the keys work as before and a
+  drop says why nothing happened.
+- **The setting.** Set `"remoteImagePaste": false` in `settings.json` (see
+  [Core concepts](../core-concepts.html)) and restart, to give **Alt+V** back to the CLI and stop the
+  image paths above.
+
+How each CLI takes the typed path:
+
+| CLI | What Orrerix types | State |
+| --- | --- | --- |
+| Claude Code | The path | Documented by Anthropic: give Claude an image path. |
+| GitHub Copilot CLI | `@` and the path | Documented by GitHub: `@` followed by the path attaches an image. |
+| Codex, opencode, pi, agy | The path | Not documented. The agent can still open the file with its own tools; whether it shows as an attached image is not known yet. |
+
+The design, with the reasons for each choice:
+[remote-image-paste.md](https://github.com/willem445/orrerix/blob/main/docs/design/remote-image-paste.md).
+
 ## What doesn't work over SSH, and why
 
 Everything below is a *local-filesystem* assumption, wired off deliberately
@@ -660,7 +704,8 @@ rather than left to produce a wrong answer:
 | **Orrerix tools** | Refused outright. See below. |
 
 Typing *into* the pane works normally, including paste: it is a transparent byte
-stream.
+stream. An image or a dropped file is uploaded to the machine first, and its path is
+typed: see [Paste an image into a remote agent](#paste-an-image-into-a-remote-agent).
 
 ### The Orrerix tools boundary
 

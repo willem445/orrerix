@@ -168,6 +168,18 @@ a multiplexer-level binding shadowing a key the program *inside* the pane
 wants — so it gets the same resolution in spirit: don't force the choice on
 everyone, offer it.
 
+**One exception to "Alt+V is not intercepted" (#3979).** In a REMOTE agent
+pane (an SSH pane with a far-end CLI) Orrerix takes `Alt+V` and pastes the
+image on this PC's clipboard itself: it uploads the image to the machine and
+types the remote path. The CLI's own `Alt+V` there can read only the far
+machine's clipboard, so taking the key loses nothing the human could use. Every
+other pane, a plain SSH shell included, still passes `Alt+V` to its program,
+and `keyDisposition` still answers "pass" for it: the remote decision runs
+before it in `panecompose.ts` and is the one pane-kind branch in that handler.
+The `remoteImagePaste` setting (default `true`) gives the key back. In any SSH
+pane, a `Ctrl+V` whose clipboard has an image and no text uploads the image
+too; text always wins. See [`remote-image-paste.md`](remote-image-paste.md).
+
 **`src/settings.ts`** adds `pasteOnPlainCtrlV: boolean` (default `true`) as
 loomux's first durable app setting, persisted the same way the tab set already
 is — a sibling `settings.json` written through two new backend commands

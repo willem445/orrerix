@@ -494,6 +494,7 @@ the defaults on first run, so the file is there to find. Edit it and relaunch or
 | Key | Default | What changing it does |
 | --- | --- | --- |
 | `pasteOnPlainCtrlV` | `true` | Set `false` and plain `Ctrl+V` in a terminal pane passes through to whatever's running there (vim, readline, an agent CLI) instead of pasting. `Ctrl+Shift+V` still always pastes. |
+| `remoteImagePaste` | `true` | Image paste into a remote agent pane. Set `false` and **Alt+V** in a remote agent pane goes to the CLI again, and **Ctrl+V** and a file drop in an SSH pane no longer upload an image. See [SSH panes](features/ssh-panes.html#paste-an-image-into-a-remote-agent). |
 | `unfocusedRenderThrottleMs` | `100` | How long a **visible but unfocused** pane batches its output before drawing it, in milliseconds. The pane you're focused on is never throttled, and a pane that has been quiet still draws its next output immediately — only a pane that is already streaming, that you aren't reading, is batched. Batching also switches off entirely while the orrerix window is hidden — see below. Set `0` to turn it off and draw every pane at full rate (see below). Values above `1000` are clamped. |
 
 ### Why `unfocusedRenderThrottleMs` exists

@@ -1900,12 +1900,18 @@ const KEEP_COUNTDOWN_MS = 1000;
 
 /** The card body for a kept pane, by how its spawn ended (#3980), or null for today's. */
 function keptCardBody(kind: KeptExit, step: RetryStep): string | null {
+  // The run of attempts decides first: an attempt that could not connect has no report,
+  // so its exit classifies as "other" while the run goes on.
+  if (step.kind === "wait") {
+    return "The connection dropped. The agent keeps running on the machine, and this pane attaches to it again by itself.";
+  }
+  if (step.kind === "exhausted") {
+    return "The connection dropped. The agent may still be running on the machine; the automatic attempts are used up. Reconnect attaches to it again.";
+  }
   if (kind === "detached") return KEPT_DETACHED_BODY;
   if (kind === "gone") return KEPT_GONE_BODY;
-  if (kind !== "dropped") return null;
-  return step.kind === "wait"
-    ? "The connection dropped. The agent keeps running on the machine, and this pane attaches to it again by itself."
-    : "The connection dropped. The agent may still be running on the machine; the automatic attempts are used up. Reconnect attaches to it again.";
+  if (kind === "dropped") return "The connection dropped. The agent may still be running on the machine. Reconnect attaches to it again.";
+  return null;
 }
 
 /** Build and mount the floating Reconnect card. Split from the gate above so a

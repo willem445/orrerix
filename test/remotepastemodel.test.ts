@@ -192,7 +192,7 @@ test("copilot gets @ before each path, by the vendor's attach form", () => {
 test("a CLI the table does not name, and no CLI at all, get the plain path", () => {
   assert.equal(pastePathText([A], "some-future-cli"), `${A} `);
   assert.equal(pastePathText([A], null), `${A} `);
-  assert.equal(pastePathText([A], "constructor"), `${A} `, "an Object.prototype key is not a table row");
+  assert.equal(pastePathText([A], "constructor"), `${A} `, "a prototype key such as constructor gets the plain path");
   assert.equal(pathPrefixFor("toString"), "");
 });
 

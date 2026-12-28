@@ -151,7 +151,7 @@ test("every tmux call goes to our own server with no config file", () => {
 test("the option list: appends with -a, newer options with -q, and only default-terminal reads a variable", () => {
   const overrides = KEEP_OPTIONS.filter((o) => o.name === "terminal-overrides" || o.name === "terminal-features");
   assert.ok(overrides.length >= 2);
-  for (const o of overrides) assert.equal(o.append, true, `${o.name} must append, or tmux's default Ms entry is lost`);
+  for (const o of overrides) assert.equal(o.append, true, `${o.name} must append, or tmux's default OSC 52 entry is lost (Ms in terminal-overrides on 3.0 and 3.1, the clipboard feature in terminal-features on 3.2 and later)`);
   for (const name of ["extended-keys", "terminal-features", "allow-passthrough"]) {
     assert.equal(KEEP_OPTIONS.find((o) => o.name === name)?.quiet, true, `${name} is newer than 3.0`);
   }
@@ -521,7 +521,19 @@ test("real tmux: the option list and a detached session start, and the options r
   assert.equal(tm("show-options", "-g", "status").stdout.trim(), "status off");
   assert.equal(tm("show-options", "-g", "prefix").stdout.trim(), "prefix None");
   assert.match(tm("show-options", "-s", "terminal-overrides").stdout, /smcup@:rmcup@:indn@/);
-  assert.match(tm("show-options", "-s", "terminal-overrides").stdout, /Ms=/, "the default entry OSC 52 needs survived the append");
+  // The default that OSC 52 needs survived the append. Where it lives depends on the
+  // version: tmux 3.0 and 3.1 carry `Ms=` in the default terminal-overrides, and 3.2 and
+  // later carry the `clipboard` feature in the default terminal-features instead.
+  const version = spawnSync("tmux", ["-V"], { encoding: "utf8" }).stdout;
+  const m = /(\d+)\.(\d+)/.exec(version);
+  const atLeast32 = !m || Number(m[1]) > 3 || (Number(m[1]) === 3 && Number(m[2]) >= 2);
+  if (atLeast32) {
+    const features = tm("show-options", "-s", "terminal-features").stdout;
+    assert.match(features, /xterm\*:clipboard/, `the default clipboard feature survived: ${features}`);
+    assert.match(features, /xterm\*:extkeys/, "and ours was appended");
+  } else {
+    assert.match(tm("show-options", "-s", "terminal-overrides").stdout, /Ms=/, "the default Ms entry survived");
+  }
 });
 
 test("real tmux: the sweep's format prints a number in each time field", { skip: !TMUX }, () => {

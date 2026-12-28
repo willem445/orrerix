@@ -785,6 +785,14 @@ path. Autossh-style automatic reconnection was rejected for a third reason that
 applies mid-session too: a surprise reconnect re-enters a remote TUI in a state
 nobody has looked at.
 
+One narrow exception exists since #3980, and it answers those objections instead of
+overruling them: a pane with a **kept session** (its agent runs inside tmux on the
+machine) makes a bounded run of attempts after a drop, and one attempt when it is
+restored on screen. Each attempt can only ATTACH to the session that is still running:
+it exits with "gone" rather than start an agent, so it spends nothing new and enters no
+new conversation, and it never starts a machine. See
+[`remote-session-keep.md`](remote-session-keep.md).
+
 **The record's meaningful content is `{paneKind: "ssh", name, sshProfileId,
 sessionId}`** — no `cwd` (there is no meaningful local one) and deliberately **no
 argv**. That is the non-null *subset*, not the literal JSON: `Pane.capture()`

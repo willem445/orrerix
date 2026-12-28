@@ -278,7 +278,7 @@ Saved connections live in **`%APPDATA%\orrerix\sshprofiles.json`** (or
 and has not been moved yet), a plain, hand-editable JSON file next to `tabs.json`
 and `settings.json`. It holds
 hostnames, ports, the *path* of an identity file, jump hosts, a remote folder, a
-CLI name and your extra flags, and the [power commands](#start-and-stop-a-machine) you typed for a machine. **orrerix never writes a password or a passphrase into it** —
+CLI name and your extra flags, the [power commands](#start-and-stop-a-machine) you typed for a machine, and `keepSessions` when you changed the [keep switch](#keep-an-agent-running-when-the-connection-drops) from its default (absent means the default, on). **orrerix never writes a password or a passphrase into it** —
 including the one you type into **Key passphrase**, which is used and dropped
 without the file being touched. Two structural guards keep that true rather than
 merely stated:
@@ -469,16 +469,22 @@ quoting rules are neither of the above. Reach such a host as a plain login shell
 
 ## Restarting, disconnecting, reconnecting
 
-**An SSH pane never connects by itself.** Not on restore, not after a drop.
+**An SSH pane does not start anything by itself.** Only a pane with a
+[kept session](#keep-an-agent-running-when-the-connection-drops) attaches again by
+itself, and an attach starts no new agent and no machine.
 
 ### After an app restart
 
 A restored SSH pane comes back as a **dormant card with a Reconnect button**.
 Two independent reasons, neither of which applies to a local shell: the CLI on the
-far end is an agent on *someone else's machine*, so an automatic reconnect spends
-**remote** credits with nobody watching; and a host that is down, asleep, or behind
-a VPN that isn't up yet would put a TCP connect on the boot path, where it may not
-fail for a minute.
+far end is an agent on *someone else's machine*, so an automatic reconnect that
+started it again would spend **remote** credits with nobody watching; and a host
+that is down, asleep, or behind a VPN that isn't up yet would put a TCP connect on
+the boot path, where it may not fail for a minute.
+
+A pane with a kept session is the exception: when it is first on screen, it makes
+**one** attempt to attach to that session by itself. It can only attach. If the
+session no longer runs, the card says so, and nothing else starts.
 
 ### After the connection drops
 
@@ -486,6 +492,9 @@ A dropped link makes `ssh` exit non-zero. The pane **stays open** — the bytes 
 holding ("Connection to host closed", a timeout, a refused key) are the explanation
 — and a **Reconnect** card floats *over* that terminal rather than replacing it.
 **Dismiss** drops the offer and leaves the pane exactly as it is.
+
+A pane with a kept session also shows a countdown and attaches again by itself (see
+[below](#keep-an-agent-running-when-the-connection-drops)).
 
 A clean exit closes the pane as usual: typing `exit` on the far end, or a remote
 CLI finishing, is not a disconnection.
@@ -508,6 +517,10 @@ command line:
   the machine as it is now.
 - a machine with [power commands](#start-and-stop-a-machine) is started first when it
   is stopped, and its address is resolved again.
+- a pane with a [kept session](#keep-an-agent-running-when-the-connection-drops)
+  attaches to that session when it still runs, so the agent you left is the one you
+  see. When the session is gone, Reconnect starts the agent again in a new session
+  with the same name, resuming the conversation as above.
 
 If a recorded session could not be resumed — because you switched that connection
 to a CLI whose session id orrerix cannot find — the pane says so rather than
@@ -515,7 +528,9 @@ letting you discover it by asking an agent about work it has no memory of.
 
 **Reconnect fresh** is offered beside it when there *is* a recorded session: it
 starts a new remote session instead of resuming, which is what you want when the
-remote conversation is gone (deleted on the far host) and every resume fails.
+remote conversation is gone (deleted on the far host) and every resume fails. On a
+pane with a kept session, Reconnect fresh first ends that session, so the fresh
+start does not attach to the old conversation.
 
 If the saved connection has been **deleted**, the card looks exactly as it always
 does — Reconnect is live, and **Reconnect fresh** is still offered if a session was
@@ -530,13 +545,76 @@ would connect you somewhere you removed on purpose. The one case that says so at
 mount, without a click, is a pane whose record carries no connection at all — an
 `ssh` entry hand-written into `tabs.json` without an `sshProfileId`.
 
-Two things Reconnect does not preserve: the **scrollback** of the dead session
-(the terminal is reset before the new client starts, so the old session's tail
-cannot paint over the new one's first bytes), and anything the remote process was
-doing that did not survive the disconnection. orrerix kills the local ssh client
-when the pane closes; what the far host does with the session at that point is
-the far host's business — which is precisely why a resumable Claude session is
-worth having.
+Two things Reconnect does not preserve on a pane **without** a kept session: the
+**scrollback** of the dead session (the terminal is reset before the new client
+starts, so the old session's tail cannot paint over the new one's first bytes), and
+anything the remote process was doing that did not survive the disconnection. Such
+a process gets the hang-up when the connection goes — which is precisely why a
+resumable Claude session, and a kept session, are worth having.
+
+## Keep an agent running when the connection drops
+
+Each machine has a switch in **Remote machines**: **Keep agents running when the
+connection drops**. It is on unless you turn it off.
+
+With the switch on, an agent you start on that machine runs inside a **tmux**
+session on the machine. When the connection drops (Wi-Fi, a laptop lid, a restart of
+Orrerix), the agent keeps working, and the pane attaches to it again.
+
+- **It needs tmux 3.0 or later on the machine.** Ubuntu 20.04 and later, Debian 11
+  and later, RHEL 9 and Amazon Linux 2023 have it in their packages. Without tmux,
+  or with an older one, the agent starts exactly as before, and a notice says so
+  once per machine each time Orrerix runs.
+- **POSIX machines and agent panes only.** A plain SSH shell (no remote CLI) and a
+  Windows (`cmd`) machine are unchanged.
+- **Orrerix uses its own tmux server.** The sessions are on a private socket
+  (`tmux -L orrerix`), with no status line and no prefix key, and your
+  `~/.tmux.conf` is not read. Your own tmux sessions are not touched: `tmux ls`
+  does not show Orrerix's sessions. To see them, run `tmux -L orrerix ls`.
+
+**Closing a pane ends the agent.** Closing the pane, closing its tab, or **Back to
+launcher** ends the tmux session on the machine. When the machine cannot be reached
+at that moment, a notice says the session is still running there; Orrerix ends it
+at the next connection to that machine. **Closing Orrerix ends nothing**: the agents
+keep running, and the panes attach to them when Orrerix starts again.
+
+**Automatic attempts.** After a drop, the card shows a countdown and attaches again
+by itself: up to five attempts, after 1, 3, 8, 20 and 45 seconds. An attempt that
+gets back in starts the count again. Use **Reconnect now** to try at once, or
+**Stop retrying** to stop. An attempt only attaches: it never starts a new agent and
+never starts a stopped machine. A login that asks for a password or a passphrase
+waits for you in the pane, as before.
+
+**What scrollback looks like after an attach.** The pane is cleared, then tmux's
+history of the session (up to 20,000 lines, with colours) is printed above the
+screen, then the live screen is drawn. So the scrollback is the session's own
+history, not a copy of what the pane showed before.
+
+**What differs inside tmux:**
+
+- **Ctrl+B is not taken.** It reaches the agent on the first press.
+- A full-screen program (for example opencode, or an editor) can leave stray lines in
+  the scrollback when it scrolls.
+- The pane's branch chip keeps the launch folder.
+
+**The machine's idle limit.** A detached session is not an open pane, so a machine
+with an [idle limit](#start-and-stop-a-machine) can stop while an agent runs on it.
+The idle warning and the **Stop** question say how many agent sessions may still be
+running there. After such a stop, Reconnect starts the agent again and resumes the
+conversation when it can.
+
+**A machine that ends your processes when you log out.** Some Linux machines end
+every process of a user when their last login closes (`KillUserProcesses=yes` in
+systemd-logind). There a kept session ends with the connection, and the pane's next
+attach says it is no longer running. Run `loginctl enable-linger` once on the
+machine to keep your processes.
+
+**Keepalive.** A dropped connection is noticed by ssh's keepalive. With the switch on
+and the **Keepalive** field blank, the dialog suggests a value; blank still leaves it
+to your ssh config.
+
+The reasons behind each choice are in the
+[design note](https://github.com/willem445/orrerix/blob/main/docs/design/remote-session-keep.md).
 
 ## Remote reads: folders, branch and session ids
 

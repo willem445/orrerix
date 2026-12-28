@@ -1,6 +1,6 @@
 # Remote agent panes (#3949)
 
-Status: all four steps (#3950, #3951, #3952, #3953), the file transfer view of step 5 (#3962), and image paste of step 6 (#3979).
+Status: all four steps (#3950, #3951, #3952, #3953), the file transfer view of step 5 (#3962), image paste of step 6 (#3979), and kept sessions of step 7 (#3980).
 
 This note holds the plan for putting agent panes on other computers, and the
 decisions that shape it. Each step adds to this note when it lands.
@@ -41,6 +41,7 @@ These are settled. Do not reopen them in a step.
 | 4 | #3953 | Remote reads over one background SSH session per machine: the folder browser, the branch chip, and session-id discovery for CLIs other than Claude. |
 | 5 | #3962 | A file transfer view for an SSH pane: this PC and the machine side by side, copy in both directions over `sftp`. |
 | 6 | #3979 | Image paste into a remote agent pane: `Alt+V`, an image-only `Ctrl+V` and a file drop upload to a private folder on the machine and type the remote path. See [`remote-image-paste.md`](remote-image-paste.md). |
+| 7 | #3980 | Kept sessions: a remote agent runs inside a tmux session on the machine, so it survives a dropped connection; bounded attach-only reconnect attempts. See [`remote-session-keep.md`](remote-session-keep.md). |
 
 Step 1 changes no pane behavior. It gives the later steps a store they can rely
 on and a dialog they can extend.
@@ -242,8 +243,9 @@ The pane's mark and Agents-tab harness come from the CLI actually launched
 
 ### Left out
 
-- **No automatic reconnect on restore.** A restored remote pane is a dormant card with
-  Reconnect, as every SSH pane is. A follow-up can offer an opt-in reconnect.
+- **No automatic reconnect on restore** in step 2. A restored remote pane is a dormant card with
+  Reconnect, as every SSH pane is. #3980 adds one attach-only attempt for a pane with a kept
+  session ([`remote-session-keep.md`](remote-session-keep.md)); nothing else reconnects by itself.
 - No Key passphrase field on this path.
 - A custom command cannot run remotely.
 - The model menu in the form still comes from this PC's catalog. It is a suggestion
@@ -572,7 +574,8 @@ when no id could be resumed. **Reconnect fresh** is offered beside a recorded id
 
 - **opencode** keeps its sessions in SQLite and **agy** has its own records. A remote pane of either
   still starts a new conversation on Reconnect. A follow-up can add a read op for each.
-- **No automatic reconnect** on restore or on a drop. A follow-up can offer an opt-in.
+- **No automatic reconnect** on restore or on a drop in step 4. #3980 adds bounded, attach-only
+  attempts for a pane with a kept session ([`remote-session-keep.md`](remote-session-keep.md)).
 - No hidden folders in the browser, and no `~user` form.
 - No local fallback when a machine cannot be read, by design.
 - No test against a real host in CI. The Rust tests run the frame parser, the bounds, the deadline and

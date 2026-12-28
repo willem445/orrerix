@@ -17,8 +17,9 @@
 //  - the in-band report the script prints, and how the pane reads it;
 //  - what an ssh exit code means for a kept pane.
 //
-// tmux is named only here, in `src/tmuxend.ts` and in `src-tauri/src/tmuxend.rs`. The
-// design note is docs/design/remote-session-keep.md.
+// Every tmux command line is built here or in `src-tauri/src/tmuxend.rs`; the rest of the
+// app holds only the id, the report and the exit. The design note is
+// docs/design/remote-session-keep.md.
 
 import type { RemoteShell } from "./sshcommand.ts";
 

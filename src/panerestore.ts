@@ -16,7 +16,7 @@
 //   - Legacy    → an `orch` or `workflow` leaf written by an earlier build. Neither
 //                 kind exists any more, so the slot comes back as the WELCOME form
 //                 (main.ts) and the decoder keeps the whole tab's other panes.
-//   - SSH       → NEVER auto-reconnected (#887 S4). An ssh pane restores DORMANT
+//   - SSH       → NEVER auto-reconnected by this policy (#887 S4). An ssh pane restores DORMANT
 //                 with a Reconnect button, for two reasons that do not overlap:
 //                 the far end is an agent CLI on someone else's machine, so an
 //                 automatic reconnect spends REMOTE credits with no human present;
@@ -26,7 +26,10 @@
 //                 applies to a local shell, which is why "terminal" still comes
 //                 straight back. Reconnect rebuilds the command from the SAVED
 //                 PROFILE (not a captured argv — see PersistedPane.sshProfileId),
-//                 resuming the remote session when one was recorded.
+//                 resuming the remote session when one was recorded. A pane with a
+//                 kept tmux session (#3980) carries its `keepId`, and the caller makes
+//                 ONE attach-only attempt when the pane is first on screen; an attach
+//                 starts no agent and no machine (docs/design/remote-session-keep.md).
 //   - Content   → re-open the pane at its recorded root: the file MANAGER (#214),
 //                 the file EDITOR, the GIT view (#217), or the TO-DO pane.
 //                 No process, no session, nothing to resume — they're pure content, so they come straight
@@ -252,9 +255,10 @@ export function planPaneRestore(pane: PersistedPane, resumable?: SessionResumabl
       // Legacy kinds (see `PersistedPaneKind`): the slot comes back as the welcome form.
       return { type: "welcome-legacy", name: pane.name, legacy: pane.paneKind };
     case "ssh":
-      // Dormant, human-triggered Reconnect only (#887 S4); the arguments are at
-      // the top of this file. `command`/`argv` are NOT read: that is the
-      // profile-not-argv contract on `PersistedPane.sshProfileId`.
+      // Dormant (#887 S4); the arguments are at the top of this file. A kept pane's
+      // one attach-only attempt (#3980) is the caller's, keyed on `keepId`.
+      // `command`/`argv` are NOT read: that is the profile-not-argv contract on
+      // `PersistedPane.sshProfileId`.
       return {
         type: "dormant-ssh",
         name: pane.name,

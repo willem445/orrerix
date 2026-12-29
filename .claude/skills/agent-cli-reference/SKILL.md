@@ -59,6 +59,23 @@ layout, the exact merge ranks, `--agent` failure behavior, `run` without
 recorded as labeled observations in `docs/design/opencode.md` — not inferred,
 and not presented as contract.
 
+omp, oh-my-pi (root: https://omp.sh/docs; source and the site's markdown:
+https://github.com/can1357/oh-my-pi):
+
+- CLI flags (`--session-id`, `--resume`, `--fork`, `--yolo`, `--approval-mode`,
+  `--thinking`, `-e`): https://omp.sh/docs/cli and `docs/cli-reference.md`
+- Sessions and the session file format: https://omp.sh/docs/session-format and
+  `docs/session.md`
+- MCP config and extension packages: `docs/mcp-config.md`
+- Extensions: `docs/extensions.md`, `docs/extension-loading.md`
+- Approvals: https://omp.sh/docs/approvals and `docs/approval-mode.md`
+- Settings and environment variables: `docs/settings.md`,
+  `docs/environment-variables.md`
+
+Where the docs are silent (the sessions root's rules, the `-e` directory's
+`mcp.json`, the OSC 7501 writer), the CLI's source at a pinned commit is read and
+recorded in `docs/design/omp.md`.
+
 Codex (root: https://developers.openai.com/codex/ — every URL there
 **308-redirects** to `https://learn.chatgpt.com/docs/…`, and the `.md` files
 under `github.com/openai/codex/docs/` are one-line stubs pointing at the same

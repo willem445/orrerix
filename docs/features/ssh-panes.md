@@ -35,7 +35,7 @@ Two things it is *not*, and both are load-bearing:
 
 You could always type `ssh host` into a Terminal pane, and that still works. What
 this pane kind adds is saved connections, a first-class launch of a remote agent
-CLI (with a resumable session for Claude Code, pi, Copilot and Codex), a folder
+CLI (with a resumable session for Claude Code, pi, omp, Copilot and Codex), a folder
 browser and a branch chip read from the remote machine, restore across app restarts, and
 honest degradation of every orrerix feature that needs a *local* filesystem.
 
@@ -385,7 +385,7 @@ Four things to know:
 - **Copilot with Autopilot** shows its consent dialog in the remote pane. You answer
   it there. On this PC orrerix answers it for you; it cannot do that over ssh.
 
-Claude Code and pi get a session id from orrerix, so Reconnect can resume them. Copilot and
+Claude Code, pi and omp get a session id from orrerix, so Reconnect can resume them. Copilot and
 Codex choose their own id, which orrerix [reads from the remote machine](#remote-reads-folders-branch-and-session-ids)
 after your first input, so Reconnect resumes them once it has found it. Every other agent
 starts a new conversation on Reconnect, and so does a Copilot or Codex pane whose id was not found.
@@ -446,7 +446,7 @@ This applies to the **POSIX** scheme only. **cmd.exe** has no login/non-login
 distinction and no per-user rc file that sshd's invocation skips, so its remote
 command is unchanged.
 
-**Claude Code and pi are the only remote CLIs that get a session id from orrerix**, and for a
+**Claude Code, pi and omp are the only remote CLIs that get a session id from orrerix**, and for a
 structural reason rather than a preference: their session identity is a value
 orrerix puts *on the command line*, which travels through ssh untouched. Every
 other CLI's session id is *discovered* by reading a store on the machine the CLI
@@ -523,8 +523,8 @@ command line:
   connection still names Claude Code; otherwise it is a plain fresh connect. A recorded
   Copilot or Codex id is resumed in that CLI's own form (`--resume=<id>`, `resume <id>`);
 - a pane started from **Run on** also records the agent, its flags and its folder,
-  and Reconnect runs **that** line again. Claude resumes with `--resume <id>` and pi
-  with `--session-id <id>`. The host, port, key and jump host are still read from
+  and Reconnect runs **that** line again. Claude resumes with `--resume <id>`, and pi
+  and omp with `--session-id <id>`. The host, port, key and jump host are still read from
   the machine as it is now.
 - a machine with [power commands](#start-and-stop-a-machine) is started first when it
   is stopped, and its address is resolved again.

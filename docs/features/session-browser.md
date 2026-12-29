@@ -54,6 +54,13 @@ The individual agent sessions orrerix found on this machine:
   `$PI_CODING_AGENT_SESSION_DIR` somewhere, pi writes session files straight
   into it with no per-folder subdirectory — both shapes are read, so a store
   you have used both ways lists everything in it.
+- **omp** — `~/.omp/agent/sessions/<your-folder>/<timestamp>_<id>.jsonl`, or the
+  named profile's own store (`$OMP_PROFILE`). `$PI_CODING_AGENT_SESSION_DIR` and
+  `$PI_CODING_AGENT_DIR` are honoured as omp honours them. A row is titled with
+  omp's own session title, else the first prompt, and resumed with
+  `omp --resume <id>`. Subagent transcripts are not listed. omp reads the same
+  two variables as pi: where both share one folder, a session file that starts
+  with omp's title line is listed as omp's, and any other as pi's.
 - **Codex CLI** — `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`
   (`$CODEX_HOME` is honoured, and it names Codex's *home*, so the sessions live
   one level inside it — exactly as Codex itself resolves it), titled by the first
@@ -85,7 +92,7 @@ into a separate store and orrerix reads only the live one — so archiving
 something in Codex takes it out of this list too, which is what archiving it
 was for. `codex unarchive <id>` brings it back.
 
-Only *your own* opencode and pi sessions are listed — the ones a solo pane or
+Only *your own* opencode, pi and omp sessions are listed — the ones a solo pane or
 your own terminal created. A session an earlier version's orchestration minted
 is not reopened from here.
 
@@ -203,12 +210,12 @@ invisible to the pane you forked.
 
 The fork is the CLI's own: orrerix asks the CLI to fork the session rather
 than copying any files around — Claude Code's `--fork-session`, codex's
-`codex fork`, pi's `--fork`, opencode's `--fork`, copilot's `/fork` and Antigravity's bare `/fork`. That
+`codex fork`, pi's and omp's `--fork`, opencode's `--fork`, copilot's `/fork` and Antigravity's bare `/fork`. That
 means the fork carries the conversation up to this moment. Expect to re-approve
 tools you had allowed "for this session" — the fork is a new process, so those
 approvals are not expected to carry.
 
-**Claude Code, codex, pi, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the new pane follows the conversation it is in. After its `/fork`, a restart reopens the fork. If the `/fork` cannot be confirmed within a minute, the new pane stays open and says so, and it is not recorded as the fork. On a standalone agent pane the
+**Claude Code, codex, pi, omp, opencode, copilot and Antigravity.** Antigravity (`agy`) forks by typing a bare `/fork` into a new pane on the same conversation, and the new pane follows the conversation it is in. After its `/fork`, a restart reopens the fork. If the `/fork` cannot be confirmed within a minute, the new pane stays open and says so, and it is not recorded as the fork. On a standalone agent pane the
 item is always there: greyed out with the reason on gemini (it has no fork), and
 greyed out until the agent has been prompted at least once (there is no
 conversation to fork before that). A codex or opencode fork learns its own
@@ -256,7 +263,7 @@ show you the family tree:
   `↰ <parent name>` crumb. Click it for the same thing: the parent's pane, or
   the parent resumed.
 
-This works for every CLI that can fork — Claude Code, codex, pi and opencode —
+This works for every CLI that can fork — Claude Code, codex, pi, omp and opencode —
 and it survives closing the
 fork's pane: the closed fork's row still sits under its parent.
 

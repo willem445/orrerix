@@ -140,7 +140,8 @@ export class RemoteSessionsView {
     wrap.append(item, open, end);
     // Leaving the row disarms End, so a later click cannot end it by surprise.
     wrap.addEventListener("pointerleave", () => {
-      if (this.armed !== key) return;
+      // A redraw removes this row: that is not the pointer leaving it.
+      if (!wrap.isConnected || this.armed !== key) return;
       this.armed = null;
       this.render(this.query);
     });

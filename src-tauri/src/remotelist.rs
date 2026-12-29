@@ -194,6 +194,8 @@ const SCRIPT_LINES: &[&str] = &[
     r##"q() { tm display-message -p -t "=$n:" "$1"; };"##,
     r##"cl() { printf "%s" "$1" | tr "[:cntrl:]" " " | head -c 2048; };"##,
     r##"if command -v tmux >/dev/null 2>&1; then"##,
+    // The parent of every process, read once: the state of each session is looked up in it.
+    r##"if k=$(ps -A -o ppid= 2>/dev/null); then kids=" $(printf "%s" "$k" | tr "\n" " ") "; else kids=""; fi;"##,
     r##"tm list-sessions -F "#{session_name}" | head -n @KEPT@ | while IFS= read -r n; do"##,
     r##"case $n in orx-*) ;; *) continue;; esac;"##,
     r##"case ${n#orx-} in ""|*[!0-9a-f]*) continue;; esac;"##,
@@ -202,8 +204,8 @@ const SCRIPT_LINES: &[&str] = &[
     // child is waiting at "the agent exited" for Enter.
     r##"s=unknown; pid=$(q "#{pane_pid}");"##,
     r##"if [ "$(q "#{pane_dead}")" = 1 ]; then s=ended;"##,
-    r##"else case $pid in ""|*[!0-9]*) ;; *) if k=$(ps -A -o ppid= 2>/dev/null); then"##,
-    r##"case " $(printf "%s" "$k" | tr "\n" " ") " in *" $pid "*) s=running;; *) s=ended;; esac; fi;; esac; fi;"##,
+    r##"else case $pid in ""|*[!0-9]*) ;; *) if [ -n "$kids" ]; then"##,
+    r##"case $kids in *" $pid "*) s=running;; *) s=ended;; esac; fi;; esac; fi;"##,
     r##"printf "K\t%s\t%s\t%s\t%s\t%s\t%s\n" "$n" "$(q "#{session_created}")" "$(q "#{session_attached}")" "$s" "##,
     r##""$(cl "$(q "#{pane_current_path}")")" "$(cl "$(q "#{pane_start_command}")")";"##,
     r##"done; fi;"##,

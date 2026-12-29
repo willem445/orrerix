@@ -24,12 +24,10 @@ export function remoteSectionHost(deps: RemoteHostDeps): RemoteSectionHost {
       return deps.workspaces().flatMap((ws) =>
         ws.grid.allPanes().flatMap((pane) => {
           // A restored card nobody has reconnected holds its ids in its record.
-          const machine = pane.sshProfile ?? pane.dormantRecord?.sshProfileId ?? null;
-          if (machine === null) return [];
+          if ((pane.sshProfile ?? pane.dormantRecord?.sshProfileId ?? null) === null) return [];
           return [
             {
               key: pane.key,
-              machine,
               keepId: pane.keptSession?.id ?? null,
               sessionId: pane.facts().sessionId ?? pane.dormantRecord?.sessionId ?? null,
               live: !pane.isDormant && !pane.exited,

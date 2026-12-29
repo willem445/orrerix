@@ -35,7 +35,7 @@ export class RemoteSessionsView {
   private query = "";
   /** The kept session whose End button was pressed once (`machine/id`). */
   private armed: string | null = null;
-  /** Kept sessions being ended now. */
+  /** The keep ids of sessions being ended now. */
   private readonly ending = new Set<string>();
   /** Machines whose whole history is shown. */
   private readonly expanded = new Set<string>();
@@ -108,6 +108,8 @@ export class RemoteSessionsView {
 
   private keptRow(entry: MachineEntry, row: KeptView): HTMLElement {
     const key = `${entry.id}/${row.id}`;
+    // A pane holds it: closing that pane ends it, so End here would only be a surprise.
+    if (row.pane && this.armed === key) this.armed = null;
     const words = [
       "kept",
       STATE_WORDS[row.state],
@@ -132,10 +134,12 @@ export class RemoteSessionsView {
         return;
       }
       this.armed = null;
-      void this.end(entry.id, row.id, key);
+      void this.end(entry.id, row.id);
     });
-    end.title = "End the agent session on the machine. The agent stops.";
-    end.disabled = this.ending.has(key);
+    end.title = row.pane
+      ? "A pane runs this session. Close that pane to end it."
+      : "End the agent session on the machine. The agent stops.";
+    end.disabled = row.pane !== null || this.ending.has(row.id);
     const wrap = div("session-row");
     wrap.append(item, open, end);
     // Leaving the row disarms End, so a later click cannot end it by surprise.
@@ -152,15 +156,18 @@ export class RemoteSessionsView {
     const item = this.rowItem(row.cli, row.title || "(no prompt)", row.cwd, row.modifiedMs);
     const wrap = div("session-row");
     wrap.append(item);
-    const pane = row.pane;
-    const kept = row.kept;
+    const kept = row.kept ?? row.maybeKept;
+    const pane = row.pane ?? kept?.pane ?? null;
+    if (row.maybeKept) item.insertBefore(div("remote-flags", "may be running in a kept session"), item.lastChild);
     if (pane) {
       wrap.append(button("session-return", "Show", `${entry.id}/${row.id}/show`, () => this.host.showPane(pane.key)));
     } else if (kept) {
       const attach = button("session-return", "Attach", `${entry.id}/${row.id}/attach`, () =>
         void this.open(entry.id, { kind: "attach", row: kept })
       );
-      attach.title = "This conversation runs in a kept session. Open a pane on it.";
+      attach.title = row.kept
+        ? "This conversation runs in a kept session. Open a pane on it."
+        : "A running kept session in this folder may be this conversation. Open a pane on it.";
       wrap.append(attach);
     } else if (row.resumable) {
       const resume = button("session-return", "Resume", `${entry.id}/${row.id}/resume`, () =>
@@ -191,8 +198,10 @@ export class RemoteSessionsView {
     this.render(this.query);
   }
 
-  private async end(machineId: string, keepId: string, key: string): Promise<void> {
-    this.ending.add(key);
+  private async end(machineId: string, keepId: string): Promise<void> {
+    // A pane may have taken the session since the row was drawn.
+    if (this.host.panes().some((p) => p.keepId === keepId)) return this.render(this.query);
+    this.ending.add(keepId);
     this.render(this.query);
     let ended = false;
     try {
@@ -201,9 +210,9 @@ export class RemoteSessionsView {
     } catch {
       ended = false;
     } finally {
-      this.ending.delete(key);
+      this.ending.delete(keepId);
     }
-    if (ended) this.store.removeKept(machineId, keepId);
+    if (ended) this.store.removeKept(keepId);
     else {
       showToast("The session was not ended, because the machine could not be reached.", "error");
       this.render(this.query);

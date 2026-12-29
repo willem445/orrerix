@@ -21,8 +21,10 @@ a launch saw. No value of a request goes into the script or its stdin. Nothing i
 | --- | --- |
 | One short child per machine, not the background read session (`remoteprobe.rs`). | The listing is a rare, human-asked read of up to a few megabytes. The read session serves small, frequent reads with a 256 KiB reply cap. |
 | Fetch on tab show and on Refresh only. | Each listing is a login to every machine. A timer would log in forever, and a refused login repeated by a timer gets the human's address banned. |
-| A refused login is skipped until Refresh. | The same reason, for a tab that is opened many times. |
+| A tab show does not ask a machine that answered or failed in the last 60 seconds. Refresh does, and so does a tab show after the machine was edited. | The tab is shown often, and each listing runs the account's login shell. |
+| A refused login or host key is skipped until Refresh. Any other failure is retried. | Only a human can change the first. A reset or a restarting `sshd` passes by itself. |
 | A machine is never started, and its listing is not use. | Looking must not cost money. A stopped machine has no kept session. |
+| The status command runs only after a listing failed, to say **off**. | It is often a slow cloud command, and a machine that answered is up. A resolve-host machine stopped outside Orrerix is therefore dialled at its last address once; `ssh` refuses a stranger there by its host key, and the dial never prompts. |
 | Machines are listed in parallel, and the local list is drawn first. | One machine that does not answer delays nothing else. |
 | POSIX machines only. | The script is `sh`, and a `cmd` machine has no tmux. |
 | Remote rows are not in `SessionStore`. | That list feeds reconciliation, the fork tree and group restore, which read local files. |
@@ -77,14 +79,44 @@ The reply is text from another machine, and any user process there can shape it.
 
 ## What a row does
 
+Two saved machines can reach one account (a LAN and a VPN address), and then both list the same
+sessions. So a row is matched to a pane by the keep id or the conversation id alone, never by
+the saved machine. Both ids are random, so an id names one session.
+
 - **Attach** first looks for a pane that holds the keep id. `attach -d` would detach it, so
   that pane is shown instead. Otherwise an attach-only launch opens: it attaches, or the pane
   says the session is gone. It never creates a session.
 - **Resume** builds the launch a Reconnect builds, with the row's conversation id, CLI and
   folder. A conversation that a kept session runs offers Attach instead, so two agents never
-  write to one conversation. When tmux's start command names no id (a fresh Copilot or Codex
-  launch), this cannot be seen.
-- **End** is `remote_tmux_end`, after a second press.
+  write to one conversation.
+- A fresh Copilot or Codex launch chooses its own id, so its tmux command names none. A History
+  row of the same CLI, in the folder of such a running session and changed after it started, is
+  marked **may be running in a kept session** and offers Attach, not Resume.
+- A claude or pi row with no known folder has no Resume: both look a conversation up under the
+  folder they start in, and pi would start a new one. Claude's project folder name writes every
+  separator as `-`, so it is not decoded.
+- **End** is `remote_tmux_end`, after a second press. It is off while a pane holds the session:
+  closing that pane ends it.
+
+### What a resumed or attached pane runs
+
+Attach and Resume record **no launch flags**. A resumed agent starts with the CLI's own default
+model and permissions, not with those of the original launch or the launcher's choices, and so
+does a later **Reconnect** that starts the agent again. The flags are not read from the tmux
+command, which is text from the machine, and applying the launcher's defaults would grant
+autopilot on a remote machine without a human choosing it there.
+
+An attach to a kept session whose program is not a known CLI records `sh`. After that session
+has ended, a **Reconnect** on that pane starts a shell, not an agent.
+
+### Limits of the match
+
+- A folder reached through a symlink can be written two ways, one in the session file and one
+  by tmux. Such a row still offers Resume.
+- A `/clear` or `/resume` typed inside a kept claude or pi session changes its conversation,
+  and the tmux command keeps the old id.
+- An answer can be up to 60 seconds old. A row for a session that has since ended opens a pane
+  that says it is gone.
 
 ## Why not a helper on the machine
 
@@ -96,5 +128,3 @@ listing needs none of that.
 
 - No live refresh.
 - OpenCode and Antigravity history, and Windows machines.
-- The model and permission flags of the original launch. A pane opened from this list records
-  none, so a later **Reconnect** that starts the agent again starts it without them.

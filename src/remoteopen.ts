@@ -7,7 +7,7 @@ import { discoverSsh } from "./pty";
 import { prepareMachineForLaunch } from "./machinepower";
 import { SSH_NO_CLIENT, SSH_PROFILE_GONE } from "./panesetup";
 import type { PaneOptions } from "./pane";
-import { planRemoteOpen, type PaneRef, type RemoteOpenTarget } from "./remotelistmodel.ts";
+import { paneHolding, planRemoteOpen, type PaneRef, type RemoteOpenTarget } from "./remotelistmodel.ts";
 import { sshProfilesStore } from "./sshstore";
 import { flushPendingEnds } from "./tmuxend";
 import { mintKeepId } from "./tmuxkeep.ts";
@@ -23,15 +23,6 @@ export interface RemoteSectionHost {
   openPane(opts: PaneOptions): Promise<void>;
 }
 
-/** The pane that already runs this row, or null. Attaching again would detach it
- *  (`attach -d`), and resuming again would start a second agent on one conversation. */
-function holder(host: RemoteSectionHost, machineId: string, target: RemoteOpenTarget): PaneRef | null {
-  const match = (p: PaneRef) =>
-    p.machine === machineId &&
-    (target.kind === "attach" ? p.keepId === target.row.id : p.sessionId === target.row.id);
-  const panes = host.panes();
-  return panes.find((p) => p.live && match(p)) ?? panes.find(match) ?? null;
-}
 
 /** Rows whose pane is being opened, so a second click cannot open a second one. */
 const opening = new Set<string>();
@@ -42,9 +33,10 @@ export async function openRemoteRow(
   target: RemoteOpenTarget,
   host: RemoteSectionHost
 ): Promise<void> {
-  const key = `${machineId}/${target.kind}/${target.row.id}`;
+  // By the session alone: two saved machines can list the same one.
+  const key = `${target.kind}/${target.row.id}`;
   if (opening.has(key)) return;
-  const held = holder(host, machineId, target);
+  const held = paneHolding(host.panes(), target);
   if (held) return host.showPane(held.key);
   opening.add(key);
   try {
@@ -58,7 +50,7 @@ export async function openRemoteRow(
     const ready = await prepareMachineForLaunch(profile, {}, { mayStart: target.kind === "resume" });
     if (!ready.ok) return showToast(ready.message, "error");
     // The wait above can be long: a pane may have taken the row in the meantime.
-    const taken = holder(host, machineId, target);
+    const taken = paneHolding(host.panes(), target);
     if (taken) return host.showPane(taken.key);
     const planned = planRemoteOpen(program, ready.machine, target, {
       session: () => crypto.randomUUID(),

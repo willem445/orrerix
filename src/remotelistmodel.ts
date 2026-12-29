@@ -10,7 +10,7 @@
 // this module checks the ids again before any of them reaches a command line.
 
 import { AGENTS } from "./agents.ts";
-import { openFailureIsTransient, REMOTE_ID_RE } from "./remoteprobemodel.ts";
+import { posixCwdKey, REMOTE_ID_RE } from "./remoteprobemodel.ts";
 import { isRemoteDiscoverable } from "./remotesessions.ts";
 import { sshReconnectArgv, SSH_NO_CLIENT } from "./panesetup.ts";
 import { remoteCliTakesSessionId } from "./sshcommand.ts";
@@ -84,12 +84,30 @@ export interface MachineEntry {
   /** A login that only a human can change: skipped until the human presses Refresh, so a
    *  tab switch never repeats a refused login (it can get the human's address banned). */
   quiet: boolean;
+  /** When the machine last answered or failed, on this PC's clock; 0 when never asked. */
+  checkedMs: number;
+  /** The saved machine as it was listed: an edit makes the next tab show ask again. */
+  profileKey: string;
+}
+
+/** How long an answer stands before a tab show asks the machine again. A listing is a login,
+ *  and the tab is shown often. Refresh asks at once. */
+export const LIST_FRESH_MS = 60_000;
+
+/** `ssh`'s words for a login or a host key that stays refused until a human changes
+ *  something. Any other failure (a reset, a timeout, a restarting sshd) may pass by itself. */
+const NEEDS_HUMAN =
+  /permission denied|host key verification failed|too many authentication failures|remote host identification has changed/i;
+
+export function loginNeedsHuman(detail: string): boolean {
+  return NEEDS_HUMAN.test(detail);
 }
 
 export interface RemoteListIo {
   /** The saved machines, or null when the file could not be read. */
   machines(): Promise<SshProfile[] | null>;
-  /** The machine's power state; `unknown` when it has no status command. Never starts it. */
+  /** The machine's power state; `unknown` when it has no status command. Never starts it.
+   *  Asked only after a listing failed, to say "off": it is often a slow cloud command. */
   status(machine: SshProfile): Promise<MachineStatus>;
   /** The `ssh` host arguments, or null when the machine has no address to use. */
   hostArgs(machineId: string): Promise<string[] | null>;
@@ -130,9 +148,10 @@ export class RemoteListStore {
     return this.entries.find((e) => e.id === id);
   }
 
-  /** Read the machines and list each one. `force` is the Refresh button: it also retries a
-   *  machine whose login was refused. A machine already being listed is not listed twice.
-   *  Resolves when every listing has answered; never rejects. */
+  /** Read the machines and list each one. Without `force` (a tab show), a machine that
+   *  answered within `LIST_FRESH_MS` or refused a login is left as it is. `force` is the
+   *  Refresh button. A machine already being listed is not listed twice. Resolves when every
+   *  listing has answered; never rejects. */
   async refresh(force: boolean): Promise<void> {
     const profiles = await this.io.machines().catch(() => null);
     if (profiles === null) {
@@ -143,9 +162,12 @@ export class RemoteListStore {
     this.error = "";
     const machines = listableMachines(profiles);
     this.entries = machines.map((p) => {
+      const profileKey = JSON.stringify(p);
       const old = this.entry(p.id);
-      if (old) return { ...old, name: p.name };
-      return { id: p.id, name: p.name, phase: "loading", note: "", listing: null, receivedMs: 0, quiet: false };
+      if (old?.profileKey === profileKey) return { ...old, name: p.name };
+      // A new or edited machine is asked again, whatever the old answer was.
+      const kept = old ?? { phase: "loading" as const, note: "", listing: null, receivedMs: 0 };
+      return { ...kept, id: p.id, name: p.name, quiet: false, checkedMs: 0, profileKey };
     });
     this.changed();
     await Promise.all(machines.map((p) => this.one(p, force)));
@@ -155,12 +177,16 @@ export class RemoteListStore {
     const running = this.inflight.get(machine.id);
     if (running) return running;
     const current = this.entry(machine.id);
-    if (current?.quiet && !force) return Promise.resolve();
+    if (!force && current && (current.quiet || this.fresh(current))) return Promise.resolve();
     const work = this.list(machine)
-      .catch((err) => this.set(machine.id, { phase: "error", note: String(err) }))
+      .catch((err) => this.set(machine.id, { phase: "error", note: String(err), checkedMs: this.io.now() }))
       .finally(() => this.inflight.delete(machine.id));
     this.inflight.set(machine.id, work);
     return work;
+  }
+
+  private fresh(entry: MachineEntry): boolean {
+    return entry.checkedMs > 0 && this.io.now() - entry.checkedMs < LIST_FRESH_MS;
   }
 
   private set(id: string, patch: Partial<MachineEntry>): void {
@@ -173,49 +199,37 @@ export class RemoteListStore {
 
   private async list(machine: SshProfile): Promise<void> {
     this.set(machine.id, { phase: "loading", note: "" });
-    const status = await this.io.status(machine);
-    if (status === "stopped" || status === "stopping" || status === "starting") {
-      // Nothing runs on a machine that is not up, so old rows would be wrong.
-      this.set(machine.id, { phase: "off", note: status === "starting" ? "starting" : OFF_NOTE, listing: null });
-      return;
-    }
     const hostArgs = await this.io.hostArgs(machine.id);
     if (hostArgs === null) {
-      this.set(machine.id, { phase: "noAddress", note: NO_ADDRESS_NOTE, listing: null });
+      this.set(machine.id, { phase: "noAddress", note: NO_ADDRESS_NOTE, listing: null, checkedMs: 0 });
       return;
     }
     const result = await this.io.list(hostArgs);
-    switch (result.kind) {
-      case "listed": {
-        const { kind: _kind, ...listing } = result;
-        this.set(machine.id, { phase: "ready", note: "", listing, receivedMs: this.io.now(), quiet: false });
-        return;
-      }
-      case "failed":
-        this.set(machine.id, {
-          phase: "error",
-          note: result.detail,
-          listing: null,
-          quiet: !openFailureIsTransient(result.detail),
-        });
-        return;
-      case "timedOut":
-        this.set(machine.id, { phase: "error", note: TIMED_OUT_NOTE, listing: null });
-        return;
-      case "noSsh":
-        this.set(machine.id, { phase: "error", note: SSH_NO_CLIENT, listing: null });
-        return;
-      case "refused":
-        this.set(machine.id, { phase: "error", note: result.detail, listing: null });
-        return;
+    if (result.kind === "listed") {
+      const { kind: _kind, ...listing } = result;
+      const now = this.io.now();
+      this.set(machine.id, { phase: "ready", note: "", listing, receivedMs: now, checkedMs: now, quiet: false });
+      return;
     }
+    const failed = (phase: MachinePhase, note: string, quiet = false) =>
+      this.set(machine.id, { phase, note, listing: null, quiet, checkedMs: this.io.now() });
+    if (result.kind === "noSsh") return failed("error", SSH_NO_CLIENT);
+    if (result.kind === "refused") return failed("error", result.detail);
+    // It did not answer. A machine that is not up says why better than ssh does.
+    const status = await this.io.status(machine);
+    if (status === "starting") return failed("off", "starting");
+    if (status === "stopped" || status === "stopping") return failed("off", OFF_NOTE);
+    if (result.kind === "timedOut") return failed("error", TIMED_OUT_NOTE);
+    failed("error", result.detail, loginNeedsHuman(result.detail));
   }
 
-  /** Take an ended kept session off its machine's list without a new listing. */
-  removeKept(machineId: string, keepId: string): void {
-    const e = this.entry(machineId);
-    if (!e?.listing) return;
-    this.set(machineId, { listing: { ...e.listing, kept: e.listing.kept.filter((k) => k.id !== keepId) } });
+  /** Take an ended kept session off every list that has it (two saved machines can reach one
+   *  account), without a new listing. */
+  removeKept(keepId: string): void {
+    for (const e of [...this.entries]) {
+      if (!e.listing?.kept.some((k) => k.id === keepId)) continue;
+      this.set(e.id, { listing: { ...e.listing, kept: e.listing.kept.filter((k) => k.id !== keepId) } });
+    }
   }
 }
 
@@ -262,15 +276,24 @@ export function isRemoteResumable(cli: string): boolean {
   return remoteCliTakesSessionId(cli) || isRemoteDiscoverable(cli);
 }
 
+/** Whether this row can be resumed. claude and pi look a conversation up under the folder they
+ *  start in (pi would start a new one), so a row of theirs with no known folder cannot be.
+ *  claude's project folder name is not decoded: it writes every separator as `-`, so the name
+ *  does not give the folder back. */
+export function canResume(cli: string, cwd: string): boolean {
+  return isRemoteResumable(cli) && (cwd !== "" || !remoteCliTakesSessionId(cli));
+}
+
 // ---------------------------------------------------------------------------
 // Rows
 // ---------------------------------------------------------------------------
 
-/** What an open pane (live, dropped or restored) says about the machine it is on. */
+/** What an open pane (live, dropped or restored) on a saved machine holds. It does not say
+ *  which machine: two saved machines can reach one account, and keep ids and conversation ids
+ *  are random, so an id alone names one session. */
 export interface PaneRef {
   /** The pane's key, so the view can ask for it to be shown. */
   key: string;
-  machine: string;
   keepId: string | null;
   sessionId: string | null;
   /** Its ssh client is running. */
@@ -302,6 +325,9 @@ export interface HistoryView {
   pane: PaneRef | null;
   /** The kept session that runs this conversation, or null. */
   kept: KeptView | null;
+  /** A running kept session that may run it: a copilot or codex session whose tmux command
+   *  names no conversation, in the same folder, started before the row last changed. */
+  maybeKept: KeptView | null;
 }
 
 /** A moment on the machine's clock, as the same moment on this PC's. The two clocks may
@@ -312,7 +338,7 @@ export function localMs(remoteSec: number, nowSec: number, receivedMs: number): 
   return receivedMs - Math.max(0, nowSec - remoteSec) * 1000;
 }
 
-/** The pane to show for one machine's row: a live one first. */
+/** The pane to show for a row: a live one first. */
 function paneFor(panes: readonly PaneRef[], match: (p: PaneRef) => boolean): PaneRef | null {
   return panes.find((p) => p.live && match(p)) ?? panes.find(match) ?? null;
 }
@@ -323,7 +349,7 @@ export function keptViews(entry: MachineEntry, panes: readonly PaneRef[]): KeptV
   return listing.kept
     .filter((k) => KEEP_ID_PATTERN.test(k.id))
     .map((k) => {
-      const pane = paneFor(panes, (p) => p.machine === entry.id && p.keepId === k.id);
+      const pane = paneFor(panes, (p) => p.keepId === k.id);
       return {
         id: k.id,
         ...readStartCommand(k.startCommand),
@@ -342,17 +368,31 @@ export function historyViews(entry: MachineEntry, panes: readonly PaneRef[], kep
   if (!listing) return [];
   return listing.history
     .filter((h) => REMOTE_ID_RE.test(h.id))
-    .map((h) => ({
-      cli: h.cli,
-      id: h.id,
-      title: h.title,
-      cwd: h.cwd,
-      modifiedMs: localMs(h.modifiedSec, listing.nowSec, entry.receivedMs),
-      resumable: isRemoteResumable(h.cli),
-      pane: paneFor(panes, (p) => p.machine === entry.id && p.sessionId === h.id),
-      kept: kept.find((k) => k.cli === h.cli && k.sessionId === h.id) ?? null,
-    }))
+    .map((h) => {
+      const modifiedMs = localMs(h.modifiedSec, listing.nowSec, entry.receivedMs);
+      const own = kept.find((k) => k.cli === h.cli && k.sessionId === h.id) ?? null;
+      return {
+        cli: h.cli,
+        id: h.id,
+        title: h.title,
+        cwd: h.cwd,
+        modifiedMs,
+        resumable: canResume(h.cli, h.cwd),
+        pane: paneFor(panes, (p) => p.sessionId === h.id),
+        kept: own,
+        maybeKept: own ? null : (kept.find((k) => mayRun(k, h.cli, h.cwd, modifiedMs)) ?? null),
+      };
+    })
     .sort((a, b) => b.modifiedMs - a.modifiedMs);
+}
+
+/** Whether the unnamed running session `k` may be the one that writes a row. Errs towards
+ *  yes (an unknown folder or start time matches): a wrong yes hides Resume, a wrong no starts
+ *  a second agent on one conversation. */
+function mayRun(k: KeptView, cli: string, cwd: string, modifiedMs: number): boolean {
+  if (!isRemoteDiscoverable(cli) || k.cli !== cli || k.sessionId !== null || k.state === "ended") return false;
+  const sameFolder = cwd === "" || k.cwd === "" || posixCwdKey(k.cwd) === posixCwdKey(cwd);
+  return sameFolder && k.createdMs <= modifiedMs;
 }
 
 /** The filter box, over a remote row: the machine, the CLI, the title and the folder. */
@@ -368,6 +408,12 @@ export function remoteRowMatches(query: string, fields: readonly (string | null)
 export type RemoteOpenTarget =
   | { kind: "attach"; row: KeptView }
   | { kind: "resume"; row: HistoryView };
+
+/** The pane that already holds the row's session, or null. Attaching again would detach it
+ *  (`attach -d`), and resuming again would start a second agent on one conversation. */
+export function paneHolding(panes: readonly PaneRef[], target: RemoteOpenTarget): PaneRef | null {
+  return paneFor(panes, (p) => (target.kind === "attach" ? p.keepId : p.sessionId) === target.row.id);
+}
 
 /** The program an attach names when tmux gave no known one. The attach never runs it: an
  *  attach-only launch attaches or ends. A shell, so no pane claims an agent it may not be. */
@@ -398,8 +444,13 @@ export function planRemoteOpen(
   mints: RemoteOpenMints
 ): { ok: true; plan: RemoteOpenPlan } | { ok: false; error: string } {
   const row = target.row;
-  if (target.kind === "resume" && !isRemoteResumable(target.row.cli)) {
-    return { ok: false, error: `${target.row.cli} sessions cannot be resumed by id on a remote machine.` };
+  if (target.kind === "resume") {
+    if (!canResume(target.row.cli, target.row.cwd)) {
+      return { ok: false, error: `This ${target.row.cli} session cannot be resumed on a remote machine.` };
+    }
+    if (target.row.kept || target.row.maybeKept) {
+      return { ok: false, error: "A kept session may be running this conversation. Attach to it instead." };
+    }
   }
   const cli = row.cli ?? UNKNOWN_CLI_STAND_IN;
   const remote: SshRemoteLaunch = { cli, flags: [], cwd: row.cwd || null };

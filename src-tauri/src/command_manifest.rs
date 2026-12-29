@@ -49,8 +49,9 @@ pub const APP_COMMANDS: &[&str] = &[
     "remote_tmux_end",
     // remotelist (1)
     "remote_sessions_list",
-    // sessions (3)
+    // sessions (4)
     "list_sessions",
+    "omp_live_session",
     "record_copilot_launch_posture",
     "record_claude_launch_posture",
     // git (22)

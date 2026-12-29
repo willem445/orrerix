@@ -15,8 +15,6 @@ use super::*;
 /// flag that did would override the `tools.approvalMode` the user chose.
 pub const OMP_UNATTENDED_FLAGS: &str = "--yolo";
 
-/// omp's per-server request timeout, in milliseconds. It bounds one tool call.
-const OMP_MCP_TIMEOUT_MS: u64 = 30_000;
 
 /// The MCP server name in one omp pane's config, `<brand>-<agent id>`.
 ///
@@ -41,6 +39,11 @@ pub fn omp_extension_dir(configs: &Path, agent: &PathSegment) -> PathBuf {
 /// omp has native MCP and no `--mcp-config` flag. It reads `mcpServers` from
 /// `mcp.json` in a directory named on `-e` (`discovery/omp-plugins.ts`), with
 /// the `type`/`url`/`headers` shape its own config files take.
+///
+/// **No `timeout` key, on purpose.** Unset, omp gives a tool call 10 minutes,
+/// extended on progress; a set value becomes a hard cap on every tool call with
+/// no extension (`mcp/timeout.ts`, `resolveMCPRequestDeadline`). Handshakes and
+/// listings are 30 s either way.
 #[doc(hidden)] // pub for integration tests
 pub fn omp_mcp_config_json(port: u16, token: &str, server_name: &str) -> String {
     let mut servers = serde_json::Map::new();
@@ -50,7 +53,6 @@ pub fn omp_mcp_config_json(port: u16, token: &str, server_name: &str) -> String 
             "type": "http",
             "url": format!("http://127.0.0.1:{port}/mcp"),
             "headers": agent_token_headers(token),
-            "timeout": OMP_MCP_TIMEOUT_MS,
         }),
     );
     let cfg = json!({ "mcpServers": Value::Object(servers) });

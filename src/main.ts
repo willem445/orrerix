@@ -67,7 +67,7 @@ import {
 } from "./solo";
 import type { AttentionItem } from "./boardapi";
 import { typeForkInto } from "./forkopen";
-import { agyMayBindPane, followLiveAgyPanes, readAgyRecordAtExit, restoredAgyForPane } from "./agyhooklearn.ts";
+import { agyMayBindPane, followLiveAgyPanes, followLiveOmpPanes, followOmp, readAgyRecordAtExit, restoredAgyForPane, restoredOmp } from "./panefollow.ts";
 import { tabAttention, sameAttention, findPaneByPty } from "./tabroute";
 import { AttentionGate } from "./attentiongate";
 import {
@@ -239,7 +239,7 @@ const returnGate = new SingleFlight(); // #3930: one return at a time; a click m
  *  dormant — or, with none open, resume it from the session browser the way a
  *  row click does. A session in no CLI store and no pane says so. */
 async function returnToSession(sessionId: string): Promise<void> {
-  await followLiveAgyPanes(everyPane()); // #3930: the pane's id is its record's now
+  await Promise.all([followLiveAgyPanes(everyPane()), followLiveOmpPanes(everyPane())]); // #3930, #3983: ids as of now
   for (const ws of tabs.tabs) {
     for (const pane of ws.grid.allPanes()) {
       if (paneSessionOf(pane) === sessionId) {
@@ -1052,7 +1052,7 @@ async function openActionPane(
       if (a.cwd) await admitRoot(a.cwd);
       // Resume into the idle TUI — loads context, spends nothing until a prompt,
       // and NEVER carries a replayed prompt (agentResumeCommand only rewrites flags).
-      const sessionId = await restoredAgyForPane(a); // #3930: the record names the conversation the pane is on
+      const sessionId = await restoredOmp(a, await restoredAgyForPane(a)); // #3930, #3983: the conversation the pane is on
       const resume = agentResumeCommand(a.command, a.argv, sessionId);
       // #439: the recorded command may carry a solo channel identity's MCP flags
       // pointing at a config file this pane's own last exit already deleted (and
@@ -1825,7 +1825,7 @@ const openPane = (dir: "row" | "column" = "row", relativeTo?: Pane): void => {
 
 /** Dispose or keep a just-dead pane per `keepOpenOnExit`. */
 function closeOrKeep(ws: Workspace, pane: Pane, exit: PtyExit, keep: KeepOpenReason | null): void {
-  readAgyRecordAtExit(pane); // #3927: the record written before this exit, kept open or closed
+  readAgyRecordAtExit(pane); void followOmp(pane); // #3927, #3983: the last move before this exit
   if (keep) {
     pane.notifyExited(exit.exit_code, keep);
     onGridChanged(); // a kept-open pane is now dead → drop it from the live count
@@ -2143,7 +2143,7 @@ const sessions = new SessionBrowser(
     ],
     openPaneName: (id) => everyPane().find((p) => paneSessionOf(p) === id)?.name,
     forkedAtMs: (id) => sessionLog.createdMs(id),
-    followLive: () => followLiveAgyPanes(everyPane()),
+    followLive: () => followLiveAgyPanes(everyPane()).then(() => followLiveOmpPanes(everyPane())),
     returnTo: (id) => returnGate.run(() => returnToSession(id)),
     refreshed: () => refreshForkCrumbs(),
   },
@@ -2382,7 +2382,7 @@ void sessionsPrefetch.then(() => reconcileSessionIds());
 // to RECONCILE_MIN_INTERVAL_MS by the guard above. Interval < the floor so a
 // pane that starts qualifying mid-window is picked up promptly rather than
 // waiting a full extra minute.
-setInterval(() => void reconcileSessionIds(), 20_000);
+setInterval(() => void Promise.all([reconcileSessionIds(), followLiveOmpPanes(everyPane())]), 20_000);
 
 // #1601 Phase 0.4: the webview half of the liveness heartbeat. App-lifetime and
 // deliberately ungated - see src/liveness.ts for why a hidden window still

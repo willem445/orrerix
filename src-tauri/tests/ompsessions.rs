@@ -7,7 +7,10 @@
 //! the format `can1357/oh-my-pi` documents in `docs/session.md` at `33ee0cb3`:
 //! a 256-byte `type:"title"` line, the `session` header, then entries.
 
-use loomux_lib::modelstate::{omp_compaction_signal_at, ContextSource, ReportedWindow};
+use loomux_engine::pathseg::PathSegment;
+use loomux_engine::sessions::{omp_live_session, omp_session_dir_name};
+use loomux_lib::modelstate::{omp_compaction_signal_at, set_probe_windows_for_test, ContextSource, ReportedWindow};
+use loomux_lib::orchestration::OrchRegistry;
 use loomux_lib::sessions::{
     find_omp_session_file, find_session_cwd, list_sessions_for_test, omp_sessions_root_from,
     set_claude_projects_root_for_test, set_codex_sessions_root_for_test,
@@ -19,6 +22,7 @@ use loomux_lib::sessions::{
 use loomux_lib::usage::{TranscriptCursors, TranscriptKind};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const OTHER: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -225,8 +229,148 @@ fn a_subagent_transcript_beside_a_session_is_not_a_session() {
     let (rows, _) = list_sessions_for_test();
     let ids: Vec<&str> = rows_of(&rows, "omp").iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, vec![ID]);
-    let seg = loomux_engine::pathseg::PathSegment::parse(OTHER).unwrap();
-    assert_eq!(find_omp_session_file(&s.omp, &seg), None);
+    assert_eq!(find_omp_session_file(&s.omp, &seg(OTHER), None), None);
+    assert!(find_omp_session_file(&s.omp, &seg(ID), None).is_some(), "control: the session itself is found");
+}
+
+// ---------------------------------------------------------------------------
+// Where a pane's session went (rewind, edit, retry)
+// ---------------------------------------------------------------------------
+
+const CHILD: &str = "11111111-1111-4111-8111-111111111111";
+const GRANDCHILD: &str = "22222222-2222-4222-8222-222222222222";
+const FORKED: &str = "33333333-3333-4333-8333-333333333333";
+const FORK_REWIND: &str = "44444444-4444-4444-8444-444444444444";
+const CONTINUED: &str = "55555555-5555-4555-8555-555555555555";
+
+fn seg(id: &str) -> PathSegment {
+    PathSegment::parse(id).unwrap()
+}
+
+/// A header with the lineage fields omp writes. `links` is the extra JSON,
+/// leading comma included.
+fn linked(id: &str, links: &str) -> String {
+    format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"cwd\":\"/r\"{links}}}\n")
+}
+
+fn made_from(parent: &Path, trigger: &str, branch_of: &str) -> String {
+    let parent = parent.to_string_lossy().replace('\\', "\\\\");
+    format!(",\"parentSession\":\"{parent}\",\"forkTrigger\":\"{trigger}\",\"branchOf\":\"{branch_of}\"")
+}
+
+/// Write a session named for minute `at`, last written at `at` seconds.
+fn session_at(dir: &Path, at: u64, id: &str, links: &str, rest: &str) -> PathBuf {
+    let name = format!("2026-12-01T00-{at:02}-00-000Z_{id}.jsonl");
+    let path = write(dir, &name, &format!("{}{}{rest}", title_slot("t"), linked(id, links)));
+    stamp(&path, at);
+    path
+}
+
+fn stamp(path: &Path, at: u64) {
+    let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + at)).unwrap();
+}
+
+fn live(root: &Path, id: &str) -> Option<String> {
+    omp_live_session(root, &seg(id), None).map(|s| s.id)
+}
+
+#[test]
+fn a_rewind_then_an_edit_move_the_pane_to_the_grandchild() {
+    let s = seam();
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", &user("first"));
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(ID), "control: nothing moved yet");
+
+    let child = session_at(&dir, 2, CHILD, &made_from(&original, "rewind", ID), &user("rewound"));
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(CHILD));
+
+    // The edit goes back into the ORIGINAL's turns, so `branchOf` is an
+    // ancestor of the session it was made from.
+    session_at(&dir, 3, GRANDCHILD, &made_from(&child, "edit", ID), &user("edited"));
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(GRANDCHILD));
+    assert_eq!(live(&s.omp, CHILD).as_deref(), Some(GRANDCHILD));
+}
+
+#[test]
+fn a_deliberate_fork_and_its_own_rewind_are_not_followed() {
+    let s = seam();
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", "");
+    let parent = original.to_string_lossy().replace('\\', "\\\\");
+    let forked = session_at(&dir, 2, FORKED, &format!(",\"parentSession\":\"{parent}\",\"forkTrigger\":\"fork\""), "");
+    // Rewound inside the fork, back into the original's turns.
+    session_at(&dir, 3, FORK_REWIND, &made_from(&forked, "rewind", ID), "");
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(ID));
+    assert_eq!(live(&s.omp, FORKED).as_deref(), Some(FORK_REWIND), "control: the fork's pane does follow");
+}
+
+#[test]
+fn the_session_written_last_wins_and_a_continuation_is_followed() {
+    let s = seam();
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", "");
+    session_at(&dir, 2, CHILD, &made_from(&original, "retry", ID), "");
+    // The human went back to the original with omp's own /resume and kept on.
+    stamp(&original, 40);
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(ID));
+    session_at(&dir, 50, CONTINUED, &format!(",\"parentSession\":\"{ID}\",\"continuationOf\":\"{ID}\""), "");
+    assert_eq!(live(&s.omp, ID).as_deref(), Some(CONTINUED));
+    assert_eq!(live(&s.omp, OTHER), None, "a session with no file has no live one");
+}
+
+#[test]
+fn the_panes_folder_is_read_first_and_a_miss_is_not_walked_again_at_once() {
+    let s = seam();
+    let cwd = std::env::temp_dir().join("omp-lookup-proj");
+    let name = omp_session_dir_name(&cwd, None, &std::env::temp_dir());
+    assert_eq!(name, "-tmp-omp-lookup-proj");
+    let cwd = cwd.to_string_lossy().into_owned();
+    let elsewhere = s.omp.join("-elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+
+    assert_eq!(find_omp_session_file(&s.omp, &seg(ID), Some(&cwd)), None);
+    // Written somewhere only a full walk would find it: the miss is believed.
+    write(&elsewhere, &session_name(ID), &header(ID, "/r"));
+    assert_eq!(find_omp_session_file(&s.omp, &seg(ID), Some(&cwd)), None);
+    // In the pane's own folder it is seen at once.
+    let own = write(&s.omp.join(&name), &session_name(ID), &header(ID, "/r"));
+    assert_eq!(find_omp_session_file(&s.omp, &seg(ID), Some(&cwd)), Some(own));
+}
+
+#[test]
+fn the_folder_name_follows_omps_three_forms() {
+    let (home, temp) = (Path::new("/home/w"), Path::new("/home/w/tmp"));
+    let name = |cwd: &str| omp_session_dir_name(Path::new(cwd), Some(home), temp);
+    assert_eq!(name("/home/w/a/b"), "-a-b");
+    assert_eq!(name("/home/w"), "-");
+    assert_eq!(name("/home/w/tmp/x"), "-tmp-x", "the temp root is checked first");
+    assert_eq!(name("/srv/x:y"), "--srv-x-y--");
+}
+
+/// The registry reads usage and context from the session the pane is on, not the
+/// one it recorded.
+#[test]
+fn usage_and_context_follow_the_pane_through_a_rewind() {
+    let s = seam();
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", &assistant(100, 1, 0, 0.0));
+    let state = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(state.path().to_path_buf());
+    let adopted = reg.solo_adopt(4101, "o", "/r", Some("omp"), Some(ID)).unwrap();
+    let agent = adopted["agent_id"].as_str().unwrap().to_string();
+    set_probe_windows_for_test(Some(Default::default()));
+    let read = || {
+        let entry = reg.agent(&agent).unwrap();
+        let usage = reg.compute_usage_snapshot(&entry, "omp").input_tokens;
+        let context = reg.agent_context_signals_for_group(None).get(&agent).and_then(|c| c.tokens);
+        (usage, context)
+    };
+    assert_eq!(read(), (100, Some(100)), "control: the recorded session");
+
+    session_at(&dir, 2, CHILD, &made_from(&original, "rewind", ID), &assistant(700, 1, 0, 0.0));
+    assert_eq!(read(), (700, Some(700)));
+    set_probe_windows_for_test(None);
 }
 
 #[test]
@@ -288,6 +432,27 @@ fn usage_sums_the_turns_and_the_model_calls_outside_the_conversation() {
     );
     assert_eq!(u.cost_usd, Some(0.75));
     assert_eq!(u.model.as_deref(), Some("anthropic/claude-sonnet-4-5"), "the pane's model is the turn's");
+}
+
+/// omp's own total counts a `task` result's `details.usage`, the spend of the
+/// subagents it ran, and no other tool's details.
+#[test]
+fn a_task_results_subagent_spend_is_counted() {
+    let s = seam();
+    let result = |tool: &str| {
+        format!(
+            "{{\"type\":\"message\",\"id\":\"r\",\"parentId\":\"a1\",\"message\":{{\"role\":\"toolResult\",\
+             \"toolName\":\"{tool}\",\"content\":[],\"details\":{{\"usage\":{{\"input\":400,\"output\":40,\
+             \"cacheRead\":0,\"cacheWrite\":0,\"cost\":{{\"total\":1.0}}}}}}}}}}\n"
+        )
+    };
+    let body = format!("{}{}{}{}", header(ID, "/r"), assistant(1000, 200, 0, 0.5), result("task"), result("bash"));
+    write(&s.omp.join("-p"), &session_name(ID), &body);
+    let u = TranscriptCursors::default()
+        .session_usage(TranscriptKind::Omp, &s.omp, ID)
+        .expect("the store holds the session");
+    assert_eq!((u.tokens.input_tokens, u.tokens.output_tokens), (1400, 240));
+    assert_eq!(u.cost_usd, Some(1.5));
 }
 
 #[test]

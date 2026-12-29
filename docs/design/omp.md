@@ -95,23 +95,62 @@ omp file written before the title line lists as pi's.
 The Sessions row resumes with `omp --resume <id>`. A restored pane uses
 `--session-id <id>`. A fork is `--session-id <child> --fork <parent>`.
 
-omp also writes a new file when the human rewinds, edits or retries. Its own
-picker folds those into one row; the Sessions tab lists each.
+### Rewind, edit and retry move the pane
+
+omp does not branch inside the file. A rewind, edit or retry starts a new file
+with a new id, and its header names the session it left (`parentSession`,
+`forkTrigger`; `session/session-manager.ts`). omp's own `--resume <old id>`
+reopens the old branch. pi branches inside one file, so pi needs none of this.
+
+So Orrerix resolves a recorded id before it uses it
+(`loomux_engine::sessions::omp_live_session`): from the recorded file, it
+follows automatic forks and continuations (`continuationOf`), and takes the
+session written last. A deliberate fork is another conversation and is not
+followed, nor are its own rewinds. Only the recorded file's directory is read,
+and only files named for a later time.
+
+The resolved id is used in three places:
+
+- **Usage and context** read the live session's file.
+- **A restore** builds its line from it (`src/ompfollow.ts`).
+- **A running pane** takes it, as a pane takes a learned id: every 20 seconds,
+  at Fork session, at Return to session, on a Sessions refresh and at exit. The
+  backend accepts the changed id only when the store says the session moved
+  there.
+
+Not followed: a `/new`, `/resume` or `/fork` typed inside omp, and any move on
+an SSH pane, whose store is on the far machine. A reconnect there reopens the
+recorded session.
+
+The Sessions tab lists each branch as its own row; omp's picker folds them.
+
+### Finding a session's file
+
+omp keeps a new session in memory until its first reply, so a fresh pane has no
+file, and the store is the human's whole history. A lookup reads the pane
+folder's own directory first, then a flat store's root, and only then every
+directory. It remembers what it found, and believes a miss of the whole store
+for 15 seconds.
 
 ## Usage and context
 
 omp's entries have pi's shapes, so one reader folds both
-(`usage.rs`, `PiFold`), from the human's own store by session id. Two things
+(`usage.rs`, `PiFold`), from the human's own store by session id. Three things
 differ:
 
 - A `model_usage` entry records a model call outside the conversation, the
   compaction summary among them. It is counted.
+- A `task` tool result carries its subagents' spend in `details.usage`. It is
+  counted, as omp's own total counts it (`session-manager.ts`, `entryUsage`).
+  The subagents' own files are not read.
 - A `model_change` entry holds one `model` string and a `role`. A role
   assignment (`smol`, `plan`) is not the pane's model and is skipped.
 
-Spend inside subagent files is not counted. The dollars are omp's own
-(`usage.cost.total`), so they are not marked estimated. The context window
-comes from `omp models --json`, which states it per model.
+The dollars are omp's own (`usage.cost.total`), so they are not marked
+estimated. After a rewind the figures are those of the live file: the turns it
+copied and the turns since. Spend on the abandoned turns is in the old file and
+leaves the pane's figure. The context window comes from `omp models --json`,
+which states it per model.
 
 ## Status (OSC 7501)
 
@@ -175,3 +214,6 @@ Ctrl+Shift+O (tool visibility). omp's own `keybindings` file can move them.
 6. Usage and the context figure appear for the pane after one reply.
 7. The model list fills with omp's models.
 8. A launch from `%USERPROFILE%` behaves acceptably without `--allow-home`.
+9. Edit an earlier prompt, keep working, then restart Orrerix: the pane reopens
+   the conversation **after** the edit. Usage and context keep moving after the
+   edit.

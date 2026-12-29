@@ -60,7 +60,9 @@ The individual agent sessions orrerix found on this machine:
   omp's own session title, else the first prompt, and resumed with
   `omp --resume <id>`. Subagent transcripts are not listed. omp reads the same
   two variables as pi: where both share one folder, a session file that starts
-  with omp's title line is listed as omp's, and any other as pi's.
+  with omp's title line is listed as omp's, and any other as pi's. A rewind, edit
+  or retry in omp starts a new session, listed as its own row; an open or
+  restored pane follows it.
 - **Codex CLI** — `~/.codex/sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`
   (`$CODEX_HOME` is honoured, and it names Codex's *home*, so the sessions live
   one level inside it — exactly as Codex itself resolves it), titled by the first

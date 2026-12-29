@@ -488,6 +488,11 @@ impl OrchRegistry {
     /// human's own pane, not a member of anything.
     pub fn human_pane_session(&self, agent_id: &str, session_id: &str) -> Result<(), String> {
         PathSegment::parse(session_id).map_err(|e| format!("invalid session id {session_id:?}: {e}"))?;
+        // #3983: the one exception to "never written over". An omp rewind, edit
+        // or retry moves the pane to a new session id. It is accepted only when
+        // omp's own store says the new id is where the recorded one went, and
+        // the store is read before the agents lock is taken.
+        let moved_from = self.omp_session_moved_from(agent_id, session_id);
         let entry = {
             let mut agents = self.agents.lock_safe();
             // One transcript belongs to one pane. A second LIVE entry on the same
@@ -503,13 +508,30 @@ impl OrchRegistry {
                 if existing == session_id {
                     return Ok(());
                 }
-                return Err(format!("{agent_id} already has session {existing:?}; a different id is never written over it"));
+                if moved_from.as_deref() != Some(existing) {
+                    return Err(format!("{agent_id} already has session {existing:?}; a different id is never written over it"));
+                }
             }
             a.session_id = Some(session_id.to_string());
             a.clone()
         };
         self.audit(&entry.group, "human", "session-learned", json!({ "agent": agent_id, "session": session_id }));
         Ok(())
+    }
+
+    /// The session id `agent_id` holds, when it is an omp pane whose session
+    /// has since moved to `session_id` (#3983). `None` otherwise.
+    fn omp_session_moved_from(&self, agent_id: &str, session_id: &str) -> Option<String> {
+        let (recorded, cwd) = {
+            let agents = self.agents.lock_safe();
+            let a = agents.get(agent_id)?;
+            if a.solo_cli.as_deref() != Some("omp") {
+                return None;
+            }
+            (a.session_id.clone()?, a.cwd.clone())
+        };
+        let live = crate::sessions::omp_live_session_sync(&recorded, Some(&cwd))?;
+        (live == session_id && recorded != session_id).then_some(recorded)
     }
 
     /// **Type a [`ForkSeam::Slash`] fork into a just-opened Solo fork pane**

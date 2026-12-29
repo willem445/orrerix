@@ -16,6 +16,7 @@
 import type { Grid } from "./grid";
 import type { Pane } from "./pane";
 import { followAgyConversation } from "./agyhooklearn.ts";
+import { followOmp } from "./panefollow.ts";
 import { reduceConnect, channelBadge, dropIfStale } from "./channel";
 import { showContextMenu } from "./contextmenu";
 import { sanitizePaneName } from "./forkname";
@@ -438,7 +439,8 @@ async function forkPaneSession(
     // pane now, and refuse if what the fork line is built from has moved —
     // forking the captured id would fork a conversation the pane is no longer
     // having. The line itself is re-read too, for the same reason.
-    const parent = (await followAgyConversation(pane)) ?? action.sessionId; // #3930: the conversation the pane is on
+    // #3930, #3983: the conversation the pane is on.
+    const parent = (await followAgyConversation(pane)) ?? (await followOmp(pane)) ?? action.sessionId;
     const moved = forkClickRefusal({ sessionId: parent, cli: action.cli }, { sessionId: pane.sessionId, agentCli: pane.agentCli });
     if (moved) {
       showToast(`Can't fork “${action.sourceName}”: ${moved}`, "error");

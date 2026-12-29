@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-omp-live-session"
+description = "Enables the omp_live_session command without any pre-configured scope."
+commands.allow = ["omp_live_session"]
+
+[[permission]]
+identifier = "deny-omp-live-session"
+description = "Denies the omp_live_session command without any pre-configured scope."
+commands.deny = ["omp_live_session"]

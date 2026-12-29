@@ -275,10 +275,16 @@ impl OrchRegistry {
         // because a Solo pane is launched with no `--session-dir`. So the file
         // is found there by session id, and the dollars are omp's own, the
         // reported posture pi's arm takes.
+        //
+        // A rewind, edit or retry moves an omp pane to a new session file, so
+        // the read is of the session the pane is on now, not of the one it
+        // recorded.
         if cli == "omp" {
             if let Some(sid) = entry.session_id.as_deref() {
                 if let Some(u) = crate::sessions::omp_sessions_root().and_then(|root| {
-                    self.usage_cursors.session_usage(crate::usage::TranscriptKind::Omp, &root, sid)
+                    let recorded = PathSegment::parse(sid).ok()?;
+                    let live = loomux_engine::sessions::omp_live_session(&root, &recorded, Some(&entry.cwd))?;
+                    self.usage_cursors.session_usage(crate::usage::TranscriptKind::Omp, &root, &live.id)
                 }) {
                     // The guard every arm above has: a file that has counted
                     // nothing yet must not overwrite history with zeros.
@@ -939,11 +945,11 @@ impl OrchRegistry {
         if rows.is_empty() {
             return HashMap::new();
         }
-        let candidates: Vec<(String, String, GroupId, String)> = rows
+        let candidates: Vec<(String, String, GroupId, String, String)> = rows
             .into_iter()
             .filter_map(|agent| {
                 let cli = self.cli_for_agent(&agent);
-                Some((agent.id.clone(), agent.session_id.clone()?, agent.group.clone(), cli))
+                Some((agent.id.clone(), agent.session_id.clone()?, agent.group.clone(), cli, agent.cwd.clone()))
             })
             .collect();
         let claude_root = self
@@ -956,7 +962,7 @@ impl OrchRegistry {
 
         candidates
             .into_iter()
-            .filter_map(|(id, sid, group, cli)| match cli.as_str() {
+            .filter_map(|(id, sid, group, cli, cwd)| match cli.as_str() {
                 "pi" => {
                     let session = PathSegment::parse(&sid).ok()?;
                     let signal = crate::modelstate::pi_compaction_signal_in(
@@ -972,8 +978,8 @@ impl OrchRegistry {
                 "omp" => {
                     let root = omp_root.as_ref()?;
                     let session = PathSegment::parse(&sid).ok()?;
-                    let path = crate::sessions::find_omp_session_file(root, &session)?;
-                    let signal = crate::modelstate::omp_compaction_signal_at(&path, &|model| {
+                    let live = loomux_engine::sessions::omp_live_session(root, &session, Some(&cwd))?;
+                    let signal = crate::modelstate::omp_compaction_signal_at(&live.path, &|model| {
                         crate::modelstate::probe_window("omp", model)
                     })?;
                     Some((id, signal))

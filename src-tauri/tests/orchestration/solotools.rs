@@ -373,6 +373,9 @@ fn the_omp_line_names_a_per_pane_extension_directory_that_holds_the_mcp_server()
     assert_eq!(servers.len(), 1, "{body}");
     let server = &servers[&format!("orrerix-{id}")];
     assert_eq!(server["type"], json!("http"), "{body}");
+    // A set `timeout` would cap every tool call, where omp's own default is ten
+    // minutes and extends on progress.
+    assert!(server.get("timeout").is_none(), "{body}");
     assert!(server["url"].as_str().unwrap().starts_with("http://127.0.0.1:"), "{body}");
     let token = reg.agent(&id).unwrap().token;
     assert!(
@@ -384,6 +387,37 @@ fn the_omp_line_names_a_per_pane_extension_directory_that_holds_the_mcp_server()
     reg.solo_bind(&id, 3910).unwrap();
     reg.on_pty_exit(3910, Some(0), "", 0, true);
     assert!(!ext.exists(), "the extension directory outlived its pane");
+}
+
+/// An omp rewind moves the pane to a new session id. That one change is taken;
+/// any other different id is still refused.
+#[test]
+fn an_omp_pane_takes_the_id_its_own_store_says_the_session_moved_to() {
+    const ORIGINAL: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    const CHILD: &str = "11111111-1111-4111-8111-111111111111";
+    let (reg, _d) = test_registry();
+    let store = tempfile::tempdir().unwrap();
+    loomux_lib::sessions::set_omp_sessions_root_for_test(Some(store.path().to_path_buf()));
+    let dir = store.path().join("-r");
+    fs::create_dir_all(&dir).unwrap();
+    let original = dir.join(format!("2026-12-01T00-01-00-000Z_{ORIGINAL}.jsonl"));
+    fs::write(&original, format!("{{\"type\":\"session\",\"id\":\"{ORIGINAL}\",\"cwd\":\"/r\"}}\n")).unwrap();
+
+    let adopted = reg.solo_adopt(3920, "o", "/r", Some("omp"), Some(ORIGINAL)).unwrap();
+    let id = adopted["agent_id"].as_str().unwrap();
+    assert!(reg.human_pane_session(id, CHILD).is_err(), "the store does not say it moved");
+
+    fs::write(
+        dir.join(format!("2026-12-01T00-02-00-000Z_{CHILD}.jsonl")),
+        format!(
+            "{{\"type\":\"session\",\"id\":\"{CHILD}\",\"cwd\":\"/r\",\"parentSession\":\"{ORIGINAL}\",\"forkTrigger\":\"rewind\"}}\n"
+        ),
+    )
+    .unwrap();
+    reg.human_pane_session(id, CHILD).unwrap();
+    assert_eq!(reg.agent(id).unwrap().session_id.as_deref(), Some(CHILD));
+    assert!(reg.human_pane_session(id, ORIGINAL).is_err(), "it does not move back");
+    loomux_lib::sessions::set_omp_sessions_root_for_test(None);
 }
 
 // ---------- the surface ----------

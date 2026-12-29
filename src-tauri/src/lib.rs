@@ -212,6 +212,7 @@ pub fn run() {
             tmuxend::remote_tmux_end,
             remotelist::remote_sessions_list,
             sessions::list_sessions,
+            sessions::omp_live_session,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,
             git::git_repo_root,

@@ -99,6 +99,29 @@ use loomux_engine::sessions::{
 #[doc(hidden)] // pub for integration tests
 pub use loomux_engine::sessions::{find_omp_session_file, omp_sessions_root, omp_sessions_root_from, OmpEnv};
 
+/// The id the omp session a pane recorded as `session_id` is on now (#3983): the
+/// same id, or the one a rewind, edit or retry moved the pane to. `None` when
+/// this machine's store holds no file for it.
+///
+/// The restore and follow paths call it (`src/ompfollow.ts`). It reads one
+/// directory of the store, off the webview thread.
+#[tauri::command]
+pub async fn omp_live_session(session_id: String, cwd: Option<String>) -> Option<String> {
+    crate::blocking::spawn_counted(move || omp_live_session_sync(&session_id, cwd.as_deref()))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The body of [`omp_live_session`], and what the registry calls on its own
+/// thread.
+#[doc(hidden)] // pub for integration tests
+pub fn omp_live_session_sync(session_id: &str, cwd: Option<&str>) -> Option<String> {
+    let session = loomux_engine::pathseg::PathSegment::parse(session_id).ok()?;
+    let root = omp_sessions_root()?;
+    loomux_engine::sessions::omp_live_session(&root, &session, cwd).map(|s| s.id)
+}
+
 // `pi_sessions_root_from` is the pure resolver behind `pi_sessions_root`; the
 // scan machinery never calls it, but `tests/pisessions.rs` pins each of its
 // three branches, and a test binary can only reach it through this crate.

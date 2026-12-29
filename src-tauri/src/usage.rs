@@ -943,6 +943,9 @@ fn pi_tokens(usage: &Value) -> TokenUsage {
 /// path.
 #[derive(Default)]
 struct PiFold {
+    /// Folding an omp file (#3983): a `task` tool result carries its
+    /// subagents' spend in `details.usage`, which omp's own total counts.
+    omp: bool,
     totals: TokenUsage,
     cost: f64,
     /// Any folded `usage` carried a `cost.total`. Distinguishes a genuinely
@@ -1014,7 +1017,14 @@ impl PiFold {
                         }
                         msg.get("usage")
                     }
-                    Some("toolResult") => msg.get("usage"),
+                    // omp counts a `task` result's `details.usage`, the spend of
+                    // the subagents it ran (`session-manager.ts`, `entryUsage`).
+                    Some("toolResult") => {
+                        let task = self.omp && msg.get("toolName").and_then(Value::as_str) == Some("task");
+                        task.then(|| msg.get("details").and_then(|d| d.get("usage")))
+                            .flatten()
+                            .or_else(|| msg.get("usage"))
+                    }
                     _ => None,
                 }
             }
@@ -1448,7 +1458,8 @@ impl TranscriptFolder {
     fn new(kind: TranscriptKind) -> Self {
         match kind {
             TranscriptKind::Claude => TranscriptFolder::Claude(TranscriptFold::default()),
-            TranscriptKind::Pi | TranscriptKind::Omp => TranscriptFolder::Pi(PiFold::default()),
+            TranscriptKind::Pi => TranscriptFolder::Pi(PiFold::default()),
+            TranscriptKind::Omp => TranscriptFolder::Pi(PiFold { omp: true, ..Default::default() }),
             TranscriptKind::Codex => TranscriptFolder::Codex(CodexFold::default()),
         }
     }
@@ -1495,7 +1506,9 @@ fn transcript_path(kind: TranscriptKind, root: &Path, session: &PathSegment) -> 
             crate::orchestration::pi_session_file_in_dir(root, session).ok().flatten()
         }
         TranscriptKind::Codex => loomux_engine::sessions::find_codex_session_file(root, session),
-        TranscriptKind::Omp => loomux_engine::sessions::find_omp_session_file(root, session),
+        // The registry resolves the live session with the pane's folder first,
+        // so this is normally a remembered path (#3983).
+        TranscriptKind::Omp => loomux_engine::sessions::find_omp_session_file(root, session, None),
     }
 }
 

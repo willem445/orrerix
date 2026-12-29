@@ -67,14 +67,38 @@ impl ProgramStatusScanner {
     }
 
     /// Read the next bytes of the pane's output.
+    ///
+    /// This runs on every chunk of every pane, under the pane's output lock, so
+    /// it reads `bytes` where they are and copies only a record that has not
+    /// ended yet.
     pub fn feed(&mut self, bytes: &[u8]) {
-        // Ordinary output holds no ESC, and a chunk without one cannot start a
-        // record. Skip it without copying.
-        if self.carry.is_empty() && !bytes.contains(&ESC) {
+        if self.carry.is_empty() {
+            let pending = self.scan(bytes);
+            self.keep(&bytes[pending..]);
             return;
         }
-        let mut data = std::mem::take(&mut self.carry);
-        data.extend_from_slice(bytes);
+        // Join the held start with as much as a record can still need.
+        let held = self.carry.len();
+        let take = bytes.len().min((MAX_RECORD + 1).saturating_sub(held));
+        let mut joined = std::mem::take(&mut self.carry);
+        joined.extend_from_slice(&bytes[..take]);
+        let pending = self.scan(&joined);
+        if take == bytes.len() {
+            self.keep(&joined[pending..]);
+        } else {
+            // The rest is read in place. An unfinished record that began in it
+            // is read again from its start; one that began in the held part is
+            // over the length limit and is dropped.
+            let from = if pending < joined.len() && pending >= held { pending - held } else { take };
+            let rest = &bytes[from..];
+            let pending = self.scan(rest);
+            self.keep(&rest[pending..]);
+        }
+    }
+
+    /// Apply every whole record in `data`. Returns where an unfinished one
+    /// starts, or the length of `data` when there is none.
+    fn scan(&mut self, data: &[u8]) -> usize {
         let mut at = 0;
         while let Some(found) = data[at..].iter().position(|b| *b == ESC) {
             let start = at + found;
@@ -85,15 +109,13 @@ impl ProgramStatusScanner {
                 continue;
             }
             if after.len() < INTRO.len() {
-                self.keep(&data[start..]);
-                return;
+                return start;
             }
             let body = &after[INTRO.len()..];
             // The record ends at BEL or at `ESC \`. Another ESC ends nothing:
             // the record was cut off, and scanning goes on from that ESC.
             let Some(end) = body.iter().position(|b| *b == BEL || *b == ESC) else {
-                self.keep(&data[start..]);
-                return;
+                return start;
             };
             let consumed = start + 1 + INTRO.len() + end;
             if body[end] == BEL {
@@ -103,17 +125,19 @@ impl ProgramStatusScanner {
                 self.apply(&body[..end]);
                 at = consumed + 2;
             } else if body.len() == end + 1 {
-                self.keep(&data[start..]);
-                return;
+                return start;
             } else {
                 at = consumed;
             }
         }
+        data.len()
     }
 
+    /// Hold an unfinished record for the next read, unless it is already too
+    /// long to be one.
     fn keep(&mut self, tail: &[u8]) {
-        if tail.len() <= MAX_RECORD {
-            self.carry = tail.to_vec();
+        if !tail.is_empty() && tail.len() <= MAX_RECORD {
+            self.carry.extend_from_slice(tail);
         }
     }
 
@@ -230,6 +254,46 @@ mod tests {
         s.feed(&vec![b'a'; MAX_RECORD + 1]);
         assert!(s.carry.is_empty());
         s.feed(b"\x1b]7501;state=idle:app=omp\x07");
+        assert_eq!(s.state(), Some(ProgramState::Idle));
+    }
+
+    /// The reader works in place, so the joins between a held start and the next
+    /// read are the part with arithmetic in it: a long chunk after a held start,
+    /// a record beginning beyond the joined part, and one over the limit.
+    #[test]
+    fn a_held_start_followed_by_a_long_read_loses_nothing() {
+        let filler = vec![b'.'; MAX_RECORD * 2];
+        let idle: &[u8] = b"\x1b]7501;state=idle:app=omp\x07";
+
+        // A held lone ESC, then a long read with a record at its end that is
+        // itself cut off.
+        let mut s = ProgramStatusScanner::default();
+        s.feed(b"text\x1b");
+        let mut long = b"[0m".to_vec();
+        long.extend_from_slice(&filler);
+        long.extend_from_slice(b"\x1b]7501;state=work");
+        s.feed(&long);
+        assert_eq!(s.state(), None);
+        s.feed(b"ing:app=omp\x07");
+        assert_eq!(s.state(), Some(ProgramState::Working));
+
+        // A held record that the long read finishes, followed by more.
+        let mut s = ProgramStatusScanner::default();
+        s.feed(b"\x1b]7501;state=blocked:app=");
+        let mut rest = b"omp\x1b\\".to_vec();
+        rest.extend_from_slice(&filler);
+        s.feed(&rest);
+        assert_eq!(s.state(), Some(ProgramState::Blocked));
+        s.feed(idle);
+        assert_eq!(s.state(), Some(ProgramState::Idle));
+
+        // A record starting just before the join limit is read whole.
+        let mut s = ProgramStatusScanner::default();
+        s.feed(b"\x1b");
+        let mut near = vec![b'.'; MAX_RECORD - 5];
+        near.extend_from_slice(idle);
+        near.extend_from_slice(&filler);
+        s.feed(&near);
         assert_eq!(s.state(), Some(ProgramState::Idle));
     }
 

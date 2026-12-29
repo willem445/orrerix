@@ -20,7 +20,9 @@ impl OrchRegistry {
     }
 
     /// The key an agent's usage row is stored under: its CLI session id, else
-    /// `agent:<id>` (see [`UsageSnapshot::key`]). One spelling, because the
+    /// `agent:<id>` (see [`UsageSnapshot::key`]). An omp row is keyed by the
+    /// session the pane is on now, which may not be the recorded one yet
+    /// (#3983). One spelling, because the
     /// snapshot writes a row by it and a later read finds that row again by it.
     pub(in crate::orchestration) fn usage_key(entry: &AgentEntry) -> String {
         entry.session_id.clone().unwrap_or_else(|| format!("agent:{}", entry.id))
@@ -278,12 +280,19 @@ impl OrchRegistry {
         //
         // A rewind, edit or retry moves an omp pane to a new session file, so
         // the read is of the session the pane is on now, not of the one it
-        // recorded.
+        // recorded. The row is keyed by that session too, and the rows of the
+        // sessions it left are retired: the new file holds a copy of their
+        // turns, which the lifetime total would otherwise count twice.
         if cli == "omp" {
             if let Some(sid) = entry.session_id.as_deref() {
-                if let Some(u) = crate::sessions::omp_sessions_root().and_then(|root| {
+                let found = crate::sessions::omp_sessions_root().and_then(|root| {
                     let recorded = PathSegment::parse(sid).ok()?;
                     let live = loomux_engine::sessions::omp_live_session(&root, &recorded, Some(&entry.cwd))?;
+                    Some((root, live))
+                });
+                if let Some(u) = found.and_then(|(root, live)| {
+                    snap.key = live.id.clone();
+                    self.retire_usage_rows(&entry.group, &live.left, &live.id, &entry.id);
                     self.usage_cursors.session_usage(crate::usage::TranscriptKind::Omp, &root, &live.id)
                 }) {
                     // The guard every arm above has: a file that has counted
@@ -641,6 +650,63 @@ impl OrchRegistry {
         drop(stores);
         self.note_poll_read(group, "usage-store", Ok(()));
         rows
+    }
+
+    /// Fold the rows of the sessions an omp pane left into the row of the one it
+    /// is on (#3983). The live session's file holds a copy of the turns before
+    /// the rewind, so a row kept for the old id counts them a second time in
+    /// the lifetime total.
+    ///
+    /// The newest of the old rows is re-keyed to `live` when `live` has none
+    /// yet, so the group never reads as having lost the session before the next
+    /// merge replaces the figures. Every other old row is removed. A session
+    /// another live pane holds keeps its row: it is that pane's spend. What was
+    /// spent on a left branch after the rewind point drops out with its row.
+    ///
+    /// Takes `agents` and releases it, then `usage_lock`: the caller holds
+    /// neither.
+    pub(in crate::orchestration) fn retire_usage_rows(
+        &self,
+        group: &GroupId,
+        left: &[String],
+        live: &str,
+        agent_id: &str,
+    ) {
+        if left.is_empty() {
+            return;
+        }
+        let held: HashSet<String> = self
+            .agents
+            .lock_safe()
+            .values()
+            .filter(|a| a.id != agent_id && a.status != AgentStatus::Dead && &a.group == group)
+            .filter_map(|a| a.session_id.clone())
+            .collect();
+        let gone = |key: &str| key != live && !held.contains(key) && left.iter().any(|l| l == key);
+        let dir = self.group_dir(group);
+        let mut stores = self.usage_lock.lock_safe();
+        // A store that could not be read is not written over.
+        if self.ensure_usage_store(&mut stores, group, &dir).is_err() {
+            return;
+        }
+        let Some(store) = stores.by_group.get_mut(group) else {
+            return;
+        };
+        if !store.rows.iter().any(|r| gone(&r.key)) {
+            return;
+        }
+        let carried = (!store.rows.iter().any(|r| r.key == live))
+            .then(|| store.rows.iter().filter(|r| gone(&r.key)).max_by_key(|r| r.updated_ms))
+            .flatten()
+            .map(|r| UsageSnapshot { key: live.to_string(), ..(**r).clone() });
+        store.rows.retain(|r| !gone(&r.key));
+        store.rows.extend(carried.map(Arc::new));
+        store.overlay.retain(|key| !gone(key));
+        // Whole, because the set of rows changed. A failed write drops the
+        // image, so the next merge re-reads what the disk holds and retries.
+        if store.write_whole(&dir).is_err() {
+            stores.by_group.remove(group);
+        }
     }
 
     /// Upsert one agent's snapshot into the group's durable usage store,

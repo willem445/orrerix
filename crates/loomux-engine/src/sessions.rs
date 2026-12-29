@@ -1050,6 +1050,18 @@ fn omp_links(path: &Path) -> Option<OmpLinks> {
 pub struct OmpSession {
     pub id: String,
     pub path: PathBuf,
+    /// The pane's other sessions on the way here: the ones this was moved from,
+    /// whose turns it copied, and the branches it left behind. Their usage rows
+    /// would count the copied turns a second time.
+    pub left: Vec<String>,
+}
+
+/// The session `links` was moved from, when it was moved and not deliberately
+/// forked.
+fn omp_moved_from(links: &OmpLinks) -> Option<&String> {
+    links.continuation_of.as_ref().or_else(|| {
+        links.automatic.then(|| links.parent.as_ref().or(links.branch_of.as_ref())).flatten()
+    })
 }
 
 /// The session a pane recorded as `session_id` is on now: that session, or the
@@ -1062,18 +1074,21 @@ pub struct OmpSession {
 pub fn omp_live_session(root: &Path, session_id: &PathSegment, cwd: Option<&str>) -> Option<OmpSession> {
     let recorded = find_omp_session_file(root, session_id, cwd)?;
     let recorded_name = recorded.file_name()?.to_os_string();
-    let mut later: Vec<(PathBuf, OmpLinks)> = fs::read_dir(recorded.parent()?)
+    let beside: Vec<PathBuf> = fs::read_dir(recorded.parent()?)
         .ok()?
         .flatten()
-        .filter(|e| e.file_name() > recorded_name)
         .map(|e| e.path())
         .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("jsonl"))
-        .filter_map(|p| omp_links(&p).map(|links| (p, links)))
+        .collect();
+    let mut later: Vec<(PathBuf, OmpLinks)> = beside
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n > recorded_name.as_os_str()))
+        .filter_map(|p| omp_links(p).map(|links| (p.clone(), links)))
         .collect();
     let written = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
     let mut family: HashSet<String> = HashSet::from([session_id.to_string()]);
     let mut newest = (written(&recorded), recorded_name);
-    let mut live = OmpSession { id: session_id.to_string(), path: recorded };
+    let mut live = OmpSession { id: session_id.to_string(), path: recorded, left: Vec::new() };
     loop {
         let before = later.len();
         later.retain(|(path, links)| {
@@ -1090,14 +1105,38 @@ pub fn omp_live_session(root: &Path, session_id: &PathSegment, cwd: Option<&str>
             let at = (written(path), name.to_os_string());
             if at > newest {
                 newest = at;
-                live = OmpSession { id: links.id.clone(), path: path.clone() };
+                live = OmpSession { id: links.id.clone(), path: path.clone(), left: Vec::new() };
             }
             false
         });
         if later.len() == before {
-            return Some(live);
+            break;
         }
     }
+    // Every other session of this lineage: the family, then upward from the live
+    // one, which also reaches the ones older than the recorded id.
+    let mut left: HashSet<String> = family;
+    let mut at = live.path.clone();
+    let mut seen: HashSet<String> = HashSet::from([live.id.clone()]);
+    while let Some(previous) = omp_links(&at).as_ref().and_then(omp_moved_from).cloned() {
+        if !seen.insert(previous.clone()) {
+            break;
+        }
+        left.insert(previous.clone());
+        let Ok(segment) = PathSegment::parse(&previous) else { break };
+        let suffix = pi_file_suffix(&segment);
+        let Some(file) = beside
+            .iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))
+        else {
+            break;
+        };
+        at = file.clone();
+    }
+    left.remove(&live.id);
+    live.left = left.into_iter().collect();
+    live.left.sort();
+    Some(live)
 }
 
 /// The file-name suffix that names one pi session: `_<id>.jsonl`.

@@ -10,7 +10,7 @@
 use loomux_engine::pathseg::PathSegment;
 use loomux_engine::sessions::{omp_live_session, omp_session_dir_name};
 use loomux_lib::modelstate::{omp_compaction_signal_at, set_probe_windows_for_test, ContextSource, ReportedWindow};
-use loomux_lib::orchestration::OrchRegistry;
+use loomux_lib::orchestration::{solo_group_id, OrchRegistry};
 use loomux_lib::sessions::{
     find_omp_session_file, find_session_cwd, list_sessions_for_test, omp_sessions_root_from,
     set_claude_projects_root_for_test, set_codex_sessions_root_for_test,
@@ -346,6 +346,103 @@ fn the_folder_name_follows_omps_three_forms() {
     assert_eq!(name("/home/w"), "-");
     assert_eq!(name("/home/w/tmp/x"), "-tmp-x", "the temp root is checked first");
     assert_eq!(name("/srv/x:y"), "--srv-x-y--");
+}
+
+// ---------------------------------------------------------------------------
+// The lifetime total across a move
+// ---------------------------------------------------------------------------
+
+/// The original session: one turn the rewind keeps (100 in, 1 out, $0.10) and
+/// one after the rewind point (50 in, 1 out, $0.05).
+fn original_turns() -> String {
+    format!("{}{}", assistant(100, 1, 0, 0.10), assistant(50, 1, 0, 0.05))
+}
+
+/// The rewound session: a copy of the kept turn, then a new one (700 in, 1 out,
+/// $0.70).
+fn rewound_turns() -> String {
+    format!("{}{}", assistant(100, 1, 0, 0.10), assistant(700, 1, 0, 0.70))
+}
+
+/// `(rows, lifetime tokens, lifetime dollars in cents)` for the standalone
+/// panes' group, computed afresh.
+fn lifetime(reg: &OrchRegistry) -> (usize, u64, i64) {
+    let v = reg.group_usage_within(solo_group_id(), Duration::ZERO);
+    let cents = (v["lifetime_cost_usd"].as_f64().unwrap_or(0.0) * 100.0).round() as i64;
+    (v["agents"].as_array().unwrap().len(), v["lifetime_tokens"].as_u64().unwrap(), cents)
+}
+
+/// The keys of the usage rows on disk.
+fn stored_keys(state: &Path) -> Vec<String> {
+    let text = fs::read_to_string(state.join(solo_group_id().as_str()).join("usage.json")).unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    rows.iter().map(|r| r["key"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_rewind_and_move_leave_the_live_sessions_total_alone_in_the_lifetime_figure() {
+    let s = seam();
+    set_probe_windows_for_test(Some(Default::default()));
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", &original_turns());
+    let state = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(state.path().to_path_buf());
+    let agent = reg.solo_adopt(4102, "o", "/r", Some("omp"), Some(ID)).unwrap()["agent_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Control: the first row exists, under the original id.
+    assert_eq!(lifetime(&reg), (1, 152, 15));
+    assert_eq!(stored_keys(state.path()), vec![ID.to_string()]);
+
+    session_at(&dir, 2, CHILD, &made_from(&original, "rewind", ID), &rewound_turns());
+    // The move itself retires the old row, with no usage read in between.
+    reg.human_pane_session(&agent, CHILD).unwrap();
+    assert_eq!(stored_keys(state.path()), vec![CHILD.to_string()]);
+    // The rewound session alone: not 954 tokens, which counts the kept turn twice.
+    assert_eq!(lifetime(&reg), (1, 802, 80));
+    set_probe_windows_for_test(None);
+}
+
+/// The usage poll sees a rewind before the pane takes the new id. It must not
+/// write the new file's figures beside the old row.
+#[test]
+fn the_row_of_a_session_the_pane_left_goes_before_any_move_is_reported() {
+    let s = seam();
+    set_probe_windows_for_test(Some(Default::default()));
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", &original_turns());
+    let state = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(state.path().to_path_buf());
+    reg.solo_adopt(4103, "o", "/r", Some("omp"), Some(ID)).unwrap();
+    assert_eq!(lifetime(&reg), (1, 152, 15), "control");
+
+    session_at(&dir, 2, CHILD, &made_from(&original, "rewind", ID), &rewound_turns());
+    assert_eq!(lifetime(&reg), (1, 802, 80), "the pane still records the original id");
+    assert_eq!(stored_keys(state.path()), vec![CHILD.to_string()]);
+    set_probe_windows_for_test(None);
+}
+
+/// A restart can resume the new session while the old row is still stored. The
+/// rewound file names the session it left, so the old row goes.
+#[test]
+fn a_restart_onto_a_rewound_session_drops_the_stored_row_of_the_original() {
+    let s = seam();
+    set_probe_windows_for_test(Some(Default::default()));
+    let dir = s.omp.join("-proj");
+    let original = session_at(&dir, 1, ID, "", &original_turns());
+    let state = tempfile::tempdir().unwrap();
+    let before = OrchRegistry::new(state.path().to_path_buf());
+    before.solo_adopt(4104, "o", "/r", Some("omp"), Some(ID)).unwrap();
+    assert_eq!(lifetime(&before), (1, 152, 15), "control: the old row is stored");
+    drop(before);
+
+    session_at(&dir, 2, CHILD, &made_from(&original, "rewind", ID), &rewound_turns());
+    let after = OrchRegistry::new(state.path().to_path_buf());
+    after.solo_adopt(4105, "o", "/r", Some("omp"), Some(CHILD)).unwrap();
+    assert_eq!(lifetime(&after), (1, 802, 80));
+    assert_eq!(stored_keys(state.path()), vec![CHILD.to_string()]);
+    set_probe_windows_for_test(None);
 }
 
 /// The registry reads usage and context from the session the pane is on, not the

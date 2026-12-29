@@ -516,6 +516,12 @@ impl OrchRegistry {
             a.clone()
         };
         self.audit(&entry.group, "human", "session-learned", json!({ "agent": agent_id, "session": session_id }));
+        // #3983: an accepted move. The old id's usage row holds turns the new
+        // session copied, so it must not stay beside the new one.
+        if let Some(old) = moved_from {
+            self.retire_usage_rows(&entry.group, std::slice::from_ref(&old), session_id, agent_id);
+            self.invalidate_usage_memo(&entry.group);
+        }
         Ok(())
     }
 

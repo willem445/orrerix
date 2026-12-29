@@ -147,10 +147,23 @@ differ:
   assignment (`smol`, `plan`) is not the pane's model and is skipped.
 
 The dollars are omp's own (`usage.cost.total`), so they are not marked
-estimated. After a rewind the figures are those of the live file: the turns it
-copied and the turns since. Spend on the abandoned turns is in the old file and
-leaves the pane's figure. The context window comes from `omp models --json`,
-which states it per model.
+estimated. The context window comes from `omp models --json`, which states it
+per model.
+
+### One row for a session that moved
+
+A rewound file holds a copy of the turns before the rewind point, their usage
+included. The store keys a row by session id and the lifetime total sums every
+row, so a row kept for the old id would count the copied turns twice. So the
+row is keyed by the live session, and the rows of the sessions it left are
+folded into it (`retire_usage_rows`): at the usage read that first sees the
+move, and when the backend accepts the new id. A session another live pane
+holds keeps its row.
+
+**What that drops:** turns written on the abandoned branch after the rewind
+point leave the lifetime total, as they leave the pane's figure. A rewind to the
+first prompt copies nothing, so everything before it drops out once the new
+session has a reply.
 
 ## Status (OSC 7501)
 

@@ -658,6 +658,8 @@ export class SshProfilesStore {
   /** The tail of the write queue — see `write`. Starts resolved, so the first
    *  write costs one microtask and nothing else. */
   private writing: Promise<unknown> = Promise.resolve();
+  /** Told after a write that saved. */
+  private readonly listeners = new Set<() => void>();
   /** An explicit field, not a constructor parameter property: node's
    *  strip-only TypeScript (what `npm test` runs) rejects those outright, so
    *  the terser form would make this module untestable in this repo. */
@@ -685,6 +687,13 @@ export class SshProfilesStore {
       );
     }
     return this.reading;
+  }
+
+  /** Call `cb` after each write that saved, so a view that names a connection can read
+   *  it again. Returns the unsubscribe. */
+  onChange(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
   }
 
   /** Every saved connection, or `null` if the file could not be read — which a
@@ -761,7 +770,10 @@ export class SshProfilesStore {
    *  throw, so one failure cannot wedge every later write behind a rejected
    *  promise. */
   private enqueue(step: () => Promise<SshProfileWrite>): Promise<SshProfileWrite> {
-    const mine = this.writing.then(step);
+    const mine = this.writing.then(step).then((done) => {
+      if (done === "saved") for (const cb of this.listeners) cb();
+      return done;
+    });
     this.writing = mine.then(
       () => undefined,
       () => undefined

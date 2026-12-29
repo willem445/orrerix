@@ -76,6 +76,7 @@ import { notesApplyToPane } from "./notesmodel.ts";
 import { ICON_BTN_PX, PaneViews } from "./paneviews";
 import { EMBED_KINDS, PaneEmbeds } from "./paneembeds";
 import { PaneBadges } from "./panebadges";
+import { remoteChipCompact } from "./remotechip.ts";
 import { PaneCompose } from "./panecompose";
 import { PaneLifecycle } from "./panelifecycle";
 import { capturePane } from "./panecapture";
@@ -977,6 +978,8 @@ export class Pane implements VoiceTargetPane {
   /** Measure the header, ask the policy, and move whatever it names. */
   private syncHeaderOverflow(): void {
     if (this.disposed) return;
+    // By the header's width alone, before measuring: see `remoteChipCompact` (#3987).
+    if (this.headerContentW > 0) this.el.classList.toggle("header-narrow", remoteChipCompact(this.headerContentW));
     const controls: HeaderControl[] = [];
     for (const c of this.headerControls) {
       const width = naturalWidth(c.el);
@@ -2838,6 +2841,7 @@ export class Pane implements VoiceTargetPane {
     if (this.disposed) return;
     this.disposed = true;
     if (this.isSshPane) noteRemotePaneGone(); // let the machine's probe session go (#3953)
+    this.badges.releaseRemoteChip(); // the remote mark's watch on the saved machines
     // An explicit close ends the kept remote session (#3980). `killBackend` is false
     // only when the process already ended on its own, and app exit never reaches
     // `dispose`, so a quit leaves the agent running. Read off the ids this app set (a

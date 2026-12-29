@@ -854,6 +854,23 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
   color: var(--mark-watched); background: color-mix(in srgb, var(--mark-watched) 18%, transparent);
 }
 .pane-watch:hover { background: color-mix(in srgb, var(--mark-watched) 32%, transparent); }
+/* The remote mark (#3987): `⇄ <machine>` on an SSH pane. `chip-yields` with a light
+   shrink weight: its name ellipsises and its glyph never leaves, while the cache chip
+   (weight 100) gives up its room first. A narrow header shows the glyph alone
+   (`.header-narrow`, set from the header's width only), and the narrowest rung keeps it
+   in the row. */
+.pane-remote {
+  flex: 0 2 auto; min-width: 22px; max-width: 30%;
+  display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
+  font-size: 10px; line-height: 1; padding: 2px 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 4px;
+  color: var(--ink); background: var(--surface-2);
+}
+.pane-remote[hidden] { display: none; }
+.pane-remote-glyph { flex: none; }
+.pane-remote-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane.header-narrow .pane-remote { flex-shrink: 0; }
+.pane.header-narrow .pane-remote-name { display: none; }
 /* The fork crumb (#3368): `↰ <parent name>` on a forked pane. Quiet — it is
    provenance, not a signal — and a heavy shrink weight (`chip-yields` keeps the
    row-shrink rule from flattening it) so a long parent name ellipsises before
@@ -1130,7 +1147,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .pane-btn.pane-overflow[aria-expanded="true"] { opacity: 1; }
 /* ---------- the header row SHRINKS; it never overflows (#2335) ---------- */
 /* Every `.pane-btn` is `flex: none`, and so is every status chip except the
-   two `.chip-yields` ones, so a row that did not fit did not shrink — it
+   `.chip-yields` ones, so a row that did not fit did not shrink — it
    OVERFLOWED, and `.pane`'s own
    `overflow: hidden` clipped whatever hung off the right end. At the narrowest
    widths that was the whole control cluster, ⋯ included: a pane header with no
@@ -1142,9 +1159,10 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 
    TWO EXEMPTIONS, both by property rather than by name. `.pane-btn` is a
    control, and controls are what the row exists to keep. `.chip-yields` marks a
-   chip that declares a HEAVIER shrink weight of its own — `.pane-fork-crumb` and
+   chip that declares a shrink weight of its own — `.pane-fork-crumb` and
    `.pane-cache` are both `flex: 0 100 auto`, deliberately, so that they give up
-   their room before the pane name (the drag handle) gives up any — and this
+   their room before the pane name (the drag handle) gives up any, and
+   `.pane-remote` declares a light one so that it outlasts them — and this
    rule's specificity (0,4,0) would otherwise flatten that 100 to 1 and take the
    title's room instead, which is the defect `pane-reorder.spec.ts` exists to
    catch. Marking the chips rather than listing them here is what stops the
@@ -1184,12 +1202,15 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
    but still laid out, every width the policy reads is the same on both sides of
    the boundary.
 
+   The remote mark stays too (#3987): a narrow pane must still say it is not this PC,
+   and as a glyph it costs about as much as the ⋯ itself.
+
    The rename input is exempt: F2 at this rung has to put an editable field
    somewhere, and it is the one header child that is a control without being a
    `.pane-btn`. The attention and channel cues are not lost with their chips —
    `.pane.needs-attention .pane-header` and `.pane.connected .pane-header` carry
    them on the header itself. */
-.pane.header-minimal .pane-header > *:not(.pane-btn.pane-overflow):not(.pane-overflow-menu):not(.pane-title-input) {
+.pane.header-minimal .pane-header > *:not(.pane-btn.pane-overflow):not(.pane-overflow-menu):not(.pane-title-input):not(.pane-remote) {
   position: absolute; visibility: hidden;
 }
 
@@ -1554,6 +1575,33 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .session-notes svg { display: block; }
 
 .sessions-empty { padding: 22px 16px; color: var(--ink-dim); font-size: 12px; line-height: 1.5; }
+
+/* #3987: the remote section, under the local list in the same scroll box. It is content
+   height, like `.sessions-list`, and scrolls with it. Its rows are `.session-row`s; their
+   actions are the same quiet buttons the fork controls use. */
+.sessions-remote { flex: none; padding: 0 8px 12px; }
+.sessions-remote:empty { display: none; }
+.remote-heading {
+  padding: 10px 4px 6px; border-top: 1px solid var(--line);
+  font-size: 11.5px; font-weight: 600; letter-spacing: 1.5px;
+  text-transform: uppercase; color: var(--ink-dim);
+}
+.remote-machine-head { display: flex; align-items: baseline; gap: 8px; padding: 8px 4px 4px; }
+.remote-machine-name { flex: none; font-size: 12px; font-weight: 600; color: var(--ink); }
+.remote-machine-state {
+  min-width: 0; font-size: 11px; color: var(--ink-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.remote-item { cursor: default; }
+.remote-flags { margin-top: 3px; padding-left: 2px; font-size: 11px; color: var(--ink-dim); }
+.remote-empty { padding: 4px 10px; font-size: 11.5px; color: var(--ink-faint); }
+.remote-end:disabled { cursor: default; opacity: 0.7; }
+.remote-more {
+  display: block; margin: 2px 0 4px; padding: 3px 10px;
+  background: none; border: 1px solid transparent; border-radius: 6px;
+  font: inherit; font-size: 11px; color: var(--ink-dim); cursor: pointer;
+}
+.remote-more:hover { background: var(--surface-2); border-color: var(--line); color: var(--ink); }
 
 /* #1592: the "show hidden agent sessions" toggle, under the list rather than
    beside the search box — it is a footnote about what the list left out, not a

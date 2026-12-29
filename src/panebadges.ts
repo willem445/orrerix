@@ -1,6 +1,6 @@
-// The pane header's status chips, split out of pane.ts (#3498 F1): the attention
-// chip and its dismiss, the watched mark (#3319), the fork crumb (#3368), the
-// prompt-cache-age chip (#3407), and the cross-workspace channel chip (#271).
+// The pane header's status chips, split out of pane.ts (#3498 F1): the remote mark
+// (#3987), the attention chip and its dismiss, the watched mark (#3319), the fork crumb
+// (#3368), the prompt-cache-age chip (#3407), and the cross-workspace channel chip (#271).
 //
 // A satellite of `Pane`, not a model: it owns these chips' DOM and state and reads
 // the rest of the pane through `pane`. DOM glue, hand-validated like pane.ts
@@ -32,9 +32,17 @@ import {
   type PromptCostReading,
 } from "./promptcost";
 import { showContextMenu, type MenuItem } from "./contextmenu";
+import { resolvedHostOf } from "./machinepower";
+import { REMOTE_CHIP_GLYPH, remoteChipHost, remoteChipView } from "./remotechip.ts";
+import { sshProfilesStore } from "./sshstore";
 import type { PaneChannelBadge, Pane } from "./pane";
 
 export class PaneBadges {
+  /** The remote mark (#3987): `⇄ <machine>` on an SSH pane. First of the chips, so it sits
+   *  beside the pane name. */
+  private remoteChip: HTMLSpanElement;
+  private remoteName: HTMLSpanElement;
+  private unwatchMachines: (() => void) | null = null;
   /** "needs attention" chip in the header (attention routing #6); hidden until
    *  the backend flags this pane. */
   private attnChip: HTMLButtonElement;
@@ -78,6 +86,21 @@ export class PaneBadges {
   private channelInfo: PaneChannelBadge | null = null;
 
   constructor(private readonly pane: Pane, header: HTMLElement) {
+    // The remote mark (#3987). `chip-yields` with a light shrink weight (styles.css): the
+    // machine's name ellipsises, the glyph never leaves, and the cache chip gives up its
+    // room first. Header chrome only, like every chip here (constraint 1).
+    this.remoteChip = document.createElement("span");
+    this.remoteChip.className = "pane-remote chip-yields";
+    this.remoteChip.hidden = true;
+    const glyph = document.createElement("span");
+    glyph.className = "pane-remote-glyph";
+    glyph.textContent = REMOTE_CHIP_GLYPH;
+    glyph.setAttribute("aria-hidden", "true");
+    this.remoteName = document.createElement("span");
+    this.remoteName.className = "pane-remote-name";
+    this.remoteChip.append(glyph, this.remoteName);
+    header.appendChild(this.remoteChip);
+
     // "Needs attention" chip: clicking it focuses the pane and acknowledges
     // the signal (clears a latched report backend-side). Hidden until flagged.
     this.attnChip = document.createElement("button");
@@ -152,6 +175,50 @@ export class PaneBadges {
       this.pane.events.onDisconnectChannel(this.pane);
     });
     header.appendChild(this.channelChip);
+  }
+
+  /** The saved machine this pane is on: the live launch's, or a restored card's record. */
+  private machineId(): string | null {
+    return this.pane.sshProfile ?? this.pane.dormantRecord?.sshProfileId ?? null;
+  }
+
+  /** Show or hide the remote mark, and name its machine. Called where the pane learns what
+   *  it runs; a saved edit of the machine repaints it. */
+  syncRemoteChip(): void {
+    if (this.machineId() === null) {
+      this.remoteChip.hidden = true;
+      this.releaseRemoteChip();
+      return;
+    }
+    this.unwatchMachines ??= sshProfilesStore.onChange(() => void this.paintRemoteChip());
+    if (this.remoteChip.hidden) this.writeRemoteChip(remoteChipView(null, null));
+    void this.paintRemoteChip();
+  }
+
+  /** Stop watching the saved machines. The pane calls this when it is disposed. */
+  releaseRemoteChip(): void {
+    this.unwatchMachines?.();
+    this.unwatchMachines = null;
+  }
+
+  private async paintRemoteChip(): Promise<void> {
+    const id = this.machineId();
+    const store = await sshProfilesStore.read().catch(() => null);
+    // The pane may have moved on while the file was read.
+    if (id === null || this.machineId() !== id) return;
+    const machine = store?.profiles.find((p) => p.id === id) ?? null;
+    const host = machine ? remoteChipHost(machine, resolvedHostOf(id)?.host ?? null) : null;
+    this.writeRemoteChip(remoteChipView(machine?.name ?? null, host));
+  }
+
+  private writeRemoteChip(view: { label: string; title: string }): void {
+    if (this.remoteName.textContent !== view.label) this.remoteName.textContent = view.label;
+    if (this.remoteChip.title !== view.title) {
+      this.remoteChip.title = view.title;
+      this.remoteChip.setAttribute("aria-label", view.title);
+      this.remoteChip.setAttribute("role", "img");
+    }
+    this.remoteChip.hidden = false;
   }
 
   /** Flag (or clear) this pane as needing the human — driven by the backend

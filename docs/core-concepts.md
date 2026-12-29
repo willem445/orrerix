@@ -43,7 +43,9 @@ Keep going and the pane reaches its narrowest, where even that row does not fit.
 The last thing to be given up is the **`⋯`** button itself, which stays in the
 header and stays clickable at every width: the name goes first (out of the row
 entirely, rather than clipped to a character or two), and then minimize and
-maximize join everything else in the strip. At that point the strip's first row
+maximize join everything else in the strip. A remote pane's
+[**⇄** mark](features/ssh-panes.html#knowing-a-pane-is-remote) stays beside the
+**`⋯`**. At that point the strip's first row
 *is* the pane's name — press it to rename, exactly as double-clicking the name in
 the header does. The status chips step aside at that point too, for the same
 reason the name does: at this width there is only room for one thing, and the

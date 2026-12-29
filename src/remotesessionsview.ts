@@ -1,0 +1,235 @@
+// The DOM of the remote section of the Sessions tab (#3987): one group per saved machine, its
+// kept sessions, then its session history. `sessions.ts` mounts the section inside its one
+// scroll box. What a row means is decided in `remotelistmodel.ts`; this module draws it and
+// runs its buttons. Text from a machine is set with `textContent` only.
+//
+// It is a list inside the fixed-width column, so nothing here reaches a PTY resize
+// (CLAUDE.md constraint 1). Fetches happen on the tab's show and on the Refresh button, never
+// on a timer.
+
+import { createRemoteListStore } from "./remotelist";
+import {
+  historyViews,
+  keptViews,
+  remoteRowMatches,
+  type HistoryView,
+  type KeptView,
+  type MachineEntry,
+  type PaneRef,
+  type RemoteListStore,
+} from "./remotelistmodel.ts";
+import { openRemoteRow, type RemoteSectionHost } from "./remoteopen";
+import { hostArgsFor } from "./remoteprobe";
+import { sessionBadgeLabel } from "./sessionmeta";
+import { remoteTmuxEnd } from "./tmuxend";
+import { endReached } from "./tmuxkeep.ts";
+import { showToast } from "./toast";
+
+/** How many history rows a machine shows before "Show all". */
+const HISTORY_SHOWN = 10;
+
+const STATE_WORDS = { running: "running", ended: "agent ended", unknown: "" } as const;
+
+export class RemoteSessionsView {
+  private readonly store: RemoteListStore = createRemoteListStore();
+  private query = "";
+  /** The kept session whose End button was pressed once (`machine/id`). */
+  private armed: string | null = null;
+  /** Kept sessions being ended now. */
+  private readonly ending = new Set<string>();
+  /** Machines whose whole history is shown. */
+  private readonly expanded = new Set<string>();
+
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly host: RemoteSectionHost,
+    /** The list's own age wording. */
+    private readonly age: (ms: number) => string
+  ) {
+    this.store.onChange(() => this.render(this.query));
+  }
+
+  /** List every machine again. `force` is the Refresh button. */
+  refresh(force: boolean): void {
+    void this.store.refresh(force);
+  }
+
+  /** Draw the section for the filter box's current text. */
+  render(query: string): void {
+    this.query = query;
+    const held = this.heldFocus();
+    this.el.replaceChildren();
+    if (this.store.entries.length === 0 && !this.store.error) return;
+    const heading = div("remote-heading", "Remote");
+    this.el.append(heading);
+    if (this.store.error) this.el.append(div("sessions-empty", this.store.error));
+    const panes = this.host.panes();
+    for (const entry of this.store.entries) this.machine(entry, panes);
+    if (held) this.el.querySelector<HTMLElement>(`[data-remote-key="${CSS.escape(held)}"]`)?.focus();
+  }
+
+  private heldFocus(): string | null {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.el.contains(active)) return null;
+    return active.dataset.remoteKey ?? null;
+  }
+
+  private machine(entry: MachineEntry, panes: readonly PaneRef[]): void {
+    const kept = keptViews(entry, panes);
+    const history = historyViews(entry, panes, kept);
+    const shownKept = kept.filter((k) => remoteRowMatches(this.query, [entry.name, k.cli, k.cwd]));
+    const shownHistory = history.filter((h) => remoteRowMatches(this.query, [entry.name, h.cli, h.title, h.cwd]));
+    const head = div("remote-machine-head");
+    head.append(span("remote-machine-name", entry.name));
+    const note = entry.phase === "loading" ? "loading…" : entry.note;
+    if (note) {
+      const state = span("remote-machine-state", note);
+      state.title = note;
+      head.append(state);
+    }
+    this.el.append(head);
+    for (const row of shownKept) this.el.append(this.keptRow(entry, row));
+    const all = this.expanded.has(entry.id) || this.query.trim() !== "";
+    for (const row of all ? shownHistory : shownHistory.slice(0, HISTORY_SHOWN)) {
+      this.el.append(this.historyRow(entry, row));
+    }
+    if (!all && shownHistory.length > HISTORY_SHOWN) {
+      const more = button("remote-more", `Show all ${shownHistory.length}`, `${entry.id}/more`, () => {
+        this.expanded.add(entry.id);
+        this.render(this.query);
+      });
+      this.el.append(more);
+    }
+    if (entry.phase === "ready" && kept.length === 0 && history.length === 0) {
+      this.el.append(div("remote-empty", "No sessions on this machine."));
+    }
+    if (entry.listing?.truncated) this.el.append(div("remote-empty", "The list was cut. There may be more."));
+  }
+
+  private keptRow(entry: MachineEntry, row: KeptView): HTMLElement {
+    const key = `${entry.id}/${row.id}`;
+    const words = [
+      "kept",
+      STATE_WORDS[row.state],
+      row.attachedElsewhere ? "attached elsewhere" : "",
+      row.pane ? "open in a pane" : "not in any open pane",
+    ].filter((w) => w !== "");
+    const item = this.rowItem(row.cli ?? "?", row.cli ? `${row.cli} session` : "kept session", row.cwd, row.createdMs);
+    item.insertBefore(div("remote-flags", words.join(" · ")), item.lastChild);
+    const open = button(
+      "session-return",
+      row.pane ? "Show" : "Attach",
+      `${key}/attach`,
+      () => void this.open(entry.id, { kind: "attach", row })
+    );
+    open.title = row.pane
+      ? "Go to the pane that runs this session"
+      : "Open a pane on the running session. Another client attached to it is detached.";
+    const end = button("session-return remote-end", this.armed === key ? "End agent?" : "End", `${key}/end`, () => {
+      if (this.armed !== key) {
+        this.armed = key;
+        this.render(this.query);
+        return;
+      }
+      this.armed = null;
+      void this.end(entry.id, row.id, key);
+    });
+    end.title = "End the agent session on the machine. The agent stops.";
+    end.disabled = this.ending.has(key);
+    const wrap = div("session-row");
+    wrap.append(item, open, end);
+    // Leaving the row disarms End, so a later click cannot end it by surprise.
+    wrap.addEventListener("pointerleave", () => {
+      if (this.armed !== key) return;
+      this.armed = null;
+      this.render(this.query);
+    });
+    return wrap;
+  }
+
+  private historyRow(entry: MachineEntry, row: HistoryView): HTMLElement {
+    const item = this.rowItem(row.cli, row.title || "(no prompt)", row.cwd, row.modifiedMs);
+    const wrap = div("session-row");
+    wrap.append(item);
+    const pane = row.pane;
+    const kept = row.kept;
+    if (pane) {
+      wrap.append(button("session-return", "Show", `${entry.id}/${row.id}/show`, () => this.host.showPane(pane.key)));
+    } else if (kept) {
+      const attach = button("session-return", "Attach", `${entry.id}/${row.id}/attach`, () =>
+        void this.open(entry.id, { kind: "attach", row: kept })
+      );
+      attach.title = "This conversation runs in a kept session. Open a pane on it.";
+      wrap.append(attach);
+    } else if (row.resumable) {
+      const resume = button("session-return", "Resume", `${entry.id}/${row.id}/resume`, () =>
+        void this.open(entry.id, { kind: "resume", row })
+      );
+      resume.title = `Open a pane on this machine that resumes this ${row.cli} conversation`;
+      wrap.append(resume);
+    }
+    return wrap;
+  }
+
+  /** The body of a row: the CLI badge and title, then the folder and the age. */
+  private rowItem(cli: string, title: string, cwd: string, ms: number): HTMLDivElement {
+    const item = div("session-item remote-item");
+    const top = div("session-top");
+    const badge = span(`session-badge ${/^[a-z]+$/.test(cli) ? cli : ""}`, sessionBadgeLabel(cli));
+    top.append(badge, span("session-title", title));
+    const meta = div("session-meta");
+    meta.append(span("cwd", cwd), span("when", ms > 0 ? this.age(ms) : ""));
+    item.title = cwd ? `${title}\n${cwd}` : title;
+    item.append(top, meta);
+    return item;
+  }
+
+  private async open(machineId: string, target: Parameters<typeof openRemoteRow>[1]): Promise<void> {
+    await openRemoteRow(machineId, target, this.host);
+    // The pane that now holds the row changes what its buttons say.
+    this.render(this.query);
+  }
+
+  private async end(machineId: string, keepId: string, key: string): Promise<void> {
+    this.ending.add(key);
+    this.render(this.query);
+    let ended = false;
+    try {
+      const hostArgs = await hostArgsFor(machineId);
+      if (hostArgs !== null) ended = endReached(await remoteTmuxEnd(hostArgs, [keepId]), keepId);
+    } catch {
+      ended = false;
+    } finally {
+      this.ending.delete(key);
+    }
+    if (ended) this.store.removeKept(machineId, keepId);
+    else {
+      showToast("The session was not ended, because the machine could not be reached.", "error");
+      this.render(this.query);
+    }
+  }
+}
+
+function div(className: string, text?: string): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function span(className: string, text: string): HTMLSpanElement {
+  const el = document.createElement("span");
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+function button(className: string, text: string, key: string, run: () => void): HTMLButtonElement {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = className;
+  b.textContent = text;
+  b.dataset.remoteKey = key;
+  b.addEventListener("click", run);
+  return b;
+}

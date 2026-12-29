@@ -17,6 +17,8 @@ import {
 } from "./sessionmeta";
 import { icon } from "./icons";
 import { RefreshGate } from "./refreshgate";
+import { RemoteSessionsView } from "./remotesessionsview";
+import type { RemoteSectionHost } from "./remoteopen";
 import { SessionStore } from "./sessionstore";
 import {
   buildForkIndex,
@@ -118,6 +120,9 @@ export class SessionBrowser {
    *  (CLAUDE.md constraint 1). */
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
+  /** The remote section (#3987), under the local list in the same scroll box. */
+  private remoteEl: HTMLElement;
+  private remote: RemoteSessionsView | null;
   private searchEl: HTMLInputElement;
   /** The app's single session list (#493) — not a private copy. Every other
    *  consumer of the scan (main.ts's group-restore resumability check, the #440
@@ -146,7 +151,9 @@ export class SessionBrowser {
      *  need not supply one; without it a row is exactly the pre-#2116 row. */
     private notes?: SessionNotesHost,
     /** The fork tree (#3368). Optional, for the reason the sessions log above is. */
-    private forks?: SessionForkHost
+    private forks?: SessionForkHost,
+    /** The remote section (#3987). Without it the panel lists this PC only. */
+    remoteHost?: RemoteSectionHost
   ) {
     const head = document.createElement("div");
     head.className = "sessions-head";
@@ -156,7 +163,10 @@ export class SessionBrowser {
     refresh.className = "bar-btn";
     refresh.textContent = "↻";
     refresh.title = "Refresh";
-    refresh.addEventListener("click", () => void this.refresh());
+    refresh.addEventListener("click", () => {
+      void this.refresh();
+      this.remote?.refresh(true);
+    });
     head.append(title, refresh);
 
     this.searchEl = document.createElement("input");
@@ -179,7 +189,10 @@ export class SessionBrowser {
     // panel.
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "sessions-scroll";
-    this.scrollEl.append(this.listEl);
+    this.remoteEl = document.createElement("div");
+    this.remoteEl.className = "sessions-remote";
+    this.remote = remoteHost ? new RemoteSessionsView(this.remoteEl, remoteHost, timeAgo) : null;
+    this.scrollEl.append(this.listEl, this.remoteEl);
 
     this.el.append(head, this.searchEl, this.scrollEl);
 
@@ -197,6 +210,13 @@ export class SessionBrowser {
     this.notes?.onChange(() => {
       if (!this.el.hidden) this.render();
     });
+  }
+
+  /** List the saved machines again (#3987). The panel calls this when the Sessions
+   *  tab becomes the visible one. Never from `refresh()`: that runs off timers and
+   *  boot, and each listing is a login to every machine. */
+  showRemote(): void {
+    this.remote?.refresh(false);
   }
 
   /** Put the cursor in the filter box. The panel calls this when the Sessions
@@ -284,6 +304,7 @@ export class SessionBrowser {
     // "focus was never in this list".
     const held = this.heldRowFocus();
     const q = this.searchEl.value.trim().toLowerCase();
+    this.remote?.render(q);
     const shown = this.store.cached.filter((s) => sessionMatchesQuery(s, q));
 
     this.listEl.replaceChildren();

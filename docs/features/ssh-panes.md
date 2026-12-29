@@ -61,6 +61,15 @@ If neither turns up anything, **Create is refused** with:
 That is deliberate: a pane that opened and died on its first line would tell you
 much less.
 
+## Knowing a pane is remote
+
+A pane on another machine carries a **⇄ machine name** mark in its header, beside the
+pane name. Hover it for the machine's address. A narrow pane shows the **⇄** alone, and
+the narrowest pane keeps it, so a remote pane never looks like a local one.
+
+The [Sessions tab](session-browser.html#remote-sessions) also lists the sessions on your
+machines: the ones still running there, and the conversations you can resume.
+
 ## Creating one
 
 On a pane's welcome screen, pick **SSH — a remote shell or agent CLI over your own

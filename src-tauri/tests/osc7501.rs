@@ -25,6 +25,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use loomux_engine::programstatus::ProgramState;
 use loomux_lib::pty::PtyManager;
 
 #[link(name = "kernel32")]
@@ -144,6 +145,7 @@ fn osc_7501_reaches_the_pty_reader_through_the_bundled_conpty() {
     // The host may emit a sequence just after the text that followed it.
     std::thread::sleep(Duration::from_millis(1000));
     let out = pm.output_tail(id).unwrap_or(out);
+    let parsed = pm.program_states().get(&id).copied();
     pm.kill(id);
     let shown = format!("{:?}", String::from_utf8_lossy(&out));
     eprintln!("bytes from the bundled ConPTY: {shown}");
@@ -160,4 +162,7 @@ fn osc_7501_reaches_the_pty_reader_through_the_bundled_conpty() {
             "the bundled ConPTY dropped or changed {status:?}: {shown}"
         );
     }
+    // And the pane's reader parsed them, whatever terminator the host wrote:
+    // the last record the child sent is `idle`.
+    assert_eq!(parsed, Some(ProgramState::Idle), "{shown}");
 }

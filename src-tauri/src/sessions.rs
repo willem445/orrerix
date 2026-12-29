@@ -4,6 +4,7 @@
 //! Copilot CLI:    ~/.copilot/session-state/<uuid>/workspace.yaml
 //! OpenCode:       <xdg-data>/opencode/opencode.db (one SQLite store, #722)
 //! pi:             ~/.pi/agent/sessions/--<encoded-path>--/<ts>_<uuid>.jsonl (#2126)
+//! omp:            ~/.omp/agent/sessions/<encoded-path>/<ts>_<uuid>.jsonl (#3983)
 //! codex:          ~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl (#2515)
 //!
 //! Every scanner is best-effort: unreadable or malformed entries are
@@ -61,7 +62,7 @@ use std::time::UNIX_EPOCH;
 pub use loomux_engine::sessions::{
     detect_orch_signature, find_session_cwd, set_claude_projects_root_for_test,
     set_codex_sessions_root_for_test, set_copilot_session_state_root_for_test,
-    set_pi_sessions_root_for_test,
+    set_omp_sessions_root_for_test, set_pi_sessions_root_for_test,
 };
 
 // Was `pub(crate)`: `opencodedb`'s `norm_path` comparison, `digest`'s
@@ -88,10 +89,15 @@ pub use loomux_engine::sessions::{
 // Was module-private: only the scan machinery below calls these, so a bare
 // `use` keeps them reachable from nowhere else, exactly as before.
 use loomux_engine::sessions::{
-    codex_rollout_thread_id_of, pi_sessions_root, read_copilot_session,
+    codex_rollout_thread_id_of, has_omp_title_slot, pi_sessions_root, read_copilot_session,
     scan_claude_jsonl, scan_codex_jsonl, scan_pi_jsonl, tidy_title, walk_codex_session_files,
-    walk_pi_session_files,
+    walk_omp_session_files, walk_pi_session_files,
 };
+
+// The omp store's resolver and walker (#3983): the usage and context readers
+// call the first, and `tests/ompsessions.rs` pins both.
+#[doc(hidden)] // pub for integration tests
+pub use loomux_engine::sessions::{find_omp_session_file, omp_sessions_root, omp_sessions_root_from, OmpEnv};
 
 // `pi_sessions_root_from` is the pure resolver behind `pi_sessions_root`; the
 // scan machinery never calls it, but `tests/pisessions.rs` pins each of its
@@ -117,7 +123,7 @@ pub struct SessionInfo {
     /// Session id understood by the agent's `--resume` flag.
     pub id: String,
     /// Which agent owns the session: "claude" | "copilot" | "opencode" | "pi" |
-    /// "codex" | "agy".
+    /// "omp" | "codex" | "agy".
     ///
     /// The frontend declares this same set as a union type
     /// (`SessionInfo["source"]` in `src/pty.ts`), and nothing checks the two
@@ -156,7 +162,7 @@ struct Candidate {
     /// `<timestamp>_<id>.jsonl`, codex's `rollout-<ts>-<id>.jsonl` — or, for a
     /// rollout codex has since compressed, that same name plus `.zst`.
     path: PathBuf,
-    /// "claude" | "copilot" | "pi" | "codex" — which parser this candidate needs.
+    /// "claude" | "copilot" | "pi" | "omp" | "codex" — which parser this candidate needs.
     source: &'static str,
     /// Claude's filename IS the session id, so it's free at collection time;
     /// copilot's only authoritative id lives inside `workspace.yaml` (see
@@ -284,27 +290,47 @@ fn collect_pi_candidates(out: &mut Vec<Candidate>) {
     let Some(root) = pi_sessions_root() else {
         return;
     };
+    // omp reads the same `PI_CODING_AGENT_*` variables, so one store can hold
+    // both. Its files are then listed by the omp pass alone (#3983).
+    let shared = omp_sessions_root().as_ref() == Some(&root);
     // Always `None`, so the walk never short-circuits and every file is seen;
     // the rows accumulate through the captured `out`.
     walk_pi_session_files(&root, |path| -> Option<()> {
-        // The id is everything after the LAST `_` — `rsplit_once`, not
-        // `split_once`: pi's timestamp segment contains no `_` today, but a
-        // left split would silently start returning the timestamp if it ever
-        // did, and an id is the one field a resume command cannot be wrong
-        // about.
-        let id = match path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('_')) {
-            Some((_, id)) if !id.is_empty() => id.to_string(),
-            _ => return None,
-        };
-        let (modified_ms, len) = candidate_meta(path)?;
-        out.push(Candidate {
-            path: path.to_path_buf(),
-            source: "pi",
-            id: Some(id),
-            modified_ms,
-            len,
-        });
-        None
+        if shared && has_omp_title_slot(path) {
+            return None;
+        }
+        push_timestamped_candidate(out, "pi", path)
+    });
+}
+
+/// One `<timestamp>_<id>.jsonl` file as a candidate of `source`. Returns `None`
+/// always, so a walk that calls it sees every file.
+fn push_timestamped_candidate(out: &mut Vec<Candidate>, source: &'static str, path: &Path) -> Option<()> {
+    // The id is everything after the LAST `_` — `rsplit_once`, not
+    // `split_once`: the timestamp segment contains no `_` today, but a left
+    // split would silently start returning the timestamp if it ever did, and an
+    // id is the one field a resume command cannot be wrong about.
+    let id = match path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit_once('_')) {
+        Some((_, id)) if !id.is_empty() => id.to_string(),
+        _ => return None,
+    };
+    let (modified_ms, len) = candidate_meta(path)?;
+    out.push(Candidate { path: path.to_path_buf(), source, id: Some(id), modified_ms, len });
+    None
+}
+
+/// Every omp session file in the human's own store (#3983): pi's layouts,
+/// without the subagent transcripts omp keeps beside a session.
+fn collect_omp_candidates(out: &mut Vec<Candidate>) {
+    let Some(root) = omp_sessions_root() else {
+        return;
+    };
+    let shared = pi_sessions_root().as_ref() == Some(&root);
+    walk_omp_session_files(&root, |path| -> Option<()> {
+        if shared && !has_omp_title_slot(path) {
+            return None;
+        }
+        push_timestamped_candidate(out, "omp", path)
     });
 }
 
@@ -1018,6 +1044,8 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
         // belonging to another vendor's store.
         "codex" => format!("codex resume {session_id}"),
         "pi" => format!("pi --session {session_id}"),
+        // #3983: omp's resume flag. Its `--session` is an alias of it.
+        "omp" => format!("omp --resume {session_id}"),
         _ => {
             let base = format!("claude --resume {session_id}");
             if claude_posture_in(store, session_id) == Some(true) {
@@ -1169,7 +1197,8 @@ fn parse_candidate(c: &Candidate) -> Option<Parsed> {
         };
         return Some(Parsed { id: c.id.clone()?, title, cwd, orch_role, orch_gid });
     }
-    if c.source == "pi" {
+    // omp's file is pi's, with a title line first (#3983), and one reader takes both.
+    if c.source == "pi" || c.source == "omp" {
         let head = scan_pi_jsonl(&c.path);
         let (orch_role, orch_gid) = match head.orch {
             Some((role, gid)) => (Some(role), gid),
@@ -1394,6 +1423,7 @@ fn scan_sessions() -> (Vec<SessionInfo>, ScanStats) {
     collect_claude_candidates(&mut candidates);
     collect_copilot_candidates(&mut candidates);
     collect_pi_candidates(&mut candidates);
+    collect_omp_candidates(&mut candidates);
     collect_codex_candidates(&mut candidates);
     let files_seen = candidates.len();
     candidates.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
@@ -1534,8 +1564,8 @@ mod launch_intent_tests {
         set_claude_projects_root_for_test, set_copilot_session_state_root_for_test,
         set_codex_sessions_root_for_test, set_launch_intent_path_for_test,
         set_legacy_copilot_posture_path_for_test, set_opencode_store_for_test,
-        set_pi_sessions_root_for_test, set_session_index_path_for_test, IntentKey, Posture,
-        SessionInfo,
+        set_omp_sessions_root_for_test, set_pi_sessions_root_for_test,
+        set_session_index_path_for_test, IntentKey, Posture, SessionInfo,
     };
     use std::fs;
 
@@ -1582,6 +1612,7 @@ mod launch_intent_tests {
         fs::create_dir_all(&pi).unwrap();
         set_codex_sessions_root_for_test(Some(codex));
         set_pi_sessions_root_for_test(Some(pi));
+        set_omp_sessions_root_for_test(Some(d.path().join("omp-sessions")));
         set_opencode_store_for_test(Some(d.path().join("opencode").join("opencode.db")));
         d
     }
@@ -1592,6 +1623,7 @@ mod launch_intent_tests {
         set_session_index_path_for_test(None);
         set_codex_sessions_root_for_test(None);
         set_pi_sessions_root_for_test(None);
+        set_omp_sessions_root_for_test(None);
         set_opencode_store_for_test(None);
     }
 

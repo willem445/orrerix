@@ -36,6 +36,7 @@ export const AGENTS: readonly AgentDef[] = [
   { id: "codex", label: "Codex", command: "codex" },
   { id: "opencode", label: "OpenCode", command: "opencode" },
   { id: "pi", label: "pi", command: "pi" },
+  { id: "omp", label: "omp (oh-my-pi)", command: "omp" },
   { id: "gemini", label: "Gemini CLI", command: "gemini" },
   { id: "agy", label: "Antigravity", command: "agy" },
   { id: "hermes", label: "Hermes", command: "hermes" },
@@ -72,6 +73,18 @@ const PANE_ONLY_CLIS: readonly string[] = ["agy"];
  *  promote gestures ask (`panemenu.ts`), so no site keeps its own list. */
 export function isPaneOnlyCli(program: string | null | undefined): boolean {
   return PANE_ONLY_CLIS.includes(normalizeAgentProgram(program ?? ""));
+}
+
+/** The CLIs that take a session id on the launch line before the session
+ *  exists, so a launch mints one (`--session-id <uuid>`). This is the
+ *  frontend's copy of `CliCaps::premints_session_id`; `test/agentrows.test.ts`
+ *  reads the engine's table row by row, so a row the engine adds that this
+ *  list does not mirror fails there. */
+const PREMINTS_SESSION_ID: readonly string[] = ["claude", "pi", "omp"];
+
+/** Does a fresh launch of `program` carry a pre-minted session id? */
+export function premintsSessionId(program: string | null | undefined): boolean {
+  return PREMINTS_SESSION_ID.includes(normalizeAgentProgram(program ?? ""));
 }
 
 const KEY_DEFAULT = "loomux.defaultAgent";

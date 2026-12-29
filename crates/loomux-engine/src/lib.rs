@@ -67,6 +67,7 @@ pub mod notify;
 pub mod obs;
 pub mod pathseg;
 pub mod proctree;
+pub mod programstatus;
 pub mod published;
 pub mod queue;
 pub mod queuestate;

@@ -124,6 +124,18 @@ impl OrchRegistry {
             let env = cli_extra_env(cli, &path, token);
             return Ok(AgentCliConfig { path, env });
         }
+        // omp (#3983): no `--mcp-config` flag, so the file goes into a per-pane
+        // extension directory that the launch names on `-e`. `path` is that
+        // file; `solo_prepare` names its parent.
+        if cli == "omp" {
+            let ext = omp_extension_dir(&dir, &agent_seg);
+            fs::create_dir_all(&ext).map_err(|e| e.to_string())?;
+            let file = ext.join("mcp.json");
+            let cfg = omp_mcp_config_json(port, token, &omp_server_name(&agent_seg));
+            fs::write(&file, cfg).map_err(|e| e.to_string())?;
+            let env = cli_extra_env(cli, &file, token);
+            return Ok(AgentCliConfig { path: file, env });
+        }
         // pi (#2126): the file written here IS the file named on
         // `--mcp-config` — audit copy and authoritative bytes are one
         // artifact, as claude's are — and the pane environment carries no part

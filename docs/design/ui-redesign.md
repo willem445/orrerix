@@ -478,12 +478,13 @@ means a new prefix:
 | **ante** | `--cli-ante` | `#c3c455` | — loomux's own pick |
 | **pi** | `--cli-pi` | `#00d2f0` | — loomux's own pick |
 | **agy** | `--cli-agy` | `#f25cd8` | — loomux's own pick, the ninth CLI pigment (#3919) |
+| **omp** | `--cli-omp` | `#9c69ff` | — loomux's own pick, the tenth CLI pigment (#3983) |
 
 **Evocation, never replication.** Not one value above is a vendor's own hex, and none is
 presented as one. Leaning a pigment toward a brand's family is the same nominative use that
 lets loomux draw GitHub's own glyph for a pane running GitHub Copilot (§The second tier);
 *copying* a trademark colour exactly would be a claim of affiliation loomux does not make and
-does not need. Five of the nine have no vendor colour identity to lean on at all, so they
+does not need. Six of the ten have no vendor colour identity to lean on at all, so they
 were picked outright, for separation and nothing else — and the table says so rather than
 implying an association that isn't there.
 
@@ -505,6 +506,10 @@ looser of the two (see `theme.ts` §CLI_HUES) — and
 the test derives the bar from `IDENTITY`'s own closest pair rather than hard-coding it, so
 eight extra pigments stay justified only while they remain the more legible set.
 
+omp (#3983) is the tenth. It clears the other nine by 38 ΔE or more and every dichromat view
+of them by 27 ΔE or more, so it moves no closest pair named below. It draws an `M` rather
+than its first letter, because `opencode` already draws `O`.
+
 pi (#2126) is the eighth, and it did **not** move that 31.5: its nearest neighbours are codex
 at 31.7 and copilot at 32.2, so `codex`/`opencode` is still the pair the number names. It is
 also the brightest of the eight, and that is forced rather than chosen — the one hue region
@@ -517,7 +522,7 @@ floor. A tempered `#4ccfe8` measures 28.5 ΔE from copilot and is therefore not 
 > this feature. Two surfaces disagreeing because one of them measured differently is a class
 > of error, not a rounding.
 
-**Colour-vision deficiency — and the worst case is tritan, not the red-green ones.** Nine
+**Colour-vision deficiency — and the worst case is tritan, not the red-green ones.** Ten
 hues on one dark ground do not survive CVD and these do not. Closest pair per simulation:
 
 | Simulation | Closest pair | ΔE |

@@ -136,7 +136,7 @@ impl Containment {
 /// `orchestration: true` *in the same order*, and codex's row is last there because it was written as
 /// an evaluated-and-rejected row long before #2515 C1 gave it an adapter.
 /// Moving it would churn a large row for nothing.
-pub const SUPPORTED_CLIS: [&str; 6] = ["claude", "copilot", "gemini", "opencode", "pi", "codex"];
+pub const SUPPORTED_CLIS: [&str; 7] = ["claude", "copilot", "gemini", "opencode", "pi", "omp", "codex"];
 
 /// A per-CLI **ready marker** (#1591) — a shape the CLI's own output takes
 /// once it is genuinely able to accept typed input, for a CLI whose painted
@@ -966,6 +966,39 @@ pub const CLI_CAPS: &[CliCaps] = &[
         command_palette_footer: None,
         fork: ForkSeam::ParentFlag("--fork"),
     },
+    // omp, oh-my-pi (#3983): a fork of pi with its own store and flags. An
+    // omp pane is a Solo pane like any other. Its vendor facts are cited in
+    // `docs/design/omp.md`.
+    CliCaps {
+        cli: "omp",
+        // `/compact` is a built-in slash command, and `compaction.enabled`
+        // defaults to true.
+        compact_command: Some("/compact"),
+        self_compacts: true,
+        compact_note: "",
+        context_reader: ContextReader::OmpSession,
+        orchestration: true,
+        pane_only: false,
+        // omp has native MCP but no `--mcp-config` flag. A directory named on
+        // `-e` is an extension package, and omp loads `mcp.json` from it.
+        mcp_argv_seam: true,
+        // `--session-id <uuid>` opens the session carrying that lowercase UUID,
+        // or starts one under it: one flag for a fresh launch and a restore.
+        premints_session_id: true,
+        max_containment: Containment::None,
+        containment_note: "omp's default approval mode is yolo, and loomux has not read an edit-deny seam it can hold a contained agent to",
+        effort_levels: EFFORT_LEVELS,
+        effort_note: "--thinking <level> is a session-scoped flag over off|minimal|low|medium|high|xhigh|max|auto, a superset of loomux's five",
+        context_variants: &[],
+        context_note: "omp's context window is model-determined: `omp models --json` reports it per model, and no flag selects a variant",
+        ready_marker: None,
+        structured_driver: None,
+        cache_ttl_minutes: None,
+        command_palette_footer: None,
+        // `--fork <session>` composes with `--session-id <child>`: omp checks the
+        // child id is unused and forks the parent under it.
+        fork: ForkSeam::ParentFlag("--fork"),
+    },
     CliCaps {
         cli: "codex",
         compact_command: Some("/compact"),
@@ -1086,6 +1119,9 @@ pub enum ContextReader {
     ClaudeStatusline,
     CodexRollout,
     PiSession,
+    /// omp's session file: pi's entry shapes, plus a title line before the
+    /// header and `model_usage` entries.
+    OmpSession,
     OpencodeDb,
     None,
 }

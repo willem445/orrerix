@@ -68,7 +68,7 @@ impl OrchRegistry {
     /// BEFORE it boots, so the MCP flags can be appended to its command line
     /// (you cannot inject an MCP server into an already-running CLI). `cli`
     /// is the CLI the human picked. For a CLI whose [`CliCaps::mcp_argv_seam`]
-    /// is true — claude, copilot and pi today — this writes the
+    /// is true — claude, copilot, pi, omp and codex today — this writes the
     /// same per-agent config `write_mcp_config` gives any agent pane
     /// and mints a real token: the pane is a FULL member, able to
     /// `channel_send`. For any other CLI (no seam: codex/gemini/opencode/
@@ -210,6 +210,9 @@ impl OrchRegistry {
                 // is an ADDITION to what they already had, not a replacement
                 // for it.
                 "pi" => format!("--mcp-config \"{}\"", cfg.display()),
+                // omp (#3983): the extension DIRECTORY, not the file. omp loads
+                // `mcp.json` from it beside the user's own MCP sources.
+                "omp" => format!("-e \"{}\"", cfg.parent().unwrap_or(&cfg).display()),
                 // Not `unreachable!()` any more (constraint 10). `has_seam`
                 // comes from `CLI_CAPS`, so this arm is reached by DATA — a
                 // row landing with `mcp_argv_seam: true` and no arm here would

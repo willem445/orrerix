@@ -137,6 +137,9 @@ pub enum ContextSource {
     /// pi session-file entries (#993 S2b), with the window looked up in the
     /// cached `--list-models` probe.
     PiSession,
+    /// omp session-file entries (#3983), with the window looked up in the
+    /// cached `omp models --json` probe.
+    OmpSession,
     /// opencode's SQLite store (#993 S2c): the session row's `model` column
     /// and the newest counted assistant message. No window.
     OpencodeDb,
@@ -149,6 +152,7 @@ impl ContextSource {
             ContextSource::Statusline => "statusline",
             ContextSource::CodexRollout => "codex-rollout",
             ContextSource::PiSession => "pi-session",
+            ContextSource::OmpSession => "omp-session",
             ContextSource::OpencodeDb => "opencode-db",
         }
     }
@@ -172,7 +176,10 @@ impl ContextSource {
     pub fn table_rung_applies(self) -> bool {
         match self {
             ContextSource::Transcript | ContextSource::Statusline => true,
-            ContextSource::CodexRollout | ContextSource::PiSession | ContextSource::OpencodeDb => false,
+            ContextSource::CodexRollout
+            | ContextSource::PiSession
+            | ContextSource::OmpSession
+            | ContextSource::OpencodeDb => false,
         }
     }
 }
@@ -548,9 +555,20 @@ pub fn pi_context_signal(text: &str) -> Option<PiContextReading> {
                 }
             }
             Some("model_change") => {
+                // pi writes `provider` and `modelId`. omp writes one `model`
+                // string, with a `role` when the switch is not the pane's own
+                // model (a role assignment such as `smol`).
                 if let (Some(provider), Some(model)) = (s(&value, "provider"), s(&value, "modelId")) {
                     reading.model = Some(format!("{provider}/{model}"));
                     found = true;
+                } else if let Some(model) = s(&value, "model") {
+                    if matches!(
+                        s(&value, "role").as_deref(),
+                        None | Some("default" | "temporary" | "fallback" | "prewalk")
+                    ) {
+                        reading.model = Some(model);
+                        found = true;
+                    }
                 }
             }
             Some("thinking_level_change") => {
@@ -626,7 +644,27 @@ pub fn pi_compaction_signal_in(
     window_for: &dyn Fn(&str) -> Option<ReportedWindow>,
 ) -> Option<crate::usage::CompactionSignal> {
     let path = crate::orchestration::pi_session_file_in_dir(dir, session).ok().flatten()?;
-    let text = crate::usage::read_transcript_tail(&path)?;
+    session_file_signal(&path, launch_effort, window_for, ContextSource::PiSession)
+}
+
+/// The same reading for one omp session file (#3983). `window_for` is the
+/// cached `omp models --json` probe in production.
+#[doc(hidden)] // pub for the `ompusage` integration test
+pub fn omp_compaction_signal_at(
+    path: &std::path::Path,
+    window_for: &dyn Fn(&str) -> Option<ReportedWindow>,
+) -> Option<crate::usage::CompactionSignal> {
+    session_file_signal(path, None, window_for, ContextSource::OmpSession)
+}
+
+/// The tail of one pi or omp session file as the shared compaction signal.
+fn session_file_signal(
+    path: &std::path::Path,
+    launch_effort: Option<&str>,
+    window_for: &dyn Fn(&str) -> Option<ReportedWindow>,
+    source: ContextSource,
+) -> Option<crate::usage::CompactionSignal> {
+    let text = crate::usage::read_transcript_tail(path)?;
     let reading = pi_context_signal(&text)?;
     let window = reading.model.as_deref().and_then(window_for);
     let launch_effort = launch_effort.map(str::trim).filter(|e| !e.is_empty()).map(str::to_owned);
@@ -639,7 +677,7 @@ pub fn pi_compaction_signal_in(
         window_rounded: window.is_some_and(|w| w.rounded),
         effort: reading.effort.or(launch_effort),
         effort_is_launch_fallback,
-        source: ContextSource::PiSession,
+        source,
     })
 }
 
@@ -965,7 +1003,12 @@ mod tests {
         let over = context_window_ladder(Some(128_000), None, 200_000, Some(40_000));
         let over_report = context_window_ladder(None, Some(100_000), 200_000, Some(150_000));
         assert_eq!(over_report, (150_000, WindowSource::Clamped));
-        for source in [ContextSource::CodexRollout, ContextSource::PiSession, ContextSource::OpencodeDb] {
+        for source in [
+            ContextSource::CodexRollout,
+            ContextSource::PiSession,
+            ContextSource::OmpSession,
+            ContextSource::OpencodeDb,
+        ] {
             assert!(!source.table_rung_applies(), "{source:?}");
             assert_eq!(published_window(table, Some(source), None), None, "{source:?}");
             // A clamp over the table is the table's guess widened — still no report.

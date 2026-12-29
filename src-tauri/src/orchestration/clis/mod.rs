@@ -18,6 +18,8 @@ mod copilot;
 pub use copilot::*;
 mod gemini;
 pub use gemini::*;
+mod omp;
+pub use omp::*;
 mod opencode;
 pub use opencode::*;
 mod pi;
@@ -130,6 +132,9 @@ pub struct AgentCliConfig {
 /// (custom, and anything not in the table): the toggle is a no-op there rather
 /// than inventing flags that may not exist.
 ///
+/// omp (#3983) adds `--yolo`, though its own default is already yolo: see
+/// [`OMP_UNATTENDED_FLAGS`] for what the toggle means on it.
+///
 /// **Empty does not always mean "no posture"** (#2515 C1). Two rows return an
 /// empty string for two different reasons, and the arms say which: pi has no
 /// permission prompts to bypass at all, while codex has a real approval policy
@@ -194,6 +199,8 @@ pub fn single_pane_autopilot_flags(program: &str) -> String {
         // to turn on" is a stated claim; falling through to the `_` arm
         // would produce the same string and evidence nothing.
         "pi" => PI_UNATTENDED_FLAGS.to_string(),
+        // omp (#3983): unlike pi, omp has approval modes. See `omp.rs`.
+        "omp" => OMP_UNATTENDED_FLAGS.to_string(),
         // codex (#2515 C1): EMPTY, and unlike pi's empty this one is a
         // statement about WHERE the posture lives rather than about whether it
         // exists. codex's approval policy is real and loomux does set it — as

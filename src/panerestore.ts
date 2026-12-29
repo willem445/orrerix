@@ -396,6 +396,24 @@ const OPENCODE_SESSION_FLAG_NAMES = [...SESSION_FLAG_NAMES, "--session"];
  *  other's. The doc above each says which vendor's facts it rests on. */
 const PI_SESSION_FLAG_NAMES = [...SESSION_FLAG_NAMES, "--session"];
 
+/** omp's session flags (#3983): `--session-id <id>` opens the named session or
+ *  starts one under it, and `--resume <id>` (alias `--session`) continues one.
+ *  omp refuses `--session-id` beside `--resume`, so both are excised before a
+ *  restore appends its own. Equal to pi's set today, and listed apart for the
+ *  reason the set above gives. */
+const OMP_SESSION_FLAG_NAMES = [...SESSION_FLAG_NAMES, "--session"];
+
+/** The CLIs whose ONE flag, `--session-id <id>`, both opens an existing session
+ *  and creates a missing one, so a restore and a fresh launch write the same
+ *  line. A behaviour gate, not a name: it decides which flag to write. */
+const OPENS_BY_SESSION_ID: Readonly<Record<string, readonly string[]>> = {
+  pi: PI_SESSION_FLAG_NAMES,
+  omp: OMP_SESSION_FLAG_NAMES,
+};
+
+const opensBySessionId = (program: string | null): program is "pi" | "omp" =>
+  program !== null && Object.prototype.hasOwnProperty.call(OPENS_BY_SESSION_ID, program);
+
 /** codex names a session with NO FLAG AT ALL — `codex resume <id>` is a
  *  SUBCOMMAND (#2515 C2), so it is the one CLI here whose session identity
  *  cannot be excised by flag name and the reason this module grew a second
@@ -732,7 +750,7 @@ export function agentResumeCommand(
   if (program === "agy") return agyResumeCommand(command, argv, sessionId);
   const isCopilot = program === "copilot";
   const isOpencode = program === "opencode";
-  const isPi = program === "pi";
+  const isOpenOrCreate = opensBySessionId(program);
   const isCodex = program === "codex";
   // codex takes the subcommand route entirely: it has no session FLAG, so
   // running the flag excision over its line could only ever remove something
@@ -748,15 +766,15 @@ export function agentResumeCommand(
   }
   const names = isOpencode
     ? OPENCODE_SESSION_FLAG_NAMES
-    : isPi
-      ? PI_SESSION_FLAG_NAMES
+    : isOpenOrCreate
+      ? OPENS_BY_SESSION_ID[program]
       : SESSION_FLAG_NAMES;
   if (command && command.trim()) {
     const resumeFlag = isCopilot
       ? `--resume=${sessionId}`
       : isOpencode
         ? `--session ${sessionId}`
-        : isPi
+        : isOpenOrCreate
           ? `--session-id ${sessionId}`
           : `--resume ${sessionId}`;
     return { command: `${stripSessionFlagsFromCommand(command, names)} ${resumeFlag}` };
@@ -764,7 +782,7 @@ export function agentResumeCommand(
   if (argv && argv.length) {
     const stripped = stripSessionFlagsFromArgv(argv, names);
     if (isCopilot) return { argv: [...stripped, `--resume=${sessionId}`] };
-    if (isPi) return { argv: [...stripped, "--session-id", sessionId] };
+    if (isOpenOrCreate) return { argv: [...stripped, "--session-id", sessionId] };
     return { argv: [...stripped, isOpencode ? "--session" : "--resume", sessionId] };
   }
   return { command: `claude --resume ${sessionId}` };
@@ -806,7 +824,8 @@ export function agentResumeCommand(
  *  result is that this function and `agentResumeCommand` emit the IDENTICAL line
  *  for pi, which is the honest consequence of one flag meaning
  *  open-or-create — pinned in `test/panerestore.test.ts` so a later reader finds
- *  the reason rather than an apparent duplication. */
+ *  the reason rather than an apparent duplication. omp's `--session-id` means
+ *  the same, so omp takes the same two lines (#3983). */
 /** **codex keeps NO identity here, and for opencode's reason rather than pi's**
  *  (#2515 C2): no codex flag pre-assigns a thread id. Its TUI `Cli` does carry
  *  a `resume_session_id`, but it is `#[clap(skip)]` — "Internal … Set by the
@@ -834,8 +853,8 @@ export function agentFreshCommand(
   }
   const names = isOpencode
     ? OPENCODE_SESSION_FLAG_NAMES
-    : program === "pi"
-      ? PI_SESSION_FLAG_NAMES
+    : opensBySessionId(program)
+      ? OPENS_BY_SESSION_ID[program]
       : SESSION_FLAG_NAMES;
   if (command && command.trim()) {
     const stripped = stripSessionFlagsFromCommand(command, names);
@@ -882,7 +901,7 @@ export function agentFreshCommand(
  *  `CliCaps::mcp_argv_seam` is true for it. What is excised here is that flag
  *  and its value; see `CODEX_SOLO_PROFILE_RE` for why only a loomux-named
  *  profile is touched. */
-export type SoloCli = "claude" | "copilot" | "pi" | "codex";
+export type SoloCli = "claude" | "copilot" | "pi" | "omp" | "codex";
 
 /** Every `SoloCli`, as a **total** record — the shape that makes widening the
  *  union without widening the list a compile error (#2126 P2, review round 2).
@@ -900,6 +919,7 @@ const SOLO_MCP_CLI_SET: Record<SoloCli, true> = {
   claude: true,
   copilot: true,
   pi: true,
+  omp: true,
   codex: true,
 };
 
@@ -993,6 +1013,14 @@ const COPILOT_SOLO_MCP_RE = new RegExp(
  *  and owned by the slice that decides to emit it: the seam row and the
  *  adapter-presence question belong to #2126 P1. */
 const PI_SOLO_MCP_RE = new RegExp(`(^|\\s)--mcp-config\\s+(${QUOTED_OR_BARE_VALUE})(?=\\s|$)`);
+/** omp's solo identity is `-e <dir>`, the extension directory orrerix wrote
+ *  (#3983). `-e` is omp's ordinary extension flag, so only the minted shape is
+ *  matched: a `solo-N-omp` directory under a `configs` directory. A human's own
+ *  `-e` survives. The quoted form is one unit, because a user name can hold a
+ *  space. */
+const OMP_SOLO_DIR = String.raw`[\\/]configs[\\/]solo-\d+-omp`;
+const OMP_SOLO_MCP_RE = new RegExp(String.raw`(^|\s)-e\s+("[^"]*${OMP_SOLO_DIR}"|[^\s"]*${OMP_SOLO_DIR})(?=\s|$)`);
+const OMP_SOLO_DIR_RE = new RegExp(`${OMP_SOLO_DIR}$`);
 /** codex's solo identity is `-p <profile>` (long form `--profile`), naming a
  *  `CODEX_HOME/<profile>.config.toml` that loomux wrote and that agent exit
  *  deletes — so it must be excised here for the same reason claude's
@@ -1138,6 +1166,15 @@ export function stripSoloMcpFlags(
         };
       }
     }
+    if (program === "omp") {
+      const omp = OMP_SOLO_MCP_RE.exec(command);
+      if (omp) {
+        return {
+          cli: "omp",
+          command: command.slice(0, omp.index) + command.slice(omp.index + omp[0].length),
+        };
+      }
+    }
     if (program === "codex") {
       const codex = CODEX_SOLO_PROFILE_RE.exec(command);
       if (codex) {
@@ -1176,6 +1213,15 @@ export function stripSoloMcpFlags(
         programFromRestore(null, argv) === "pi"
       ) {
         return { cli: "pi", argv: [...argv.slice(0, i), ...argv.slice(i + 2)] };
+      }
+      // Only the minted directory shape — see `OMP_SOLO_MCP_RE`.
+      if (
+        argv[i] === "-e" &&
+        argv[i + 1] !== undefined &&
+        OMP_SOLO_DIR_RE.test(argv[i + 1]) &&
+        programFromRestore(null, argv) === "omp"
+      ) {
+        return { cli: "omp", argv: [...argv.slice(0, i), ...argv.slice(i + 2)] };
       }
       // Same brand-prefix requirement as the string form — see
       // `CODEX_SOLO_PROFILE_RE` — so a human's own `-p work` is not excised.
@@ -1252,8 +1298,8 @@ export function sessionIdFromCommand(command: string | null, argv: string[] | nu
   const names =
     program === "opencode"
       ? OPENCODE_SESSION_FLAG_NAMES
-      : program === "pi"
-        ? PI_SESSION_FLAG_NAMES
+      : opensBySessionId(program)
+        ? OPENS_BY_SESSION_ID[program]
         : SESSION_FLAG_NAMES;
   const scan = (tokens: string[]): string | null => {
     for (let i = 0; i < tokens.length; i++) {
@@ -1374,6 +1420,7 @@ const FORK_SEAMS: Readonly<Record<string, ForkSpelling>> = {
   opencode: { kind: "flag", flag: "--fork", premintsChild: false },
   codex: { kind: "subcommand", word: "fork" },
   pi: { kind: "parentFlag", flag: "--fork" },
+  omp: { kind: "parentFlag", flag: "--fork" },
   copilot: { kind: "slash", command: "/fork" },
   agy: { kind: "slash", command: "/fork" },
 };
@@ -1536,9 +1583,11 @@ function forkGrammarOf(program: string | null): ForkGrammar {
       };
     case "agy": // #3919: a typed `/fork`, as copilot's is; the line is agy's plain resume of the parent
       return { bareCommand: agyBareCommand, bareArgv: agyBareArgv, forkTail: (p) => [AGY_CONVERSATION_FLAG, p], resumeTail: (id) => [AGY_CONVERSATION_FLAG, id] };
-    case "pi": {
-      // `--fork` takes a value on pi, so it is excised by the value-consuming
-      // flag excision beside the session flags rather than as a bare token.
+    case "pi":
+    case "omp": {
+      // `--fork` takes a value on pi and omp, so it is excised by the
+      // value-consuming flag excision beside the session flags rather than as a
+      // bare token.
       const names = [...PI_SESSION_FLAG_NAMES, "--fork"];
       return {
         bareCommand: (c) => stripSessionFlagsFromCommand(c, names),
@@ -1799,6 +1848,7 @@ export function sessionCliFromCommand(command: string | null | undefined): Cli |
     program === "copilot" ||
     program === "opencode" ||
     program === "pi" ||
+    program === "omp" ||
     program === "codex" ||
     program === "agy"
     ? program

@@ -353,6 +353,39 @@ fn the_claude_line_adds_the_orrerix_server_without_hiding_the_users_own() {
     );
 }
 
+/// omp has no `--mcp-config` flag (#3983). The pane names an extension
+/// directory on `-e`, and that directory holds its `mcp.json`.
+#[test]
+fn the_omp_line_names_a_per_pane_extension_directory_that_holds_the_mcp_server() {
+    let (reg, d) = test_registry();
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = repo_dir(tmp.path(), "app");
+    let out = reg.solo_prepare("omp", &repo.to_string_lossy(), "o").unwrap();
+    assert_eq!(out["delivery_only"], json!(false), "{out}");
+    let id = out["agent_id"].as_str().unwrap().to_string();
+    let group = out["group"].as_str().unwrap().to_string();
+
+    let ext = d.path().join(&group).join("configs").join(format!("{id}-omp"));
+    assert_eq!(out["mcp_args"], json!(format!("-e \"{}\"", ext.display())), "{out}");
+
+    let body: Value = serde_json::from_str(&fs::read_to_string(ext.join("mcp.json")).unwrap()).unwrap();
+    let servers = body["mcpServers"].as_object().unwrap();
+    assert_eq!(servers.len(), 1, "{body}");
+    let server = &servers[&format!("orrerix-{id}")];
+    assert_eq!(server["type"], json!("http"), "{body}");
+    assert!(server["url"].as_str().unwrap().starts_with("http://127.0.0.1:"), "{body}");
+    let token = reg.agent(&id).unwrap().token;
+    assert!(
+        server["headers"].as_object().unwrap().values().any(|v| v == &json!(token)),
+        "the pane's token is the header: {body}"
+    );
+
+    // The directory holds that token, so the pane's death removes it.
+    reg.solo_bind(&id, 3910).unwrap();
+    reg.on_pty_exit(3910, Some(0), "", 0, true);
+    assert!(!ext.exists(), "the extension directory outlived its pane");
+}
+
 // ---------- the surface ----------
 
 #[test]

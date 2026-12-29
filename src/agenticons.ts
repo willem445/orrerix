@@ -159,6 +159,7 @@ export const CLI_DYE_PROGRAMS = [
   "hermes",
   "ante",
   "pi",
+  "omp",
   "agy",
 ] as const;
 
@@ -191,6 +192,17 @@ export const AGENT_VIEWBOX = "0 0 16 16";
 export const ICON_AGENT_PX = 13;
 
 /**
+ * A CLI whose first letter another CLI already draws, and the letter it draws instead.
+ * `omp` and `opencode` would both badge `O` (#3983); omp takes the `M` of oh-my-pi.
+ * A compile-time table with a null prototype, so nothing from a launch line can reach the
+ * markup through it.
+ */
+const LETTER_OVERRIDE: Readonly<Record<string, string>> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  { omp: "M" }
+);
+
+/**
  * §Safety — the fallback's letter is the only user-controlled byte that reaches the SVG.
  *
  * `program` comes from a launch command, which a human types and a workflow file supplies,
@@ -203,6 +215,8 @@ export const ICON_AGENT_PX = 13;
  * cases mean "loomux cannot name this program", which is what the reader needs to know.
  */
 export function agentLetter(program: string): string {
+  const own = LETTER_OVERRIDE[program.trim().toLowerCase()];
+  if (own !== undefined) return own;
   const c = program.trim().charAt(0).toUpperCase();
   return /^[A-Z0-9]$/.test(c) ? c : "?";
 }

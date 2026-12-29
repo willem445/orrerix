@@ -271,6 +271,35 @@ impl OrchRegistry {
             }
         }
 
+        // omp (#3983) writes pi's session format into the HUMAN's own store,
+        // because a Solo pane is launched with no `--session-dir`. So the file
+        // is found there by session id, and the dollars are omp's own, the
+        // reported posture pi's arm takes.
+        if cli == "omp" {
+            if let Some(sid) = entry.session_id.as_deref() {
+                if let Some(u) = crate::sessions::omp_sessions_root().and_then(|root| {
+                    self.usage_cursors.session_usage(crate::usage::TranscriptKind::Omp, &root, sid)
+                }) {
+                    // The guard every arm above has: a file that has counted
+                    // nothing yet must not overwrite history with zeros.
+                    if u.tokens.total() > 0 {
+                        snap.source = "omp-transcript".to_string();
+                        snap.input_tokens = u.tokens.input_tokens;
+                        snap.output_tokens = u.tokens.output_tokens;
+                        snap.cache_creation_tokens = u.tokens.cache_creation_tokens;
+                        snap.cache_read_tokens = u.tokens.cache_read_tokens;
+                        snap.cost_usd = u.cost_usd;
+                        snap.estimated = false; // priced by omp, not by us
+                        snap.current_model = u.current_model;
+                        snap.model = u.model;
+                        snap.first_context_tokens = u.first_context_tokens;
+                        snap.detected_cache_ttl_minutes = u.detected_cache_ttl_minutes;
+                        return snap;
+                    }
+                }
+            }
+        }
+
         // Last resort: the dollar figure the CLI renders in its own statusline.
         // Unreliable (empty on subscription/Max accounts; gone once the pane is
         // killed), so it only runs when no transcript usage was found.
@@ -923,6 +952,7 @@ impl OrchRegistry {
             .clone()
             .or_else(crate::usage::default_claude_projects_root);
         let codex_root = crate::sessions::codex_sessions_root();
+        let omp_root = crate::sessions::omp_sessions_root();
 
         candidates
             .into_iter()
@@ -935,6 +965,17 @@ impl OrchRegistry {
                         None,
                         &|model| crate::modelstate::probe_window("pi", model),
                     )?;
+                    Some((id, signal))
+                }
+                // #3983: omp writes to the human's own store, so the read is
+                // there, by session id.
+                "omp" => {
+                    let root = omp_root.as_ref()?;
+                    let session = PathSegment::parse(&sid).ok()?;
+                    let path = crate::sessions::find_omp_session_file(root, &session)?;
+                    let signal = crate::modelstate::omp_compaction_signal_at(&path, &|model| {
+                        crate::modelstate::probe_window("omp", model)
+                    })?;
                     Some((id, signal))
                 }
                 "codex" => {

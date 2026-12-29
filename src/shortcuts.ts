@@ -60,6 +60,12 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
       // CLI that does bind it loses it with no escape hatch. Settling that
       // needs a human with Copilot running, not a doc read: it is a demo
       // checklist item, open at the time of writing.
+      //
+      // omp (#3983) binds no Ctrl+Shift chord this app takes except
+      // Ctrl+Shift+O (tool visibility), which the split-down chord already
+      // withholds. Its Alt defaults M, H, G, I, S, E, F and the arrows are
+      // also this app's, and an omp pane does not receive them. Read from
+      // `config/keybindings/` in can1357/oh-my-pi; listed in docs/design/omp.md.
       case "KeyA": return "autosize-panes";
       case "KeyM": return "maximize-pane";
       // Ctrl+Shift+H (#3319) — jump to the next WATCHED pane, fleet-wide and

@@ -128,6 +128,7 @@
   --cli-hermes: #b67c94;
   --cli-ante: #c3c455;
   --cli-pi: #00d2f0;
+  --cli-omp: #9c69ff;
   --cli-agy: #f25cd8;
 
   /* The per-LEVEL marks (#3261) — the task board's kind mark and kind chip, and
@@ -254,6 +255,7 @@
 .cli-hermes   { color: var(--cli-hermes); }
 .cli-ante     { color: var(--cli-ante); }
 .cli-pi       { color: var(--cli-pi); }
+.cli-omp      { color: var(--cli-omp); }
 .cli-agy      { color: var(--cli-agy); }
 
 * { box-sizing: border-box; }
@@ -1498,6 +1500,7 @@ body.dragging-pane, body.dragging-pane * { cursor: grabbing !important; }
 .session-badge.copilot { background: color-mix(in srgb, var(--cli-copilot) 16%, transparent); color: var(--cli-copilot); }
 .session-badge.opencode { background: color-mix(in srgb, var(--cli-opencode) 16%, transparent); color: var(--cli-opencode); }
 .session-badge.pi { background: color-mix(in srgb, var(--cli-pi) 16%, transparent); color: var(--cli-pi); }
+.session-badge.omp { background: color-mix(in srgb, var(--cli-omp) 16%, transparent); color: var(--cli-omp); }
 .session-badge.agy { background: color-mix(in srgb, var(--cli-agy) 16%, transparent); color: var(--cli-agy); }
 .session-badge.codex { background: color-mix(in srgb, var(--cli-codex) 16%, transparent); color: var(--cli-codex); }
 /* #1: the PR chip, shown only once the task board records one for this

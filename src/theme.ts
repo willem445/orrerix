@@ -193,6 +193,9 @@ export const PALETTE = {
   // A ninth CLI pigment, minted for Antigravity (#3919). It clears the other eight by 36 ΔE or
   // more, and the eight-plus-one set is tested in test/theme.test.ts.
   antigravity: "#f25cd8", // agy
+  // A tenth CLI pigment, for omp (#3983). An electric violet, 38 ΔE or more from the other
+  // nine, and no closer to any of them under a dichromat view than their own closest pairs.
+  ultraviolet: "#9c69ff", // omp
   cerulean: "#00d2f0", // pi       — a bright sky-cyan, and the brightest of the eight. That is
   //     forced rather than chosen: the one hue region the other seven leave empty is
   //     cyan-through-blue, and codex's teal and copilot's steel crowd its muted middle, so
@@ -331,7 +334,7 @@ export const IDENTITY_LIT = {
  * number names.)
  *
  * COLOUR-VISION DEFICIENCY, HONESTLY — AND THE WORST CASE IS TRITAN, NOT THE RED-GREEN ONES.
- * Nine hues on one ground do not survive CVD and these do not. Closest pair per simulation:
+ * Ten hues on one ground do not survive CVD and these do not. Closest pair per simulation:
  * protan gemini/agy 11.4, deutan copilot/agy 1.7, and tritan claude/agy **0.5** —
  * which is the honest headline, because a tritanope sees those two as one colour. (Every
  * figure here and below is CIE76 over the Viénot LMS simulation in test/theme.test.ts; that
@@ -356,6 +359,10 @@ export const IDENTITY_LIT = {
  * inherits the obligation automatically. The second shared letter is `A`, borne by ante and
  * agy (#3919). Its worst view is 24.1 ΔE (tritan), which the floor of 15 clears.
  *
+ * omp (#3983) is the tenth and moves none of the figures above: it stays 27 ΔE or more from
+ * every other hue under all three simulations. Its letter badge is an `M`, so it is also
+ * shape-distinct from opencode's `O`.
+ *
  * Keys are program names as `normalizeAgentProgram` spells them, which is what lets
  * src/agenticons.ts stamp `cli-<program>` without a second table to keep in step;
  * test/agenticons.test.ts pins the two lists against each other in both directions.
@@ -369,6 +376,7 @@ export const CLI_HUES = {
   hermes: PALETTE.fuchsia,
   ante: PALETTE.citron,
   pi: PALETTE.cerulean,
+  omp: PALETTE.ultraviolet,
   agy: PALETTE.antigravity,
 } as const;
 
@@ -695,6 +703,7 @@ export const CSS_TOKENS = {
   "--cli-hermes": CLI_HUES.hermes,
   "--cli-ante": CLI_HUES.ante,
   "--cli-pi": CLI_HUES.pi,
+  "--cli-omp": CLI_HUES.omp,
   "--cli-agy": CLI_HUES.agy,
   "--font-mono": FONT.mono,
   "--font-ui": FONT.ui,

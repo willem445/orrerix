@@ -192,8 +192,8 @@ test("every source the backend's scanner can emit is spellable on the wire (#212
   // `src/`. This test is the runtime companion to that, and the annotation is
   // documentation of intent rather than an enforced pin; said plainly so a
   // mutation table's "no test reddened" row is read correctly.
-  const sources: SessionInfo["source"][] = ["claude", "copilot", "opencode", "pi", "codex"];
-  assert.equal(sources.length, 5);
+  const sources: SessionInfo["source"][] = ["claude", "copilot", "opencode", "pi", "omp", "codex"];
+  assert.equal(sources.length, 6);
   const pi: SessionInfo = { ...row("pi-1"), source: "pi", resume_command: "pi --session pi-1" };
   assert.equal(pi.source, "pi");
   assert.ok(pi.resume_command.startsWith("pi "), pi.resume_command);

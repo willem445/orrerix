@@ -1018,7 +1018,9 @@ impl PiFold {
                     _ => None,
                 }
             }
-            Some("compaction") | Some("branch_summary") => v.get("usage"),
+            // `model_usage` is omp's (#3983): a model call outside the
+            // conversation, compaction summaries among them. pi writes none.
+            Some("compaction") | Some("branch_summary") | Some("model_usage") => v.get("usage"),
             _ => None,
         };
         let Some(usage) = usage else { return };
@@ -1410,6 +1412,12 @@ pub enum TranscriptKind {
     Claude,
     /// `<group>/pi/sessions/<timestamp>_<session>.jsonl`, folded by [`PiFold`].
     Pi,
+    /// omp's file in the HUMAN's own store (#3983),
+    /// `~/.omp/agent/sessions/<encoded-cwd>/<timestamp>_<session>.jsonl`.
+    /// pi's entry shapes, so [`PiFold`] folds it. Like codex's, its
+    /// [`transcript_path`] arm is a lookup over the store, because the file
+    /// name carries a timestamp nobody can re-derive.
+    Omp,
     /// `<codex home>/sessions/YYYY/MM/DD/rollout-<ts>-<thread>[_<rollout>].jsonl`
     /// in the HUMAN's own store, folded by [`CodexFold`] (#2515 C3).
     ///
@@ -1440,7 +1448,7 @@ impl TranscriptFolder {
     fn new(kind: TranscriptKind) -> Self {
         match kind {
             TranscriptKind::Claude => TranscriptFolder::Claude(TranscriptFold::default()),
-            TranscriptKind::Pi => TranscriptFolder::Pi(PiFold::default()),
+            TranscriptKind::Pi | TranscriptKind::Omp => TranscriptFolder::Pi(PiFold::default()),
             TranscriptKind::Codex => TranscriptFolder::Codex(CodexFold::default()),
         }
     }
@@ -1487,6 +1495,7 @@ fn transcript_path(kind: TranscriptKind, root: &Path, session: &PathSegment) -> 
             crate::orchestration::pi_session_file_in_dir(root, session).ok().flatten()
         }
         TranscriptKind::Codex => loomux_engine::sessions::find_codex_session_file(root, session),
+        TranscriptKind::Omp => loomux_engine::sessions::find_omp_session_file(root, session),
     }
 }
 

@@ -1245,3 +1245,18 @@ test("#3980 the launcher's carry-over keeps the stored switch and never revives 
   assert.equal(withPowerFrom(typed, stored).keepSessions, false, "a save from the form must not drop it");
   assert.equal("keepSessions" in withPowerFrom(fullProfile({ keepSessions: false }), fullProfile()), false, "the stored copy decides");
 });
+
+test("#3987 the store tells its watchers after a write that saved, and only then", async () => {
+  const profiles = new SshProfilesStore(fakeIo(() => Promise.resolve(null)));
+  let told = 0;
+  const stop = profiles.onChange(() => told++);
+  assert.equal(await profiles.write(fullProfile()), "saved");
+  assert.equal(told, 1);
+  const unread = new SshProfilesStore(fakeIo(() => Promise.reject(new Error("nope"))));
+  unread.onChange(() => told++);
+  assert.equal(await unread.write(fullProfile()), "declined-unread");
+  assert.equal(told, 1, "a declined write changes nothing");
+  stop();
+  await profiles.remove(fullProfile().id);
+  assert.equal(told, 1, "unsubscribed");
+});

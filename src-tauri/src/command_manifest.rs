@@ -47,6 +47,8 @@ pub const APP_COMMANDS: &[&str] = &[
     "remote_paste_cancel",
     // tmuxend (1)
     "remote_tmux_end",
+    // remotelist (1)
+    "remote_sessions_list",
     // sessions (3)
     "list_sessions",
     "record_copilot_launch_posture",

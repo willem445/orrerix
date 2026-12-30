@@ -47,6 +47,7 @@ pub mod remoteprobe; // pub: the #3953 integration test drives the frame parser 
 pub mod remotexfer; // pub: the #3962 integration test drives the batch, the name checks and a job against stand-in children
 pub mod remotepaste; // pub: the #3979 integration test drives the name rules, the script and an upload against stand-in children
 pub mod tmuxend; // pub: the #3980 integration test drives the end script, the id checks and the runner against stand-in children
+pub mod remotelist; // pub: the #3987 integration test drives the listing script, the parser and the runner against stand-in children
 pub mod sessions; // pub: the #412 resume-hardening integration tests fixture its store-lookup test seams
 pub mod treekill; // pub: the #3947 tree-teardown integration tests drive it on real process trees
 mod uistate; // durable UI state (project tabs, #63) — atomic tabs.json store
@@ -209,6 +210,7 @@ pub fn run() {
             remotepaste::remote_paste_upload,
             remotepaste::remote_paste_cancel,
             tmuxend::remote_tmux_end,
+            remotelist::remote_sessions_list,
             sessions::list_sessions,
             sessions::record_copilot_launch_posture,
             sessions::record_claude_launch_posture,

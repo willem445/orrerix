@@ -31,6 +31,11 @@ it always has.
 The list shows every session orrerix found, including the ones an earlier
 Orrerix version's orchestration minted.
 
+The list is in **groups**, each with a header row: one for each
+[saved machine](#remote-sessions), marked **⇄**, and then **This PC**. Press a
+header to close or open its group; Orrerix remembers the choice. A typed filter
+searches every group and opens them all.
+
 ### Sessions
 
 The individual agent sessions orrerix found on this machine:
@@ -106,6 +111,75 @@ The count is the number of notes orrerix has read for that session. If it
 cannot read its notes file the button shows no number rather than a zero, and
 says so when you hover it — a zero there would claim a session has no notes
 when orrerix simply does not know.
+
+### Remote sessions
+
+Above **This PC**, each saved SSH machine has its own group: the agent sessions that are
+still running there, and the session history of the agent CLIs on it. The header shows the
+machine's name, the number of rows, and **listing…**, **off**, **no address**, **error** or
+**not listed** when there is something to say.
+
+Orrerix asks the machines when you open the Sessions tab and when you press **↻**.
+It never asks on a timer. Opening the tab again within a minute shows the last
+answer, unless a kept session was started or ended from this window in the meantime;
+**↻** asks at once. Each machine fills in when it answers, and none delays the others
+or the local list. The filter box also filters these rows.
+
+**Kept sessions** are the tmux sessions that
+[Keep agents running](ssh-panes.html#keep-an-agent-running-when-the-connection-drops)
+left on the machine. Each row shows the CLI, the folder, how long ago the session was
+made, and these words:
+
+- **running** or **agent ended** — the CLI still runs, or it has stopped and the
+  session waits for Enter.
+- **attached elsewhere** — a tmux client that is not a pane of this Orrerix is attached.
+- **open in a pane**, or **not in any open pane**. A session in no open pane is one you
+  can attach to or end before the 7-day sweep ends it.
+
+**Attach** opens a pane on the running session. If a pane already holds it, the button
+says **Show** and goes to that pane. Attach detaches any other client of that session.
+**End** stops the agent and closes its session. Press it twice to confirm. While a pane
+holds the session, End is off: close that pane to end it.
+
+**History** lists the newest sessions of Claude Code, pi, Codex CLI and Copilot CLI on
+the machine, at most 50 for each, with the first prompt as the title. **Resume** opens
+a pane on the machine in the session's folder and resumes that conversation. It runs
+in a kept session when the machine's switch is on. A conversation that already runs in
+a kept session offers **Attach** instead, so that two agents never write to one
+conversation. A machine shows its 10 newest rows until you choose **Show all**.
+
+A Codex or Copilot row can say **may be running in a kept session**: a session of that
+CLI runs in the same folder, and Orrerix cannot tell which conversation it holds, so the
+row offers Attach. A Claude Code or pi row whose folder is not known has no Resume.
+
+**Resume and Attach send no launch flags.** The agent starts with the CLI's default
+model and permissions, not with the model or Autopilot choice of the first launch.
+
+**A running session is not in its machine's group?** Check these:
+
+- The pane was started with the machine's **Keep agents running** switch on, and the
+  machine has tmux 3.0 or later. Without both, the agent is not in a kept session, so
+  only its history row shows.
+- `ssh` can log in without asking. A login that asks for a password or a passphrase in
+  the pane cannot be listed, and the group shows the error.
+- The tab was opened before the session existed. Press **↻**.
+
+What a machine says when it has no rows:
+
+| It says | Why |
+| --- | --- |
+| **off** or **starting** | The listing failed and the machine's status command says so. Orrerix never starts a machine to list it. |
+| **no address yet** | The machine has a resolve-host command and no pane has been opened on it in this run of Orrerix. Open one first. |
+| An error from `ssh` | The machine could not be reached, or refused the login. The listing runs with `BatchMode`, so it never asks for a password or a passphrase. After a refused login or host key, Orrerix waits for **↻** before it tries that machine again. |
+
+Only machines with a **POSIX** remote shell are listed; a `cmd` machine's group says
+**not listed**. OpenCode and Antigravity
+history is not listed. A compressed Codex session lists without a title or folder, as
+on this PC.
+
+Nothing is installed on the machine: each listing is one `ssh` command that runs a
+fixed script. How it works is in the
+[design note](https://github.com/willem445/orrerix/blob/main/docs/design/remote-sessions-list.md).
 
 ## Fork a session
 

@@ -46,7 +46,16 @@ narrower rows, each reached only when the one above it stops fitting:
 | `full` | every control | on its floor |
 | `folded` | `⋯` + minimize + maximize | on its floor |
 | `squeezed` | `⋯` + minimize + maximize | floor released — ellipsises freely |
-| `minimal` | `⋯` alone | out of the row; the menu's first row carries it |
+| `minimal` | `⋯` alone, and the remote mark on a remote pane | out of the row; the menu's first row carries it |
+
+**The remote mark (#3987)** is the one chip that survives every rung. An SSH pane runs on
+another computer, and a narrow pane that looked local would invite the wrong command. Three
+rules in `src/styles.css` carry that: it shrinks before the name but long after the fork crumb
+and the cache chip (`flex-shrink: 2` against their 100), a narrow header shows its glyph
+alone, and `header-minimal` leaves it in the row. The glyph-only state is decided from the
+header's width (`remoteChipCompact`), never from the rung: the chip's natural width is an
+input of `planHeaderFit`, so a width that followed the rung would break the invariant below
+and make the ladder flap.
 
 A control that only some panes have — notes is the first — is registered like
 any other and left `hidden` where it does not apply. `syncHeaderOverflow` reads

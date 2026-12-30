@@ -1075,7 +1075,7 @@ export class Grid {
 
       const name = document.createElement("span");
       name.className = "dock-chip-name";
-      name.textContent = pane.name;
+      name.textContent = pane.displayName;
 
       const close = document.createElement("span");
       close.className = "dock-chip-close";

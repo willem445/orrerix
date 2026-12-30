@@ -31,6 +31,7 @@ import type { ShellKind } from "./panesetup";
 import { isPlainHookKey } from "./agyhook.ts";
 import { decodeSshRemote, type SshRemoteLaunch } from "./remoteagent.ts";
 import { decodeKeepId } from "./tmuxkeep.ts";
+import { baseName } from "./panename.ts";
 
 /** Bump when the persisted shape changes in a way decode must branch on. v1 was
  *  the pre-#194 {tabs,activeIndex} blob; v2 adds layout + restorePref. */
@@ -354,7 +355,7 @@ function decodePane(v: unknown): PersistedPane | null {
   const argvOk = Array.isArray(r.argv) && r.argv.every((a) => typeof a === "string");
   return {
     paneKind: kind as PersistedPaneKind,
-    name: r.name,
+    name: baseName(r.name), // an earlier build could save the exited mark in the name
     cwd: typeof r.cwd === "string" ? r.cwd : null,
     command: typeof r.command === "string" ? r.command : null,
     argv: argvOk ? (r.argv as string[]) : null,

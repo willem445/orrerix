@@ -17,6 +17,9 @@ import {
 } from "./sessionmeta";
 import { icon } from "./icons";
 import { RefreshGate } from "./refreshgate";
+import { RemoteSessionsView } from "./remotesessionsview";
+import type { RemoteSectionHost } from "./remoteopen";
+import { collapsedGroups, groupOpen, LOCAL_GROUP, paintGroupHead, toggleGroup } from "./sessiongroups.ts";
 import { SessionStore } from "./sessionstore";
 import {
   buildForkIndex,
@@ -118,6 +121,14 @@ export class SessionBrowser {
    *  (CLAUDE.md constraint 1). */
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
+  /** The header of this PC's group (#3987). The local list is the group's body. */
+  private localHeadEl: HTMLButtonElement;
+  /** Whether the local scan has answered once. */
+  private scanned = false;
+  /** The machine groups (#3987), ABOVE the local list in the same scroll box: the local
+   *  list is hundreds of rows, and anything under it is never seen. */
+  private remoteEl: HTMLElement;
+  private remote: RemoteSessionsView | null;
   private searchEl: HTMLInputElement;
   /** The app's single session list (#493) — not a private copy. Every other
    *  consumer of the scan (main.ts's group-restore resumability check, the #440
@@ -146,7 +157,9 @@ export class SessionBrowser {
      *  need not supply one; without it a row is exactly the pre-#2116 row. */
     private notes?: SessionNotesHost,
     /** The fork tree (#3368). Optional, for the reason the sessions log above is. */
-    private forks?: SessionForkHost
+    private forks?: SessionForkHost,
+    /** The remote section (#3987). Without it the panel lists this PC only. */
+    remoteHost?: RemoteSectionHost
   ) {
     const head = document.createElement("div");
     head.className = "sessions-head";
@@ -156,7 +169,10 @@ export class SessionBrowser {
     refresh.className = "bar-btn";
     refresh.textContent = "↻";
     refresh.title = "Refresh";
-    refresh.addEventListener("click", () => void this.refresh());
+    refresh.addEventListener("click", () => {
+      void this.refresh();
+      this.remote?.refresh(true);
+    });
     head.append(title, refresh);
 
     this.searchEl = document.createElement("input");
@@ -179,7 +195,17 @@ export class SessionBrowser {
     // panel.
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "sessions-scroll";
-    this.scrollEl.append(this.listEl);
+    this.remoteEl = document.createElement("div");
+    this.remoteEl.className = "sessions-remote";
+    this.remote = remoteHost ? new RemoteSessionsView(this.remoteEl, remoteHost, timeAgo) : null;
+    this.localHeadEl = document.createElement("button");
+    this.localHeadEl.className = "sessions-group-head";
+    this.localHeadEl.addEventListener("click", () => {
+      toggleGroup(LOCAL_GROUP);
+      this.render();
+    });
+    this.paintLocalHead(null);
+    this.scrollEl.append(this.remoteEl, this.localHeadEl, this.listEl);
 
     this.el.append(head, this.searchEl, this.scrollEl);
 
@@ -197,6 +223,21 @@ export class SessionBrowser {
     this.notes?.onChange(() => {
       if (!this.el.hidden) this.render();
     });
+  }
+
+  /** Draw this PC's group header, and show or hide its list. */
+  private paintLocalHead(count: number | null): void {
+    const open = groupOpen(collapsedGroups(), LOCAL_GROUP, this.searchEl.value);
+    const state = this.scanned ? "" : "listing…";
+    paintGroupHead(this.localHeadEl, { name: "This PC", count, state, open });
+    this.listEl.hidden = !open;
+  }
+
+  /** List the saved machines again (#3987). The panel calls this when the Sessions
+   *  tab becomes the visible one. Never from `refresh()`: that runs off timers and
+   *  boot, and each listing is a login to every machine. */
+  showRemote(): void {
+    this.remote?.refresh(false);
   }
 
   /** Put the cursor in the filter box. The panel calls this when the Sessions
@@ -270,6 +311,7 @@ export class SessionBrowser {
         // rather than as a zero.
         this.notes?.ensureLoaded().catch(() => false) ?? Promise.resolve(false),
       ]);
+      this.scanned = true;
       this.render();
       this.forks?.refreshed?.();
     } finally {
@@ -284,7 +326,9 @@ export class SessionBrowser {
     // "focus was never in this list".
     const held = this.heldRowFocus();
     const q = this.searchEl.value.trim().toLowerCase();
+    this.remote?.render(q);
     const shown = this.store.cached.filter((s) => sessionMatchesQuery(s, q));
+    this.paintLocalHead(this.scanned ? shown.length : null);
 
     this.listEl.replaceChildren();
     if (shown.length === 0) {

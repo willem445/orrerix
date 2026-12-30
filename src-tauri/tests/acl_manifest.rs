@@ -55,7 +55,7 @@ stub_commands!(
     discover_git_bash, discover_ssh, ssh_add_identity, ssh_test_connection, run_machine_command,
     remote_probe_open, remote_probe_request, remote_probe_close, remote_xfer_start,
     remote_xfer_cancel, remote_xfer_home, remote_paste_upload, remote_paste_cancel,
-    remote_tmux_end, list_sessions, record_copilot_launch_posture,
+    remote_tmux_end, remote_sessions_list, list_sessions, record_copilot_launch_posture,
     record_claude_launch_posture, git_repo_root, git_log, git_status, git_diff, git_commit_files,
     git_stage, git_unstage, git_commit, git_checkout, git_discard, git_worktree_add,
     git_worktree_list, git_fetch, git_push, git_pull, git_tag, git_branch_create, git_cherry_pick,
@@ -149,16 +149,16 @@ fn generate_handler_matches_app_commands() {
 }
 
 #[test]
-fn app_commands_len_is_128() {
+fn app_commands_len_is_129() {
     assert_eq!(
         loomux_lib::command_manifest::APP_COMMANDS.len(),
-        128,
-        "APP_COMMANDS drifted from the expected count of 128 (the commands the frontend invokes, plus the file, git, gh, remote and voice families). Update the count and the permission sets together."
+        129,
+        "APP_COMMANDS drifted from the expected count of 129 (the commands the frontend invokes, plus the file, git, gh, remote and voice families). Update the count and the permission sets together."
     );
 }
 
 #[test]
-fn main_has_all_128_and_zero_permission_denies_dangerous_spread() {
+fn main_has_all_129_and_zero_permission_denies_dangerous_spread() {
     // Catches drift in *this test file* before it can mask a real gap: the
     // stub list above must match APP_COMMANDS exactly.
     let mut stub_names: Vec<&str> = STUB_COMMAND_NAMES.to_vec();

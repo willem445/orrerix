@@ -34,6 +34,7 @@ import {
   watchedListLines,
   ORDER_CHOICES,
   agentIdentityLine,
+  agentRemoteMark,
   agentRowMark,
   markKey,
   sweep,
@@ -81,6 +82,9 @@ interface RowEls {
   markKey: string;
   name: HTMLElement;
   identity: HTMLElement;
+  /** The CLI's name, and the remote mark beside it. */
+  harness: HTMLElement;
+  remote: HTMLElement;
   state: HTMLElement;
   /** The prompt-cache age cell (#3407) — the pane header chip's label, derived
    *  from the same backend reading against this view's own tick. Hidden, never
@@ -466,13 +470,18 @@ export class AgentsView {
     top.append(watch, mark, name, state, cache);
     const identity = document.createElement("div");
     identity.className = "agents-identity";
+    const harness = document.createElement("span");
+    const remote = document.createElement("span");
+    remote.className = "agents-remote";
+    remote.hidden = true;
+    identity.append(harness, remote);
     el.append(top, identity);
     el.addEventListener("click", () => this.deps.focus(row.key));
     // Seeded to a key no `markKey` can produce, so the first `updateRow` always
     // paints. `""` is not a candidate — `markKey` always emits a JSON array —
     // and the `was === row` arm covers it too; belt and braces on the one path
     // where an unpainted element must not be mistaken for a current one.
-    return { el, mark, markKey: "", name, identity, state, cache, watch, row };
+    return { el, mark, markKey: "", name, identity, harness, remote, state, cache, watch, row };
   }
 
   /** Paint the agent-type mark (#2371).
@@ -518,7 +527,13 @@ export class AgentsView {
       this.paintMark(els.mark, row);
     }
     const identity = agentIdentityLine(row);
-    if (els.identity.textContent !== identity) els.identity.textContent = identity;
+    if (els.harness.textContent !== identity) els.harness.textContent = identity;
+    const remote = agentRemoteMark(row);
+    if (els.remote.hidden !== (remote === null)) els.remote.hidden = remote === null;
+    if (remote !== null) {
+      if (els.remote.textContent !== remote.text) els.remote.textContent = remote.text;
+      if (els.remote.title !== remote.title) els.remote.title = remote.title;
+    }
     // `was === row` is the freshly-created row: `createRow` seeds `row` with
     // the same object, so the state cell is still empty and has to be painted.
     if (was === row || was.state !== row.state) {
@@ -544,6 +559,9 @@ export class AgentsView {
       if (els.cache.title !== ctitle) els.cache.title = ctitle;
       if (els.cache.hidden) els.cache.hidden = false;
     }
+    // A line with neither word takes no room.
+    const bare = identity === "" && remote === null;
+    if (els.identity.hidden !== bare) els.identity.hidden = bare;
     const title = this.rowTitle(row);
     if (els.el.title !== title) els.el.title = title;
   }
@@ -560,8 +578,8 @@ export class AgentsView {
   private rowTitle(row: AgentRow): string {
     const identity = agentIdentityLine(row);
     const what = `${row.name} — ${AGENT_STATE_LABEL[row.state]}`;
-    return identity
-      ? `${what}\n${identity}\nClick to focus this pane`
-      : `${what}\nClick to focus this pane`;
+    return [what, identity, agentRemoteMark(row)?.title ?? "", "Click to focus this pane"]
+      .filter((line) => line !== "")
+      .join("\n");
   }
 }

@@ -141,17 +141,24 @@ pub fn tidy_title(raw: &str, limit: usize) -> String {
 /// `pub` for the same reason as [`tidy_title`]: `parse_candidate` stayed
 /// behind and this is how it reads a claude row.
 pub fn scan_claude_jsonl(path: &Path) -> (String, String, Option<(String, Option<String>)>) {
+    let Ok(file) = fs::File::open(path) else {
+        return (String::new(), String::new(), None);
+    };
+    scan_claude_lines(BufReader::new(file).lines().map_while(Result::ok))
+}
+
+/// [`scan_claude_jsonl`] over lines that are already in hand: the head of a
+/// session file on another machine (#3987) arrives as text, not as a path. Reads
+/// at most the first 60 lines.
+pub fn scan_claude_lines(
+    lines: impl Iterator<Item = String>,
+) -> (String, String, Option<(String, Option<String>)>) {
     let mut title = String::new();
     let mut summary = String::new();
     let mut cwd = String::new();
     let mut orch: Option<(String, Option<String>)> = None;
 
-    let Ok(file) = fs::File::open(path) else {
-        return (title, cwd, orch);
-    };
-    let reader = BufReader::new(file);
-
-    for line in reader.lines().take(60).map_while(Result::ok) {
+    for line in lines.take(60) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -838,15 +845,21 @@ pub struct PiSessionHead {
 /// `pub` for the same reason as [`tidy_title`]: `parse_candidate` stayed in
 /// `src-tauri` and this is how it reads a pi row.
 pub fn scan_pi_jsonl(path: &Path) -> PiSessionHead {
+    let Ok(file) = fs::File::open(path) else {
+        return PiSessionHead { id: String::new(), title: String::new(), cwd: String::new(), orch: None };
+    };
+    scan_pi_lines(BufReader::new(file).lines().map_while(Result::ok))
+}
+
+/// [`scan_pi_jsonl`] over lines that are already in hand (#3987). Reads at most
+/// the first 60 lines.
+pub fn scan_pi_lines(lines: impl Iterator<Item = String>) -> PiSessionHead {
     let mut id = String::new();
     let mut title = String::new();
     let mut cwd = String::new();
     let mut orch: Option<(String, Option<String>)> = None;
 
-    let Ok(file) = fs::File::open(path) else {
-        return PiSessionHead { id, title, cwd, orch };
-    };
-    for line in BufReader::new(file).lines().take(60).map_while(Result::ok) {
+    for line in lines.take(60) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -1602,24 +1615,29 @@ fn codex_content_text(content: &Value) -> Option<String> {
 /// `pub` for the same reason as [`tidy_title`]: `parse_candidate` stayed in
 /// `src-tauri` and this is how it reads a codex row.
 pub fn scan_codex_jsonl(path: &Path) -> CodexSessionHead {
+    // Compressed, or unopenable: the row still exists, and every field it would
+    // have carried is simply unknown. Same shape as a torn header.
+    if codex_rollout_is_compressed(path) {
+        return scan_codex_lines(std::iter::empty());
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return scan_codex_lines(std::iter::empty());
+    };
+    // Bounded on BOTH axes — see `CODEX_HEAD_MAX_BYTES`. The `take` is what
+    // makes the line budget a size budget too: without it one base64 image
+    // line is read whole, however big it is.
+    scan_codex_lines(BufReader::new(file.take(CODEX_HEAD_MAX_BYTES)).lines().map_while(Result::ok))
+}
+
+/// [`scan_codex_jsonl`] over lines that are already in hand (#3987). Reads at
+/// most [`CODEX_HEAD_MAX_LINES`] lines. No lines gives an empty head.
+pub fn scan_codex_lines(lines: impl Iterator<Item = String>) -> CodexSessionHead {
     let mut id = String::new();
     let mut title = String::new();
     let mut cwd = String::new();
     let mut orch: Option<(String, Option<String>)> = None;
 
-    // Compressed, or unopenable: the row still exists, and every field it would
-    // have carried is simply unknown. Same shape as a torn header.
-    if codex_rollout_is_compressed(path) {
-        return CodexSessionHead { id, title: "(no prompt)".to_string(), cwd, orch };
-    }
-    let Ok(file) = fs::File::open(path) else {
-        return CodexSessionHead { id, title: "(no prompt)".to_string(), cwd, orch };
-    };
-    // Bounded on BOTH axes — see `CODEX_HEAD_MAX_BYTES`. The `take` is what
-    // makes the line budget a size budget too: without it one base64 image
-    // line is read whole, however big it is.
-    let reader = BufReader::new(file.take(CODEX_HEAD_MAX_BYTES));
-    for line in reader.lines().take(CODEX_HEAD_MAX_LINES as usize).map_while(Result::ok) {
+    for line in lines.take(CODEX_HEAD_MAX_LINES as usize) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };

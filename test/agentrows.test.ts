@@ -310,7 +310,7 @@ test("toAgentRow carries the identity fields through and derives the state", () 
     state: "question",
     watched: false,
     // #3407: a literal with no reading is "not covered" — null, never undefined.
-    cache: null,
+    cache: null, remote: null,
     notes: 3,
     tab: { id: "ws-1", title: "loomux", index: 0 },
     mark: { command: "claude", argv: null, knownCli: null, remote: false },
@@ -1039,4 +1039,12 @@ test("a catalog row cannot be rewritten in place either (#2514 review round 3, p
   for (const a of AGENTS) {
     assert.equal(LAUNCHABLE_AGENT_PROGRAMS.has(a.command), a.command !== "", `${a.id}`);
   }
+});
+
+test("a row carries the pane's remote mark as it is, and none for a local pane (#3987)", () => {
+  const remote = { label: "agent-1", title: "Remote pane. It runs on agent-1, not on this PC." };
+  assert.equal(toAgentRow(facts({ remote })).remote, remote);
+  assert.equal(toAgentRow(facts()).remote, null);
+  // Beside the state, never part of it.
+  assert.equal(toAgentRow(facts({ remote })).state, toAgentRow(facts()).state);
 });

@@ -18,6 +18,7 @@ import { normalizeAgentProgram } from "./panerestore.ts";
 import { attentionPresentation, DECISION_REASONS, REPORT_REASONS } from "./attention.ts";
 import { ACTIVITY_FLOOR_BYTES, type ActivitySnapshot } from "./paneactivity.ts";
 import type { CacheAgeReading } from "./cacheage.ts";
+import type { RemoteChipView } from "./remotechip.ts";
 
 /** Which tab (workspace) a pane lives in, as the Agents tab groups by (#2371).
  *
@@ -131,6 +132,10 @@ export interface PaneFacts {
    *  `state`, never part of the ladder: how long ago a pane last spoke says
    *  nothing about whether it is working now. */
   readonly cache?: CacheAgeReading | null;
+  /** The pane runs on a saved machine: the header's own remote mark (the machine's name, and
+   *  a tooltip with its address), so the two cannot say different things. Null or absent for
+   *  a local pane. A second axis beside `state`, never part of the ladder. */
+  readonly remote?: RemoteChipView | null;
 }
 
 /** What a pane is doing, as one word. The ladder below assigns exactly one. */
@@ -327,6 +332,8 @@ export interface AgentRow {
   readonly watched: boolean;
   /** The prompt-cache reading (#3407), straight off `PaneFacts.cache`. */
   readonly cache: CacheAgeReading | null;
+  /** The remote mark, straight off `PaneFacts.remote`. */
+  readonly remote: RemoteChipView | null;
 }
 
 /** Project one pane's facts into a row. `notes` is supplied by the caller
@@ -344,6 +351,7 @@ export function toAgentRow(facts: PaneFacts, notes: number | null = null): Agent
     // that can only hold one answer.
     watched: facts.watched,
     cache: facts.cache ?? null,
+    remote: facts.remote ?? null,
     notes,
     tab: facts.tab,
     mark: facts.mark,

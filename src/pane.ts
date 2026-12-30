@@ -76,6 +76,8 @@ import { notesApplyToPane } from "./notesmodel.ts";
 import { ICON_BTN_PX, PaneViews } from "./paneviews";
 import { EMBED_KINDS, PaneEmbeds } from "./paneembeds";
 import { PaneBadges } from "./panebadges";
+import { remoteChipCompact } from "./remotechip.ts";
+import { baseName, shownName } from "./panename.ts";
 import { PaneCompose } from "./panecompose";
 import { PaneLifecycle } from "./panelifecycle";
 import { capturePane } from "./panecapture";
@@ -977,6 +979,8 @@ export class Pane implements VoiceTargetPane {
   /** Measure the header, ask the policy, and move whatever it names. */
   private syncHeaderOverflow(): void {
     if (this.disposed) return;
+    // By the header's width alone, before measuring: see `remoteChipCompact` (#3987).
+    if (this.headerContentW > 0) this.el.classList.toggle("header-narrow", remoteChipCompact(this.headerContentW));
     const controls: HeaderControl[] = [];
     for (const c of this.headerControls) {
       const width = naturalWidth(c.el);
@@ -1954,7 +1958,24 @@ export class Pane implements VoiceTargetPane {
   }
 
   setName(name: string): void {
-    this.name = name;
+    this.name = baseName(name);
+    this.paintName();
+  }
+
+  /** Set whether the pane's process has exited, and show it. The one writer of `exited`. */
+  setExited(exited: boolean): void {
+    this.exited = exited;
+    this.paintName();
+  }
+
+  /** The name as the header and the dock chip show it: with the exited mark when it applies.
+   *  `name` itself never carries it (`panename.ts`). */
+  get displayName(): string {
+    return shownName(this.name, this.exited);
+  }
+
+  private paintName(): void {
+    const name = this.displayName;
     this.titleEl.textContent = name;
     // The name is priority chrome that ELLIPSISES rather than folding at every
     // rung but the narrowest, where it moves into the menu instead (#2191, #2335),
@@ -2503,6 +2524,7 @@ export class Pane implements VoiceTargetPane {
       // The backend's reading, as last delivered (#3407); the Agents tab derives
       // its own label from it against its own clock.
       cache: this.badges.cacheReading,
+      remote: this.badges.remoteMark,
     };
   }
 
@@ -2647,7 +2669,7 @@ export class Pane implements VoiceTargetPane {
       isConnected: () => input.isConnected,
       save: (name) => {
         const changed = name !== this.name;
-        this.name = name;
+        this.name = baseName(name);
         // The pane's persisted name just changed with no grid mutation — same
         // stale-snapshot class as a files-pane re-root, so re-persist here too.
         // (persistTabs dedups on identical bytes, so a no-op rename costs nothing.)
@@ -2660,7 +2682,7 @@ export class Pane implements VoiceTargetPane {
         // restructure: it leaves the header consistent (label back, no orphaned
         // input) and only reports `live` — safe to refocus — when the input was
         // still on the document, i.e. the ordinary Enter/click-away path.
-        this.titleEl.textContent = this.name;
+        this.titleEl.textContent = this.displayName;
         // The commit path assigns `this.name` directly rather than going through
         // `setName`, so the menu's name row is re-labelled here as well — it is
         // the only place the name is visible at the narrowest width (#2335).
@@ -2704,7 +2726,7 @@ export class Pane implements VoiceTargetPane {
     // The pane stays open to show output, but its process is DEAD — mark it so the
     // agent counter stops counting it as live (#194 P4 LOW-7). ptyId is left set
     // (the buffer/scrollback is still attached) so isExited, not ptyId, gates live.
-    this.exited = true;
+    this.setExited(true);
     // #720: the process's own last bytes were produced BEFORE this banner, so
     // they must be written before it. Without this the banner could print above
     // the final prompt/goodbye it is announcing the end of.
@@ -2723,7 +2745,6 @@ export class Pane implements VoiceTargetPane {
         `[93mThe file editor (Alt+F) in this pane has unsaved edits — closing the pane will ask.[0m`
       );
     }
-    this.setName(`${this.name} · exited`);
     // A crash that never produced a single byte (#281) reads as a bare exit
     // code with nothing to go on -- say so explicitly rather than leaving
     // the human to guess whether this ever even started.
@@ -2838,6 +2859,7 @@ export class Pane implements VoiceTargetPane {
     if (this.disposed) return;
     this.disposed = true;
     if (this.isSshPane) noteRemotePaneGone(); // let the machine's probe session go (#3953)
+    this.badges.releaseRemoteChip(); // the remote mark's watch on the saved machines
     // An explicit close ends the kept remote session (#3980). `killBackend` is false
     // only when the process already ended on its own, and app exit never reaches
     // `dispose`, so a quit leaves the agent running. Read off the ids this app set (a

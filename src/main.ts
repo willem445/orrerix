@@ -9,6 +9,7 @@ import { TabManager } from "./tabs";
 import { TabBar } from "./tabbar";
 import type { Pane, PaneEvents, PaneOptions } from "./pane";
 import { SessionBrowser, timeAgo } from "./sessions";
+import { remoteSectionHost } from "./remotehost";
 import { LeftPanel } from "./leftpanel";
 import { AgentsView } from "./agentsview";
 import { cacheAgeFor, cacheIdentityOfPane } from "./cacheage";
@@ -579,9 +580,8 @@ function eventsFor(ws: Workspace): PaneEvents {
       onGridChanged();
       // A rename is the other thing that changes what the sessions log should
       // say about this pane (#2116). Deliberately here and NOT on
-      // `notifyExited`'s `setName(name + " · exited")`, which does not go
-      // through this event — the log records what the human called the pane,
-      // not a lifecycle suffix.
+      // `notifyExited`, whose exited mark is shown beside the name and is
+      // never part of it (`panename.ts`).
       recordPaneSession(pane);
       // And a rename does NOT reach `tabs.onChange` (#214's whole reason for
       // this callback), while the Agents rows are keyed by pane but LABELLED
@@ -2146,7 +2146,15 @@ const sessions = new SessionBrowser(
     followLive: () => followLiveAgyPanes(everyPane()),
     returnTo: (id) => returnGate.run(() => returnToSession(id)),
     refreshed: () => refreshForkCrumbs(),
-  }
+  },
+  // #3987: the remote section, on the window's own tabs and panes.
+  remoteSectionHost({
+    workspaces: () => tabs.tabs,
+    active: () => tabs.activeWorkspace,
+    events: (ws) => eventsFor(ws),
+    reveal: (ws, pane) => revealPane(ws, pane, true),
+    opened: reapIfExited,
+  })
 );
 forkCrumbsReady = true;
 
@@ -2195,6 +2203,7 @@ agentsView = new AgentsView(leftPanel.agentsBody, {
 leftPanel.attach("sessions", {
   onShow: () => {
     void sessions.refresh();
+    sessions.showRemote();
     sessions.focusSearch();
   },
   onHide: () => {

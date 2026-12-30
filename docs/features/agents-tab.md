@@ -47,6 +47,10 @@ GitHub's Copilot glyph where a vendor publishes a licensed one, a lettered badge
 otherwise, and for a remote pane whose profile does not say which agent runs on
 the far end, a neutral badge that says orrerix does not know.
 
+A row whose pane runs on [another machine](ssh-panes.html#knowing-a-pane-is-remote)
+also carries **⇄ machine name** on that line, the same mark as the pane header. Hover it
+for the machine's address.
+
 A pane that is not an agent is never given a guess. Where orrerix does not know
 which agent a listed pane runs — a remote pane whose profile does not say — the
 badge says so rather than reading the transport's own name, because captioning

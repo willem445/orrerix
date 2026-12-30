@@ -98,8 +98,10 @@ export class PaneLifecycle {
     this.pane.sshRemote = opts.ssh?.remote ?? null;
     this.pane.sshKeepId = opts.ssh?.keepId ?? null; // the kept session, when there is one (#3980)
     seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
+    this.pane.setExited(false); // a start is a new process
     this.pane.setName(opts.name ?? "shell");
     this.pane.views.syncTransferBtn(); // the file transfer button is for SSH panes (#3962)
+    this.pane.badges.syncRemoteChip(); // the remote mark names the machine (#3987)
     this.pane.launchedCommand = !!opts.command?.trim();
     // Retain the launch inputs for a later capture() into the persisted layout
     // (#194). Purely a record — the spawn below still reads them straight off opts.
@@ -480,7 +482,7 @@ export class PaneLifecycle {
     // sites, so no future relaunch path can forget it and leave a card offering
     // to reconnect a pane that just did.
     this.clearReconnectCard();
-    this.pane.exited = false;
+    this.pane.setExited(false);
     // Release the OUTGOING pty's router attachments before the id is forgotten
     // (#1301). Two things go wrong without it. The router keeps a handler
     // closure over this pane under an id `dispose` will never name again — a
@@ -495,6 +497,7 @@ export class PaneLifecycle {
     this.pane.ptyId = null;
     if (opts.name) this.pane.setName(opts.name);
     this.pane.views.syncTransferBtn();
+    this.pane.badges.syncRemoteChip();
     this.pane.launchedCommand = !!opts.command?.trim();
     this.pane.spawnCommand = opts.command ?? null;
     this.pane.syncNotesBtn();
@@ -540,6 +543,7 @@ export class PaneLifecycle {
     this.dormantEl = wrap;
     this.pane.dormantRecord = record;
     this.pane.el.appendChild(wrap);
+    this.pane.badges.syncRemoteChip(); // a restored card says which machine it is for
   }
 
   /** True while this pane is a dormant restore placeholder (no PTY yet). */

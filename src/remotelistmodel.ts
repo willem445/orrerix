@@ -68,7 +68,25 @@ export function listableMachines(profiles: readonly SshProfile[]): SshProfile[] 
   return profiles.filter((p) => p.remoteShell === "posix");
 }
 
-export type MachinePhase = "loading" | "ready" | "off" | "noAddress" | "error";
+export type MachinePhase = "loading" | "ready" | "off" | "noAddress" | "error" | "unsupported";
+
+/** A few words for a machine's group header. */
+export function machineStateLabel(phase: MachinePhase, note: string): string {
+  switch (phase) {
+    case "loading":
+      return "listing…";
+    case "ready":
+      return "";
+    case "off":
+      return note;
+    case "noAddress":
+      return "no address";
+    case "error":
+      return "error";
+    case "unsupported":
+      return "not listed";
+  }
+}
 
 /** One machine's state in the section. */
 export interface MachineEntry {
@@ -88,6 +106,8 @@ export interface MachineEntry {
   checkedMs: number;
   /** The saved machine as it was listed: an edit makes the next tab show ask again. */
   profileKey: string;
+  /** `RemoteListIo.changes` when the machine was listed. */
+  checkedChanges: string;
 }
 
 /** How long an answer stands before a tab show asks the machine again. A listing is a login,
@@ -113,12 +133,16 @@ export interface RemoteListIo {
   hostArgs(machineId: string): Promise<string[] | null>;
   list(hostArgs: string[]): Promise<RemoteListResult>;
   now(): number;
+  /** A word that changes when this app starts or ends a kept session. An answer from before
+   *  the change is not fresh. */
+  changes(): string;
 }
 
 export const MACHINES_UNREADABLE = "Could not read your saved SSH connections.";
 const OFF_NOTE = "off";
-const NO_ADDRESS_NOTE = "no address yet. Open a pane on this machine first.";
-const TIMED_OUT_NOTE = "did not answer in time.";
+const NO_ADDRESS_NOTE = "No address yet. Open a pane on this machine first.";
+const TIMED_OUT_NOTE = "The machine did not answer in time.";
+const UNSUPPORTED_NOTE = "Its remote shell is cmd. Only machines with a POSIX shell are listed.";
 
 /** The state of every listed machine, and the fetch that fills it. Fetches only when asked:
  *  no timer. Machines are fetched in parallel, so one that does not answer delays no other. */
@@ -161,13 +185,17 @@ export class RemoteListStore {
     }
     this.error = "";
     const machines = listableMachines(profiles);
-    this.entries = machines.map((p) => {
+    // Every saved machine has a group, the ones that cannot be listed too: a machine that
+    // is silently absent reads as a machine with no sessions.
+    this.entries = profiles.map((p): MachineEntry => {
       const profileKey = JSON.stringify(p);
       const old = this.entry(p.id);
       if (old?.profileKey === profileKey) return { ...old, name: p.name };
       // A new or edited machine is asked again, whatever the old answer was.
       const kept = old ?? { phase: "loading" as const, note: "", listing: null, receivedMs: 0 };
-      return { ...kept, id: p.id, name: p.name, quiet: false, checkedMs: 0, profileKey };
+      const entry = { ...kept, id: p.id, name: p.name, quiet: false, checkedMs: 0, profileKey, checkedChanges: "" };
+      if (machines.includes(p)) return entry;
+      return { ...entry, phase: "unsupported", note: UNSUPPORTED_NOTE, listing: null };
     });
     this.changed();
     await Promise.all(machines.map((p) => this.one(p, force)));
@@ -186,7 +214,8 @@ export class RemoteListStore {
   }
 
   private fresh(entry: MachineEntry): boolean {
-    return entry.checkedMs > 0 && this.io.now() - entry.checkedMs < LIST_FRESH_MS;
+    if (entry.checkedMs <= 0 || entry.checkedChanges !== this.io.changes()) return false;
+    return this.io.now() - entry.checkedMs < LIST_FRESH_MS;
   }
 
   private set(id: string, patch: Partial<MachineEntry>): void {
@@ -198,7 +227,8 @@ export class RemoteListStore {
   }
 
   private async list(machine: SshProfile): Promise<void> {
-    this.set(machine.id, { phase: "loading", note: "" });
+    // Read before the listing: a session started while it runs must not be taken as seen.
+    this.set(machine.id, { phase: "loading", note: "", checkedChanges: this.io.changes() });
     const hostArgs = await this.io.hostArgs(machine.id);
     if (hostArgs === null) {
       this.set(machine.id, { phase: "noAddress", note: NO_ADDRESS_NOTE, listing: null, checkedMs: 0 });

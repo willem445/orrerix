@@ -580,9 +580,8 @@ function eventsFor(ws: Workspace): PaneEvents {
       onGridChanged();
       // A rename is the other thing that changes what the sessions log should
       // say about this pane (#2116). Deliberately here and NOT on
-      // `notifyExited`'s `setName(name + " · exited")`, which does not go
-      // through this event — the log records what the human called the pane,
-      // not a lifecycle suffix.
+      // `notifyExited`, whose exited mark is shown beside the name and is
+      // never part of it (`panename.ts`).
       recordPaneSession(pane);
       // And a rename does NOT reach `tabs.onChange` (#214's whole reason for
       // this callback), while the Agents rows are keyed by pane but LABELLED

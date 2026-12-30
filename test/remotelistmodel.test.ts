@@ -8,6 +8,7 @@ import {
   isRemoteResumable,
   LIST_FRESH_MS,
   loginNeedsHuman,
+  machineStateLabel,
   paneHolding,
   keptViews,
   listableMachines,
@@ -67,6 +68,7 @@ interface Fake {
   machines: SshProfile[] | null;
   noAddress: Set<string>;
   time: number;
+  changes: string;
 }
 
 function fake(machines: SshProfile[] | null): Fake {
@@ -77,6 +79,7 @@ function fake(machines: SshProfile[] | null): Fake {
     machines,
     noAddress: new Set(),
     time: 5_000_000,
+    changes: "",
     io: null as unknown as RemoteListIo,
   };
   f.io = {
@@ -94,6 +97,7 @@ function fake(machines: SshProfile[] | null): Fake {
       return f.results.get(args[0]) ?? ok();
     },
     now: () => f.time,
+    changes: () => f.changes,
   };
   return f;
 }
@@ -165,6 +169,53 @@ test("a tab show does not ask a machine that answered a moment ago; Refresh does
   f.machines = [machine("a", { destination: "dev@moved.example.net" })];
   await store.refresh(false);
   assert.equal(count(f, "list a"), 4);
+});
+
+test("a kept session started or ended here makes the last answer stale", async () => {
+  const f = fake([machine("a")]);
+  const store = new RemoteListStore(f.io);
+  await store.refresh(false);
+  await store.refresh(false);
+  assert.equal(count(f, "list a"), 1);
+  f.changes = ID;
+  await store.refresh(false);
+  assert.equal(count(f, "list a"), 2, "a new kept session is looked for at the next show");
+});
+
+test("every saved machine has a group, and one that cannot be listed says why", async () => {
+  const f = fake([machine("win", { remoteShell: "cmd" }), machine("a")]);
+  const store = new RemoteListStore(f.io);
+  await store.refresh(true);
+  assert.deepEqual(phases(store), ["win:unsupported", "a:ready"]);
+  assert.match(store.entries[0].note, /POSIX/);
+  assert.deepEqual(f.calls, ["hostArgs a", "list a"], "nothing is run for it");
+});
+
+test("a failed listing always leaves a group that says so", async () => {
+  for (const result of [
+    { kind: "failed", detail: "Connection refused" },
+    { kind: "timedOut" },
+    { kind: "noSsh" },
+    { kind: "refused", detail: "no destination" },
+  ] as RemoteListResult[]) {
+    const f = fake([machine("a")]);
+    f.results.set("a", result);
+    const store = new RemoteListStore(f.io);
+    await store.refresh(false);
+    const [entry] = store.entries;
+    assert.equal(entry.phase, "error", result.kind);
+    assert.ok(entry.note.length > 0, result.kind);
+    assert.equal(machineStateLabel(entry.phase, entry.note), "error");
+  }
+  const f = fake([machine("a")]);
+  f.io.list = async () => {
+    throw new Error("boom");
+  };
+  const store = new RemoteListStore(f.io);
+  await store.refresh(false);
+  assert.match(store.entries[0].note, /boom/);
+  assert.equal(machineStateLabel("loading", ""), "listing…");
+  assert.equal(machineStateLabel("off", "starting"), "starting");
 });
 
 test("only a login or host-key failure waits for Refresh", async () => {
@@ -262,6 +313,7 @@ function entry(over: Partial<RemoteListing>, id = "a"): MachineEntry {
     quiet: false,
     checkedMs: 5_000_000,
     profileKey: "",
+    checkedChanges: "",
   };
 }
 

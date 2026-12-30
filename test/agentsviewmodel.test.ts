@@ -16,6 +16,7 @@ import {
   AGENT_STATE_LABEL,
   ORDER_CHOICES,
   agentIdentityLine,
+  agentRemoteMark,
   agentRowMark,
   emptyMessage,
   filterChips,
@@ -140,6 +141,12 @@ test("a tab whose every row is filtered out loses its header too (#2371)", () =>
     ["loomux"],
   );
   assert.deepEqual(visibleGroups(rows, "dormant", "tab"), []);
+});
+
+test("a remote row wears the header's mark and tooltip, a local one none (#3987)", () => {
+  const header = { label: "agent-1", title: "Remote pane. It runs on agent-1 (dev@box), not on this PC." };
+  assert.deepEqual(agentRemoteMark(row("working", { remote: header })), { text: "⇄ agent-1", title: header.title });
+  assert.equal(agentRemoteMark(row("working", { remote: null })), null);
 });
 
 test("the identity line names the CLI a pane runs, and nothing it does not", () => {

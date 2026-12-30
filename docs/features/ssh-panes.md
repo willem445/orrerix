@@ -67,6 +67,8 @@ A pane on another machine carries a **⇄ machine name** mark in its header, bes
 pane name. Hover it for the machine's address. A narrow pane shows the **⇄** alone, and
 the narrowest pane keeps it, so a remote pane never looks like a local one.
 
+A row of the [Agents tab](agents-tab.html#a-row) carries the same mark.
+
 The [Sessions tab](session-browser.html#remote-sessions) also lists the sessions on your
 machines: the ones still running there, and the conversations you can resume.
 

@@ -11,6 +11,7 @@ import { createRemoteListStore } from "./remotelist";
 import {
   historyViews,
   keptViews,
+  machineStateLabel,
   remoteRowMatches,
   type HistoryView,
   type KeptView,
@@ -18,7 +19,9 @@ import {
   type PaneRef,
   type RemoteListStore,
 } from "./remotelistmodel.ts";
+import { REMOTE_CHIP_GLYPH } from "./remotechip.ts";
 import { openRemoteRow, type RemoteSectionHost } from "./remoteopen";
+import { collapsedGroups, groupOpen, machineGroup, paintGroupHead, toggleGroup } from "./sessiongroups.ts";
 import { hostArgsFor } from "./remoteprobe";
 import { sessionBadgeLabel } from "./sessionmeta";
 import { remoteTmuxEnd } from "./tmuxend";
@@ -30,8 +33,14 @@ const HISTORY_SHOWN = 10;
 
 const STATE_WORDS = { running: "running", ended: "agent ended", unknown: "" } as const;
 
+/** What an "off" machine's group says, by its header word. */
+const OFF_LINES: Record<string, string> = {
+  off: "The machine is off. Orrerix does not start it to list it.",
+  starting: "The machine is starting. Press ↻ when it is up.",
+};
+
 export class RemoteSessionsView {
-  private readonly store: RemoteListStore = createRemoteListStore();
+  private readonly store: RemoteListStore;
   private query = "";
   /** The kept session whose End button was pressed once (`machine/id`). */
   private armed: string | null = null;
@@ -46,6 +55,14 @@ export class RemoteSessionsView {
     /** The list's own age wording. */
     private readonly age: (ms: number) => string
   ) {
+    // A kept session started or ended here makes every answer stale.
+    this.store = createRemoteListStore(() =>
+      host
+        .panes()
+        .flatMap((p) => p.keepId ?? [])
+        .sort()
+        .join(" ")
+    );
     this.store.onChange(() => this.render(this.query));
   }
 
@@ -54,15 +71,12 @@ export class RemoteSessionsView {
     void this.store.refresh(force);
   }
 
-  /** Draw the section for the filter box's current text. */
+  /** Draw the machine groups for the filter box's current text. */
   render(query: string): void {
     this.query = query;
     const held = this.heldFocus();
     this.el.replaceChildren();
-    if (this.store.entries.length === 0 && !this.store.error) return;
-    const heading = div("remote-heading", "Remote");
-    this.el.append(heading);
-    if (this.store.error) this.el.append(div("sessions-empty", this.store.error));
+    if (this.store.error) this.el.append(div("remote-error", this.store.error));
     const panes = this.host.panes();
     for (const entry of this.store.entries) this.machine(entry, panes);
     if (held) this.el.querySelector<HTMLElement>(`[data-remote-key="${CSS.escape(held)}"]`)?.focus();
@@ -79,15 +93,25 @@ export class RemoteSessionsView {
     const history = historyViews(entry, panes, kept);
     const shownKept = kept.filter((k) => remoteRowMatches(this.query, [entry.name, k.cli, k.cwd]));
     const shownHistory = history.filter((h) => remoteRowMatches(this.query, [entry.name, h.cli, h.title, h.cwd]));
-    const head = div("remote-machine-head");
-    head.append(span("remote-machine-name", entry.name));
-    const note = entry.phase === "loading" ? "loading…" : entry.note;
-    if (note) {
-      const state = span("remote-machine-state", note);
-      state.title = note;
-      head.append(state);
-    }
+    const group = machineGroup(entry.id);
+    const open = groupOpen(collapsedGroups(), group, this.query);
+    const head = button("sessions-group-head", "", `${entry.id}/head`, () => {
+      toggleGroup(group);
+      this.render(this.query);
+    });
+    paintGroupHead(head, {
+      name: `${REMOTE_CHIP_GLYPH} ${entry.name}`,
+      count: entry.listing ? shownKept.length + shownHistory.length : null,
+      state: machineStateLabel(entry.phase, entry.note),
+      open,
+    });
     this.el.append(head);
+    if (!open) return;
+    // Every machine without rows says why: a failed listing is a row, never nothing.
+    if (entry.phase === "error") this.el.append(div("remote-error", entry.note));
+    else if (entry.phase === "off") this.el.append(div("remote-empty", OFF_LINES[entry.note] ?? entry.note));
+    else if (entry.phase === "noAddress" || entry.phase === "unsupported") this.el.append(div("remote-empty", entry.note));
+    else if (entry.phase === "loading" && !entry.listing) this.el.append(div("remote-empty", "Listing…"));
     for (const row of shownKept) this.el.append(this.keptRow(entry, row));
     const all = this.expanded.has(entry.id) || this.query.trim() !== "";
     for (const row of all ? shownHistory : shownHistory.slice(0, HISTORY_SHOWN)) {

@@ -186,6 +186,8 @@ src/
   remotesessionsview.ts the remote section's DOM (#3987): one group per machine, kept sessions and history. DOM glue, hand-validated
   remoteopen.ts     opening a pane for a row of that section (#3987): Attach or Resume, in the order a Reconnect does it
   remotehost.ts     the wiring between that section and the window's tabs and panes (#3987)
+  sessiongroups.ts  the Sessions tab's collapsible groups (#3987): which are collapsed (one `localStorage` key) and the header row's DOM (the pure half unit-tested)
+  panename.ts       a pane's name and the exited mark shown beside it, never stored in it (#3987) (DOM-free, unit-tested)
   remotechip.ts     pure remote mark of an SSH pane's header (#3987): the machine's name, the tooltip, and when only the glyph shows (DOM-free, unit-tested)
   restorecard.ts    pure dormant-card lifecycle state machine -- idle/pending/error, click acknowledged immediately, failure always lands on a persistent error state (#479) (DOM-free, unit-tested)
   dormantcard.ts    the dormant restore card's DOM (#479, #887 S4): title, explanation, one action and an optional second one driven by the same state machine, plus the quiet card button; moved out of main.ts

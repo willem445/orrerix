@@ -98,6 +98,7 @@ export class PaneLifecycle {
     this.pane.sshRemote = opts.ssh?.remote ?? null;
     this.pane.sshKeepId = opts.ssh?.keepId ?? null; // the kept session, when there is one (#3980)
     seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
+    this.pane.setExited(false); // a start is a new process
     this.pane.setName(opts.name ?? "shell");
     this.pane.views.syncTransferBtn(); // the file transfer button is for SSH panes (#3962)
     this.pane.badges.syncRemoteChip(); // the remote mark names the machine (#3987)
@@ -481,7 +482,7 @@ export class PaneLifecycle {
     // sites, so no future relaunch path can forget it and leave a card offering
     // to reconnect a pane that just did.
     this.clearReconnectCard();
-    this.pane.exited = false;
+    this.pane.setExited(false);
     // Release the OUTGOING pty's router attachments before the id is forgotten
     // (#1301). Two things go wrong without it. The router keeps a handler
     // closure over this pane under an id `dispose` will never name again — a

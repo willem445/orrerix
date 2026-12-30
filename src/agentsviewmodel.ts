@@ -21,6 +21,7 @@ import {
 } from "./agentrows.ts";
 import { agentMark, type AgentMarkInput, type AgentMarkView } from "./agenticons.ts";
 import { NEXT_WATCHED_CHORD, watchedCount } from "./watchedpanes.ts";
+import { REMOTE_CHIP_GLYPH } from "./remotechip.ts";
 
 /** What each state is called in the UI. `Record<AgentState, string>` is TOTAL,
  *  so a rung added to the ladder without a word for it fails to compile rather
@@ -332,4 +333,10 @@ export function markKey(mark: AgentMarkInput): string {
  *  defect — a fourth thing showing up wearing a third thing's name. */
 export function agentIdentityLine(row: AgentRow): string {
   return row.harness ?? "";
+}
+
+/** The mark of a row whose pane runs on a saved machine: the header's glyph and machine
+ *  name, and the header's tooltip. Null for a local pane. */
+export function agentRemoteMark(row: AgentRow): { text: string; title: string } | null {
+  return row.remote ? { text: `${REMOTE_CHIP_GLYPH} ${row.remote.label}`, title: row.remote.title } : null;
 }

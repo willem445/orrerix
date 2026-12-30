@@ -15,12 +15,13 @@ export const remoteSessionsList = (hostArgs: string[]): Promise<RemoteListResult
 
 /** The section's store. A listing never starts a machine and is not a pane, so it does not
  *  count as use for the idle stop. */
-export function createRemoteListStore(): RemoteListStore {
+export function createRemoteListStore(changes: () => string): RemoteListStore {
   return new RemoteListStore({
     machines: async () => (await sshProfilesStore.read())?.profiles ?? null,
     status: readMachineStatus,
     hostArgs: hostArgsFor,
     list: remoteSessionsList,
     now: () => Date.now(),
+    changes,
   });
 }

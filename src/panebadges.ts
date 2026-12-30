@@ -33,7 +33,7 @@ import {
 } from "./promptcost";
 import { showContextMenu, type MenuItem } from "./contextmenu";
 import { resolvedHostOf } from "./machinepower";
-import { REMOTE_CHIP_GLYPH, remoteChipHost, remoteChipView } from "./remotechip.ts";
+import { REMOTE_CHIP_GLYPH, remoteChipHost, remoteChipView, type RemoteChipView } from "./remotechip.ts";
 import { sshProfilesStore } from "./sshstore";
 import type { PaneChannelBadge, Pane } from "./pane";
 
@@ -42,6 +42,7 @@ export class PaneBadges {
    *  beside the pane name. */
   private remoteChip: HTMLSpanElement;
   private remoteName: HTMLSpanElement;
+  private remoteView: RemoteChipView | null = null;
   private unwatchMachines: (() => void) | null = null;
   /** "needs attention" chip in the header (attention routing #6); hidden until
    *  the backend flags this pane. */
@@ -182,6 +183,12 @@ export class PaneBadges {
     return this.pane.sshProfile ?? this.pane.dormantRecord?.sshProfileId ?? null;
   }
 
+  /** What the remote mark says, or null on a local pane. The Agents row shows the same
+   *  words (`Pane.facts().remote`). */
+  get remoteMark(): RemoteChipView | null {
+    return this.remoteChip.hidden ? null : this.remoteView;
+  }
+
   /** Show or hide the remote mark, and name its machine. Called where the pane learns what
    *  it runs; a saved edit of the machine repaints it. */
   syncRemoteChip(): void {
@@ -211,7 +218,9 @@ export class PaneBadges {
     this.writeRemoteChip(remoteChipView(machine?.name ?? null, host));
   }
 
-  private writeRemoteChip(view: { label: string; title: string }): void {
+  private writeRemoteChip(view: RemoteChipView): void {
+    // Kept only when it changes: `facts()` hands this object out once a second.
+    if (this.remoteView?.label !== view.label || this.remoteView.title !== view.title) this.remoteView = view;
     if (this.remoteName.textContent !== view.label) this.remoteName.textContent = view.label;
     if (this.remoteChip.title !== view.title) {
       this.remoteChip.title = view.title;

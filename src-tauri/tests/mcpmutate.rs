@@ -65,14 +65,14 @@ fn a_slow_mutating_tool_is_told_it_is_running_and_not_to_re_issue() {
     // is what stops it coming back.
     let (_tx, rx) = mpsc::channel::<Result<Value, (i64, String)>>();
     let out =
-        mcp::await_mutate_result(&rx, "spawn_agent", Duration::from_millis(50), &group(), "w-1")
+        mcp::await_mutate_result(&rx, "upsert_task", Duration::from_millis(50), &group(), "w-1")
             .expect("the busy answer is a tool result, not a protocol error");
     let (text, is_error) = answer(&out);
     assert!(is_error, "a caller must be able to see this is not the tool's answer");
     assert!(text.contains("still executing"), "{text}");
     assert!(text.contains("do NOT re-issue it"), "the anti-double-execution half: {text}");
     assert!(text.contains("run it twice"), "and its reason: {text}");
-    assert!(text.contains("list_agents"), "the read tool to verify with: {text}");
+    assert!(text.contains("list_tasks"), "the read tool to verify with: {text}");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn the_slow_tool_message_no_longer_promises_completion() {
     // the positives, and only this says the promise itself is gone.
     let (_tx, rx) = mpsc::channel::<Result<Value, (i64, String)>>();
     let out =
-        mcp::await_mutate_result(&rx, "spawn_agent", Duration::from_millis(50), &group(), "w-1")
+        mcp::await_mutate_result(&rx, "upsert_task", Duration::from_millis(50), &group(), "w-1")
             .expect("the busy answer is a tool result, not a protocol error");
     let (text, _) = answer(&out);
     assert!(

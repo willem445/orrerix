@@ -1,6 +1,6 @@
 [[set]]
 identifier = "gh-read"
-description = "Read-only GitHub CLI queries: auth status, issue/PR list and view, lifecycle activity."
+description = "Read-only GitHub CLI queries: auth status, issue/PR list and view."
 permissions = [
     "allow-gh-auth-status",
     "allow-gh-label-vocabulary",
@@ -8,5 +8,4 @@ permissions = [
     "allow-gh-issue-view",
     "allow-gh-pr-list",
     "allow-gh-pr-view",
-    "allow-gh-activity",
 ]

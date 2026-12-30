@@ -352,30 +352,3 @@ pub fn opencode_pane_env(
     env
 }
 
-/// Is `s` an opencode session id in full (#722)?
-///
-/// `ses_` + 12 lowercase hex (a 6-byte timestamp) + 14 base62, 30 characters
-/// in all (`SOURCE`, `id.ts`). Recognized by *shape* because opencode's ids are
-/// shorter than a claude UUID: without this, [`is_full_session_id`] would read
-/// a complete opencode id as a truncated prefix and refuse it as an unknown
-/// session — see there for why that matters.
-///
-/// Compared character by character rather than by byte-slicing at 12: a
-/// caller-supplied string is not guaranteed ASCII, and `&rest[..12]` on one
-/// that is not would panic on a char boundary. This is fed by an MCP argument,
-/// so "no caller can get here with such a string" is not a claim worth betting
-/// a panic on.
-pub(in crate::orchestration) fn is_opencode_session_id(s: &str) -> bool {
-    let Some(rest) = s.strip_prefix("ses_") else {
-        return false;
-    };
-    let mut chars = rest.chars();
-    let stamp_ok = chars
-        .by_ref()
-        .take(12)
-        .filter(|c| c.is_ascii_digit() || ('a'..='f').contains(c))
-        .count()
-        == 12;
-    let tail: Vec<char> = chars.collect();
-    stamp_ok && tail.len() == 14 && tail.iter().all(|c| c.is_ascii_alphanumeric())
-}

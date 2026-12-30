@@ -21,10 +21,10 @@
 //!     test's A2 (every command reachable to main) and the plan's B
 //!     (zero-permission denial), proven against the real resolver.
 //!
-//! Red-before-green (cited in the PR): dropping `orch_grant_merge` from
+//! Red-before-green (cited in the PR): dropping `orch_upsert_task` from
 //! `permissions/sets/orch-control.toml` makes
 //! `main_has_all_<N>_and_zero_permission_denies_dangerous_spread` fail with
-//! `main is missing a grant for: ["orch_grant_merge"]`.
+//! `main is missing a grant for: ["orch_upsert_task"]`.
 
 // Stub commands: same bare identifiers as the real commands in
 // `src/command_manifest.rs` / `src/lib.rs`'s `generate_handler!`, but
@@ -52,60 +52,29 @@ macro_rules! stub_commands {
 
 stub_commands!(
     spawn_pty, pty_backend_info, write_pty, resize_pty, kill_pty, dir_info, change_dir,
-    discover_git_bash, discover_ssh,
-    ssh_add_identity,
-    ssh_test_connection,
-    run_machine_command,
-    remote_probe_open, remote_probe_request, remote_probe_close,
-    remote_xfer_start, remote_xfer_cancel, remote_xfer_home,
-    list_sessions, record_copilot_launch_posture, record_claude_launch_posture,
-    git_repo_root, git_log, git_status, git_diff, git_commit_files, git_stage, git_unstage, git_commit,
-    git_checkout, git_discard, git_worktree_add, git_worktree_list, git_fetch, git_push, git_pull, git_tag,
-    git_branch_create, git_cherry_pick, git_revert, git_merge, git_rebase, git_branches,
-    gh_auth_status, gh_label_vocabulary, gh_issue_list, gh_issue_create, gh_issue_set_labels, gh_issue_view, gh_issue_comment,
-    gh_pr_list, gh_pr_view, gh_pr_comment, gh_activity,
-    git_watch, git_unwatch,
-    agent_autopilot_flags, agent_cli_knobs, create_orchestration, promote_to_orchestrator, bind_agent,
-    orch_agent_renamed, orch_session_roles, orch_list_recorded, orch_answer_pane_ui,
-    todo_snapshot, todo_apply,
-    resume_orch_session, orch_tasks, orch_audit, orch_usage_series, orch_merge_queue, orch_steer, orch_save_attachment, orch_upsert_task,
-    orch_delete_task, orch_delete_done_tasks, orch_clear_done_tasks, orch_restore_cleared_tasks,
-    orch_delete_tasks, orch_reorder_tasks, orch_open_ref,
-    orch_approve_task, orch_approve_tasks, orch_grant_merge, orch_grant_release, orch_request_changes, orch_start_task,
-    orch_proceed_task, orch_pause_group, orch_resume_group, orch_group_paused, orch_ack_attention,
-    orch_ack_attention_pty, orch_dismiss_stranded, orch_notify_enabled, orch_set_notify, orch_spawn_expanded,
-    orch_set_spawn_expanded, orch_set_max_agents, orch_set_autonomous, orch_set_auto_merge,
-    orch_set_auto_release, orch_set_full_autonomy, orch_set_dangerous_mode, orch_set_autonomy_budget, orch_set_idle_tick_minutes,
-    orch_set_idle_activity_floor, orch_set_compact_nudge_minutes, orch_request_compact, orch_set_compact_nudge_roles,
-    orch_set_compact_nudge_min_context_percent,
-    orch_set_compact_context_threshold, orch_autonomy, orch_group_usage, orch_group_summary,
-    orch_group_view, orch_strip_view,
-    orch_workflow_preview, orch_workflow_list, orch_set_advanced_orchestrator, orch_workflow_status, orch_group_watches, orch_lock_state,
-    orch_workflow_switch_preview, orch_apply_workflow,
-    orch_mailbox_status, orch_questions_list, orch_question_answer, orch_question_dismiss,
-    orch_needs_you_list, orch_needs_you_resolve, orch_needs_you_dismiss, orch_needs_you_clear,
-    orch_end_group, orch_channel_connect,
-    orch_channel_disconnect, orch_channel_list, orch_channel_for_pane, orch_channel_set_sender,
-    orch_solo_prepare, orch_solo_bind, orch_confirm_solo_copilot_autopilot, orch_solo_adopt,
-    orch_human_pane_session,
-    orch_fork_agent, orch_fork_solo_result, orch_solo_fork_deliver,
-    orch_lead_prepare, orch_lead_bind,
-    orch_quick_start, orch_quick_status, orch_quick_control, orch_quick_list,
-    probe_agent_cli,
-    list_cli_models,
-    open_in_editor,
-    ft_list_dir, ft_read_file, ft_write_file, ft_search_start, ft_search_cancel, ft_files_start, ft_replace,
-    fm_list, fm_new_folder, fm_new_file, fm_rename, fm_delete_start, fm_capabilities, fm_open, fm_open_with,
-    fm_reveal,
-    fm_hash_start,
-    admit_root,
-    take_startup_notice,
-    liveness_stamp,
-    load_ui_tabs, save_ui_tabs, load_settings, save_settings, load_ssh_profiles, save_ssh_profiles,
-    load_quick_presets, save_quick_presets,
-    load_board_prefs, save_board_prefs, load_session_log, save_session_log,
-    voice_start, voice_stop, voice_cancel,
-    agy_plugin_status, agy_hook_read,
+    discover_git_bash, discover_ssh, ssh_add_identity, ssh_test_connection, run_machine_command,
+    remote_probe_open, remote_probe_request, remote_probe_close, remote_xfer_start,
+    remote_xfer_cancel, remote_xfer_home, list_sessions, record_copilot_launch_posture,
+    record_claude_launch_posture, git_repo_root, git_log, git_status, git_diff, git_commit_files,
+    git_stage, git_unstage, git_commit, git_checkout, git_discard, git_worktree_add,
+    git_worktree_list, git_fetch, git_push, git_pull, git_tag, git_branch_create, git_cherry_pick,
+    git_revert, git_merge, git_rebase, git_branches, gh_auth_status, gh_label_vocabulary,
+    gh_issue_list, gh_issue_create, gh_issue_set_labels, gh_issue_view, gh_issue_comment,
+    gh_pr_list, gh_pr_view, gh_pr_comment, git_watch, git_unwatch,
+    agent_autopilot_flags, agent_cli_knobs, orch_tasks, orch_upsert_task, orch_delete_task,
+    orch_delete_done_tasks, orch_clear_done_tasks, orch_restore_cleared_tasks, orch_delete_tasks,
+    orch_reorder_tasks, orch_open_ref, orch_ack_attention_pty, orch_strip_view, orch_questions_list,
+    orch_question_answer, orch_question_dismiss, orch_needs_you_list, orch_needs_you_resolve,
+    orch_needs_you_dismiss, orch_needs_you_clear, orch_channel_connect, orch_channel_disconnect,
+    orch_channel_for_pane, orch_channel_set_sender, orch_solo_prepare, orch_solo_bind,
+    orch_confirm_solo_copilot_autopilot, orch_solo_adopt, agy_plugin_status, agy_hook_read,
+    orch_human_pane_session, orch_solo_fork_deliver, todo_snapshot, todo_apply, probe_agent_cli,
+    list_cli_models, open_in_editor, ft_list_dir, ft_read_file, ft_write_file, ft_search_start,
+    ft_search_cancel, ft_files_start, ft_replace, fm_list, fm_new_folder, fm_new_file, fm_rename,
+    fm_delete_start, fm_capabilities, fm_open, fm_open_with, fm_reveal, fm_hash_start, admit_root,
+    take_startup_notice, liveness_stamp, load_ui_tabs, save_ui_tabs, load_settings, save_settings,
+    load_ssh_profiles, save_ssh_profiles, load_board_prefs, save_board_prefs, load_session_log,
+    save_session_log, voice_start, voice_stop, voice_cancel,
 );
 
 // Tauri's "local origin" custom-protocol scheme differs by platform (WebView2
@@ -179,93 +148,16 @@ fn generate_handler_matches_app_commands() {
 }
 
 #[test]
-fn app_commands_len_is_194() {
+fn app_commands_len_is_125() {
     assert_eq!(
         loomux_lib::command_manifest::APP_COMMANDS.len(),
-        194,
-        "APP_COMMANDS drifted from the expected count of 194 (120 per the #363 plan's audited \
-         count, +1 for orch_confirm_solo_copilot_autopilot added in #364, +2 for \
-         orch_set_advanced_orchestrator/orch_workflow_status added in #316/#355, +3 for \
-         orch_set_compact_nudge_minutes/orch_set_compact_nudge_roles/ \
-         orch_set_compact_context_threshold added in #287/#328/#329, +2 for \
-         load_settings/save_settings added in #370, +1 for \
-         orch_set_compact_nudge_min_context_percent — the min-context floor added by a benchtest \
-         finding on #405/#332, +1 for record_copilot_launch_posture added in #456, +1 for \
-         record_claude_launch_posture added in #457, +1 for orch_approve_tasks — bulk board \
-         approvals added in #507, +1 for gh_activity — issue/PR lifecycle \
-         timestamps for the progress-timeline view added in #608, +1 for orch_merge_queue — the \
-         read-only merge-queue view added in #581 slice F, +1 for agent_cli_knobs — the per-CLI \
-         model-knob capability query added in #687, +1 for orch_dismiss_stranded — the explicit \
-         stuck-prompt chip dismiss added in #825, +1 for promote_to_orchestrator — promoting a \
-         standalone pane to the orchestrator of a group, added in #407, +1 for orch_lock_state — \
-         the lock-resource chrome read added in #858, +2 for \
-         load_ssh_profiles/save_ssh_profiles — the SSH connection-profile store added in #887, \
-         +1 for discover_ssh — the local OpenSSH-client resolution probe an SSH pane launches \
-         through, added in #887 slice S3, +2 for orch_questions_list/orch_question_answer — the \
-         trusted read and answer surfaces onto the human-question registry added in #946 slice \
-         Q1, +1 for list_cli_models — the list-models lookup added in #993 and made a pure \
-         read of the startup sweep's memo in #1020, \
-         +1 for orch_set_full_autonomy — the full-autonomy toggle added in #778, +1 for \
-         gh_label_vocabulary — the repo-resolved intake label vocabulary the issues view asks \
-         for instead of hardcoding, added in #778 review round 1, +1 for admit_root — the \
-         trusted local webview's declaration of a filesystem root, added in #1042 slice B, \
-         +2 for orch_clear_done_tasks/orch_restore_cleared_tasks — the human board's \
-         non-destructive clear-completed archive and its undo, added in #1152, \
-         +3 for orch_needs_you_list/orch_needs_you_resolve/orch_needs_you_clear — the trusted \
-         read, human close-out and clear-completed surfaces onto the needs-you item registry \
-         added in #1151 slice A, +1 for orch_mailbox_status — the manager mailbox's unread count, \
-         read by the pane chip, added in #1161 slice M2, +2 for \
-         load_board_prefs/save_board_prefs — the durable task-board view store (collapse state \
-         and filters, per group) added in #1270, +1 for orch_list_recorded — the recorded-orchestration \
-         list the session browser's Orchestrations section reads, added in #1563, \
-         +1 for liveness_stamp — the webview's half of the liveness heartbeat, added in \
-         #1601 Phase 0.4, +2 for orch_group_view/orch_strip_view — the published-snapshot \
-         reads that replaced the group view's ten-invoke poll batch and the tab strip's \
-         per-group-bound-tab sweep, added in #1608, \
-         +2 for orch_question_dismiss/orch_needs_you_dismiss — the human's \
-         no-longer-relevant close-out on each registry, added in #2137, \
-         +2 for load_session_log/save_session_log — orrerix's own sessions log (the pane name \
-         and the human's notes, per harness session) added in #2116, \
-         +1 for ssh_add_identity — loading a passphrase-protected key into the user's own \
-         ssh-agent once, through a hidden ConPTY driving the user's own ssh-add, so an SSH \
-         pane connects without a per-pane passphrase prompt, added in #2368 slice A, \
-         +1 for orch_workflow_list — the repo's named-workflow listing the launcher picker and \
-         the group header read, added in #1689 slice A, +2 for \
-         orch_workflow_switch_preview/orch_apply_workflow — the confirmation payload and the \
-         consent-preserving live roster switch behind it, added in #1689 slice B, \
-         +2 for orch_lead_prepare/orch_lead_bind — the launch path for a lead pane (the \
-         orrerix-subagents toggle: mint the group and its MCP flags before the pane boots, \
-         then bind the pty and type the lead's kickoff), added in #2519 slice B, \
-         +1 for orch_usage_series - the persisted usage time series the token time-plot \
-         reads, added in #2011 slice B) — \
-         +1 for orch_answer_pane_ui — the one trusted door that settles a \
-         structured pane's extension-UI dialog, added in #2850 S3b, \
-         +2 for todo_snapshot/todo_apply — the read and the single-op write onto the \
-         human's To-Do store, added in #3263 slice S3, +2 for orch_fork_agent/orch_fork_solo_result \
-         — the human's fork of a delegate's session into a new agent pane, and the frontend's \
-         ack for a lead's self-fork, added in #3318 F2, +1 for orch_request_compact — the \
-         cache-age chip's human Compact now, added in #3407, +3 for \
-         orch_quick_start/orch_quick_status/orch_quick_control — the quick task's start, its \
-         status read and its one control door, added in #3679, +2 for \
-         load_quick_presets/save_quick_presets — the quick task's saved instruction presets, \
-         a user-level store beside the SSH profiles, added in #3679, +1 for \
-         orch_quick_list — the launcher's list of quick runs that have not ended, the way to \
-         resume or stop one that no pane is left for, added in #3679, +1 for \
-         orch_human_pane_session — the session id a solo or lead pane learns after it is \
-         registered, so its cache-age chip can read its transcript, added in #3831, +1 for \
-         orch_solo_fork_deliver — typing copilot's /fork into a just-opened Solo fork pane, \
-         added in #3898 — \
-         +2 for agy_plugin_status/agy_hook_read — the install line and the hook record reader of the Antigravity hook plugin, added in #3919, \
-         +1 for ssh_test_connection — the Remote machines dialog's non-interactive connection test, added in #3950, \
-         +1 for run_machine_command — the runner of a machine's start, stop, status and resolve-host commands, added in #3952, \
-         +3 for remote_probe_open/remote_probe_request/remote_probe_close — the open, read and close of a machine's background ssh session behind the folder browser, the branch chip and session-id discovery, added in #3953, \
-         +3 for remote_xfer_start/remote_xfer_cancel/remote_xfer_home — the start and the cancel of a file transfer to or from a machine, and the home folder of this PC for the local panel of the transfer view, added in #3962 — \
-         if this is an intentional addition/removal, update this tripwire's count too"
+        125,
+        "APP_COMMANDS drifted from the expected count of 125 (the commands the frontend invokes, plus the file, git, gh, remote and voice families). Update the count and the permission sets together."
     );
 }
 
 #[test]
-fn main_has_all_194_and_zero_permission_denies_dangerous_spread() {
+fn main_has_all_125_and_zero_permission_denies_dangerous_spread() {
     // Catches drift in *this test file* before it can mask a real gap: the
     // stub list above must match APP_COMMANDS exactly.
     let mut stub_names: Vec<&str> = STUB_COMMAND_NAMES.to_vec();
@@ -304,7 +196,7 @@ fn main_has_all_194_and_zero_permission_denies_dangerous_spread() {
     // --- Denial (plan §5B): representative dangerous spread + benign control,
     // proven against the zero-permission template, exactly the spread the
     // #360 Phase-0.5 spike's Check 1 table validated. ---
-    const DANGEROUS_SPREAD: &[&str] = &["orch_grant_merge", "git_push", "ft_write_file", "spawn_pty", "open_in_editor"];
+    const DANGEROUS_SPREAD: &[&str] = &["orch_upsert_task", "git_push", "ft_write_file", "spawn_pty", "open_in_editor"];
     const BENIGN_CONTROL: &str = "pty_backend_info";
 
     for &cmd in DANGEROUS_SPREAD {

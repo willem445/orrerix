@@ -10,21 +10,15 @@
 //! can be written are gated by a fixed allow-list, so a create/label call can
 //! never attach an arbitrary label even though the webview is trusted.
 //!
-//! **The label vocabulary is scoped to a GROUP where the caller has one**
-//! (#2663). Two commands here take an optional `group`, and the pane that owns
-//! the issues view supplies its own (`orchGroupId`) when it is an orchestration
-//! pane. The id is a `GroupId` before it is used — it never becomes a path here,
-//! but the type is what makes `guardrails_of` unable to take a raw string. A
-//! group's spelling comes from `guardrails.intake.hold`, the field the lifecycle
-//! panel, the intake poller and the contract prose already read, and it is
-//! re-checked against `workflow::usable_intake_label` before it can reach an
-//! argv — see [`hold_label`].
+//! The label vocabulary is fixed: the three intake signals plus the `agent-hold`
+//! veto (see [`hold_label`]). The issues view reads it through
+//! `gh_label_vocabulary`, and the write path validates against the same list.
 //!
 //! Like `git.rs`, spawns are arg-vectors (shell injection is impossible) and
 //! `gh` output is decoded lossily. The `--json` field set is pinned rather than
 //! parsing human output, so `gh` cosmetic changes don't break parsing.
 
-use crate::orchestration::{GroupId, Guardrails, OrchRegistry};
+const HOLD_LABEL: &str = "agent-hold";
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -68,33 +62,6 @@ where
     }
 }
 
-/// The guardrails the named group is RUNNING, or `None` when this registry no
-/// longer holds it (#2663).
-///
-/// Takes a `GroupId`, never a raw string, so the parse cannot be skipped on the
-/// way here: each command below spells `GroupId::parse` in its OWN body
-/// (CLAUDE.md constraint 6, and `tests/groupid.rs`'s boundary scan reads bodies,
-/// so a helper that swallowed the parse would read as unparsed — correctly, the
-/// point of the rule being that a raw string stops being one where it arrives).
-/// The parse is cheap enough to sit before the `run_blocking` hand-off: a
-/// bounded character scan over a short string, no I/O and no lock, while the
-/// registry read below stays off the GUI thread with the rest of the body.
-///
-/// **Three inputs collapse to `None`, deliberately**: no `group` argument at all
-/// (a plain pane's issues view — the pre-#2663 path, byte for byte), an id that
-/// does not parse, and an id this registry no longer holds (the group ended).
-/// All three mean *there is no group whose vocabulary I could answer for*, and
-/// collapsing them is what keeps the two commands in agreement: the read-only
-/// vocabulary command has no `Result` to refuse into (its payload is a frozen
-/// wire contract), so refusing a malformed id on the WRITE path alone would put
-/// the button and the allow-list back into disagreement — the defect class this
-/// file's #778 work exists to close. Being lenient is safe because nothing here
-/// builds a path from the id: it is a map key, and the leniency decides which
-/// VOCABULARY answers, never who may touch what.
-fn group_rails(app: &tauri::AppHandle, group: Option<GroupId>) -> Option<Guardrails> {
-    app.state::<Arc<OrchRegistry>>().guardrails_of(&group?)
-}
-
 /// Labels the issues view is permitted to add/remove **whatever the repo's
 /// workflow says**. These are the durable signals the orchestrator's intake poll
 /// watches for (see `orchestration/templates/orchestrator.md`): `agent-ready` /
@@ -114,102 +81,23 @@ fn group_rails(app: &tauri::AppHandle, group: Option<GroupId>) -> Option<Guardra
 /// the write succeeds and the orchestrator's substring match still picks it up.
 const FIXED_LABELS: [&str; 3] = ["agent-ready", "agent-investigation", "agent-managed"];
 
-/// The spelling of the hold veto (#778) that THIS CALL answers for: a group's
-/// own when the caller has one, and otherwise the repo's.
-///
-/// **With a group — `guardrails.intake.hold`, the field the group is RUNNING**
-/// (#2663). That is the same field `OrchRegistry::hold_label_of` reads for the
-/// lifecycle panel, the intake poller and the contract's `{{HOLD_LABEL}}`, so
-/// the panel, the issues view, the writable allow-list and the create spec are
-/// one value by construction rather than four resolutions that happen to agree.
-///
-/// **And deliberately NOT `load_active_workflow(repo, rails)`**, which would read
-/// the group's file as it stands right now. The two differ exactly under drift:
-/// a group runs the vocabulary pinned at launch (or at an `apply_workflow`), and
-/// an edit to the file since then is audited as `workflow-changed-since-launch`
-/// and NOT adopted. Resolving the veto from the file's current content would
-/// hand the human a button writing a label that group's own poller is not
-/// watching — the #778 failure, reintroduced one layer along. It also means this
-/// arm opens no file at all, so there is no second loader here to drift.
-///
-/// **Without a group — the repo's `default` workflow**, through the #1689 pair
-/// at `Guardrails::default()` (whose `workflow` name IS `default`), which is the
-/// file `workflow::load_workflow` would have opened. Byte for byte the pre-#2663
-/// answer, and it is what a plain (non-orchestration) pane's issues view gets.
-///
-/// **Every spelling is re-checked at this boundary**, whichever arm produced it.
-/// A value off the parser is already clean; one off a hand-edited `group.json`
-/// is not necessarily, and this is the last thing between it and a
-/// `gh label create <name>` positional. `usable_intake_label` is the workflow
-/// parser's OWN rule (one function, three callers), so this is a re-ask rather
-/// than a third predicate that could drift from it.
-///
-/// **A broken workflow file falls back to the built-in**, deliberately: a repo
-/// whose file does not parse gets the built-in roster from `create_group` too,
-/// so its poller is watching `agent-hold`, and the UI must write what the poller
-/// watches. Failing closed (refusing every hold write) would take away the veto
-/// gesture over a typo elsewhere in the file. A group whose pinned spelling is
-/// unusable falls back the same way, and to the same value `read_intake` would
-/// itself have produced for that field.
-fn hold_label(repo: &str, group: Option<&Guardrails>) -> String {
-    let raw = match group {
-        Some(rails) => Some(rails.intake.hold.clone()),
-        None => crate::orchestration::load_active_workflow(repo, &Guardrails::default())
-            .ok()
-            .flatten()
-            .map(|wf| wf.intake.hold),
-    };
-    raw.as_deref()
-        .and_then(loomux_engine::workflow::usable_intake_label)
-        .unwrap_or_else(|| loomux_engine::workflow::builtin_intake_profile().hold)
+/// The spelling of the hold veto (#778): `agent-hold`.
+fn hold_label() -> String {
+    HOLD_LABEL.to_string()
 }
 
-/// The full set of labels writable for this call's scope: the three fixed
-/// signals plus the hold spelling [`hold_label`] resolves for it — a group's own
-/// when `group` is `Some`, the repo's otherwise (#2663).
-///
-/// **Still an allow-list, and that is the load-bearing part.** The hold entry is
-/// ONE value resolved from the repo's own committed config — not a wildcard, not
-/// a pattern, and never a string the frontend supplied. A repo that declares no
-/// `hold:` gets exactly the previous four-label set.
-///
-/// What the sanitizer guarantees about that one value, stated as what it
-/// actually enforces (rev-648 NB4 corrected an earlier version of this comment
-/// that over-claimed): `sanitize_intake_label` constrains it at parse time to
-/// the `sanitize_id` alphabet — letters, digits, `-`, `_` — **and** refuses a
-/// leading `-`, rejecting rather than coercing anything else. So the value is
-/// not shell-ish (no spaces, quotes, `$`, or path separators can survive) and
-/// not flag-shaped (nothing reaching `gh label create <name>` as a positional
-/// can be read as an option). Note the two are different claims: the alphabet
-/// alone would have permitted `--force`, because `-` is in it.
-///
-/// **And the guarantee is about every path that reaches here** (#2663). A value
-/// out of a workflow file met `parse_workflow`, so the sanitizer was always in
-/// front of it. A group's `guardrails.intake.hold` is the path that did NOT:
-/// `gh.rs` now reads group state, and a hand-edited `group.json` never met the
-/// parser. An earlier version of this paragraph rested on "`gh.rs` does not read
-/// group state at all", which this change makes false — so the guarantee is
-/// carried by [`hold_label`] re-asking `workflow::usable_intake_label` instead,
-/// which is the parser's own rule and refuses a leading `-` on top of the
-/// alphabet. `read_intake` applies that same rule when it loads a `group.json`,
-/// so the two agree; this boundary does not depend on that, which is the point
-/// of asking twice.
-#[doc(hidden)] // pub for integration tests: #2663 drives this against a real group
-pub fn allowed_labels(repo: &str, group: Option<&Guardrails>) -> Vec<String> {
+/// The full set of labels writable by the issues view: the three fixed signals
+/// plus the hold veto. **Still an allow-list, and that is the load-bearing
+/// part**: nothing the frontend supplies is ever added to it.
+#[doc(hidden)] // pub for integration tests
+pub fn allowed_labels() -> Vec<String> {
     let mut out: Vec<String> = FIXED_LABELS.iter().map(|s| s.to_string()).collect();
-    let hold = hold_label(repo, group);
+    let hold = hold_label();
     if !out.contains(&hold) {
         out.push(hold);
     }
     out
 }
-
-/// Per-list cap for [`gh_activity`] (the progress-timeline view, #608). Bounded
-/// so a long-lived repo can't hand the timeline an unbounded payload — but the
-/// bound is *reported* (`GhActivity::limit` + the `*_truncated` flags) rather
-/// than silently trimming history. A chart that looks complete when it isn't is
-/// the exact failure class `.loomux/lessons.md` names under "no silent caps".
-const ACTIVITY_LIMIT: usize = 100;
 
 /// Color (6-hex, no `#`) and description used to *create* an allow-listed label
 /// in a repo that doesn't have it yet (see `ensure_labels_exist`). `gh issue
@@ -231,30 +119,11 @@ fn label_spec(name: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The create spec for a label allowed in this call's scope, resolving the one
-/// entry whose NAME is configurable — per repo, and now per group (#2663).
-///
-/// The hold veto (#778) cannot be matched by literal in [`label_spec`] any more:
-/// a repo that renamed it to `do-not-touch` must still get the label *created*
-/// on first use, or its one-click veto fails on a fresh repo with `gh`'s "label
-/// not found" — which is the same silent-veto failure the rename support exists
-/// to prevent, one layer down. Matching on "is this the resolved hold spelling"
-/// rather than on the literal is what makes the rename total.
-///
-/// Red, and the description states the rule rather than naming the label, so it
-/// stays legible on GitHub to someone who has never read the orchestrator
-/// contract — including the human deciding whether to apply it — under whatever
-/// name the repo chose.
-#[doc(hidden)] // pub for integration tests: #2663 drives this against a real group
-pub fn label_spec_for(
-    repo: &str,
-    group: Option<&Guardrails>,
-    name: &str,
-) -> Option<(&'static str, &'static str)> {
+pub fn label_spec_for(name: &str) -> Option<(&'static str, &'static str)> {
     if let Some(spec) = label_spec(name) {
         return Some(spec);
     }
-    (name == hold_label(repo, group)).then_some((
+    (name == hold_label()).then_some((
         "b60205",
         "Held by the human — full-autonomy agents must not start this",
     ))
@@ -392,72 +261,6 @@ pub struct GhPr {
     pub head_ref: String,
 }
 
-/// One issue's *lifecycle* timestamps, for the progress-timeline view (#608).
-/// Distinct from [`GhIssue`], which is the issues-view row: open-state only and
-/// carrying `updatedAt` alone. A time axis plots when a thing *happened*, so
-/// this carries the opened/closed instants instead.
-#[derive(Serialize, PartialEq, Debug)]
-pub struct GhIssueActivity {
-    pub number: u64,
-    pub title: String,
-    /// "OPEN" / "CLOSED" as gh reports it.
-    pub state: String,
-    /// RFC-3339 open time. Empty when gh omitted it: one row with a broken
-    /// timestamp is parked by the frontend as "undatable" rather than failing
-    /// the whole list or being plotted at the epoch.
-    pub created_at: String,
-    /// RFC-3339 close time; `None` while the issue is open.
-    pub closed_at: Option<String>,
-    /// RFC-3339 last-activity time — the key this list is *sorted* by, and what
-    /// lets the frontend state a precise coverage floor when the list is
-    /// truncated: nothing omitted was active more recently than the oldest row
-    /// returned, so the window above that instant is complete.
-    pub updated_at: String,
-    pub url: String,
-}
-
-/// One PR's lifecycle timestamps. Mirrors [`GhIssueActivity`] plus `merged_at`
-/// and the head branch. `merged_at` is what separates the two ways a PR ends:
-/// a PR closed unmerged has `closed_at` set and `merged_at` `None`, and must
-/// never render as a merge.
-#[derive(Serialize, PartialEq, Debug)]
-pub struct GhPrActivity {
-    pub number: u64,
-    pub title: String,
-    /// "OPEN" / "CLOSED" / "MERGED" as gh reports it.
-    pub state: String,
-    pub created_at: String,
-    /// RFC-3339 close time. Set for a merge too — GitHub closes a PR when it
-    /// merges it — so `merged_at`, not this, decides "was it merged".
-    pub closed_at: Option<String>,
-    /// RFC-3339 merge time; `None` for an open PR and for one closed unmerged.
-    pub merged_at: Option<String>,
-    pub updated_at: String,
-    pub url: String,
-    /// The PR's source (head) branch name.
-    pub head_ref: String,
-}
-
-/// Issue + PR lifecycle activity for one repo, with its own coverage boundary
-/// attached. `limit` and the `*_truncated` flags exist so the view can *say*
-/// how far back the data reaches instead of implying it covers everything (see
-/// [`ACTIVITY_LIMIT`]).
-#[derive(Serialize, PartialEq, Debug)]
-pub struct GhActivity {
-    pub issues: Vec<GhIssueActivity>,
-    pub prs: Vec<GhPrActivity>,
-    /// The per-list cap that produced these lists — reported rather than
-    /// duplicated as a frontend constant, so the two can't drift.
-    pub limit: usize,
-    /// The issue list came back full, so older activity may exist beyond it.
-    /// Deliberately conservative: a repo with exactly `limit` issues reports
-    /// truncated, because gh's page alone cannot distinguish "exactly full"
-    /// from "full and more" — over-reporting the boundary is the safe error.
-    pub issues_truncated: bool,
-    /// Same, for the PR list.
-    pub prs_truncated: bool,
-}
-
 // gh's JSON uses camelCase and nests labels as objects; these mirror it for
 // deserialization only. Extra fields (id, color, description) are ignored.
 #[derive(Deserialize)]
@@ -524,48 +327,6 @@ struct RawPr {
     labels: Vec<RawLabel>,
     #[serde(rename = "updatedAt")]
     updated_at: String,
-    url: String,
-    #[serde(rename = "headRefName", default)]
-    head_ref: String,
-}
-
-// `gh issue list --json number,title,state,createdAt,closedAt,updatedAt,url`.
-// Every field but `number` defaults, so a gh field rename degrades that one
-// column instead of failing the whole timeline load.
-#[derive(Deserialize)]
-struct RawIssueActivity {
-    number: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    state: String,
-    #[serde(rename = "createdAt", default)]
-    created_at: String,
-    #[serde(rename = "closedAt", default)]
-    closed_at: Option<String>,
-    #[serde(rename = "updatedAt", default)]
-    updated_at: String,
-    #[serde(default)]
-    url: String,
-}
-
-// `gh pr list --json number,title,state,createdAt,closedAt,mergedAt,updatedAt,url,headRefName`.
-#[derive(Deserialize)]
-struct RawPrActivity {
-    number: u64,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    state: String,
-    #[serde(rename = "createdAt", default)]
-    created_at: String,
-    #[serde(rename = "closedAt", default)]
-    closed_at: Option<String>,
-    #[serde(rename = "mergedAt", default)]
-    merged_at: Option<String>,
-    #[serde(rename = "updatedAt", default)]
-    updated_at: String,
-    #[serde(default)]
     url: String,
     #[serde(rename = "headRefName", default)]
     head_ref: String,
@@ -651,51 +412,23 @@ fn gh_issue_create_sync(repo: String, title: String, body: String) -> Result<GhI
     parse_issue_ref(&out)
 }
 
-/// Add and/or remove labels on an issue. Every label — add or remove — is
-/// validated against [`allowed_labels`] for this call's scope before any spawn,
-/// so this can never attach or strip a label outside the agent go-signal set
-/// plus the resolved hold spelling (#778).
-///
-/// `group` is the calling pane's own orchestration group when it has one
-/// (#2663): a veto clicked in an orchestrator pane writes the spelling THAT
-/// group's poller watches, not the one its repo's `default` file happens to
-/// declare. Absent — a plain pane — is the repo resolution, unchanged.
-///
-/// The registry read happens on the blocking pool with the rest of the body: an
-/// `AppHandle` is one `Arc` clone to resolve and carries no lifetime, which is
-/// what an `async` command needs (the `tauri::State` reasoning in
-/// `orchestration::mod`'s `run_blocking` doc).
 #[tauri::command]
 pub async fn gh_issue_set_labels(
-    app: tauri::AppHandle,
     repo: String,
-    group: Option<String>,
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
 ) -> Result<(), String> {
-    // Parsed at the boundary, in this command's own body (CLAUDE.md constraint
-    // 6): an unusable id is `None`, which is the no-group arm — see
-    // [`group_rails`] for why all three no-group cases are one arm.
-    let gid = group.as_deref().and_then(|g| GroupId::parse(g).ok());
-    run_blocking(move || {
-        let rails = group_rails(&app, gid);
-        gh_issue_set_labels_sync(repo, rails.as_ref(), number, add, remove)
-    })
-    .await
+    run_blocking(move || gh_issue_set_labels_sync(repo, number, add, remove)).await
 }
 
 fn gh_issue_set_labels_sync(
     repo: String,
-    group: Option<&Guardrails>,
     number: u64,
     add: Vec<String>,
     remove: Vec<String>,
 ) -> Result<(), String> {
-    // Resolved once, for this call's scope, and used for both directions: a
-    // caller that renamed the veto must be able to APPLY its spelling and to
-    // LIFT it again.
-    let allowed = allowed_labels(&repo, group);
+    let allowed = allowed_labels();
     validate_labels(&allowed, &add)?;
     validate_labels(&allowed, &remove)?;
     // Nothing to do — don't spawn gh just to no-op (gh issue edit with neither
@@ -707,7 +440,7 @@ fn gh_issue_set_labels_sync(
     // so create any allow-listed label we're about to add that's missing. Only
     // adds need this; removing a label the repo lacks is already a no-op at gh.
     if !add.is_empty() {
-        ensure_labels_exist(&repo, group, &add)?;
+        ensure_labels_exist(&repo, &add)?;
     }
     let args = issue_edit_args(number, &add, &remove);
     let argv: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -747,33 +480,17 @@ pub struct GhLabelVocabulary {
 }
 
 #[tauri::command]
-pub async fn gh_label_vocabulary(
-    app: tauri::AppHandle,
-    repo: String,
-    group: Option<String>,
-) -> GhLabelVocabulary {
-    // Parsed at the boundary, in this command's own body (CLAUDE.md constraint
-    // 6): an unusable id is `None`, which is the no-group arm — see
-    // [`group_rails`] for why all three no-group cases are one arm.
-    let gid = group.as_deref().and_then(|g| GroupId::parse(g).ok());
-    run_blocking(move || {
-        let rails = group_rails(&app, gid);
-        Ok(gh_label_vocabulary_sync(&repo, rails.as_ref()))
-    })
-    .await
-    // A panicking blocking pool must not leave the issues view with no
-    // vocabulary at all: fall back to the built-ins, which is exactly what a
-    // repo with no workflow file resolves to anyway.
-    .unwrap_or_else(|_| gh_label_vocabulary_sync("", None))
+#[allow(unused_variables)] // `repo` stays so the wire contract is unchanged
+pub async fn gh_label_vocabulary(repo: String) -> GhLabelVocabulary {
+    run_blocking(move || Ok(gh_label_vocabulary_sync())).await.unwrap_or_else(|_| gh_label_vocabulary_sync())
 }
 
 #[doc(hidden)] // pub for integration tests: resolve a vocabulary without a Tauri runtime
-pub fn gh_label_vocabulary_sync(repo: &str, group: Option<&Guardrails>) -> GhLabelVocabulary {
-    let builtin = loomux_engine::workflow::builtin_intake_profile();
+pub fn gh_label_vocabulary_sync() -> GhLabelVocabulary {
     GhLabelVocabulary {
-        ready: builtin.ready,
-        investigate: builtin.investigate,
-        hold: hold_label(repo, group),
+        ready: "agent-ready".to_string(),
+        investigate: "agent-investigation".to_string(),
+        hold: hold_label(),
     }
 }
 
@@ -875,58 +592,8 @@ fn gh_pr_comment_sync(repo: String, number: u64, body: String) -> Result<(), Str
     run_gh(Some(&repo), &argv).map(|_| ())
 }
 
-/// Issue and PR *lifecycle* activity for the pane's repo — the gh half of the
-/// progress-timeline view (#608). Read-only, and the only gh command in this
-/// file that looks at closed/merged history rather than the open worklist.
-///
-/// Both lists are capped at [`ACTIVITY_LIMIT`] and ordered most-recently-active
-/// first (see [`activity_issue_args`] for why that ordering has to be pinned
-/// explicitly). The cap and whether it was hit come back in the result so the
-/// view can render its own coverage boundary.
-///
-/// One gh failure fails the whole call rather than returning a half-populated
-/// timeline: a chart silently missing every PR would look like a quiet period,
-/// which is worse than an error the view can say out loud.
-#[tauri::command]
-pub async fn gh_activity(repo: String) -> Result<GhActivity, String> {
-    run_blocking(move || gh_activity_sync(repo)).await
-}
-
-/// The two `gh` runs stay sequential inside ONE blocking task rather than
-/// becoming two concurrent ones: the fail-whole rule above is only meaningful
-/// if the issue failure short-circuits before the PR list is even attempted,
-/// and doubling the concurrent `gh` processes per refresh buys nothing the
-/// 60 s cadence needs.
-fn gh_activity_sync(repo: String) -> Result<GhActivity, String> {
-    let issue_args = activity_issue_args(ACTIVITY_LIMIT);
-    let argv: Vec<&str> = issue_args.iter().map(String::as_str).collect();
-    let issues = parse_issue_activity(&run_gh(Some(&repo), &argv)?)?;
-
-    let pr_args = activity_pr_args(ACTIVITY_LIMIT);
-    let argv: Vec<&str> = pr_args.iter().map(String::as_str).collect();
-    let prs = parse_pr_activity(&run_gh(Some(&repo), &argv)?)?;
-
-    Ok(assemble_activity(issues, prs, ACTIVITY_LIMIT))
-}
-
-/// Create any allow-listed label in `labels` that the repo doesn't already
-/// define, so a following `gh issue edit --add-label` can attach it. Callers
-/// must have validated `labels` against the allow-list first. Thin wrapper over
-/// [`ensure_labels_with`] that binds the `gh` runner to this repo AND the spec
-/// lookup to the same scope the allow-list was resolved for — the latter because
-/// the hold label's NAME is configurable (#778, per group since #2663), so "what
-/// colour/description do I create this with" follows whichever spelling the
-/// validation just admitted. Handing this a different scope from
-/// [`allowed_labels`] would produce a label that validates and then cannot be
-/// created.
-fn ensure_labels_exist(
-    repo: &str,
-    group: Option<&Guardrails>,
-    labels: &[String],
-) -> Result<(), String> {
-    ensure_labels_with(labels, |name| label_spec_for(repo, group, name), |args| {
-        run_gh(Some(repo), args)
-    })
+fn ensure_labels_exist(repo: &str, labels: &[String]) -> Result<(), String> {
+    ensure_labels_with(labels, label_spec_for, |args| run_gh(Some(repo), args))
 }
 
 /// The label-ensure flow, parameterized over a `gh` runner so it can be unit
@@ -1286,52 +953,6 @@ fn parse_pr_list(json: &str) -> Result<Vec<GhPr>, String> {
         .collect())
 }
 
-/// Build the `gh issue list` argv for [`gh_activity`].
-///
-/// The `--search sort:updated-desc` pin is the load-bearing part. `gh issue
-/// list` / `gh pr list` return items in issue-NUMBER descending order — i.e.
-/// newest-*created* first, not newest-*active* first (verified against gh
-/// 2.95.0: a listing of this repo came back 633, 632, 628, 625, 622 with
-/// non-monotonic `updatedAt`). Without the pin, a 12-hour window would silently
-/// omit an old issue closed minutes ago as soon as `--limit` newer issues
-/// exist — precisely the events a progress timeline is for. Sorting by activity
-/// instead makes the page "the N most recently touched items", so the newest
-/// window is always the covered one.
-///
-/// `--state all` is likewise required: the default (`open`) has no close/merge
-/// events in it at all.
-fn activity_issue_args(limit: usize) -> Vec<String> {
-    vec![
-        "issue".into(),
-        "list".into(),
-        "--state".into(),
-        "all".into(),
-        "--search".into(),
-        "sort:updated-desc".into(),
-        "--json".into(),
-        "number,title,state,createdAt,closedAt,updatedAt,url".into(),
-        "--limit".into(),
-        limit.to_string(),
-    ]
-}
-
-/// Build the `gh pr list` argv for [`gh_activity`]. Same ordering/state pin as
-/// [`activity_issue_args`], plus `mergedAt` and `headRefName`.
-fn activity_pr_args(limit: usize) -> Vec<String> {
-    vec![
-        "pr".into(),
-        "list".into(),
-        "--state".into(),
-        "all".into(),
-        "--search".into(),
-        "sort:updated-desc".into(),
-        "--json".into(),
-        "number,title,state,createdAt,closedAt,mergedAt,updatedAt,url,headRefName".into(),
-        "--limit".into(),
-        limit.to_string(),
-    ]
-}
-
 /// Normalize an optional gh timestamp to "absent" for the values that mean
 /// absent but aren't `null`: an empty string, and Go's zero time
 /// (`0001-01-01T00:00:00Z`), which gh has emitted for unset timestamps. Both
@@ -1339,62 +960,6 @@ fn activity_pr_args(limit: usize) -> Vec<String> {
 /// axis — the "never plot a fake instant" rule this view is built on.
 fn absent_ts(ts: Option<String>) -> Option<String> {
     ts.filter(|s| !s.trim().is_empty() && !s.starts_with("0001-01-01"))
-}
-
-/// Parse `gh issue list --json …` (the activity field set) into
-/// `GhIssueActivity`s.
-fn parse_issue_activity(json: &str) -> Result<Vec<GhIssueActivity>, String> {
-    let raw: Vec<RawIssueActivity> =
-        serde_json::from_str(json).map_err(|e| format!("gh issue list (activity): bad JSON: {e}"))?;
-    Ok(raw
-        .into_iter()
-        .map(|r| GhIssueActivity {
-            number: r.number,
-            title: r.title,
-            state: r.state,
-            created_at: r.created_at,
-            closed_at: absent_ts(r.closed_at),
-            updated_at: r.updated_at,
-            url: r.url,
-        })
-        .collect())
-}
-
-/// Parse `gh pr list --json …` (the activity field set) into `GhPrActivity`s.
-fn parse_pr_activity(json: &str) -> Result<Vec<GhPrActivity>, String> {
-    let raw: Vec<RawPrActivity> =
-        serde_json::from_str(json).map_err(|e| format!("gh pr list (activity): bad JSON: {e}"))?;
-    Ok(raw
-        .into_iter()
-        .map(|r| GhPrActivity {
-            number: r.number,
-            title: r.title,
-            state: r.state,
-            created_at: r.created_at,
-            closed_at: absent_ts(r.closed_at),
-            merged_at: absent_ts(r.merged_at),
-            updated_at: r.updated_at,
-            url: r.url,
-            head_ref: r.head_ref,
-        })
-        .collect())
-}
-
-/// Assemble the two lists into a [`GhActivity`], stamping the coverage
-/// boundary. Split out from the command so the truncation rule is unit-tested
-/// without a real `gh`.
-fn assemble_activity(
-    issues: Vec<GhIssueActivity>,
-    prs: Vec<GhPrActivity>,
-    limit: usize,
-) -> GhActivity {
-    GhActivity {
-        issues_truncated: issues.len() >= limit,
-        prs_truncated: prs.len() >= limit,
-        issues,
-        prs,
-        limit,
-    }
 }
 
 /// Pull the account name out of `gh auth status` text. Handles both the current
@@ -1614,21 +1179,7 @@ mod tests {
     /// The default vocabulary — what `allowed_labels` resolves to for a repo
     /// with no workflow file, and what every pre-#778 caller effectively used.
     fn default_allowed() -> Vec<String> {
-        allowed_labels("C:/nonexistent-repo-with-no-workflow", None)
-    }
-
-    /// A group running `hold`, and nothing else declared — the shape #2663's
-    /// three sites now take. Built through `Guardrails`/`IntakeProfile` rather
-    /// than a bare string so the tests exercise the same field
-    /// `OrchRegistry::hold_label_of` reads.
-    fn group_running_hold(hold: &str) -> Guardrails {
-        Guardrails {
-            intake: loomux_engine::workflow::IntakeProfile {
-                hold: hold.to_string(),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
+        allowed_labels()
     }
 
     #[test]
@@ -1692,188 +1243,11 @@ mod tests {
     /// here would remove the veto gesture over an unrelated typo in the file.
     #[test]
     fn a_repo_without_a_workflow_file_gets_the_builtin_hold_label() {
-        assert_eq!(hold_label("C:/nonexistent-repo-with-no-workflow", None), "agent-hold");
+        assert_eq!(hold_label(), "agent-hold");
         assert_eq!(
             default_allowed(),
             vec!["agent-ready", "agent-investigation", "agent-managed", "agent-hold"]
         );
-    }
-
-    /// Write `yaml` as a repo's `.loomux/workflow.yml` and hand back the repo
-    /// root. `tempfile` is the dev-dependency with `default-features = false`
-    /// (CLAUDE.md constraint 2 — the getrandom feature is what breaks the
-    /// Windows 10 baseline), so this costs no new dependency.
-    fn repo_with_workflow(yaml: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = dir.path().join(".loomux");
-        std::fs::create_dir_all(&cfg).unwrap();
-        std::fs::write(cfg.join("workflow.yml"), yaml).unwrap();
-        dir
-    }
-
-    /// **The write side of the rename, read from a real file** — the NO-GROUP
-    /// arm, which is what a plain (non-orchestration) pane's issues view gets.
-    /// This is what makes its one-click veto land on the label the repo's own
-    /// poller honors: with no group to ask, the spelling comes from the same
-    /// `.loomux/workflow.yml` `create_group` parses. The group arm is
-    /// `a_groups_own_hold_spelling_beats_the_repos_default_workflow_file`, which
-    /// uses this same fixture as its decoy (#2663).
-    #[test]
-    fn a_declared_hold_spelling_is_resolved_from_the_repos_workflow_file() {
-        let dir = repo_with_workflow(
-            "version: 1\nblocks:\n  - id: worker\n    kind: worker\n\
-             intake:\n  labels:\n    hold: do-not-touch\n",
-        );
-        let repo = dir.path().to_string_lossy().to_string();
-
-        assert_eq!(hold_label(&repo, None), "do-not-touch");
-        assert_eq!(gh_label_vocabulary_sync(&repo, None).hold, "do-not-touch");
-        // The write path agrees with what the view was told — one resolution,
-        // so the button and the allow-list cannot disagree.
-        let allowed = allowed_labels(&repo, None);
-        assert!(validate_labels(&allowed, &["do-not-touch".to_string()]).is_ok());
-        assert!(
-            validate_labels(&allowed, &["agent-hold".to_string()]).is_err(),
-            "the built-in means nothing to this repo's poller, so writing it would be a no-op veto"
-        );
-        // ...and the label can be CREATED under its own name on a fresh repo.
-        assert!(label_spec_for(&repo, None, "do-not-touch").is_some());
-
-        // The go-signals are reported as built-ins, not as anything the file
-        // says: #382 P2 has not landed, and claiming otherwise here would be the
-        // same overclaim this whole change is fixing, pointed the other way.
-        let vocab = gh_label_vocabulary_sync(&repo, None);
-        assert_eq!(vocab.ready, "agent-ready");
-        assert_eq!(vocab.investigate, "agent-investigation");
-    }
-
-    /// A file that does not parse falls back to the built-in rather than
-    /// leaving the repo with no veto at all — the same direction `create_group`
-    /// takes when it drops to the built-in roster, so the UI keeps writing what
-    /// that repo's poller is actually watching.
-    #[test]
-    fn a_broken_workflow_file_falls_back_to_the_builtin_veto() {
-        let dir = repo_with_workflow("this: is not: a valid workflow\n  - at all\n");
-        let repo = dir.path().to_string_lossy().to_string();
-        assert_eq!(hold_label(&repo, None), "agent-hold");
-        assert!(
-            validate_labels(&allowed_labels(&repo, None), &["agent-hold".to_string()]).is_ok()
-        );
-    }
-
-    /// A file that declares an `intake:` block but no `hold:` key inherits the
-    /// built-in — the migration case every other label field already has, and
-    /// the one where an empty-string fallback would produce a veto that matches
-    /// nothing at all.
-    /// **#2663, the whole point.** A group whose pinned `intake.hold` differs
-    /// from its repo's `default` workflow file gets its OWN spelling from all
-    /// three sites, and the repo's file — the decoy — is never read.
-    ///
-    /// The decoy declares a THIRD value (`repo-veto`), not the built-in, so a
-    /// site that had silently stayed repo-scoped fails here rather than passing
-    /// because two of the three answers happened to coincide.
-    #[test]
-    fn a_groups_own_hold_spelling_beats_the_repos_default_workflow_file() {
-        let dir = repo_with_workflow(
-            "version: 1\nblocks:\n  - id: worker\n    kind: worker\n\
-             intake:\n  labels:\n    hold: repo-veto\n",
-        );
-        let repo = dir.path().to_string_lossy().to_string();
-        let rails = group_running_hold("do-not-touch");
-        let group = Some(&rails);
-
-        // 1. the spelling itself, and 2. what the view is TOLD.
-        assert_eq!(hold_label(&repo, group), "do-not-touch");
-        assert_eq!(gh_label_vocabulary_sync(&repo, group).hold, "do-not-touch");
-        // 3. what the write path ACCEPTS.
-        let allowed = allowed_labels(&repo, group);
-        assert!(validate_labels(&allowed, &["do-not-touch".to_string()]).is_ok());
-        assert!(
-            validate_labels(&allowed, &["repo-veto".to_string()]).is_err(),
-            "the repo file's spelling means nothing to THIS group's poller"
-        );
-        assert!(
-            validate_labels(&allowed, &["agent-hold".to_string()]).is_err(),
-            "and neither does the built-in"
-        );
-        // 4. what can be CREATED on a fresh repo.
-        assert!(label_spec_for(&repo, group, "do-not-touch").is_some());
-        assert!(label_spec_for(&repo, group, "repo-veto").is_none());
-
-        // The negative control, on the SAME repo: no group in hand is the
-        // pre-#2663 answer, the file's own spelling, unchanged.
-        assert_eq!(hold_label(&repo, None), "repo-veto");
-        assert_eq!(gh_label_vocabulary_sync(&repo, None).hold, "repo-veto");
-        assert!(label_spec_for(&repo, None, "repo-veto").is_some());
-        assert!(label_spec_for(&repo, None, "do-not-touch").is_none());
-    }
-
-    /// A group on the built-in vocabulary is byte for byte the pre-#2663
-    /// four-label set — the migration control for every group that existed
-    /// before named workflows, which is nearly all of them.
-    #[test]
-    fn a_group_running_the_builtin_vocabulary_is_unchanged() {
-        let repo = "C:/nonexistent-repo-with-no-workflow";
-        let rails = Guardrails::default();
-        assert_eq!(allowed_labels(repo, Some(&rails)), default_allowed());
-        assert_eq!(hold_label(repo, Some(&rails)), "agent-hold");
-    }
-
-    /// **The argv boundary (#2663).** `guardrails.intake.hold` is the one input
-    /// to this file that never met `parse_workflow`: a hand-edited `group.json`
-    /// writes it directly. `gh label create <name>` takes it as a POSITIONAL, so
-    /// a `-`-leading value would be read by cobra as a flag.
-    ///
-    /// `hold_label` re-asks `workflow::usable_intake_label` — the parser's own
-    /// rule — and falls back to the BUILT-IN rather than to the repo's file: the
-    /// group's own answer is authoritative-but-unusable, and quietly substituting
-    /// a different group's-file spelling would be a second wrong answer.
-    #[test]
-    fn a_flag_shaped_hold_from_a_hand_edited_group_json_never_reaches_an_argv() {
-        let dir = repo_with_workflow(
-            "version: 1\nblocks:\n  - id: worker\n    kind: worker\n\
-             intake:\n  labels:\n    hold: repo-veto\n",
-        );
-        let repo = dir.path().to_string_lossy().to_string();
-
-        for evil in ["--force", "-x", "--"] {
-            let rails = group_running_hold(evil);
-            let group = Some(&rails);
-            assert_eq!(
-                hold_label(&repo, group),
-                "agent-hold",
-                "{evil:?} must fall back to the built-in, not to the repo file"
-            );
-            let allowed = allowed_labels(&repo, group);
-            assert!(
-                !allowed.iter().any(|l| l.starts_with('-')),
-                "nothing flag-shaped may enter the allow-list: {allowed:?}"
-            );
-            assert!(
-                validate_labels(&allowed, &[evil.to_string()]).is_err(),
-                "{evil:?} must not validate"
-            );
-            assert!(
-                label_spec_for(&repo, group, evil).is_none(),
-                "{evil:?} must have no create spec"
-            );
-        }
-
-        // Positive control on the loop above: the SAME construction with a
-        // legitimate value does land, so the four assertions are refusing this
-        // value class rather than refusing everything a group can pin.
-        let ok = group_running_hold("do-not-touch");
-        assert_eq!(hold_label(&repo, Some(&ok)), "do-not-touch");
-        assert!(label_spec_for(&repo, Some(&ok), "do-not-touch").is_some());
-    }
-
-    #[test]
-    fn an_intake_block_without_a_hold_key_inherits_the_builtin_veto() {
-        let dir = repo_with_workflow(
-            "version: 1\nblocks:\n  - id: worker\n    kind: worker\n\
-             intake:\n  labels:\n    ready: go-build-it\n",
-        );
-        assert_eq!(hold_label(&dir.path().to_string_lossy(), None), "agent-hold");
     }
 
     #[test]
@@ -1906,7 +1280,7 @@ mod tests {
         // repo-resolved and `label_spec` alone can no longer answer for it.
         let repo = "C:/nonexistent-repo-with-no-workflow";
         for l in default_allowed() {
-            let spec = label_spec_for(repo, None, &l);
+            let spec = label_spec_for(&l);
             assert!(spec.is_some(), "{l} has no create spec");
             let (color, desc) = spec.unwrap();
             assert_eq!(color.len(), 6, "{l} color must be 6 hex digits: {color:?}");
@@ -1926,13 +1300,13 @@ mod tests {
         // enforces: a repo that has never seen the label gets one whose meaning is
         // legible on GitHub without reading the orchestrator contract.
         let red = Some(("b60205", "Held by the human — full-autonomy agents must not start this"));
-        assert_eq!(label_spec_for(repo, None, "agent-hold"), red);
+        assert_eq!(label_spec_for("agent-hold"), red);
         // Non-allow-listed names have no spec (defense in depth vs. arbitrary
         // label creation) — including a would-be hold spelling this repo did not
         // declare, which is what stops `label_spec_for` from being a create
         // permit for any label at all.
-        assert!(label_spec_for(repo, None, "bug").is_none());
-        assert!(label_spec_for(repo, None, "do-not-touch").is_none());
+        assert!(label_spec_for("bug").is_none());
+        assert!(label_spec_for("do-not-touch").is_none());
         assert!(label_spec("agent-hold").is_none(), "the literal is no longer a fixed spec");
     }
 
@@ -2010,7 +1384,7 @@ mod tests {
     /// workflow file. Keeps the flow tests about the FLOW (list, create, error
     /// handling) rather than about label resolution, which its own tests cover.
     fn builtin_spec(name: &str) -> Option<(&'static str, &'static str)> {
-        label_spec_for("C:/nonexistent-repo-with-no-workflow", None, name)
+        label_spec_for(name)
     }
 
     /// argv (joined with spaces for easy matching) and returns Ok(stdout)/Err(stderr).
@@ -2170,40 +1544,11 @@ mod tests {
     }
 
     #[test]
-    fn set_labels_rejects_bad_label_before_spawning() {
-        // Validation happens before any gh spawn, so this fails fast even with
-        // no gh / no repo present — proving the allow-list is the gate.
-        let err = gh_issue_set_labels_sync(
-            "C:/nonexistent".to_string(),
-            None,
-            1,
-            vec!["definitely-not-allowed".to_string()],
-            vec![],
-        )
-        .unwrap_err();
-        assert!(err.contains("label not allowed"), "got: {err}");
-
-        // …and with a GROUP in hand too (#2663): scoping the vocabulary must not
-        // widen it. The group runs its own `hold`, which is admitted; a name
-        // outside the resolved set is refused on that path exactly as on this one.
-        let rails = group_running_hold("do-not-touch");
-        let err = gh_issue_set_labels_sync(
-            "C:/nonexistent".to_string(),
-            Some(&rails),
-            1,
-            vec!["definitely-not-allowed".to_string()],
-            vec![],
-        )
-        .unwrap_err();
-        assert!(err.contains("label not allowed"), "got: {err}");
-    }
-
-    #[test]
     fn set_labels_noop_when_no_deltas() {
         // Empty add+remove is a success no-op (must not spawn an interactive
         // editor), regardless of repo validity.
         assert!(
-            gh_issue_set_labels_sync("C:/nonexistent".to_string(), None, 1, vec![], vec![])
+            gh_issue_set_labels_sync("C:/nonexistent".to_string(), 1, vec![], vec![])
                 .is_ok()
         );
     }
@@ -2214,191 +1559,6 @@ mod tests {
             gh_issue_create_sync("C:/nonexistent".to_string(), "   ".to_string(), "b".to_string())
                 .unwrap_err();
         assert!(err.contains("empty issue title"), "got: {err}");
-    }
-
-    // ----- gh_activity (#608 progress timeline) -----
-
-    // A faithful `gh issue list --state all --json …` blob for the activity
-    // field set: one open issue (closedAt null) and one closed one.
-    const ISSUE_ACTIVITY_FIXTURE: &str = r#"[
-      {"number":608,"title":"Workflow visualization pane","state":"OPEN",
-       "createdAt":"2026-07-31T12:00:00Z","closedAt":null,
-       "updatedAt":"2026-08-01T17:00:00Z",
-       "url":"https://github.com/willem445/orrerix/issues/608"},
-      {"number":590,"title":"A pane cannot take a notice","state":"CLOSED",
-       "createdAt":"2026-07-30T09:00:00Z","closedAt":"2026-08-01T16:30:00Z",
-       "updatedAt":"2026-08-01T16:30:00Z",
-       "url":"https://github.com/willem445/orrerix/issues/590"}
-    ]"#;
-
-    #[test]
-    fn parse_issue_activity_keeps_open_and_closed_instants_apart() {
-        let issues = parse_issue_activity(ISSUE_ACTIVITY_FIXTURE).unwrap();
-        assert_eq!(issues.len(), 2);
-        // An open issue contributes exactly one point (opened) — a null
-        // closedAt must stay absent, never become a bogus close event.
-        assert_eq!(issues[0].number, 608);
-        assert_eq!(issues[0].created_at, "2026-07-31T12:00:00Z");
-        assert_eq!(issues[0].closed_at, None);
-        assert_eq!(issues[0].updated_at, "2026-08-01T17:00:00Z");
-        assert_eq!(issues[0].state, "OPEN");
-        // A closed issue contributes two points at two different instants.
-        assert_eq!(issues[1].created_at, "2026-07-30T09:00:00Z");
-        assert_eq!(issues[1].closed_at.as_deref(), Some("2026-08-01T16:30:00Z"));
-    }
-
-    // `gh pr list --state all --json …`: an open PR, a merged one, and — the
-    // case that matters — one CLOSED WITHOUT MERGING.
-    const PR_ACTIVITY_FIXTURE: &str = r#"[
-      {"number":643,"title":"Slice A","state":"OPEN",
-       "createdAt":"2026-08-01T17:00:00Z","closedAt":null,"mergedAt":null,
-       "updatedAt":"2026-08-01T17:51:30Z",
-       "url":"https://github.com/willem445/orrerix/pull/643","headRefName":"feat/608-viz-slice-a"},
-      {"number":638,"title":"multi-row mask","state":"MERGED",
-       "createdAt":"2026-08-01T15:00:00Z","closedAt":"2026-08-01T17:31:40Z",
-       "mergedAt":"2026-08-01T17:31:40Z","updatedAt":"2026-08-01T17:31:40Z",
-       "url":"https://github.com/willem445/orrerix/pull/638","headRefName":"harden/632"},
-      {"number":639,"title":"abandoned attempt","state":"CLOSED",
-       "createdAt":"2026-08-01T14:00:00Z","closedAt":"2026-08-01T17:00:55Z",
-       "mergedAt":null,"updatedAt":"2026-08-01T17:01:04Z",
-       "url":"https://github.com/willem445/orrerix/pull/639","headRefName":"spike/639"}
-    ]"#;
-
-    #[test]
-    fn parse_pr_activity_never_reads_a_closed_pr_as_merged() {
-        let prs = parse_pr_activity(PR_ACTIVITY_FIXTURE).unwrap();
-        assert_eq!(prs.len(), 3);
-        // Open: neither ending happened yet.
-        assert_eq!(prs[0].closed_at, None);
-        assert_eq!(prs[0].merged_at, None);
-        assert_eq!(prs[0].head_ref, "feat/608-viz-slice-a");
-        // Merged: GitHub closes a PR when it merges it, so BOTH are set — the
-        // timeline must key "merged" off merged_at, and it is present.
-        assert_eq!(prs[1].merged_at.as_deref(), Some("2026-08-01T17:31:40Z"));
-        assert_eq!(prs[1].closed_at.as_deref(), Some("2026-08-01T17:31:40Z"));
-        // Closed unmerged: closed_at set, merged_at absent. Reading state or
-        // closed_at as "merged" would invent a merge that never happened —
-        // this is the whole reason mergedAt is in the pinned field set.
-        assert_eq!(prs[2].closed_at.as_deref(), Some("2026-08-01T17:00:55Z"));
-        assert_eq!(prs[2].merged_at, None);
-    }
-
-    #[test]
-    fn activity_parsers_treat_placeholder_timestamps_as_absent() {
-        // gh has emitted Go's zero time for an unset timestamp instead of null,
-        // and an empty string is equally "not a time". Either would plot as a
-        // real event at year 1 — a merge that never happened, at the far left
-        // of the axis. Both must decode to None.
-        let json = r#"[{"number":1,"title":"t","state":"OPEN",
-           "createdAt":"2026-08-01T10:00:00Z","closedAt":"0001-01-01T00:00:00Z",
-           "mergedAt":"","updatedAt":"2026-08-01T10:00:00Z","url":"u","headRefName":"h"}]"#;
-        let prs = parse_pr_activity(json).unwrap();
-        assert_eq!(prs[0].closed_at, None);
-        assert_eq!(prs[0].merged_at, None);
-    }
-
-    #[test]
-    fn activity_parsers_survive_a_missing_optional_field() {
-        // A gh field rename must cost that one column, not the whole timeline:
-        // an entry with no createdAt/updatedAt still parses, leaving empty
-        // strings the frontend parks as "undatable" rather than plotting.
-        let issues = parse_issue_activity(r#"[{"number":7,"state":"OPEN"}]"#).unwrap();
-        assert_eq!(issues[0].number, 7);
-        assert_eq!(issues[0].created_at, "");
-        assert_eq!(issues[0].closed_at, None);
-    }
-
-    #[test]
-    fn activity_parsers_handle_empty_and_garbage() {
-        assert!(parse_issue_activity("[]").unwrap().is_empty());
-        assert!(parse_pr_activity("[]").unwrap().is_empty());
-        assert!(parse_issue_activity("not json").is_err());
-        assert!(parse_pr_activity("not json").is_err());
-    }
-
-    #[test]
-    fn activity_args_pin_state_all_and_activity_ordering() {
-        // Both pins are load-bearing and neither is gh's default:
-        //  - `--state all`: the default `open` contains no close/merge events,
-        //    so a timeline built on it can only ever show openings.
-        //  - `sort:updated-desc`: gh lists by issue NUMBER descending (newest
-        //    CREATED first). Without this, an old issue closed minutes ago
-        //    falls off the page as soon as `--limit` newer items exist — it
-        //    would silently vanish from the default 12h window.
-        for args in [activity_issue_args(100), activity_pr_args(100)] {
-            let pos = |flag: &str| args.iter().position(|a| a == flag);
-            let value_after = |flag: &str| pos(flag).and_then(|i| args.get(i + 1)).cloned();
-            assert_eq!(value_after("--state").as_deref(), Some("all"), "{args:?}");
-            assert_eq!(
-                value_after("--search").as_deref(),
-                Some("sort:updated-desc"),
-                "{args:?}"
-            );
-            assert_eq!(value_after("--limit").as_deref(), Some("100"), "{args:?}");
-        }
-        // The pinned field sets: the timestamps a time axis plots must be
-        // requested, or every event silently decodes to absent.
-        let json_fields = |args: Vec<String>| {
-            args.iter()
-                .position(|a| a == "--json")
-                .and_then(|i| args.get(i + 1))
-                .expect("--json must carry a field set")
-                .clone()
-        };
-        let issue_fields = json_fields(activity_issue_args(1));
-        for f in ["number", "createdAt", "closedAt", "updatedAt", "url"] {
-            assert!(issue_fields.contains(f), "issue --json missing {f}");
-        }
-        let pr_fields = json_fields(activity_pr_args(1));
-        for f in ["createdAt", "closedAt", "mergedAt", "updatedAt", "headRefName"] {
-            assert!(pr_fields.contains(f), "pr --json missing {f}");
-        }
-        // Subcommands, so the two argv builders can't be swapped unnoticed.
-        assert_eq!(activity_issue_args(1)[0], "issue");
-        assert_eq!(activity_pr_args(1)[0], "pr");
-    }
-
-    #[test]
-    fn assemble_activity_reports_the_cap_it_hit() {
-        // Under the cap: nothing is hidden, so nothing is claimed to be.
-        let short = assemble_activity(vec![], vec![], 2);
-        assert_eq!(short.limit, 2);
-        assert!(!short.issues_truncated);
-        assert!(!short.prs_truncated);
-
-        // A full page means older activity may exist past it. Reporting that is
-        // the whole point — a chart that looks complete when it isn't is the
-        // "no silent caps" failure this repo has been burned by.
-        let issue = |n: u64| GhIssueActivity {
-            number: n,
-            title: String::new(),
-            state: "OPEN".into(),
-            created_at: "2026-08-01T00:00:00Z".into(),
-            closed_at: None,
-            updated_at: "2026-08-01T00:00:00Z".into(),
-            url: String::new(),
-        };
-        let full = assemble_activity(vec![issue(1), issue(2)], vec![], 2);
-        assert!(full.issues_truncated, "a full page must report its boundary");
-        // The two lists are bounded independently — a full issue page says
-        // nothing about the PR page.
-        assert!(!full.prs_truncated);
-        assert_eq!(full.issues.len(), 2);
-    }
-
-    #[test]
-    fn activity_limit_is_the_value_the_frontend_is_told() {
-        // The cap crosses the wire (GhActivity::limit) instead of being
-        // duplicated as a frontend constant, so the coverage note the view
-        // renders can never disagree with the query that produced the data.
-        let args = activity_issue_args(ACTIVITY_LIMIT);
-        let limit_arg = args
-            .iter()
-            .position(|a| a == "--limit")
-            .and_then(|i| args.get(i + 1))
-            .unwrap();
-        assert_eq!(limit_arg, &ACTIVITY_LIMIT.to_string());
-        assert_eq!(assemble_activity(vec![], vec![], ACTIVITY_LIMIT).limit, ACTIVITY_LIMIT);
     }
 
     #[test]
@@ -2437,6 +1597,7 @@ mod tests {
             tauri::async_runtime::block_on(run_blocking(|| Err("boom".to_string())));
         assert_eq!(err.unwrap_err(), "boom");
     }
+
 
     #[test]
     fn every_tauri_command_in_this_module_is_async_and_delegates() {
@@ -2514,7 +1675,6 @@ mod tests {
 
         found.sort();
         let mut expected = vec![
-            "gh_activity",
             "gh_auth_status",
             "gh_issue_comment",
             "gh_issue_create",

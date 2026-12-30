@@ -110,118 +110,6 @@ fn human_input_block_table() {
     );
 }
 
-#[test]
-fn a_stale_human_input_block_releases_the_real_stranded_press() {
-    // The WIRING, not just the decision (#40's twice-bitten lesson): the real
-    // replay function `run_queue_drainer` calls, against a real PtyManager
-    // backed by a fake child, with production `now_ms()` and the shipped
-    // bound. The pane is back-dated rather than slept out — see
-    // `set_user_input_ms_for_test`.
-    //
-    // The scenario is #518's, exactly: a keystroke-shaped stamp landed after
-    // our submit with no human present, the box holds nothing of the human's,
-    // and eleven minutes have passed with no new evidence. Before this fix the
-    // press declined here forever and the prompt sat unsubmitted behind a
-    // badge.
-    let pm = PtyManager::default();
-    let pty = 518_10u32;
-    let captured = pm.register_fake_for_test(pty, STRANDED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    // Our submit is twelve minutes ago; the phantom stamp landed a minute
-    // after it, and nothing has touched the pane since. `last > submit` (the
-    // latch is SET) and `now - last >= bound` (it has gone stale).
-    let stamp = now_ms() - (HUMAN_INPUT_BLOCK_BOUND_MS + 60_000);
-    record_stranded_outcome_at_for_test(&last_delivery, pty, "orrerix".to_string(), stamp - 60_000, None);
-    pm.set_user_input_ms_for_test(pty, stamp);
-    assert_eq!(
-        pm.input_pending(pty),
-        Some(false),
-        "precondition: nothing of the human's is in the box — the bound may only release on this"
-    );
-
-    let action = drain_stranded_submit(&pm, &last_delivery, "orrerix".to_string(), pty, b"\r", Vec::new());
-
-    assert_eq!(
-        action,
-        StrandedMarkerAction::Press,
-        "stale evidence plus an empty box must release the press — without the bound this \
-         declines forever and the prompt stays unsubmitted (#518's live symptom). #813 must \
-         NOT retire this one: a `BoundedOut` stamp may be a phantom auto-reply, so our text \
-         may really still be sitting in that box"
-    );
-    assert_eq!(&*captured.lock().unwrap(), b"\r", "exactly one submit, nothing else");
-}
-
-#[test]
-fn a_fresh_human_keystroke_still_blocks_the_real_stranded_press() {
-    // The red-line companion: same path, same fake pane, but the keystroke is
-    // real and recent. #510's rule is untouched — loomux does not press Enter
-    // over content a human may be mid-way through.
-    let pm = PtyManager::default();
-    let pty = 518_11u32;
-    let captured = pm.register_fake_for_test(pty, STRANDED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    // Our submit is five seconds ago, not `now`: `tier1_trusted` is `<=`, so a
-    // ledger stamped in the same millisecond as the keystroke below would read
-    // as "no human input since our submit" and this test would pass for the
-    // wrong reason (it did, on the first run — the press fired because the two
-    // timestamps tied, not because the guard let it through).
-    record_stranded_outcome_at_for_test(&last_delivery, pty, "orrerix".to_string(), now_ms() - 5_000, None);
-
-    // A genuine keystroke, through the real signal path: a real key event
-    // (`human_origin: true`) carrying real content.
-    pm.note_user_input(pty, "wait, hold on", true);
-    assert!(
-        pm.last_user_input_ms(pty).unwrap_or(0) > now_ms() - 5_000,
-        "precondition: the keystroke lands strictly after the delivery's own submit"
-    );
-
-    let action = drain_stranded_submit(&pm, &last_delivery, "orrerix".to_string(), pty, b"\r", Vec::new());
-
-    assert_eq!(
-        action,
-        StrandedMarkerAction::Retry(queue::EnqueueReason::BoxOccupied),
-        "a live human keystroke that left CHARACTERS in the box must still block the press"
-    );
-    assert!(captured.lock().unwrap().is_empty(), "no bytes may reach a pane a human is typing in");
-}
-
-#[test]
-fn a_stale_block_with_human_text_still_in_the_box_never_releases_the_press() {
-    // The wired form of the precedence property: the timestamp is as stale as
-    // the pure test's, but this pane's occupancy counter says the human's
-    // characters are still there. The press must still decline. This is the
-    // test that fails if anyone "simplifies" the bound into a plain timeout.
-    let pm = PtyManager::default();
-    let pty = 518_12u32;
-    let captured = pm.register_fake_for_test(pty, STRANDED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    record_stranded_outcome_at_for_test(
-        &last_delivery,
-        pty,
-        "orrerix".to_string(),
-        now_ms() - (HUMAN_INPUT_BLOCK_BOUND_MS + 120_000),
-        None,
-    );
-
-    // Human types a line and leaves it sitting; then time passes. The
-    // back-date happens AFTER the write, since the write stamps `now`.
-    pm.note_user_input(pty, "half a thought", true);
-    assert_eq!(pm.input_pending(pty), Some(true), "precondition: their line is in the box");
-    let stamp = now_ms() - (HUMAN_INPUT_BLOCK_BOUND_MS + 60_000);
-    pm.set_user_input_ms_for_test(pty, stamp);
-
-    let action = drain_stranded_submit(&pm, &last_delivery, "orrerix".to_string(), pty, b"\r", Vec::new());
-
-    assert_eq!(
-        action,
-        StrandedMarkerAction::Retry(queue::EnqueueReason::BoxOccupied),
-        "an empty box is what licenses the bound — with the human's line still there, \
-         staleness must buy nothing at all"
-    );
-    assert!(captured.lock().unwrap().is_empty());
-}
-
 // ---------- #813: a marker is a repair, not a payload ----------
 //
 // The live incident, in the human's own sequence: a workstation lock left a
@@ -310,37 +198,6 @@ fn text_gone_with_nobody_at_the_keyboard_retires_under_its_own_name() {
     );
     assert!(!StrandedRetireReason::TextGone.resolves_the_pane());
     assert!(!StrandedRetireReason::NothingStranded.resolves_the_pane());
-}
-
-#[test]
-fn a_marker_never_retires_while_our_text_is_still_in_the_box() {
-    // The #111 collision guard, and the reason the retirement is keyed on the
-    // TEXT. `input_pending` is false here — no HUMAN characters are outstanding
-    // — and the first cut of this fix retired on exactly that. But our own
-    // prompt is still sitting in the box (`Holds`), and `deliver_now` does not
-    // abort when `flush_stranded_text` declines, so the next queue entry would
-    // paste on top of it and submit both prompts merged as one.
-    //
-    // Every combination that could tempt a retirement must keep holding.
-    for block in [HumanInputBlock::None, HumanInputBlock::Blocked, HumanInputBlock::BoundedOut] {
-        for stamped in [false, true] {
-            let action = stranded_marker_action(
-                Some(false), Some(BoxReading::Holds), stamped, block, false, || false,
-            );
-            assert!(
-                !matches!(action, StrandedMarkerAction::Retire(_)),
-                "a `Holds` reading must never retire (block={block:?} stamped={stamped}), got {action:?}"
-            );
-        }
-    }
-    // And specifically: the exact shape the first cut retired on.
-    assert_eq!(
-        stranded_marker_action(
-            Some(false), Some(BoxReading::Holds), true,
-            HumanInputBlock::Blocked, false, || false,
-        ),
-        StrandedMarkerAction::Retry(queue::EnqueueReason::BoxOccupied)
-    );
 }
 
 #[test]
@@ -481,96 +338,6 @@ fn the_question_gate_is_not_sampled_by_a_decision_that_does_not_need_it() {
     );
 }
 
-#[test]
-fn a_human_pressing_enter_in_the_pane_retires_the_queued_marker() {
-    // The WIRED form of the incident, through `drain_stranded_submit` — the
-    // function `run_queue_drainer` actually calls — against a real `PtyManager`
-    // with a fake child. A pure test cannot see this: the defect turns on the
-    // human's Enter feeding BOTH halves of the old gate in one write (it stamps
-    // `user_input_ms` AND zeroes `input_box_len`), and on the pane's tail no
-    // longer holding our text, and only the real `PtyManager` produces both.
-    let pm = PtyManager::default();
-    let pty = 8131u32;
-    // The pane AFTER the human submitted our prompt: the box no longer holds it.
-    let captured = pm.register_fake_for_test(pty, CLEARED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    // The ledger a stranded delivery leaves — unconfirmed, carrying the text it
-    // left in the box — dated a minute back. `tier1_trusted` compares with `<=`,
-    // so a record and a keystroke stamped in the same millisecond would read as
-    // "no human has typed since our submit": a fact about the test's clock, not
-    // the pane.
-    record_stranded_outcome_at_for_test(
-        &last_delivery,
-        pty,
-        "orrerix".to_string(),
-        now_ms() - 60_000,
-        Some(STRANDED_PROMPT.to_string()),
-    );
-
-    // The human rescues the pane by hand: click in, press Enter. `\r` with
-    // nothing after it classifies `Submit`, which stamps the keystroke clock and
-    // empties the occupancy counter in the same write.
-    pm.note_user_input(pty, "\r", true);
-    assert_eq!(pm.input_pending(pty), Some(false), "precondition: their Enter emptied the box");
-    assert!(
-        pm.last_user_input_ms(pty).unwrap_or(0) > now_ms() - 5_000,
-        "precondition: the keystroke lands strictly after the strand, so the block reads Blocked"
-    );
-
-    let action =
-        drain_stranded_submit(&pm, &last_delivery, "orrerix".to_string(), pty, b"\r", Vec::new());
-
-    assert_eq!(
-        action,
-        StrandedMarkerAction::Retire(StrandedRetireReason::HumanResolved),
-        "the human already pressed the Enter this marker exists to press — it must leave the \
-         queue instead of pinning every steering prompt behind it (#813)"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "and it must retire WITHOUT writing: a second Enter into a box a human just cleared is \
-         the stray blind press this guard exists to prevent, got {:?}",
-        captured.lock().unwrap()
-    );
-}
-
-#[test]
-fn the_wired_marker_holds_while_the_pane_still_shows_our_stranded_text() {
-    // The B4 regression, wired: the SAME keystroke evidence as the test above —
-    // a human Enter, occupancy back to zero — but the pane's tail still shows our
-    // prompt sitting in the box. `input_pending` cannot see our own text (it
-    // counts only what the human typed), so the first cut of this fix retired
-    // here, and the next queue entry would then paste on top of a prompt still
-    // waiting to be submitted and send both as one.
-    let pm = PtyManager::default();
-    let pty = 8132u32;
-    let captured = pm.register_fake_for_test(pty, STRANDED_TAIL.as_bytes());
-    let last_delivery: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-    record_stranded_outcome_at_for_test(
-        &last_delivery,
-        pty,
-        "orrerix".to_string(),
-        now_ms() - 60_000,
-        // STRANDED_TAIL's own prompt line, so the box reading is `Holds`.
-        Some(STRANDED_PROMPT.to_string()),
-    );
-    pm.note_user_input(pty, "\r", true);
-    assert_eq!(pm.input_pending(pty), Some(false), "precondition: no HUMAN characters outstanding");
-
-    let action =
-        drain_stranded_submit(&pm, &last_delivery, "orrerix".to_string(), pty, b"\r", Vec::new());
-
-    assert!(
-        !matches!(action, StrandedMarkerAction::Retire(_)),
-        "our prompt is still in that box — retiring here hands the next queue entry a merge \
-         collision (#81/#84/#111), got {action:?}"
-    );
-    assert!(
-        captured.lock().unwrap().is_empty(),
-        "and #518 still holds the press while the keystroke is fresh, got {:?}",
-        captured.lock().unwrap()
-    );
-}
 #[test]
 fn a_bounded_out_block_lets_the_stranded_decision_reach_self_heal() {
     // The ACTION half of the bound (the brief's "downgrades to
@@ -888,65 +655,6 @@ fn a_pane_whose_agent_kept_working_is_busy_not_unconfirmed() {
 }
 
 #[test]
-fn an_eaten_paste_is_routed_to_the_recovery_not_past_it() {
-    // The regression that the whole suite missed for two releases. #585 was
-    // not a wrong decision — it was a correct one that a `return` preempted,
-    // and no test could see it because the precedence lived only as control
-    // flow. `failed_arm_route` makes it a value, so the ordering is readable.
-    //
-    // The property: an eaten paste must ESCALATE (notice + badge + the
-    // kickoff recovery below it), never stop quietly. Before #585 this cell
-    // stopped, which is why `kickoff_recovery_action` produced zero rows —
-    // fired or declined — across the entire recorded audit history.
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::NotHolding, false, false, false, false)),
-        FailedArmRoute::Escalate { eaten: true },
-        "an eaten paste must reach the notice, the badge and the kickoff recovery — \
-         stopping here is exactly the defect #585 fixed"
-    );
-
-    // And the other side of the same precedence: a pane that ran a turn still
-    // stops, so this does not become "escalate on everything" (which would
-    // re-open #522's flood rather than fix #585).
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::NotHolding, false, true, false, false)),
-        FailedArmRoute::QuietStop,
-        "a pane that demonstrably ran a turn is still not a strand"
-    );
-
-    // A genuine strand (our text visibly still in the box) escalates too, but
-    // as the STUCK case — the wording the orchestrator acts on differs, and
-    // routing an eaten delivery through the stuck wording is what sent it
-    // hunting for text that was not there.
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::Holds, false, false, false, false)),
-        FailedArmRoute::Escalate { eaten: false }
-    );
-    // #559's honest-uncertainty arm keeps escalating, unchanged.
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::Unverifiable, false, false, false, false)),
-        FailedArmRoute::Escalate { eaten: false }
-    );
-
-    // End-to-end, with the routing decision REAL rather than assumed: given
-    // the eaten-paste pane readings, the arm escalates AND the recovery it
-    // reaches re-delivers. This is the composition #517's own test asserted by
-    // hand — now with its first step taken from the shipped precedence.
-    let route = failed_arm_route(unconfirmed_disposition(BoxReading::NotHolding, false, false, false, false));
-    assert!(matches!(route, FailedArmRoute::Escalate { .. }), "the arm must not stop");
-    assert_eq!(
-        kickoff_recovery_action(
-            Delivery::FreshKickoff.recovers_lost_kickoff(),
-            true, false, false,
-            0, // the pane produced nothing since our submit — no turn started
-            KICKOFF_TURN_EVIDENCE_BYTES, true, 0, KICKOFF_REDELIVERY_MAX,
-        ),
-        KickoffRecovery::Redeliver,
-        "and the recovery the escalation reaches must actually re-deliver the lost brief"
-    );
-}
-
-#[test]
 fn activity_never_outranks_evidence_that_points_the_other_way() {
     // The half that must NOT be softened, one arm at a time. Liveness is
     // evidence about the AGENT; it is never evidence about the BOX, so it can
@@ -1009,86 +717,6 @@ fn the_eaten_notice_says_the_text_is_gone_rather_than_stuck() {
 }
 
 #[test]
-fn an_eaten_delivery_notifies_with_the_eaten_wording_and_records_which_it_was() {
-    // The wiring, at the seam that actually sends it. The suppression rules
-    // are unchanged for both wordings (an eaten delivery is not a different
-    // KIND of event to the orchestrator-loop gate), so only the text and the
-    // audit's `eaten` discriminator differ.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    reg.spawn_agent(&g.id, Role::Orchestrator, "orch", "", false, None).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-
-    reg.notify_unconfirmed_delivery(&g.id, &w.id, false, false, true, 5501);
-
-    let notices = reg
-        .audit_log(&g.id)
-        .into_iter()
-        .filter(|e| e.action == "delivery-unconfirmed-notice")
-        .collect::<Vec<_>>();
-    assert_eq!(notices.len(), 1, "an eaten delivery notifies exactly once");
-    assert_eq!(
-        notices[0].detail["eaten"], true,
-        "the audit must record WHICH kind this was — \"how often is a delivery actually eaten?\" \
-         is the question #585 turned on and the pre-#585 log could not answer it"
-    );
-
-    // And the discriminator actually discriminates: an ordinary unconfirmed
-    // delivery on the same seam must still record `eaten: false`. Without this
-    // half, a hard-coded `true` would pass the assertion above.
-    let w2 = reg.spawn_agent(&g.id, Role::Worker, "w2", "t", false, None).unwrap();
-    reg.notify_unconfirmed_delivery(&g.id, &w2.id, false, false, false, 5502);
-    let stuck = reg
-        .audit_log(&g.id)
-        .into_iter()
-        .filter(|e| e.action == "delivery-unconfirmed-notice" && e.detail["to"] == w2.id)
-        .collect::<Vec<_>>();
-    assert_eq!(stuck.len(), 1);
-    assert_eq!(
-        stuck[0].detail["eaten"], false,
-        "a merely-unconfirmed delivery must stay distinguishable from an eaten one"
-    );
-}
-
-#[test]
-fn activity_can_never_silence_an_eaten_delivery() {
-    // The hazard of merging #585 and #539, pinned directly. Both split the
-    // `NotHolding` row, and a mechanical resolution that kept #539's
-    // `IdleAuditOnly` arm would have re-deaded the kickoff recovery #585 had
-    // just un-deaded — from a different input, so #585's own tests would all
-    // still pass.
-    //
-    // The reason activity must not reach these two arms is not conservatism:
-    // an MCP call is a sign the AGENT is alive, never a sign it acted on OUR
-    // delivery. An agent whose paste was eaten still calls loomux — every
-    // role's instructions end with "if you have no task yet, report progress
-    // and wait" — so under evidence-OR the report proving the brief was lost
-    // would be the thing that silenced the alarm about losing it.
-    for acted in [false, true] {
-        for kickoff in [false, true] {
-            assert_eq!(
-                unconfirmed_disposition(BoxReading::NotHolding, false, false, acted, kickoff),
-                UnconfirmedDisposition::EatenNotify,
-                "no turn ran and the box lost our text: the delivery was EATEN, and neither an \
-                 activity stamp ({acted}) nor the kickoff flag ({kickoff}) may downgrade that"
-            );
-            assert_eq!(
-                unconfirmed_disposition(BoxReading::NotHolding, false, true, acted, kickoff),
-                UnconfirmedDisposition::IdleAuditOnly,
-                "and with a turn behind it, #585 owns the silence — activity changes nothing here"
-            );
-        }
-    }
-    // The eaten arm keeps escalating all the way through the route, so the
-    // recovery below it stays reachable (#585's whole point).
-    assert_eq!(
-        failed_arm_route(unconfirmed_disposition(BoxReading::NotHolding, false, false, true, false)),
-        FailedArmRoute::Escalate { eaten: true },
-        "an active agent must not turn a lost delivery into a quiet stop"
-    );
-}
-
-#[test]
 fn activity_alone_is_not_enough_a_turn_must_also_have_run() {
     // The second restriction the merge adds: inside the one cell activity DOES
     // govern, it must be accompanied by turn evidence. Two independent
@@ -1111,29 +739,6 @@ fn activity_alone_is_not_enough_a_turn_must_also_have_run() {
         failed_arm_route(UnconfirmedDisposition::ActiveAuditOnly),
         FailedArmRoute::QuietStop,
         "ActiveAuditOnly is silent for the same reason IdleAuditOnly is"
-    );
-}
-
-#[test]
-fn a_recoverable_kickoff_is_never_silenced_by_the_agents_own_idle_report() {
-    // The one case where an activity stamp is evidence of nothing. #517's
-    // lost-kickoff re-delivery is reached through the notify path, and an
-    // agent whose brief never arrived is precisely the agent that calls a
-    // loomux tool anyway — every role's instructions end with "if you have no
-    // task yet, report progress and wait". So on a fresh spawn's kickoff, a
-    // stamp is as consistent with "the brief was eaten and the agent announced
-    // itself idle" as with "the brief landed".
-    assert_eq!(
-        unconfirmed_disposition(BoxReading::NotHolding, true, true, true, true),
-        UnconfirmedDisposition::Notify,
-        "a recoverable kickoff must reach #517's recovery — the agent reporting itself idle is \
-         the SYMPTOM of the lost brief, and must not be read as proof it arrived"
-    );
-    // Without the kickoff, the identical inputs suppress — so this test is
-    // pinning the veto, not a coincidence of the other three inputs.
-    assert_eq!(
-        unconfirmed_disposition(BoxReading::NotHolding, true, true, true, false),
-        UnconfirmedDisposition::ActiveAuditOnly
     );
 }
 
@@ -1315,33 +920,6 @@ fn an_unverifiable_badge_defers_to_an_in_flight_redelivery() {
         stranded_reword(StrandedBlocker::Unverifiable, false),
         Some(StrandedBlocker::Unverifiable),
         "with nothing in flight the human must still be told"
-    );
-}
-
-#[test]
-fn an_oversized_stranded_batch_reaches_the_badge_and_the_audit() {
-    // The wiring, not just the decision: the same `actuate_stranded` seam
-    // #496/#517 use must carry this state through to a raised badge and an
-    // audit record. Before #559 this delivery returned at `IdleAuditOnly` and
-    // none of it happened.
-    let (reg, _d) = test_registry();
-    let g = reg.create_group("C:/tmp/repo", rails()).unwrap();
-    let w = reg.spawn_agent(&g.id, Role::Worker, "w", "t", false, None).unwrap();
-    let pty = 5591u32;
-
-    let action =
-        stranded_selfheal_action(true, false, false, BoxReading::Unverifiable, 0, STRANDED_SELFHEAL_MAX_HEALS);
-    let healed = reg.actuate_stranded(&g.id, &w.id, "orrerix", pty, action);
-
-    assert!(!healed, "an unreadable box must never produce a blind submit");
-    assert_eq!(reg.queue_depth(pty), 0, "nothing queued for a pane loomux cannot account for");
-    let note = reg
-        .stranded_note(&w.id)
-        .expect("an oversized stranded batch must raise the badge, not go silent");
-    assert_eq!(note.blocker, Some(StrandedBlocker::Unverifiable));
-    assert!(
-        reg.audit_log(&g.id).iter().any(|e| e.action == "stranded-attention"),
-        "the badge must be audited too — the record is how a wedge is reconstructed later"
     );
 }
 

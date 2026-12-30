@@ -208,14 +208,12 @@ const ROOTS: &[(&str, bool)] = &[
     ("src/orchestration/mod.rs", false),
     ("src/orchestration/commands/mod.rs", false),
     ("src/orchestration/commands/attention.rs", true),
-    ("src/orchestration/commands/autonomy.rs", true),
     ("src/orchestration/commands/channels.rs", true),
     ("src/orchestration/commands/guardrails.rs", true),
     ("src/orchestration/commands/humanside.rs", true),
     ("src/orchestration/commands/launch.rs", true),
     ("src/orchestration/commands/mergegate.rs", true),
     ("src/orchestration/commands/panes.rs", true),
-    ("src/orchestration/commands/quick.rs", true),
     ("src/orchestration/commands/tasks.rs", true),
     ("src/gh.rs", true),
 ];
@@ -304,7 +302,7 @@ fn every_sync_orchestration_command_is_frame_mandatory_or_cannot_lock() {
     // across the roots, because `gh.rs`'s contribution is legitimately zero —
     // see `registry_command_files` for what keeps that zero honest.
     assert!(
-        total >= 8,
+        total >= 5,
         "the scan found only {total} synchronous commands across {} file(s) — it has gone \
          blind to the class it guards",
         files.len()

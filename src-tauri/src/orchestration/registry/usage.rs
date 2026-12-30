@@ -8,14 +8,6 @@
 use super::*;
 
 impl OrchRegistry {
-    /// The group's lifetime usage-token total (live + historical snapshots), the
-    /// figure the autonomy budget meters against. Reuses the `group_usage`
-    /// computation so the live-agent refresh and the exact-token summing live
-    /// in one place.
-    pub(in crate::orchestration) fn group_token_total(&self, group: &GroupId) -> u64 {
-        self.group_token_total_within(group, Duration::ZERO)
-    }
-
     /// [`Self::group_token_total`], sharing the polled usage memo when
     /// `max_age` allows (#743 S4b). The panel read passes
     /// [`USAGE_POLL_MAX_AGE`] so `orch_autonomy` stops re-running the whole
@@ -37,30 +29,6 @@ impl OrchRegistry {
         entry.session_id.clone().unwrap_or_else(|| format!("agent:{}", entry.id))
     }
 
-    /// The cache lifetime the usage tick last DETECTED for the row stored under
-    /// `key` (`UsageSnapshot::detected_cache_ttl_minutes`, #3831), for the
-    /// orchestrator's idle-compact backstop — the second caller of
-    /// `cacheage::resolve_ttl`, which must read the same middle rung the usage
-    /// row does or a pane's chip and its nudge would run on two TTLs.
-    ///
-    /// Read from the store already in memory, never from the disk: the backstop
-    /// runs on the compact-nudge loop, and a file read there to refine a
-    /// threshold would be the second poll `docs/design/cache-age.md` rules out.
-    /// A group whose store is not loaded answers `None`, and the ladder falls
-    /// to the CLI's conservative default. In the running app the usage tick
-    /// keeps every live group's store loaded, so that is the first seconds
-    /// after start and nothing else.
-    pub(in crate::orchestration) fn stored_detected_cache_ttl(&self, group: &GroupId, key: &str) -> Option<u32> {
-        self.usage_lock
-            .lock_safe()
-            .by_group
-            .get(group)?
-            .rows
-            .iter()
-            .find(|r| r.key == key)
-            .and_then(|r| r.detected_cache_ttl_minutes)
-    }
-
     /// Compute an agent's current usage from the best available source, in
     /// preference order: the CLI's own session record (token counts — exact,
     /// and readable even after the pane is gone) → a last-resort parse of the
@@ -80,10 +48,6 @@ impl OrchRegistry {
             name: entry.name.clone(),
             role: role.to_string(),
             source: "none".to_string(),
-            // Set HERE, in the initializer, and not on each arm's way out:
-            // this function has an early `return snap` per source, so a
-            // per-arm assignment is a field the next arm forgets (#2011).
-            block: entry.block.clone(),
             cli: cli.to_string(),
             input_tokens: 0,
             output_tokens: 0,
@@ -676,26 +640,6 @@ impl OrchRegistry {
         self.invalidate_usage_memo(group);
     }
 
-    /// Drop the group's in-memory usage rows (#3677). The files are untouched,
-    /// and the next read of the group loads them again.
-    ///
-    /// `end_group`'s call is what keeps the map from holding the rows of every
-    /// group this process has ever torn down; a group that is only ever READ
-    /// (a strip-leased one from an earlier session) keeps its entry for the
-    /// process's life, which is one copy of a file that read path used to
-    /// parse every second.
-    pub(in crate::orchestration) fn forget_usage_store(&self, group: &GroupId) {
-        self.usage_lock.lock_safe().by_group.remove(group);
-    }
-
-    /// Make every usage store write fail, so the failed-write path can be
-    /// pinned without a filesystem trick that only works on one platform.
-    /// Test-only seam (see `UsageStores::fail_writes`).
-    #[doc(hidden)]
-    pub fn set_usage_write_fault(&self, on: bool) {
-        self.usage_lock.lock_safe().fail_writes = on;
-    }
-
     /// Drop the group's memoised usage value (#743 S4b).
     ///
     /// Removes the map entry rather than clearing the cell, and so takes only
@@ -710,355 +654,6 @@ impl OrchRegistry {
         self.series_bucket_override
             .lock_safe()
             .unwrap_or(usageseries::SERIES_BUCKET_MS)
-    }
-
-    /// Shorten the series bucket so a test can drive real usage ticks without
-    /// sleeping five minutes. Test-only seam (see `series_bucket_override`).
-    #[doc(hidden)]
-    pub fn set_series_bucket_ms(&self, ms: u64) {
-        *self.series_bucket_override.lock_safe() = Some(ms);
-    }
-
-    /// The revisit ceiling in force, honouring the test seam.
-    fn series_revisit_bytes(&self) -> u64 {
-        self.series_revisit_override.lock_safe().unwrap_or(SERIES_REVISIT_BYTES)
-    }
-
-    /// Lower the series revisit ceiling so the oversize REPORT can be pinned
-    /// without a 32 MB fixture. Test-only seam (see `series_revisit_override`).
-    #[doc(hidden)]
-    pub fn set_series_revisit_bytes(&self, bytes: u64) {
-        *self.series_revisit_override.lock_safe() = Some(bytes);
-    }
-
-    /// Sample this tick's usage into `<group>/usage-series.jsonl` (#2011 slice
-    /// B) — the time plot's only source.
-    ///
-    /// # Which thread this is, and what actually makes it safe
-    ///
-    /// **Not "the view publisher thread".** `compute_group_usage` has one
-    /// caller — [`Self::group_usage_memoed`] — and three ways in: the polled
-    /// view publisher's tick, a `run_blocking` pool thread (`orch_group_usage`,
-    /// `orch_autonomy`), and an MCP `group_usage` request, which gets a fresh
-    /// `std::thread::spawn` per request and asks with `Duration::ZERO`, so it
-    /// never serves the memo and always recomputes — and therefore always
-    /// samples. An agent calling that tool is a writer to this file.
-    ///
-    /// What holds is the property that was wanted, stated the checkable way:
-    ///
-    /// - **Never the GUI thread.** All three are off it; nothing reachable from
-    ///   a synchronous `#[tauri::command]` gets here (CLAUDE.md constraint 10).
-    /// - **One writer at a time, per group.** `group_usage_memoed` holds that
-    ///   group's memo cell *across* `compute_group_usage`, so two ticks for one
-    ///   group serialize rather than race. That is mutual exclusion, not thread
-    ///   identity, and it is what the "one writer" claim on
-    ///   [`USAGE_SERIES_FILE`] means.
-    ///
-    /// Called once per tick from [`Self::compute_group_usage`], **after** the
-    /// merge, on the snapshots that tick already computed. The counters are
-    /// not re-read; a separate bounded context-signal read, scoped to this
-    /// group's running agents, supplies effort. `live_keys` is what
-    /// keeps a dead agent's frozen snapshot out — its counters cannot move, so
-    /// a row for it would be a duplicate of the last row it wrote while alive,
-    /// once per app restart forever.
-    ///
-    /// Two kinds of row, on the same tick:
-    ///
-    /// - a **sample** per key the bucket has elapsed for AND whose counters
-    ///   moved ([`usageseries::should_sample`]);
-    /// - a **mark** when the repo's tuning fingerprint differs from the last
-    ///   one this process wrote, checked at most once per bucket.
-    ///
-    /// **Nothing here fails the tick.** A write error is one missing row in a
-    /// cumulative series, which costs resolution and never correctness; a usage
-    /// panel that stops painting because a chart file could not be appended to
-    /// would be strictly worse. The sampler state is updated only on a
-    /// SUCCESSFUL append, so a failed write is retried on the next tick rather
-    /// than starting a silent five-minute hole.
-    fn series_sample(
-        &self,
-        group: &GroupId,
-        snaps: &[Arc<UsageSnapshot>],
-        live_keys: &HashSet<String>,
-        context_signals: &HashMap<String, crate::usage::CompactionSignal>,
-    ) {
-        let bucket = self.series_bucket_ms();
-        let dir = self.group_dir(group);
-        let now = now_ms();
-
-        // Decide under the lock; append outside it. The lock guards a decision
-        // table, and holding it across file I/O is how a per-second tick comes
-        // to serialise on a disk.
-        let mut to_write: Vec<usageseries::SeriesRow> = Vec::new();
-        {
-            let mut states = self.series_state.lock_safe();
-            let state = states.entry(group.clone()).or_default();
-            for s in snaps {
-                if !live_keys.contains(&s.key) {
-                    continue;
-                }
-                let sample = usageseries::Sample {
-                    ts_ms: now,
-                    key: s.key.clone(),
-                    agent: s.agent_id.clone(),
-                    block: s.block.clone(),
-                    cli: s.cli.clone(),
-                    role: s.role.clone(),
-                    input: s.input_tokens,
-                    output: s.output_tokens,
-                    cache_w: s.cache_creation_tokens,
-                    cache_r: s.cache_read_tokens,
-                    cost_usd: s.cost_usd,
-                    estimated: s.estimated,
-                    source: s.source.clone(),
-                    // The CURRENT model, not `s.model`: on claude that is a pricing
-                    // pick that lags a switch (or never follows it), and the chart
-                    // splits spend and marks switches off this field (#3415).
-                    // `s` is the MERGED row, so a live key whose fresh read came
-                    // back empty is sampled off its persisted row — which, if it
-                    // predates `current_model`, carries only `model`. Falling back
-                    // to it keeps that row's sample from reading as a switch to
-                    // "unknown model" and back; on every CLI but claude the two
-                    // fields are equal anyway.
-                    model: s.current_model.clone().or_else(|| s.model.clone()),
-                    effort: context_signals
-                        .get(&s.agent_id)
-                        .and_then(|signal| signal.observed_effort().map(str::to_owned)),
-                };
-                if usageseries::should_sample(state.last.get(&s.key), &sample, bucket) {
-                    to_write.push(usageseries::SeriesRow::Sample(sample));
-                }
-            }
-        }
-
-        for row in &to_write {
-            if append_series_line(&dir, row).is_ok() {
-                if let usageseries::SeriesRow::Sample(s) = row {
-                    let mut states = self.series_state.lock_safe();
-                    states.entry(group.clone()).or_default().last.insert(s.key.clone(), s.clone());
-                }
-            }
-        }
-
-        self.series_mark(group, &dir, now, bucket);
-    }
-
-    /// Write a `mark` row when the repo's tuning fingerprint has changed.
-    ///
-    /// The walk is bounded (`tuningfp`'s caps) but not free, so it runs at most
-    /// once per bucket — which is also the finest resolution a mark is worth to
-    /// a plot bucketed at five minutes. It runs on this tick's thread, whichever
-    /// of the three that is, and never on the GUI thread — see
-    /// [`Self::series_sample`], which names them and says what serializes them.
-    /// The one worth noticing here is the MCP `group_usage` tool: an agent
-    /// calling it walks its own repo on an MCP request thread.
-    fn series_mark(&self, group: &GroupId, dir: &Path, now: u64, bucket: u64) {
-        {
-            let mut states = self.series_state.lock_safe();
-            let state = states.entry(group.clone()).or_default();
-            if state.fp_checked_ms != 0 && now.saturating_sub(state.fp_checked_ms) < bucket {
-                return;
-            }
-            state.fp_checked_ms = now;
-        }
-        let Some(info) = self.group(group) else { return };
-        let fp = tuningfp::fingerprint(Path::new(&info.repo));
-
-        let prev = { self.series_state.lock_safe().get(group).and_then(|s| s.fp.clone()) };
-        let prev = match prev {
-            Some(p) => p,
-            None => {
-                // First look of this process's life for this group. Seed the
-                // baseline rather than writing a mark: every restart would
-                // otherwise stamp a "everything changed" vertical onto a plot
-                // where nothing had.
-                self.series_state
-                    .lock_safe()
-                    .entry(group.clone())
-                    .or_default()
-                    .fp = Some(fp.components);
-                return;
-            }
-        };
-        let changed = usageseries::fp_changed(&prev, &fp.components);
-        if changed.is_empty() {
-            return;
-        }
-        let row = usageseries::SeriesRow::Mark(usageseries::Mark {
-            ts_ms: now,
-            changed,
-            fp: fp.components.clone(),
-            prev,
-            fp_partial: fp.partial,
-        });
-        if append_series_line(dir, &row).is_ok() {
-            self.series_state.lock_safe().entry(group.clone()).or_default().fp =
-                Some(fp.components);
-        }
-    }
-
-    /// Read a group's usage series for the time plot (#2011 slice B), from
-    /// `since_ms` forward.
-    ///
-    /// A read taking no lock on the file: it has one appender writing whole
-    /// lines, so a reader racing it sees at most a torn final line, which
-    /// [`usageseries::try_parse_series_lines_counted`] skips and COUNTS — the count
-    /// travels on the payload as `skipped` rather than silently shortening the
-    /// chart.
-    ///
-    /// `since_ms` filters, it does not seek: the file is read whole. That is
-    /// the honest shape while the writer is append-only and unrotated, and the
-    /// panel polls at 30 s rather than at the 1 s tiers, so this is not on a
-    /// hot path (`docs/design/polled-views.md`).
-    ///
-    /// **The residual that shape leaves is BOUNDED rather than open-ended**
-    /// (#2941 review). A file nothing rotates grows with the calendar, so
-    /// "cheap" has a size at which it stops being true, and a residual with no
-    /// number in it is one nobody can tell has been reached. That number is
-    /// [`SERIES_REVISIT_BYTES`]: past it the payload carries `oversize: true`
-    /// and `bytes`, which is a REPORT and not a refusal — the read still
-    /// returns every row, because a chart that silently truncates its own
-    /// history is worse than a slow one. It is the trigger for the work this
-    /// slice deliberately does not do: seek to `since_ms` instead of filtering,
-    /// or compact the file. `an_oversize_series_is_reported_not_truncated`
-    /// pins both halves.
-    ///
-    /// **There is a hard ceiling above that report, and it is a refusal**
-    /// (#3469): past [`SERIES_READ_LIMIT_BYTES`] — four times the revisit
-    /// trigger — or when the allocator refuses one of the read's buffers, this
-    /// returns `Null` for the tick and records `poll-read-failed` once, rather
-    /// than aborting the process on `handle_alloc_error`. That write, and the
-    /// latch lock it takes, are the only side effects a read has.
-    ///
-    /// `first_ts_ms` is the **coverage floor** — the oldest row in the file,
-    /// before filtering. History starts when this build first ran against the
-    /// group, and a panel that does not say so draws a flat line where there is
-    /// simply no data.
-    #[doc(hidden)] // pub for integration tests
-    pub fn usage_series(&self, group: &GroupId, since_ms: u64) -> Value {
-        let path = self.group_dir(group).join(USAGE_SERIES_FILE);
-        // Measured off the file rather than off `text.len()`: the point is the
-        // size on disk that the revisit trigger is stated in, and a file that
-        // could not be read at all reports 0 rather than an invented figure.
-        let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        // Fails soft (#3469): a file over `SERIES_READ_LIMIT_BYTES`, or a
-        // buffer the allocator refuses, costs this tick — `Null`, the same
-        // degrade `orch_usage_series` already returns, and the chart's next
-        // 30 s poll retries — plus one `poll-read-failed` row. Missing,
-        // unreadable or non-UTF-8 still read as empty, as the
-        // `read_to_string(..).unwrap_or_default()` this replaced did.
-        let read = match loomux_engine::boundedread::read_to_string_bounded(
-            &path,
-            self.poll_read_limit(SERIES_READ_LIMIT_BYTES),
-        ) {
-            Ok(t) => Ok(t),
-            Err(e @ (loomux_engine::boundedread::BoundedReadError::TooLarge { .. }
-            | loomux_engine::boundedread::BoundedReadError::Refused { .. })) => Err(e.to_string()),
-            Err(_) => Ok(String::new()),
-        };
-        // The parsed rows and the payload rows are the typed, align-8 buffers
-        // that grow with the file — the class the #3469 record names — so
-        // their growth is fallible too, not only the byte buffer's.
-        let parsed = read.and_then(|text| {
-            let (all, skipped) = usageseries::try_parse_series_lines_counted(&text)
-                .map_err(|_| "the allocator refused the parsed-row buffer".to_string())?;
-            let mut rows: Vec<Value> = Vec::new();
-            for r in all.iter().filter(|r| r.ts_ms() >= since_ms) {
-                if let Ok(v) = serde_json::to_value(r) {
-                    loomux_engine::boundedread::try_push(&mut rows, v)
-                        .map_err(|_| "the allocator refused the payload-row buffer".to_string())?;
-                }
-            }
-            Ok((all, skipped, rows))
-        });
-        self.note_poll_read(group, "usage-series", parsed.as_ref().map(|_| ()).map_err(String::as_str));
-        let Ok((all, skipped, rows)) = parsed else { return Value::Null };
-        // The MINIMUM ts, not the first row appended. Rows land in write
-        // order, and `usageseries::should_sample` deliberately treats a
-        // backwards clock as "elapsed" so a wall-clock correction cannot wedge
-        // a key, which means the first row is not always the oldest one.
-        // The floor is a claim about how far back the history goes, so it has
-        // to be the oldest ts the file actually holds, or the panel prints a
-        // floor later than its own data (#2941 review round 2 premortem).
-        let first_ts_ms = all.iter().map(|r| r.ts_ms()).min();
-
-        // The agent dimension the projection attributes by. Read off the
-        // roster, so an agent whose pane is long gone still labels its rows.
-        // The guardrails are resolved BEFORE the agents lock is taken: taking
-        // the groups lock underneath it would put a second ordering edge into
-        // the graph for a display-only read.
-        let rails = self.group(group).map(|g| g.guardrails);
-        let live: HashMap<String, (String, String)> = self
-            .agents
-            .lock_safe()
-            .values()
-            .filter(|a| &a.group == group)
-            .map(|a| {
-                let cli = rails
-                    .as_ref()
-                    .map(|g| g.cli_for_block(&a.block, a.role).to_string())
-                    .unwrap_or_default();
-                (a.id.clone(), (a.block.clone(), cli))
-            })
-            .collect();
-        // A dead agent's CLI is not re-derived from its role string: that
-        // reversal is a capability vocabulary (`workflow::kind_from_str`) and
-        // has no arm for two of the classes. The rows themselves recorded the
-        // CLI at write time, so read it from the newest row that names the
-        // agent — and where nothing does, report empty rather than guess.
-        let mut from_rows: HashMap<String, (String, String)> = HashMap::new();
-        for r in &all {
-            if let usageseries::SeriesRow::Sample(s) = r {
-                from_rows.insert(s.agent.clone(), (s.block.clone(), s.cli.clone()));
-            }
-        }
-        let agents: Vec<Value> = self
-            .merged_records(group)
-            .into_iter()
-            .map(|r| {
-                let (block, cli) = live
-                    .get(&r.id)
-                    .or_else(|| from_rows.get(&r.id))
-                    .cloned()
-                    .unwrap_or_else(|| (r.block.clone(), String::new()));
-                json!({
-                    "id": r.id,
-                    "block": block,
-                    "cli": cli,
-                    "role": r.role,
-                    "session": r.session,
-                    "task": r.task,
-                })
-            })
-            .collect();
-
-        json!({
-            "group": group,
-            "since_ms": since_ms,
-            "first_ts_ms": first_ts_ms,
-            "skipped": skipped,
-            "bytes": bytes,
-            // A REPORT, never a truncation — see `SERIES_REVISIT_BYTES`. Every
-            // row is still returned; this says the whole-file read has reached
-            // the size at which it was agreed to be revisited.
-            "oversize": bytes > self.series_revisit_bytes(),
-            "rows": rows,
-            "agents": agents,
-        })
-    }
-
-    /// Aggregate the group's usage into one summary with a **live vs lifetime**
-    /// split. Live agents' snapshots are refreshed from their transcripts on
-    /// each call; killed/recycled agents keep the snapshot captured when they
-    /// exited, so the lifetime total never forgets historical spend. Tokens are
-    /// exact; dollar figures are estimates (labelled per agent).
-    pub fn group_usage(&self, group: &GroupId) -> Value {
-        // `ZERO` = never serve a stored value. Every existing caller (the MCP
-        // `group_usage` tool, the autonomy anchor, the budget enforcer, the
-        // tests) keeps exactly today's semantics; only the polled UI path opts
-        // into a window. The computation still REFRESHES the memo, so a poll
-        // arriving right after one of these reads is free.
-        self.group_usage_within(group, Duration::ZERO)
     }
 
     /// [`Self::group_usage`], served from the per-group memo when the stored
@@ -1137,11 +732,6 @@ impl OrchRegistry {
         // summary is the group default; two blocks of the same kind may each
         // run a different one, which is exactly the case a per-role resolution
         // got wrong.
-        let rails = self.group(group).map(|g| g.guardrails);
-        let cli = rails
-            .as_ref()
-            .map(|g| g.agent_cli.clone())
-            .unwrap_or_else(|| "claude".to_string());
 
         // Refresh each live agent's durable snapshot from its current usage.
         // The transcript reads happen OUTSIDE the usage lock — only the merge
@@ -1169,8 +759,8 @@ impl OrchRegistry {
         // usage store could not be read, where the merge hands back this
         // tick's own readings unsaved (#3677). Effort comes from a
         // separate bounded context-signal read scoped to this group.
+
         let context_signals = self.agent_context_signals_for_group(Some(group));
-        self.series_sample(group, &snaps, &live_keys, &context_signals);
 
         let (mut live_cost, mut lifetime_cost) = (0.0f64, 0.0f64);
         let (mut live_cost_known, mut lifetime_cost_known) = (false, false);
@@ -1186,7 +776,7 @@ impl OrchRegistry {
             // session's own cache writes show, then the CLI's default (#3831).
             // `cache_idle_decide` calls it with the same three inputs.
             let ttl = loomux_engine::cacheage::resolve_ttl(
-                rails.as_ref().and_then(|g| g.block(&s.block)).and_then(|b| b.cache_ttl_minutes),
+                None,
                 s.detected_cache_ttl_minutes,
                 &s.cli,
             );
@@ -1238,7 +828,6 @@ impl OrchRegistry {
                 "role": s.role,
                 // #2011 slice B: the block/CLI split the four capability
                 // classes cannot express. Empty on a pre-field row.
-                "block": s.block,
                 "cli": s.cli,
                 "live": live,
                 "source": s.source,
@@ -1295,7 +884,6 @@ impl OrchRegistry {
 
         json!({
             "group": group,
-            "cli": cli,
             "live_cost_usd": live_cost_known.then_some(live_cost),
             "lifetime_cost_usd": lifetime_cost_known.then_some(lifetime_cost),
             "live_cost_basis": Self::usage_cost_basis(live_est, live_rep),
@@ -1321,5 +909,73 @@ impl OrchRegistry {
             (false, true) => Some("reported"),
             (false, false) => None,
         }
+    }
+}
+
+impl OrchRegistry {
+    /// The newest context reading of every running pane in `only_group`, read from
+    /// the pane's own CLI session store. Feeds the next-prompt estimate.
+    #[doc(hidden)] // pub for the codex, pi and opencode context-reader integration tests
+    pub fn agent_context_signals_for_group(
+        &self,
+        only_group: Option<&GroupId>,
+    ) -> HashMap<String, crate::usage::CompactionSignal> {
+        let rows: Vec<AgentEntry> = self
+            .agents
+            .lock_safe()
+            .values()
+            .filter(|agent| agent.status == AgentStatus::Running)
+            .filter(|agent| only_group.map_or(true, |group| &agent.group == group))
+            .filter(|agent| agent.session_id.is_some())
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            return HashMap::new();
+        }
+        let candidates: Vec<(String, String, GroupId, String)> = rows
+            .into_iter()
+            .filter_map(|agent| {
+                let cli = self.cli_for_agent(&agent);
+                Some((agent.id.clone(), agent.session_id.clone()?, agent.group.clone(), cli))
+            })
+            .collect();
+        let claude_root = self
+            .claude_projects_dir
+            .lock_safe()
+            .clone()
+            .or_else(crate::usage::default_claude_projects_root);
+        let codex_root = crate::sessions::codex_sessions_root();
+
+        candidates
+            .into_iter()
+            .filter_map(|(id, sid, group, cli)| match cli.as_str() {
+                "pi" => {
+                    let session = PathSegment::parse(&sid).ok()?;
+                    let signal = crate::modelstate::pi_compaction_signal_in(
+                        &self.pi_sessions_dir(&group),
+                        &session,
+                        None,
+                        &|model| crate::modelstate::probe_window("pi", model),
+                    )?;
+                    Some((id, signal))
+                }
+                "codex" => {
+                    let root = codex_root.as_ref()?;
+                    let session = PathSegment::parse(&sid).ok()?;
+                    let path = loomux_engine::sessions::find_codex_session_file(root, &session)?;
+                    Some((id, crate::modelstate::codex_compaction_signal_at(&path)?))
+                }
+                "opencode" => Some((
+                    id,
+                    crate::modelstate::opencode_compaction_signal_in(&self.opencode_db_path(&group), &sid)?,
+                )),
+                "claude" => {
+                    let root = claude_root.as_ref()?;
+                    let signal = crate::usage::compaction_signal_in(root, &sid)?;
+                    Some((id, signal))
+                }
+                _ => None,
+            })
+            .collect()
     }
 }

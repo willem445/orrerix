@@ -19,53 +19,6 @@ use super::*;
 // generated documents in pure functions, so what a pane is actually handed can
 // be asserted without a spawn.
 
-/// The two built-in tools a [`Containment::denies_edits`] pi pane is denied,
-/// as one `--exclude-tools` value.
-///
-/// pi's built-ins are `read, bash, powershell (Windows), edit, write, grep,
-/// find, ls`, and `--exclude-tools` "Disable specific built-in, extension, and
-/// custom tools" is applied AFTER every allowlist — so this is the same
-/// deny-beats-allow property claude's `--disallowedTools` and opencode's
-/// `edit: deny` have, reached a third way.
-///
-/// A NAME list rather than a permission key, which is why the #448 hazard the
-/// `*_EDIT_DENY_TOOLS` constants warn about applies here in full: a
-/// file-modifying tool pi ships tomorrow under a third name is NOT denied by
-/// this, and nothing goes red to say so. That is a stated property of pi's
-/// containment ceiling, not an oversight — see `CLI_CAPS`' pi row.
-pub const PI_EDIT_DENY_TOOLS: &str = "edit,write";
-
-/// Trust the project folder for this run. Every group spawn carries this or
-/// [`PI_NO_APPROVE_FLAG`], so pi's one boot dialog can never appear on a pane
-/// loomux is about to type a kickoff into.
-///
-/// The dialog it forecloses ("Trust project folder?") is raised when the cwd
-/// carries any of `.pi/{settings.json,extensions,skills,prompts,themes,
-/// SYSTEM.md,APPEND_SYSTEM.md}`, or a `.agents/skills` directory in the cwd or
-/// any parent — and only when no decision is already saved in
-/// `~/.pi/agent/trust.json`. A repo with none of those raises no dialog at
-/// all, which is why this flag's effect is invisible on most repos and
-/// load-bearing on the one that has them.
-///
-/// The UNCONTAINED classes take this one: a repo's own extensions, skills and
-/// prompts are legitimate worker material, exactly as opencode's project
-/// config is left loaded for a worker.
-pub const PI_APPROVE_FLAG: &str = "--approve";
-
-/// Ignore project-local pi resources for this run — the CONTAINED classes'
-/// half of the pair above.
-///
-/// The calculus flips for a reviewer for the reason
-/// [`OPENCODE_DISABLE_PROJECT_CONFIG_ENV`] gives: a repo's `.pi/extensions`
-/// could register a file-writing tool under a name `--exclude-tools edit,write`
-/// does not mention, and "the repo's resources never load" is a much simpler
-/// claim than "loomux's denials outrank them". A contained pane is the one
-/// place worth paying a repo's custom skills for the simpler story.
-///
-/// User- and global-level extensions — the MCP adapter included — load either
-/// way; this is a PROJECT-local switch only.
-pub const PI_NO_APPROVE_FLAG: &str = "--no-approve";
-
 /// pi's unattended posture: **nothing**, and that is a measured claim rather
 /// than an unfilled blank.
 ///
@@ -122,28 +75,6 @@ pub fn pi_sessions_in(group_dir: &Path) -> PathBuf {
     group_dir.join(PI_SESSIONS_SUBDIR).join(PI_SESSIONS_LEAF)
 }
 
-/// Whether a CLI's session store, as loomux configures it, lives under the
-/// GROUP's own state dir rather than in a per-user location shared by every
-/// group on the machine.
-///
-/// Two consumers, and they are the reason this is a function rather than a
-/// condition written twice: [`session_cwd_in_store`] needs the group's store
-/// path handed to it for these CLIs and would otherwise silently search a
-/// per-user root, and `orch_list_recorded` must keep them OFF [`StoreIndex`],
-/// whose whole premise (#1592) is amortising ONE enumeration of a big shared
-/// store across many groups. A group-local store is already O(1) per group and
-/// has nothing to share, so indexing it would be strictly more work and would
-/// answer for the wrong group besides.
-///
-/// A by-name match, deliberately, and it is not the "re-derived at a call
-/// site" shape `CliCaps` warns about: it is derived ONCE, here, and asked by
-/// everything that cares. It is not a `CliCaps` field because it is a fact
-/// about how LOOMUX points the CLI (`OPENCODE_DB`, `--session-dir`), not a
-/// capability of the vendor's.
-pub fn group_local_session_store(cli: &str) -> bool {
-    matches!(cli, "opencode" | "pi")
-}
-
 /// The file a pi session wrote itself to inside a group's own pi store
 /// (#2126) — the ONE derivation of "which file is this session", shared by the
 /// resume path ([`pi_session_cwd_in_dir`]) and the usage meter
@@ -192,78 +123,6 @@ pub fn pi_session_file_in_dir(
     }
     Ok(None)
 }
-
-/// Where a pi session recorded that it ran, read from a group's own pi store
-/// (#2126) — the pi half of [`session_cwd_in_store`].
-///
-/// A matched file with no readable header is `Ok(Some(""))`, the same
-/// "recorded, but recorded no working directory" answer `resolve_resume_cwd`
-/// already distinguishes from "not found"; an absent file or an absent
-/// directory is `Ok(None)`, per [`pi_session_file_in_dir`].
-#[doc(hidden)] // pub for integration tests
-pub fn pi_session_cwd_in_dir(dir: &Path, session_id: &str) -> Result<Option<String>, String> {
-    // The same admission `find_session_cwd` applies before it will touch a
-    // store at all (#925): an id that is not a single path component cannot
-    // name a file here, so it is "not found" rather than a lookup.
-    let Ok(seg) = PathSegment::parse(session_id) else { return Ok(None) };
-    let Some(path) = pi_session_file_in_dir(dir, &seg)? else { return Ok(None) };
-    // The header is pi's FIRST line — `{"type":"session","version":3,
-    // "id":…,"cwd":…}` — and only a BOUNDED PREFIX of the file is read to
-    // get it, never the whole transcript.
-    //
-    // The bound is load-bearing rather than tidy, because of WHO calls
-    // this. `orch_list_recorded`'s `resumable` check asks it once per pi
-    // group on every session-browser refresh — the boot prefetch, each
-    // sidebar open, each resume settle — and a pi transcript is
-    // append-only and unbounded (one line per turn). Reading the whole
-    // file to answer a question the first line answers made the cost of a
-    // listing scale with how much WORK a group had done, which is the
-    // wrong axis entirely (rev-std round 1, finding 2). The earlier
-    // version's doc comment claimed this bound while `read_to_string`
-    // quietly took the lot.
-    //
-    // The read itself is `loomux_engine::sessions::bounded_first_line` (#2515
-    // C2), which is where those mechanics and that bound's rationale now live.
-    // It is shared with codex's header read rather than copied, because the two
-    // CLIs are asking the identical question of an identical file shape — an
-    // append-only JSONL whose first line is the metadata — and two copies of
-    // "read one bounded line" is two places for the bound to be forgotten.
-    //
-    // A file that exists but is empty (created and not yet written
-    // through) reads as "no recorded cwd", not as absent: the session id
-    // is real, its workspace is merely unknown.
-    let cwd = loomux_engine::sessions::bounded_first_line(&path, PI_SESSION_HEADER_MAX_BYTES)
-        .and_then(|line| serde_json::from_str::<Value>(line.trim_end()).ok())
-        .filter(|v| v.get("type").and_then(Value::as_str) == Some("session"))
-        .and_then(|v| v.get("cwd").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_default();
-    Ok(Some(cwd))
-}
-
-/// How much of a pi session file [`pi_session_cwd_in_dir`] will read looking
-/// for its header line.
-///
-/// The header is the first line and is a few hundred bytes in practice, so
-/// this is not a budget anyone is expected to spend — it is the ceiling for
-/// the one case where `read_line` would otherwise not stop: a corrupt or
-/// mid-write file with no newline in it at all, where "the first line" and
-/// "the whole transcript" are the same thing.
-///
-/// Generous on purpose (constraint 8 — nothing here is tuned to this repo's
-/// own transcripts). It fails toward "no recorded cwd" rather than toward a
-/// wrong one: a truncated read cannot parse as JSON, so the session still
-/// lists and still says its workspace is unknown, which is the answer a
-/// header-less file already gets.
-const PI_SESSION_HEADER_MAX_BYTES: u64 = 64 * 1024;
-
-/// The filename extension of the contract file a pi block's
-/// `--append-system-prompt` points at.
-///
-/// `.pi.md` rather than opencode's bare `.md` so the two never collide in the
-/// one `configs/` directory they share: `generated_agent_handle` is
-/// `loomux-<group>-<block>`, which is the SAME handle for a block whose `cli:`
-/// changed between two launches of one group.
-pub(in crate::orchestration) const PI_CONTRACT_FILE_EXT: &str = ".pi.md";
 
 /// Timeout (ms) on the loomux MCP entry in a pi config, raised from the
 /// adapter's own default for the reason [`OPENCODE_MCP_TIMEOUT_MS`] gives:

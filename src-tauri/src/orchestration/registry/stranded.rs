@@ -533,42 +533,6 @@ impl OrchRegistry {
         }
     }
 
-    /// #946 Q4 / #1091 slice H — the latched-attention belt's sole writer.
-    /// Called only from `deliver_now`'s `emit_held` closure, only for the
-    /// ORCHESTRATOR's own pane (see `attn_question_held`'s doc for why the
-    /// belt is orchestrator-only, unlike the Q4 CLI deny which also covers
-    /// the liaison). No audit entry: the hold itself is already audited
-    /// (`delivery-held-for-question`) at the call site that decided to hold;
-    /// this only mirrors that decision into the attention set so
-    /// `attention_tick` can surface it.
-    /// The [`providerlimit`] provider whose refusal `agent_id`'s pane is
-    /// showing, as of the last attention scan (#2811 S5b).
-    ///
-    /// The driver's read of the ONE pane-text classifier. `None` covers both
-    /// "that pane is fine" and "the scan has not run" — see
-    /// [`Self::attn_provider_limit`] for why those are deliberately the same
-    /// answer, and `DriveFacts::provider_limited` for the fail direction.
-    pub fn provider_limit_for_agent(&self, agent_id: &str) -> Option<String> {
-        self.attn_provider_limit.lock_safe().get(agent_id).cloned()
-    }
-
-    /// Test seam: publish a provider limit for `agent_id` without running a
-    /// real attention scan, which needs pty tails a fake runner has none of.
-    /// Production writes this map ONLY from `attention_tick`.
-    pub fn set_provider_limit_for_test(&self, agent_id: &str, provider: &str) {
-        self.attn_provider_limit
-            .lock_safe()
-            .insert(agent_id.to_string(), provider.to_string());
-    }
-
-    /// Test seam: the pane recovered. Production has no such call — the scan
-    /// rewrites the map WHOLE, so a pane that is no longer showing a refusal
-    /// simply stops appearing in it. This exists so a test can reach the same
-    /// state without running a scan.
-    pub fn clear_provider_limit_for_test(&self, agent_id: &str) {
-        self.attn_provider_limit.lock_safe().remove(agent_id);
-    }
-
     pub fn latch_question_held(&self, agent_id: &str) {
         self.attn_question_held.lock_safe().insert(agent_id.to_string());
     }
@@ -580,72 +544,6 @@ impl OrchRegistry {
     /// `attn_question_held`'s doc for why that can't race a different hold.
     pub fn unlatch_question_held(&self, agent_id: &str) {
         self.attn_question_held.lock_safe().remove(agent_id);
-    }
-
-    /// The human explicitly dismissed a pane's stuck-prompt chip (#825 M1).
-    ///
-    /// **Valid for every [`StrandedBlocker`]**, including
-    /// [`StrandedBlocker::PauseSuppressed`] — whose loss is *historical* and so
-    /// can never be released by any reading of the pane — because the release
-    /// evidence here is not an inference about the pane at all. It is the one
-    /// reader the badge exists for saying "seen", aimed at the chip itself, so
-    /// loomux fabricates no claim by obeying it.
-    ///
-    /// **It takes the CHIP down and nothing else.** No hold is released, no
-    /// queue entry is admitted, and no Enter is ever pressed — a dismissal
-    /// changes exactly one thing: whether a warning is on screen. If the pane
-    /// really is still wedged, everything that would have re-raised the badge
-    /// still can, with the one stated exception below.
-    ///
-    /// **Deliberately NOT the focus ack** ([`Self::ack_attention`]). Focusing a
-    /// pane is what the human does all day in order to type into it, so
-    /// treating it as "seen" would take down chips nobody read — and for the
-    /// `Unverifiable` / `Exhausted` classes the chip may be the only trace of a
-    /// prompt still sitting unsubmitted in a box loomux could not read. This
-    /// gesture is unambiguous; that one is not. (Nor is it an expiry: elapsed
-    /// time clears the notice precisely on the unattended machine where nobody
-    /// saw it.)
-    ///
-    /// **Audited as its own event, not only as a clear.** [`Self::clear_stranded`]
-    /// records the reason but not the *class*, and for the classes that claim
-    /// the box may still hold text the class IS the diagnosis. So a dismissal
-    /// writes `stranded-dismissed` — actor `human`, carrying the blocker token
-    /// and how long the chip stood — ahead of the clear. A dismissed badge is
-    /// therefore fully reconstructible from the audit log; it is never a silent
-    /// disappearance, which is the whole reason a human is allowed to take one
-    /// down on their own say-so.
-    ///
-    /// **The one thing a dismissal does not get back.** For `QuestionStale` /
-    /// `HumanInput` the badge is raised through a hold episode's `badged`
-    /// one-shot ([`held_escalation`]), which has already fired — so within that
-    /// same episode the chip will not re-raise. That is accepted for an
-    /// explicit dismissal (the human just said they had seen it) rather than
-    /// papered over by re-arming the one-shot, which would turn one gesture
-    /// into a chip that comes straight back.
-    ///
-    /// Returns whether a badge was actually up. `false` — an unknown agent, or
-    /// one with no chip — is a no-op that audits nothing: there is no state
-    /// change to record.
-    pub fn dismiss_stranded(&self, agent_id: &str) -> bool {
-        // The group is loomux's own fact about the pane, so it is read from the
-        // registry rather than taken from the caller: a command COULD accept a
-        // group id and parse it (#904), but not accepting one at all is strictly
-        // narrower. An id with no agent record cannot have a chip on
-        // screen either — `attention_tick` builds its items from `agents` — so
-        // this rejects only ids that could never have been clicked.
-        let Some(group) = self.agent(agent_id).map(|a| a.group) else { return false };
-        let Some(note) = self.stranded_note(agent_id) else { return false };
-        self.audit(&group, "human", "stranded-dismissed", json!({
-            "to": agent_id,
-            "blocker": note.blocker.map(|b| b.as_str()).unwrap_or("self-healing"),
-            "stranded_ms": now_ms().saturating_sub(note.since_ms),
-        }));
-        // Read-then-clear, the shape the late monitor's arms already use. A
-        // clear that lands in between leaves a `stranded-dismissed` line whose
-        // `stranded-cleared` partner names the other mechanism's reason — which
-        // is the honest record of what happened, not a lost one.
-        self.clear_stranded(&group, agent_id, "human-dismissed");
-        true
     }
 
     /// #560: record one drainer observation against `pty_id`'s hold episode,

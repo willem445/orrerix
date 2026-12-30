@@ -13,62 +13,6 @@ pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// The built-in 4-block roster on claude with the historic per-class models —
-/// i.e. exactly what a plain launcher run produces (#222). Every block inherits
-/// `agent_cli` and carries no persona, so nothing reaches a command line that
-/// didn't before.
-pub(crate) fn rails() -> Guardrails {
-    Guardrails {
-        max_agents: 2,
-        agent_cli: "claude".into(),
-        blocks: workflow::default_roster(&[
-            (Role::Orchestrator, "", "opus"),
-            (Role::Worker, "", "sonnet"),
-            (Role::Reviewer, "", "sonnet"),
-            (Role::Planner, "", "opus"),
-        ]),
-        auto_ops: false,
-        idle_kill_minutes: 0,
-        max_spawns_per_hour: 0,
-        watchdog_stall_minutes: 0,
-        ..Guardrails::default()
-    }
-}
-
-/// Build a registry against `dir` with every test-only directory override
-/// applied — the SAME seam every `OrchRegistry` construction in this file
-/// must go through, not just the first one against a fresh temp root.
-///
-/// #464: a "relaunch" test (a second `OrchRegistry::new` pointed at the same
-/// or a related state root, simulating loomux restarting) used to construct
-/// the registry directly and skip this. `claude_agents_dir_override`/
-/// `copilot_agents_dir_override` are in-memory fields on the `OrchRegistry`
-/// instance, not persisted state, so a fresh instance that never calls
-/// `set_claude_agents_dir_override` falls through to the REAL
-/// `dirs::home_dir()/.claude/agents` — and a spawn or resume against it
-/// (`create_orchestration_group`, `spawn_agent`, …) then writes a real
-/// `loomux-<group>-<block>.md` file there. That is exactly how the orchestration
-/// suite left 1,111 stray files under a dev's real `~/.claude/agents` and 161
-/// under `~/.copilot/agents` (found live on this machine while fixing #464) —
-/// disjoint from, and in addition to, the `%TEMP%` worktree-directory leak
-/// (see `real_repo`). Route every registry construction through here so no
-/// future one can reopen the gap.
-pub(crate) fn relaunch_registry(dir: &Path) -> OrchRegistry {
-    let reg = OrchRegistry::new(dir.to_path_buf());
-    reg.set_port(45999); // fake port so config writing works
-    reg.set_claude_agents_dir_override(dir.join("claude-agents"));
-    reg.set_copilot_agents_dir_override(dir.join("copilot-agents"));
-    reg.set_compact_hook_dir_override(dir.join("compacthook"));
-    reg.set_copilot_hooks_dir_override(dir.join("copilot-hooks"));
-    reg
-}
-
-pub(crate) fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
-    let reg = relaunch_registry(dir.path());
-    (reg, dir)
-}
-
 /// #569: give `agent_id` a fake pane, then pause `group` — the pairing every
 /// test that wants to observe a delivery's TEXT without a terminal now needs.
 ///
@@ -119,29 +63,6 @@ pub(crate) fn parse_gid(s: &str) -> GroupId {
     GroupId::parse(s).unwrap()
 }
 
-/// which is what [`delivered_texts`] reads.
-pub(crate) fn pause_with_pane(reg: &OrchRegistry, group: &GroupId, agent_id: &str, pty_id: u32) {
-    reg.set_pty_for_test(agent_id, pty_id);
-    reg.pause_group(group).unwrap();
-}
-
-/// Every prompt `group` delivered, in order, as text — the only way to observe
-/// delivered wording in test mode, which has no real PTY to read back.
-///
-/// #569: the action filtered on is `prompt`, not `prompt-suppressed-paused`.
-/// Pause queues rather than discards now, so a paused delivery audits exactly
-/// what an unpaused one does; the pause is visible instead in the
-/// `delivery-queued` line's `reason` (`group-paused`) and in the pane's queue.
-/// Pausing still does not touch anything that happens BEFORE delivery (merge
-/// grant minting, board writes), which is what makes it usable as a probe.
-pub(crate) fn delivered_texts(reg: &OrchRegistry, group: &GroupId) -> Vec<String> {
-    reg.audit_log(group)
-        .into_iter()
-        .filter(|e| e.action == "prompt")
-        .filter_map(|e| e.detail["text"].as_str().map(str::to_string))
-        .collect()
-}
-
 /// A disposable git repo used as the worktree-cutting fixture's own root: the
 /// repo lives one level BELOW a private temp root (`<root>/repo`), not AT the
 /// temp root itself.
@@ -183,33 +104,6 @@ impl RealRepo {
     }
 }
 
-/// A minimal real git repo (one commit on the default branch). Needed by
-/// #338 tests: a worker spawn's worktree now defaults ON at the MCP surface,
-/// so an MCP-dispatched worker spawn needs real git under it to succeed —
-/// the fake `"C:/tmp/repo"` path used elsewhere is only safe for tests that
-/// spawn workers through the direct Rust API (`OrchRegistry::spawn_agent`),
-/// which is untouched by this default and still takes a plain bool.
-pub(crate) fn real_repo() -> RealRepo {
-    let root = tempfile::tempdir().unwrap();
-    let repo = root.path().join("repo");
-    fs::create_dir_all(&repo).unwrap();
-    let git = |args: &[&str]| {
-        let ok = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .expect("git must be installed for this test");
-        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
-    };
-    git(&["init", "-q"]);
-    git(&["config", "user.email", "t@t"]);
-    git(&["config", "user.name", "t"]);
-    fs::write(repo.join("f.txt"), "hi").unwrap();
-    git(&["add", "-A"]);
-    git(&["commit", "-qm", "init"]);
-    RealRepo { _root: root, repo }
-}
-
 /// Std-based scratch dir under the OS temp root — not `tempfile` (#412's own
 /// new tests use this pattern deliberately, matching `tests/workflowfile.rs`/
 /// `tests/lessonsfile.rs`), keyed by a tag plus this process's id so parallel
@@ -233,15 +127,6 @@ pub(crate) fn fixture_claude_session(root: &std::path::Path, id: &str, cwd: &str
         format!("{{\"type\":\"user\",\"cwd\":{cwd:?},\"message\":{{\"content\":\"hi\"}}}}\n"),
     )
     .unwrap();
-}
-
-/// Fixture a copilot session-state entry: `<root>/<anything>/workspace.yaml`
-/// carrying `id:`/`cwd:` fields — matched by the PARSED id, never the
-/// directory name (#412, mirroring `find_session_cwd`'s copilot half).
-pub(crate) fn fixture_copilot_session(root: &std::path::Path, id: &str, cwd: &str) {
-    let dir = root.join("some-session-dir");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("workspace.yaml"), format!("id: {id}\nname: fixture\ncwd: {cwd}\n")).unwrap();
 }
 
 /// The `session` DDL an opencode store is built from in this file, verbatim
@@ -310,16 +195,6 @@ pub(crate) fn insert_opencode_session(conn: &rusqlite::Connection, id: &str, dir
     .unwrap();
 }
 
-/// A group's opencode store at `db` holding one root session per
-/// `(id, directory)`, closed cleanly — the ordinary case.
-pub(crate) fn fixture_opencode_store(db: &Path, rows: &[(&str, &str)]) {
-    let conn = open_opencode_store(db);
-    conn.execute_batch(OPENCODE_SESSION_DDL).unwrap();
-    for (id, directory) in rows {
-        insert_opencode_session(&conn, id, directory);
-    }
-}
-
 /// `db` with a SQLite sidecar suffix appended (`-wal`, `-shm`) — appended to
 /// the whole path, extension included, which is how SQLite names them.
 pub(crate) fn sqlite_sidecar(db: &Path, suffix: &str) -> PathBuf {
@@ -341,39 +216,6 @@ pub(crate) fn copy_sqlite_file(from: &Path, to: &Path) {
     fs::write(to, fs::read(from).unwrap()).unwrap();
 }
 
-// ---------- the merge queue's registry seam (#581 slice D2) ----------
-
-/// A canned `MqRunner` for the reconcile seam. Minimal on purpose — the queue's
-/// own behaviour is covered in `tests/mergequeue.rs`; what this file exists to
-/// reach is the **registry path** around it (the once-only guard, `load_state`,
-/// the audit emission, `store_state`), which no test touched until rev-163
-/// pointed out that the door was connected to nothing.
-///
-/// Constraint 3: canned replies, so reconciling spawns no `git` and no `gh`.
-pub(crate) struct MqFake {
-    pub(crate) git: (i32, String),
-    pub(crate) gh: (i32, String),
-    pub(crate) calls: std::sync::Mutex<usize>,
-}
-
-impl loomux_lib::orchestration::mqdriver::MqRunner for MqFake {
-    fn git(&self, _args: &[&str]) -> Result<loomux_lib::orchestration::mqdriver::CmdOut, String> {
-        *self.calls.lock().unwrap() += 1;
-        Ok(loomux_lib::orchestration::mqdriver::CmdOut {
-            code: Some(self.git.0),
-            stdout: self.git.1.clone(),
-            stderr: String::new(),
-        })
-    }
-    fn gh(&self, _args: &[&str]) -> Result<loomux_lib::orchestration::mqdriver::CmdOut, String> {
-        *self.calls.lock().unwrap() += 1;
-        Ok(loomux_lib::orchestration::mqdriver::CmdOut {
-            code: Some(self.gh.0),
-            stdout: self.gh.1.clone(),
-            stderr: String::new(),
-        })
-    }
-}
 /// The pane's ledger state a `Pending` delivery leaves behind: recorded under
 /// its own `submit_sent_ms`, unconfirmed. `record_inflight_delivery` is the
 /// real writer for both that and the in-flight claim -- one shape, one
@@ -389,84 +231,6 @@ macro_rules! ledger_with {
     }};
 }
 
-/// A pane carrying a stuck-prompt chip, wired the way the janitor actually
-/// finds one: a real `PtyManager` with a fake child painting `$tail`, a ledger
-/// record of the text we stranded there, and **no monitor thread anywhere**.
-/// That absence is the fixture's whole point — every test below is the state a
-/// pane is in after `LATE_MONITOR_MAX_LIFETIME` has taken its monitor away, and
-/// before #825 M2 nothing looked at such a pane again, ever.
-///
-/// The record is back-dated a minute because `tier1_trusted` compares with
-/// `<=`: a record and a keystroke stamped in the same millisecond would read as
-/// "no human has typed since our submit", which is a fact about the test's
-/// clock rather than about the pane.
-///
-/// Yields `(reg, tempdir, group, agent id, PtyManager, pty id, captured writes,
-/// ledger)`. `captured` is kept by every caller so the safety line — this
-/// mechanism only ever takes chips down or re-words them, and never writes to a
-/// pane — is asserted rather than asserted-about.
-macro_rules! janitor_pane {
-    ($blocker:expr, $tail:expr) => {{
-        let (reg, dir, g, wid) = attention_setup();
-        let pty = 8251u32;
-        let pm = PtyManager::default();
-        let captured = pm.register_fake_for_test(pty, $tail.as_bytes());
-        reg.set_pty_for_test(&wid, pty);
-        reg.mark_stranded(&g, &wid, Some($blocker));
-        let ledger: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-        record_stranded_outcome_at_for_test(
-            &ledger,
-            pty,
-            "orrerix".to_string(),
-            now_ms() - 60_000,
-            Some(STRANDED_PROMPT.to_string()),
-        );
-        (reg, dir, g, wid, pm, pty, captured, ledger)
-    }};
-}
-
-/// A pane whose stuck-prompt chip says the re-send was **refused**, produced the
-/// way production produces one: fill the pane's queue to its cap, then let
-/// `actuate_stranded`'s admission be rejected. Nothing is faked — the chip, its
-/// audit trail and the queue depth are all the real ones, which is what makes
-/// the drain below a real drain.
-///
-/// The ledger record is back-dated a minute for the reason `janitor_pane!`'s is,
-/// and carries the sender so the re-admitted marker can be checked against it:
-/// a marker that invented its own `from` would put a lie in the one line a human
-/// greps to find out who sent the prompt that wedged (#560).
-///
-/// Yields `(reg, tempdir, group, agent id, pty id, ledger)`.
-macro_rules! queuefull_pane {
-    () => {{
-        let (reg, dir, g, wid) = attention_setup();
-        let pty = 8261u32;
-        reg.set_pty_for_test(&wid, pty);
-        for i in 0..queue::QUEUE_MAX_PER_PANE {
-            reg.enqueue_text(
-                &g, &wid, "orch", &format!("d-{i}"), pty, queue::EnqueueReason::BehindQueue,
-            )
-            .expect("the cap is the point — every one of these has to be admitted");
-        }
-        let healed = reg.actuate_stranded(&g, &wid, "orch", pty, StrandedAction::SelfHeal);
-        assert!(!healed, "precondition: a marker refused at cap is not a heal");
-        assert_eq!(
-            reg.stranded_note(&wid).and_then(|n| n.blocker),
-            Some(StrandedBlocker::QueueFull),
-            "precondition: the refusal is what raises the chip this slice releases"
-        );
-        let ledger: TrackedMutex<HashMap<u32, _>> = TrackedMutex::new("test_last_delivery", HashMap::new());
-        record_stranded_outcome_at_for_test(
-            &ledger,
-            pty,
-            "orch".to_string(),
-            now_ms() - 60_000,
-            Some(STRANDED_PROMPT.to_string()),
-        );
-        (reg, dir, g, wid, pty, ledger)
-    }};
-}
-
 /// The reader backlog is process-wide state, and this binary runs its tests
 /// in parallel — so every test that consults or fills it takes this first.
 /// Without it, the ceiling test's seeding would make a concurrent capture
@@ -476,4 +240,21 @@ static CAPTURE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn capture_lock() -> std::sync::MutexGuard<'static, ()> {
     CAPTURE_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A registry rooted in a fresh temp directory, with a fake MCP port so a solo
+/// pane can mint its token. Nothing here starts a thread or touches the user's
+/// own data directory, and no CLI is ever spawned.
+pub(crate) fn test_registry() -> (OrchRegistry, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = OrchRegistry::new(dir.path().to_path_buf());
+    reg.set_port(45999);
+    (reg, dir)
+}
+
+/// A second registry over the same state root: a restart of the app.
+pub(crate) fn relaunch_registry(dir: &Path) -> OrchRegistry {
+    let reg = OrchRegistry::new(dir.to_path_buf());
+    reg.set_port(45999);
+    reg
 }

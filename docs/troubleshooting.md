@@ -76,11 +76,11 @@ looks like an orrerix bug.
 
 ## An agent CLI isn't found
 
-Agent panes drive the `claude`, `copilot`, `opencode` and `pi` CLIs — orrerix
+Agent panes drive the `claude`, `copilot`, `opencode`, `pi` and `omp` CLIs — orrerix
 doesn't bundle any of them. The launcher warns inline when the selected CLI isn't
 installed. Make sure the CLI is on your `PATH` (open a fresh terminal and run
 `claude --version` / `copilot --version` / `opencode --version` /
-`pi --version`).
+`pi --version` / `omp --version`).
 
 An agent pane that dies with an error **stays open** so you can read what
 happened — it isn't closed out from under you.

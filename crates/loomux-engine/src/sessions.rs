@@ -26,13 +26,15 @@
 //! re-export block for the table.
 
 use crate::groupid::GroupId;
+use crate::obs::LockExt;
 use crate::pathseg::PathSegment;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Detect the signature of a pre-removal agent-group session in a transcript
 /// message. This decodes OLD session rows only: the removed orchestrator,
@@ -495,6 +497,14 @@ pub fn find_session_cwd(source: &str, session_id: &str) -> Result<Option<String>
             None => Ok(None),
         };
     }
+    // #3983: omp keeps pi's file format in its own store, so it takes its own
+    // arm, before the claude fallback, for the reason pi does.
+    if source == "omp" {
+        return match omp_sessions_root() {
+            Some(root) => find_omp_session_cwd(&root, &session),
+            None => Ok(None),
+        };
+    }
     // #2515 C2, and named BEFORE the claude fallback for exactly the reason
     // the pi arm above is: a codex THREAD id is a UUID, indistinguishable by
     // shape from a claude session id, so without this arm one would be probed
@@ -663,15 +673,26 @@ pub fn pi_sessions_root_from(
     env_agent_dir: Option<&str>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    let named = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
-    if let Some(dir) = named(env_session_dir) {
+    pi_family_sessions_root(env_session_dir, env_agent_dir, home.map(|h| h.join(".pi").join("agent")))
+}
+
+/// A set, non-blank environment value as a path.
+fn named_dir(value: Option<&str>) -> Option<PathBuf> {
+    value.map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from)
+}
+
+/// The rule pi and omp share: the named sessions directory wins, else
+/// `sessions` under the named agent directory, else under the CLI's own default
+/// agent directory.
+fn pi_family_sessions_root(
+    env_session_dir: Option<&str>,
+    env_agent_dir: Option<&str>,
+    default_agent_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = named_dir(env_session_dir) {
         return Some(dir);
     }
-    let agent = match named(env_agent_dir) {
-        Some(d) => d,
-        None => home?.join(".pi").join("agent"),
-    };
-    Some(agent.join("sessions"))
+    Some(named_dir(env_agent_dir).or(default_agent_dir)?.join("sessions"))
 }
 
 /// `pub`: `collect_pi_candidates` stayed in `src-tauri` and routes through this
@@ -688,6 +709,434 @@ pub fn pi_sessions_root() -> Option<PathBuf> {
         std::env::var("PI_CODING_AGENT_DIR").ok().as_deref(),
         dirs::home_dir().as_deref(),
     )
+}
+
+// ---------- omp (#3983) ----------
+//
+// omp is a fork of pi. It writes pi's session format, one JSONL file named
+// `<timestamp>_<id>.jsonl` per session in one directory per working directory,
+// under its own root, `~/.omp/agent/sessions`. Two differences matter here:
+// a 256-byte `type: "title"` line comes before the `session` header, and a
+// session's subagent transcripts live in a directory beside its file.
+//
+// Facts read from `can1357/oh-my-pi` at `33ee0cb3`: `docs/session.md`,
+// `packages/utils/src/dirs.ts` and `session/session-listing.ts`. Quoted in
+// `docs/design/omp.md`.
+
+thread_local! {
+    /// Test seam for `omp_sessions_root()`, checked before the environment for
+    /// the reason the pi seam is.
+    static OMP_SESSIONS_ROOT_OVERRIDE: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only seam: the omp sessions root for the calling thread.
+#[doc(hidden)] // pub for integration tests
+pub fn set_omp_sessions_root_for_test(root: Option<PathBuf>) {
+    OMP_SESSIONS_ROOT_OVERRIDE.with(|c| *c.borrow_mut() = root);
+}
+
+/// The environment values omp's store location depends on.
+#[derive(Default, Clone, Copy)]
+pub struct OmpEnv<'a> {
+    /// `PI_CODING_AGENT_SESSION_DIR`, the sessions directory itself.
+    pub session_dir: Option<&'a str>,
+    /// `PI_CODING_AGENT_DIR`, the agent directory. A named profile ignores it.
+    pub agent_dir: Option<&'a str>,
+    /// `PI_CONFIG_DIR`, the config directory's name under home (`.omp`).
+    pub config_dir: Option<&'a str>,
+    /// `OMP_PROFILE`. It wins over `PI_PROFILE` even when it is empty.
+    pub omp_profile: Option<&'a str>,
+    /// `PI_PROFILE`, the older spelling.
+    pub pi_profile: Option<&'a str>,
+    /// `XDG_DATA_HOME`. `None` on Windows, where omp does not read it.
+    pub xdg_data_home: Option<&'a str>,
+}
+
+/// The active omp profile, or `None` for the default one. A name omp would
+/// refuse reads as the default, because omp does not start with it.
+fn omp_profile_name(env: &OmpEnv<'_>) -> Option<String> {
+    let name = env.omp_profile.or(env.pi_profile)?.trim();
+    let valid = !name.is_empty()
+        && name != "default"
+        && name.len() <= 64
+        && !name.ends_with('.')
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    valid.then(|| name.to_string())
+}
+
+/// The sessions root an `omp` launched from this environment writes to, as a
+/// pure function, so every branch is testable without `std::env::set_var`.
+///
+/// The named sessions directory wins. A named profile keeps its store under
+/// `<config>/profiles/<name>/agent`. Otherwise the store is under the agent
+/// directory. On Linux and macOS a store moved with `omp config init-xdg` lives
+/// under `$XDG_DATA_HOME/omp`, which `exists` answers for.
+///
+/// The `sessionDir` of a settings file and a `--session-dir` flag are not read,
+/// the same disclosed residual pi's root has.
+#[doc(hidden)] // pub for integration tests
+pub fn omp_sessions_root_from(
+    env: OmpEnv<'_>,
+    home: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if let Some(dir) = named_dir(env.session_dir) {
+        return Some(dir);
+    }
+    let config = env.config_dir.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".omp");
+    let config_root = home.map(|h| h.join(config));
+    let xdg = named_dir(env.xdg_data_home).map(|x| x.join("omp"));
+    if let Some(profile) = omp_profile_name(&env) {
+        if let Some(moved) = xdg.map(|x| x.join("profiles").join(&profile)).filter(|p| exists(p)) {
+            return Some(moved.join("sessions"));
+        }
+        return Some(config_root?.join("profiles").join(&profile).join("agent").join("sessions"));
+    }
+    let default_agent = config_root.map(|c| c.join("agent"));
+    let moved_agent = named_dir(env.agent_dir).is_some_and(|d| Some(&d) != default_agent.as_ref());
+    if !moved_agent {
+        if let Some(x) = xdg.filter(|p| exists(p)) {
+            return Some(x.join("sessions"));
+        }
+    }
+    pi_family_sessions_root(None, env.agent_dir, default_agent)
+}
+
+/// The omp sessions root for this process's environment.
+pub fn omp_sessions_root() -> Option<PathBuf> {
+    if let Some(r) = OMP_SESSIONS_ROOT_OVERRIDE.with(|c| c.borrow().clone()) {
+        return Some(r);
+    }
+    let var = |name: &str| std::env::var(name).ok();
+    let session_dir = var("PI_CODING_AGENT_SESSION_DIR");
+    let agent_dir = var("PI_CODING_AGENT_DIR");
+    let config_dir = var("PI_CONFIG_DIR");
+    let omp_profile = var("OMP_PROFILE");
+    let pi_profile = var("PI_PROFILE");
+    let xdg_data_home = if cfg!(windows) { None } else { var("XDG_DATA_HOME") };
+    omp_sessions_root_from(
+        OmpEnv {
+            session_dir: session_dir.as_deref(),
+            agent_dir: agent_dir.as_deref(),
+            config_dir: config_dir.as_deref(),
+            omp_profile: omp_profile.as_deref(),
+            pi_profile: pi_profile.as_deref(),
+            xdg_data_home: xdg_data_home.as_deref(),
+        },
+        dirs::home_dir().as_deref(),
+        &|p| p.is_dir(),
+    )
+}
+
+/// Whether a session file opens with omp's title line. pi writes the `session`
+/// header first, so this tells the two apart where one store holds both (the
+/// two CLIs read the same `PI_CODING_AGENT_*` variables). A file omp wrote
+/// before it added the title line reads as pi's.
+pub fn has_omp_title_slot(path: &Path) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut first = String::new();
+    // The slot is 256 bytes. The bound keeps a file with no newline cheap.
+    if BufReader::new(std::io::Read::take(file, 512)).read_line(&mut first).is_err() {
+        return false;
+    }
+    serde_json::from_str::<Value>(&first)
+        .is_ok_and(|v| v.get("type").and_then(Value::as_str) == Some("title"))
+}
+
+/// Whether `dir` holds subagent transcripts: omp writes those into a directory
+/// named for the parent's file without its `.jsonl`.
+fn is_omp_subagent_dir(dir: &Path) -> bool {
+    let mut parent_session = dir.as_os_str().to_os_string();
+    parent_session.push(".jsonl");
+    Path::new(&parent_session).is_file()
+}
+
+/// [`walk_pi_session_files`] over an omp store: both layouts, without subagent
+/// transcripts.
+pub fn walk_omp_session_files<T>(root: &Path, mut visit: impl FnMut(&Path) -> Option<T>) -> Option<T> {
+    // One stat per directory, not one per file.
+    let mut subagent_dirs: HashMap<PathBuf, bool> = HashMap::new();
+    walk_pi_session_files(root, |path| {
+        let dir = path.parent().filter(|d| *d != root);
+        let skip = dir.is_some_and(|d| {
+            *subagent_dirs.entry(d.to_path_buf()).or_insert_with(|| is_omp_subagent_dir(d))
+        });
+        if skip {
+            None
+        } else {
+            visit(path)
+        }
+    })
+}
+
+/// The name of the directory omp keeps a working directory's sessions in
+/// (`session/session-paths.ts`): `-tmp-<rest>` under the temp root, checked
+/// first, `-<rest>` under home, else `--<path>--`, with every separator and
+/// colon written as `-`. omp resolves links and short names first and this does
+/// not, so it says where to look first, never where to look last.
+#[doc(hidden)] // pub for integration tests
+pub fn omp_session_dir_name(cwd: &Path, home: Option<&Path>, temp: &Path) -> String {
+    let dashed = |p: &str| p.replace(['/', '\\', ':'], "-");
+    let under = |prefix: &str, rest: &Path| {
+        let rest = dashed(&rest.to_string_lossy());
+        match (rest.is_empty(), prefix.ends_with('-')) {
+            (true, _) => prefix.to_string(),
+            (false, true) => format!("{prefix}{rest}"),
+            (false, false) => format!("{prefix}-{rest}"),
+        }
+    };
+    if let Ok(rest) = cwd.strip_prefix(temp) {
+        return under("-tmp", rest);
+    }
+    if let Some(rest) = home.and_then(|h| cwd.strip_prefix(h).ok()) {
+        return under("-", rest);
+    }
+    let whole = cwd.to_string_lossy();
+    let whole = whole.strip_prefix(['/', '\\']).unwrap_or(&whole);
+    format!("--{}--", dashed(whole))
+}
+
+/// How long a store walk that found nothing is believed. omp writes a session's
+/// file at its first reply, so an idle pane has none, and the store is the
+/// human's whole history.
+const OMP_MISSING_TTL: Duration = Duration::from_secs(15);
+
+/// What earlier lookups learned, so a poll does not walk the store again.
+#[derive(Default)]
+struct OmpLookup {
+    found: HashMap<(PathBuf, String), PathBuf>,
+    missing: HashMap<(PathBuf, String), Instant>,
+}
+
+fn omp_lookup() -> &'static Mutex<OmpLookup> {
+    static LOOKUP: OnceLock<Mutex<OmpLookup>> = OnceLock::new();
+    LOOKUP.get_or_init(Mutex::default)
+}
+
+/// The session file in `dir` itself whose name ends with `suffix`.
+fn omp_file_in(dir: &Path, suffix: &str) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name();
+        name.to_str()?.ends_with(suffix).then(|| entry.path())
+    })
+}
+
+/// The file of one omp session, or `None` when the store holds none. omp may
+/// not write a file until the first reply, so `None` is not "never existed".
+///
+/// `cwd` is the pane's folder, where known. Its directory is read first, then a
+/// flat store's root, and only then every directory. A walk that finds nothing
+/// is not repeated for [`OMP_MISSING_TTL`]; the two direct reads still are, so a
+/// session that appears in the pane's own folder is seen at once.
+pub fn find_omp_session_file(root: &Path, session_id: &PathSegment, cwd: Option<&str>) -> Option<PathBuf> {
+    let key = (root.to_path_buf(), session_id.to_string());
+    let remembered = omp_lookup().lock_safe().found.get(&key).cloned();
+    if let Some(path) = remembered.filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let suffix = pi_file_suffix(session_id);
+    let direct = cwd
+        .filter(|c| !c.is_empty())
+        .and_then(|c| {
+            let name = omp_session_dir_name(Path::new(c), dirs::home_dir().as_deref(), &std::env::temp_dir());
+            omp_file_in(&root.join(name), &suffix)
+        })
+        .or_else(|| omp_file_in(root, &suffix));
+    let found = match direct {
+        Some(path) => Some(path),
+        None => {
+            let recent = omp_lookup()
+                .lock_safe()
+                .missing
+                .get(&key)
+                .is_some_and(|at| at.elapsed() < OMP_MISSING_TTL);
+            if recent {
+                return None;
+            }
+            walk_pi_session_files(root, |path| {
+                let name = path.file_name().and_then(|s| s.to_str())?;
+                // The name first: the subagent test costs a stat.
+                let session = name.ends_with(&suffix)
+                    && !path.parent().is_some_and(|d| d != root && is_omp_subagent_dir(d));
+                session.then(|| path.to_path_buf())
+            })
+        }
+    };
+    let mut lookup = omp_lookup().lock_safe();
+    match &found {
+        Some(path) => {
+            lookup.missing.remove(&key);
+            lookup.found.insert(key, path.clone());
+        }
+        None => {
+            lookup.found.remove(&key);
+            lookup.missing.insert(key, Instant::now());
+        }
+    }
+    found
+}
+
+fn find_omp_session_cwd(root: &Path, session_id: &PathSegment) -> Result<Option<String>, String> {
+    Ok(find_omp_session_file(root, session_id, None).map(|path| scan_pi_jsonl(&path).cwd))
+}
+
+// ---------- the session an omp pane is on now (#3983) ----------
+//
+// A rewind, edit or retry in omp does not branch inside the file. It moves the
+// pane to a new session file with a new id, whose header names the one it left
+// (`session/session-manager.ts`, `createBranchedSession` and `newSession`;
+// `docs/session.md`). omp's own `--resume <old id>` does not follow that link,
+// so orrerix does.
+
+/// What an omp session header records about where it came from.
+#[derive(Clone, Debug)]
+struct OmpLinks {
+    id: String,
+    /// The session this one was made from, by id.
+    parent: Option<String>,
+    /// The session whose turns an automatic fork went back into.
+    branch_of: Option<String>,
+    /// The session this one continues in a new file.
+    continuation_of: Option<String>,
+    /// Made by a rewind, edit or retry, and not by a deliberate fork.
+    automatic: bool,
+}
+
+/// `parentSession` is a session file's path in some flows and an id in others.
+fn omp_parent_id(raw: &str) -> Option<String> {
+    let id = match raw.strip_suffix(".jsonl") {
+        Some(stem) => stem.rsplit(['/', '\\']).next()?.rsplit_once('_')?.1,
+        None => raw,
+    };
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+/// The header links of one session file, remembered: omp rewrites only the
+/// title line in place, never the header. A header not yet written reads as
+/// `None` and is not remembered.
+fn omp_links(path: &Path) -> Option<OmpLinks> {
+    static LINKS: OnceLock<Mutex<HashMap<PathBuf, OmpLinks>>> = OnceLock::new();
+    let cache = LINKS.get_or_init(Mutex::default);
+    if let Some(links) = cache.lock_safe().get(path) {
+        return Some(links.clone());
+    }
+    let file = fs::File::open(path).ok()?;
+    let header = BufReader::new(std::io::Read::take(file, 32 * 1024))
+        .lines()
+        .take(2)
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+        .find(|v| v.get("type").and_then(Value::as_str) == Some("session"))?;
+    let text = |key: &str| header.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let links = OmpLinks {
+        id: text("id")?.to_string(),
+        parent: text("parentSession").and_then(omp_parent_id),
+        branch_of: text("branchOf").map(str::to_string),
+        continuation_of: text("continuationOf").map(str::to_string),
+        automatic: matches!(text("forkTrigger"), Some("rewind" | "edit" | "retry")),
+    };
+    cache.lock_safe().insert(path.to_path_buf(), links.clone());
+    Some(links)
+}
+
+/// One omp session: its id and its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OmpSession {
+    pub id: String,
+    pub path: PathBuf,
+    /// The pane's other sessions on the way here: the ones this was moved from,
+    /// whose turns it copied, and the branches it left behind. Their usage rows
+    /// would count the copied turns a second time.
+    pub left: Vec<String>,
+}
+
+/// The session `links` was moved from, when it was moved and not deliberately
+/// forked.
+fn omp_moved_from(links: &OmpLinks) -> Option<&String> {
+    links.continuation_of.as_ref().or_else(|| {
+        links.automatic.then(|| links.parent.as_ref().or(links.branch_of.as_ref())).flatten()
+    })
+}
+
+/// The session a pane recorded as `session_id` is on now: that session, or the
+/// descendant a rewind, edit or retry (or a continuation) moved it to, whichever
+/// was written last. A deliberate fork is another conversation and is never
+/// followed. `None` when the recorded session has no file.
+///
+/// A descendant is written beside its parent and named for a later time, so
+/// only the recorded file's own directory is read.
+pub fn omp_live_session(root: &Path, session_id: &PathSegment, cwd: Option<&str>) -> Option<OmpSession> {
+    let recorded = find_omp_session_file(root, session_id, cwd)?;
+    let recorded_name = recorded.file_name()?.to_os_string();
+    let beside: Vec<PathBuf> = fs::read_dir(recorded.parent()?)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("jsonl"))
+        .collect();
+    let mut later: Vec<(PathBuf, OmpLinks)> = beside
+        .iter()
+        .filter(|p| p.file_name().is_some_and(|n| n > recorded_name.as_os_str()))
+        .filter_map(|p| omp_links(p).map(|links| (p.clone(), links)))
+        .collect();
+    let written = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+    let mut family: HashSet<String> = HashSet::from([session_id.to_string()]);
+    let mut newest = (written(&recorded), recorded_name);
+    let mut live = OmpSession { id: session_id.to_string(), path: recorded, left: Vec::new() };
+    loop {
+        let before = later.len();
+        later.retain(|(path, links)| {
+            let from = |id: &Option<String>| id.as_ref().is_some_and(|i| family.contains(i));
+            // `branchOf` decides only where there is no parent, so that a
+            // deliberate fork keeps its own rewinds to itself.
+            let moved = links.automatic
+                && (from(&links.parent) || (links.parent.is_none() && from(&links.branch_of)));
+            if !(moved || from(&links.continuation_of)) || PathSegment::parse(&links.id).is_err() {
+                return true;
+            }
+            family.insert(links.id.clone());
+            let Some(name) = path.file_name() else { return false };
+            let at = (written(path), name.to_os_string());
+            if at > newest {
+                newest = at;
+                live = OmpSession { id: links.id.clone(), path: path.clone(), left: Vec::new() };
+            }
+            false
+        });
+        if later.len() == before {
+            break;
+        }
+    }
+    // Every other session of this lineage: the family, then upward from the live
+    // one, which also reaches the ones older than the recorded id.
+    let mut left: HashSet<String> = family;
+    let mut at = live.path.clone();
+    let mut seen: HashSet<String> = HashSet::from([live.id.clone()]);
+    while let Some(previous) = omp_links(&at).as_ref().and_then(omp_moved_from).cloned() {
+        if !seen.insert(previous.clone()) {
+            break;
+        }
+        left.insert(previous.clone());
+        let Ok(segment) = PathSegment::parse(&previous) else { break };
+        let suffix = pi_file_suffix(&segment);
+        let Some(file) = beside
+            .iter()
+            .find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(&suffix)))
+        else {
+            break;
+        };
+        at = file.clone();
+    }
+    left.remove(&live.id);
+    live.left = left.into_iter().collect();
+    live.left.sort();
+    Some(live)
 }
 
 /// The file-name suffix that names one pi session: `_<id>.jsonl`.
@@ -858,12 +1307,23 @@ pub fn scan_pi_lines(lines: impl Iterator<Item = String>) -> PiSessionHead {
     let mut title = String::new();
     let mut cwd = String::new();
     let mut orch: Option<(String, Option<String>)> = None;
+    // omp's title for the session (#3983). pi writes neither the title line nor
+    // a header title, so this stays empty for a pi file.
+    let mut named = String::new();
 
     for line in lines.take(60) {
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        match v.get("type").and_then(Value::as_str) {
+        let kind = v.get("type").and_then(Value::as_str);
+        // The title line comes first and omp rewrites it in place, so it is
+        // newer than the header's own `title`.
+        if named.is_empty() && matches!(kind, Some("title") | Some("session")) {
+            if let Some(t) = v.get("title").and_then(Value::as_str) {
+                named = t.trim().to_string();
+            }
+        }
+        match kind {
             Some("session") => {
                 if cwd.is_empty() {
                     if let Some(c) = v.get("cwd").and_then(Value::as_str) {
@@ -908,6 +1368,9 @@ pub fn scan_pi_lines(lines: impl Iterator<Item = String>) -> PiSessionHead {
         }
     }
 
+    if !named.is_empty() {
+        title = tidy_title(&named, 90);
+    }
     if title.is_empty() {
         title = "(no prompt)".to_string();
     }

@@ -2367,6 +2367,17 @@ export class Pane implements VoiceTargetPane {
     this.events.onSessionIdentified(this);
   }
 
+  /** Take the id an omp rewind, edit or retry moved this pane's conversation to
+   *  (#3983). Unlike `adoptSessionId` it replaces an id, and only `ompfollow.ts`
+   *  calls it, with the backend's reading of omp's own store. Returns whether the
+   *  id changed. */
+  adoptMovedSessionId(id: string): boolean {
+    if (this.agentSessionId === null || this.agentSessionId === id) return false;
+    this.agentSessionId = id;
+    this.events.onSessionIdentified(this);
+    return true;
+  }
+
   /** Take the conversation id this keyed Antigravity pane's own hook record names
    *  (#3930). Unlike `adoptSessionId`, this may replace an id the pane already has,
    *  because the human can move the pane to another conversation (`/new`,

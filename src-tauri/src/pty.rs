@@ -280,6 +280,9 @@ pub struct PtyHandle {
 pub struct OutputBuf {
     ring: VecDeque<u8>,
     total: u64,
+    /// The status the pane's program last reported as OSC 7501 (#3983). Fed
+    /// here, so every writer of the ring feeds it too.
+    program: loomux_engine::programstatus::ProgramStatusScanner,
 }
 
 impl OutputBuf {
@@ -292,6 +295,7 @@ impl OutputBuf {
     /// two prove nothing about production.
     pub(crate) fn append(&mut self, bytes: &[u8]) {
         self.total += bytes.len() as u64;
+        self.program.feed(bytes);
         self.ring.extend(bytes);
         let overflow = self.ring.len().saturating_sub(OUTPUT_RING_CAP);
         if overflow > 0 {
@@ -873,6 +877,18 @@ impl PtyManager {
         Some(total)
     }
 
+    /// Each pane whose program has reported a status (OSC 7501, #3983), by pty
+    /// id. A pane that reported none is absent.
+    pub fn program_states(&self) -> HashMap<u32, loomux_engine::programstatus::ProgramState> {
+        // Take the handles, then drop the map lock: each ring has its own lock.
+        let outputs: Vec<(u32, Arc<Mutex<OutputBuf>>)> =
+            self.ptys.lock_safe().iter().map(|(id, h)| (*id, h.output.clone())).collect();
+        outputs
+            .into_iter()
+            .filter_map(|(id, output)| Some((id, output.lock_safe().program.state()?)))
+            .collect()
+    }
+
     /// Ids of every live pty. Lets the attention scan (#40) cover *all* panes —
     /// including plain shells the human opened by hand — not just agent panes.
     pub fn live_ids(&self) -> Vec<u32> {
@@ -1178,7 +1194,9 @@ impl PtyManager {
         let captured: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
 
         let ring: VecDeque<u8> = initial_output.iter().copied().collect();
-        let output = Arc::new(Mutex::new(OutputBuf { ring, total: initial_output.len() as u64 }));
+        let mut program = loomux_engine::programstatus::ProgramStatusScanner::default();
+        program.feed(initial_output);
+        let output = Arc::new(Mutex::new(OutputBuf { ring, total: initial_output.len() as u64, program }));
 
         // #1607: a fake pane gets the SAME writer thread a real one does, so
         // `tests/ptywrite.rs`'s and `tests/liveness.rs`'s wedge harness

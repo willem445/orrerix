@@ -275,7 +275,8 @@ pub struct UsageSnapshot {
     pub role: String,
     /// Where the figures came from: `transcript` (token-derived, exact tokens),
     /// `pi-transcript` (pi's own session file — exact tokens AND the dollar
-    /// figure pi computed itself, #2126), `codex-transcript` (a codex rollout
+    /// figure pi computed itself, #2126), `omp-transcript` (omp's own session
+    /// file, the same posture as pi's, #3983), `codex-transcript` (a codex rollout
     /// in the human's own store — exact tokens, dollars ESTIMATED here because
     /// codex records none, #2515), `session-db` (opencode's own
     /// `session` row — exact tokens AND its own dollar figure, #722),
@@ -285,8 +286,8 @@ pub struct UsageSnapshot {
     /// `statusline` (last-resort parse of the CLI's own dollar figure), or
     /// `none` (nothing available yet).
     ///
-    /// **Seven values.** The enumeration in
-    /// `docs/design/group-cost-tracking.md` lists them too. Adding an eighth
+    /// **Eight values.** The enumeration in
+    /// `docs/design/group-cost-tracking.md` lists them too. Adding a ninth
     /// means one entity grep (`grep -rn session-db --include=*.ts
     /// --include=*.rs --include=*.md`), not guesses.
     ///

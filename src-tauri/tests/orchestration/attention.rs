@@ -1898,3 +1898,46 @@ fn stranded_detail_names_the_blocker_the_human_must_clear() {
     assert!(details[5].contains("queue"), "it must name the real obstacle: {}", details[5]);
 }
 
+
+// ---------- OSC 7501 program status (#3983) ----------
+
+/// omp reports its own state on its terminal. The pane's ring reads it, and
+/// `blocked` raises the waiting chip with no quiet window while `working`
+/// withholds it from a screen that only looks like a prompt.
+#[test]
+fn an_omp_status_report_is_read_off_the_pane_and_drives_the_waiting_chip() {
+    use loomux_engine::programstatus::ProgramState;
+    use loomux_lib::pty::PtyManager;
+    use std::collections::{HashMap, HashSet};
+
+    let (reg, _d) = test_registry();
+    let pm = PtyManager::default();
+    pm.register_fake_for_test(3901, b"idle");
+    assert!(pm.program_states().is_empty(), "a pane that reported nothing is absent");
+    pm.append_fake_output_for_test(3901, b"\x1b]7501;state=blocked:kind=permission:app=omp\x1b\\");
+    let blocked = pm.program_states();
+    assert_eq!(blocked.get(&3901), Some(&ProgramState::Blocked));
+
+    let none = HashMap::new();
+    let no_agents = HashSet::new();
+    let scan = |pty: u32, at: u64, tail: &str, states: &HashMap<u32, ProgramState>| {
+        let outs = HashMap::from([(pty, 10u64)]);
+        let tails = HashMap::from([(pty, tail.to_string())]);
+        reg.plain_pane_attention(at, &outs, &tails, &none, &no_agents, states)
+    };
+
+    let items = scan(3901, 1_000, "", &blocked);
+    assert_eq!(items.len(), 1, "blocked needs no quiet window: {items:?}");
+    assert_eq!(items[0].reason, "waiting");
+
+    // Control: a quiet pane whose tail looks like a prompt raises the chip on
+    // its own, so the `working` case below is withholding something.
+    let prompt = "Overwrite the file? (y/n)";
+    let silent = HashMap::new();
+    scan(3902, 1_000, prompt, &silent);
+    assert_eq!(scan(3902, 60_000, prompt, &silent).len(), 1, "control");
+
+    let working = HashMap::from([(3903u32, ProgramState::Working)]);
+    scan(3903, 1_000, prompt, &working);
+    assert!(scan(3903, 60_000, prompt, &working).is_empty());
+}

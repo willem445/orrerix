@@ -605,7 +605,7 @@ fn single_pane_autopilot_argv_is_the_flag_string_one_word_per_element() {
         vec!["--permission-mode", "auto", "--allowedTools", "Bash(git *)", "Bash(gh *)"],
     );
     // Same atoms as the string form: no CLI may disagree with it.
-    for cli in ["claude", "copilot", "hermes", "ante", "gemini", "opencode", "pi", "codex", "agy", "custom", ""] {
+    for cli in ["claude", "copilot", "hermes", "ante", "gemini", "opencode", "pi", "omp", "codex", "agy", "custom", ""] {
         assert_eq!(
             single_pane_autopilot_argv(cli),
             split_flag_words(&single_pane_autopilot_flags(cli)),
@@ -620,6 +620,8 @@ fn single_pane_autopilot_argv_is_the_flag_string_one_word_per_element() {
     // and an empty one.
     assert!(!single_pane_autopilot_argv("copilot").is_empty());
     assert!(single_pane_autopilot_argv("pi").is_empty());
+    // omp has approval modes, unlike pi, and its flag is `--yolo` (#3983).
+    assert_eq!(single_pane_autopilot_argv("omp"), vec!["--yolo"]);
     assert!(single_pane_autopilot_argv("codex").is_empty());
 }
 

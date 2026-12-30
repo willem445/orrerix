@@ -236,6 +236,8 @@ test("loomux mints a session id only for the CLIs whose id is a command-line val
   assert.deepEqual(remoteSessionArgs("claude", "s", "resume"), ["--resume", "s"]);
   assert.deepEqual(remoteSessionArgs("pi", "s", "fresh"), ["--session-id", "s"]);
   assert.deepEqual(remoteSessionArgs("pi", "s", "resume"), ["--session-id", "s"], "pi reattaches with the same flag");
+  assert.deepEqual(remoteSessionArgs("omp", "s", "fresh"), ["--session-id", "s"]);
+  assert.deepEqual(remoteSessionArgs("omp", "s", "resume"), ["--session-id", "s"], "omp reattaches with the same flag");
   assert.deepEqual(remoteSessionArgs("copilot", "s", "fresh"), []);
   assert.deepEqual(remoteSessionArgs("toString", "s", "fresh"), [], "a prototype name is not a CLI");
 });

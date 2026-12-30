@@ -156,9 +156,9 @@ test("a fourth source names itself, on the badge and on the restored pane (#2126
   // reaches the UI without reaching this array costs this test its coverage of
   // that source — it does not fail. Stated so a reader knows which half is
   // enforced.
-  const sources = ["claude", "copilot", "opencode", "pi", "codex"];
+  const sources = ["claude", "copilot", "opencode", "pi", "omp", "codex"];
   const labels = sources.map(sessionBadgeLabel);
-  assert.deepEqual(labels, ["CLAUDE", "COPILOT", "OPENCODE", "PI", "CODEX"]);
+  assert.deepEqual(labels, ["CLAUDE", "COPILOT", "OPENCODE", "PI", "OMP", "CODEX"]);
   assert.equal(new Set(labels).size, sources.length, "two sources share one badge label");
 });
 

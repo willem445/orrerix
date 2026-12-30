@@ -79,6 +79,7 @@ import {
   getCustomCommand,
   getDefaultAgent,
   getRecentRepos,
+  premintsSessionId,
   setAutopilot,
   setChannelTools,
   setCustomCommand,
@@ -1540,10 +1541,9 @@ export class WelcomeForm {
         // `--session-id <id>` opens the named session or creates it with that
         // id, so an id minted before the pane boots is the pane's identity from
         // its first turn, with no store watcher and no baseline to contest.
-        // (The backend says the same thing once through `CliCaps`; this is the
-        // launcher's own copy of that fact, and the two are pinned against each
-        // other by the spawn-path tests.)
-        if (!plan.isCustom && (program === "claude" || program === "pi")) {
+        // omp has the same flag (#3983). `premintsSessionId` is the launcher's
+        // copy of `CliCaps::premints_session_id`.
+        if (!plan.isCustom && premintsSessionId(program)) {
           sessionId = crypto.randomUUID();
           cmd = `${command} --session-id ${sessionId}`;
         }

@@ -78,6 +78,10 @@ impl OrchRegistry {
             let _ = fs::remove_file(
                 self.group_dir(&snapshot.group).join("configs").join(format!("{agent_seg}.json")),
             );
+            // #3983: omp's config is a directory of its own, holding the
+            // pane's token.
+            let configs = self.group_dir(&snapshot.group).join("configs");
+            let _ = fs::remove_dir_all(omp_extension_dir(&configs, &agent_seg));
         }
         // #2515 C1: codex's generated file is the one that does NOT live under
         // the group dir — it is a profile in the human's `CODEX_HOME` — so the

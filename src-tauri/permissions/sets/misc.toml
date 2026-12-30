@@ -3,6 +3,7 @@ identifier = "misc"
 description = "Ungrouped single-module commands: session listing, copilot/claude autopilot launch-posture recording, agent CLI probing, list-models control probing, external editor launch, file hashing, declaring a filesystem root, startup notice, durable UI tab state, durable app settings, durable SSH connection profiles, loading an SSH key into the user’s own ssh-agent, testing one SSH machine's connection without a prompt, running one of a machine's power commands, reading a machine's folders, branch and session ids over a background ssh session, copying files to and from a machine over sftp, ending a kept tmux session on a machine, listing the kept tmux sessions and session history on a machine, durable task-board view preferences, orrerix's own sessions log, the liveness heartbeat stamp, voice capture."
 permissions = [
     "allow-list-sessions",
+    "allow-omp-live-session",
     "allow-record-copilot-launch-posture",
     "allow-record-claude-launch-posture",
     "allow-probe-agent-cli",

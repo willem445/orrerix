@@ -822,10 +822,10 @@ fn measured_ticks(
     let now = 1_000_000_000_000u64;
     measure_agents_hold(probe, move || {
         let t0 = Instant::now();
-        reg.attention_tick(now, &outputs, &tails, &inputs);
+        reg.attention_tick(now, &outputs, &tails, &inputs, &Default::default());
         let first = t0.elapsed().as_micros();
         let t1 = Instant::now();
-        let items = reg.attention_tick(now + 5_000, &outputs, &tails, &inputs);
+        let items = reg.attention_tick(now + 5_000, &outputs, &tails, &inputs, &Default::default());
         (items, first, t1.elapsed().as_micros())
     })
 }

@@ -158,6 +158,13 @@ export const CURATED_CLIS: CuratedCli[] = [
     models: [INHERIT_MODEL],
   },
   {
+    // #3983. omp, like pi, spans every provider the human has set up, and
+    // `omp models --json` answers what this machine can use, so a curated id
+    // would only be a staler copy of the live list.
+    id: "omp",
+    models: [INHERIT_MODEL],
+  },
+  {
     // #2515 C1. Inherit-only, like opencode's and pi's rows, and here it is not
     // an absence of a good default but the presence of one loomux did not
     // choose: `model` in the human's own `~/.codex/config.toml` is where they

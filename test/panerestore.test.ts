@@ -1725,7 +1725,8 @@ test("the argv-seam CLI set is one list, not three hand-typed copies (#2126)", (
   // of the pair and a third implicit answer; missing one is silent — a CLI
   // offered the toggle but never minted for, or minted for with the toggle
   // hidden.
-  assert.deepEqual([...SOLO_MCP_CLIS].sort(), ["claude", "codex", "copilot", "pi"]);
+  assert.deepEqual([...SOLO_MCP_CLIS].sort(), ["claude", "codex", "copilot", "omp", "pi"]);
+  assert.ok(isSoloMcpCli("omp"));
   assert.ok(isSoloMcpCli("pi"));
   assert.ok(isSoloMcpCli("claude"));
   assert.ok(isSoloMcpCli("copilot"));
@@ -1749,6 +1750,7 @@ test("the argv-seam CLI set is one list, not three hand-typed copies (#2126)", (
     claude: 'claude --mcp-config "c.json" --strict-mcp-config --allowedTools mcp__orrerix',
     copilot: 'copilot --additional-mcp-config "@c.json" --allow-tool orrerix',
     pi: 'pi --mcp-config "c.json"',
+    omp: 'omp -e "C:\\data\\configs\\solo-1-omp"',
     codex: "codex -p orrerix-solo-1",
   };
   for (const cli of SOLO_MCP_CLIS) {
@@ -2271,6 +2273,40 @@ test("agy: a typed /fork is Solo only, and its bare command is /fork (#3919 S3)"
   assert.equal(forkTypedCommand("agy"), "/fork");
 });
 
+test("omp: a restore and a fresh start write --session-id, over whatever the line recorded (#3983)", () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  for (const recorded of ["omp --yolo", `omp --resume old --yolo`, "omp --session old --yolo"]) {
+    assert.equal(agentResumeCommand(recorded, null, id).command, `omp --yolo --session-id ${id}`, recorded);
+  }
+  assert.equal(agentFreshCommand("omp --resume old", null, id).command, `omp --session-id ${id}`);
+  assert.deepEqual(agentResumeCommand(null, ["omp", "--session-id", "old"], id).argv, ["omp", "--session-id", id]);
+  assert.equal(sessionIdFromCommand("omp --resume abc", null), "abc");
+  assert.equal(sessionIdFromCommand("omp --session abc", null), "abc");
+  assert.equal(sessionCliFromCommand("C:\\tools\\omp.exe --yolo"), "omp");
+});
+
+test("omp: a fork names the child on --session-id and the parent on --fork (#3983)", () => {
+  assert.equal(canForkCli("omp"), true);
+  const line = agentForkCommand(`omp --session-id old --yolo`, null, PARENT, CHILD)?.command;
+  assert.equal(line, `omp --yolo --session-id ${CHILD} --fork ${PARENT}`);
+  assert.equal(hasForkSession(line ?? null, null), true);
+  const record = forkRecordCommand(line ?? null, null, CHILD, PARENT);
+  assert.equal(record.command, `omp --yolo --session-id ${CHILD}`, "the record is a plain reopen of the child");
+});
+
+test("omp: only the minted -e directory is excised, never a human's own -e (#3983)", () => {
+  const minted = `-e "C:\\Users\\Will H\\AppData\\Roaming\\orrerix\\orchestration\\__solo__\\configs\\solo-3-omp"`;
+  const cut = stripSoloMcpFlags(`omp --session-id abc ${minted} --yolo`, null);
+  assert.equal(cut.cli, "omp");
+  assert.equal(cut.command, "omp --session-id abc --yolo");
+  const posix = stripSoloMcpFlags(null, ["omp", "-e", "/home/w/.local/share/orrerix/g/configs/solo-4-omp"]);
+  assert.deepEqual(posix, { cli: "omp", argv: ["omp"] });
+  // A human's own extension, and the minted shape on another program, survive.
+  for (const own of ["omp -e ./my-ext", `omp -e "D:\\work\\configs\\mine"`, `pi ${minted}`]) {
+    assert.deepEqual(stripSoloMcpFlags(own, null), { cli: null, command: own });
+  }
+});
+
 test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows, row by row", () => {
   // The Solo gesture builds its line HERE, so its spellings are a mirror of
   // `CliCaps.fork`. Read off the Rust source rather than restated, so a row
@@ -2289,7 +2325,7 @@ test("#3318 F2: the frontend's fork table agrees with the engine's CliCaps rows,
     if (r[6]) typed.set(r[1], r[6]);
   }
   // Population control: every CLI the engine has a row for was parsed.
-  assert.deepEqual([...seen.keys()].sort(), ["agy", "claude", "codex", "copilot", "gemini", "opencode", "pi"]);
+  assert.deepEqual([...seen.keys()].sort(), ["agy", "claude", "codex", "copilot", "gemini", "omp", "opencode", "pi"]);
   for (const [cli, token] of seen) {
     assert.equal(canForkCli(cli), token !== null, `${cli}: forkable on both sides or neither`);
     // #3898: a typed fork's token is TYPED, never on the line — so the

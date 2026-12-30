@@ -55,7 +55,7 @@ fn every_cli_row_explains_both_knobs() {
     // claimed the opposite ("loomux's `max` is not deliverable"); the
     // correction is recorded on the issue, and this is where it is pinned, so
     // narrowing the row back has to argue with a test rather than with prose.
-    for cli in ["claude", "pi", "codex"] {
+    for cli in ["claude", "pi", "omp", "codex"] {
         assert_eq!(
             cli_caps(cli).unwrap().effort_levels,
             EFFORT_LEVELS,
@@ -63,7 +63,7 @@ fn every_cli_row_explains_both_knobs() {
         );
     }
     assert_eq!(cli_caps("claude").unwrap().context_variants, CONTEXT_VARIANTS);
-    for cli in ["copilot", "gemini", "opencode", "pi", "codex"] {
+    for cli in ["copilot", "gemini", "opencode", "pi", "omp", "codex"] {
         assert!(
             cli_caps(cli).unwrap().context_variants.is_empty(),
             "{cli}'s context window is model-determined, not loomux-settable"

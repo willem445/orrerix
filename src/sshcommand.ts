@@ -359,10 +359,12 @@ export type ClaudeSessionMode = "fresh" | "resume";
  *  on, is not here, because that store is not on the remote host.
  *
  *  pi reattaches with the same flag it creates with: `--session-id <id>` opens
- *  the named session, or creates it with that id. */
+ *  the named session, or creates it with that id. omp's `--session-id` is the
+ *  same. */
 const SESSION_FLAGS: Readonly<Record<string, Readonly<Record<ClaudeSessionMode, string>>>> = {
   claude: { fresh: "--session-id", resume: "--resume" },
   pi: { fresh: "--session-id", resume: "--session-id" },
+  omp: { fresh: "--session-id", resume: "--session-id" },
 };
 
 /** Whether `cli` takes a session id on its command line (see `SESSION_FLAGS`). */

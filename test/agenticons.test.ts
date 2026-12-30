@@ -714,6 +714,20 @@ test("pi draws a P in its own dye, and the roster's letters stay distinguishable
   assert.deepEqual(sameShape, [], `these CLIs draw pi's badge: ${sameShape.join(", ")}`);
 });
 
+test("omp draws an M, so it is not told from opencode's O by colour alone (#3983)", () => {
+  const view = agentMark({ command: "omp --session-id abc" });
+  assert.ok(view);
+  assert.equal(view.program, "omp");
+  assert.equal(view.kind, "letter");
+  assert.ok(view.svg.includes("cli-omp"), `omp's mark must wear its own dye class: ${view.svg}`);
+  assert.equal(agentLetter("omp"), "M");
+  assert.equal(agentLetter("opencode"), "O", "control: the letter the override avoids");
+
+  const glyph = (p: string) => agentMark({ command: p })!.svg.replace(/class="[^"]*"/, "");
+  const sameShape = CLI_DYE_PROGRAMS.filter((p) => p !== "omp" && glyph(p) === glyph("omp"));
+  assert.deepEqual(sameShape, [], `these CLIs draw omp's badge: ${sameShape.join(", ")}`);
+});
+
 test("namesAnAgent is agentMarkFor's own unknown tier, not a second denylist (#2514 review round 3)", () => {
   // The membership rule for a DECLARED far-end CLI reads this predicate, so the
   // row and the header cannot disagree about such a pane. A biconditional over a
@@ -721,7 +735,7 @@ test("namesAnAgent is agentMarkFor's own unknown tier, not a second denylist (#2
   // also does right up until it drifts.
   const CORPUS = [
     ...MARK_PROGRAMS,
-    "claude", "codex", "opencode", "pi", "gemini", "hermes", "ante",
+    "claude", "codex", "opencode", "pi", "omp", "gemini", "hermes", "ante",
     "aider", "crush", "make", "node", "z",
     "bash", "sh", "zsh", "fish", "dash", "cmd", "powershell", "pwsh", "wsl", "tmux", "screen", "ssh", "mosh",
     "", "-x", "?", "\u00e9diteur", "1pass",

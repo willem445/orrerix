@@ -193,7 +193,7 @@ none of them.
 | The ssh client | This PC | It is the pane's process. |
 | Model and thinking flags (`soloKnobArgv`) | Sent | They are CLI flags. |
 | Autopilot flags (`agent_autopilot_flags` with `argv: true`) | Sent | They are CLI flags. |
-| Session id (claude and pi) | Sent | The id is a command-line value, so it survives ssh. |
+| Session id (claude, pi and omp) | Sent | The id is a command-line value, so it survives ssh. |
 | `--mcp-config` (channel tools, subagents) | Never | It names a loopback server on this PC. Decision 3 defers tunnelling it. |
 | Worktrees and fan-out | Never | They are local git. |
 | The local PATH probe | Never | This PC's `PATH` says nothing about the remote one. |
@@ -232,7 +232,7 @@ reads as absent, and Reconnect then uses the profile's default CLI, as it did be
 
 Reconnect (`sshReconnectArgv`) takes the CLI, flags and folder from the record and
 everything about the host from the machine as it is now. It resumes claude with
-`--resume <id>` and pi with `--session-id <id>` (pi opens or creates). Step 4 adds copilot and
+`--resume <id>`, and pi and omp with `--session-id <id>` (both open or create). Step 4 adds copilot and
 codex when a discovered id is recorded. Any other CLI starts a new conversation, and so does
 copilot or codex with no id. A notice says so on every such reconnect (`newConversation`), and
 the Reconnect card text says it before the click. The folder in the record wins

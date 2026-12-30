@@ -35,8 +35,12 @@ Nothing else changes. The agent is still one agent in one pane. It has no
 workers, no orchestrator and no merge queue behind it, and it cannot open other
 panes. If you want an agent to delegate, use the agent's own subagents.
 
-The checkbox applies to Claude, Copilot, Codex and pi. Other CLIs cannot be
-given these tools. The box is off by default, and it is hidden on an SSH pane,
+The checkbox applies to Claude, Copilot, Codex, pi and omp. Other CLIs cannot be
+given these tools. On omp the tools are added beside the MCP servers you already
+have, through a folder orrerix writes for that pane and names with `-e`; your
+`~/.omp` and the repository's `.omp` are not touched. omp groups a server with
+more than 12 tools into one `mcp-<server>` command; its `mcp.namespaceThreshold`
+setting changes that. The box is off by default, and it is hidden on an SSH pane,
 because the tools reach a server on this PC.
 
 ## One board for the repository

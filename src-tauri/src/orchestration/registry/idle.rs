@@ -5,6 +5,7 @@
 //! `docs/design/lock-liveness.md`.
 
 use super::*;
+use loomux_engine::programstatus::{waits_on_human, ProgramState};
 
 impl OrchRegistry {
     // ---------- tick gate ----------
@@ -265,6 +266,8 @@ impl OrchRegistry {
         outputs: &HashMap<String, u64>,
         tails: &HashMap<String, String>,
         last_inputs: &HashMap<String, u64>,
+        // What each pane's program last reported as OSC 7501, by pty id (#3983).
+        states: &HashMap<u32, ProgramState>,
     ) -> Vec<AttentionItem> {
         // #1702, phase 1 of 3 — the ROSTER SNAPSHOT. `agents` is taken here,
         // cloned from, and RELEASED before anything else in this function runs:
@@ -474,9 +477,10 @@ impl OrchRegistry {
                 .get(&a.id)
                 .map(|&t| t != 0 && now.saturating_sub(t) < ATTENTION_RECENT_INPUT_MS)
                 .unwrap_or(false);
-            let waiting = !recently_typed
-                && !waiting_ack.contains(&a.id)
-                && quiet_for >= ATTENTION_QUIET_MS
+            // #3983: a program that reports its own state is believed over the
+            // screen. A `blocked` report needs no quiet window.
+            let state = a.pty_id.and_then(|p| states.get(&p)).copied();
+            let screen_waiting = quiet_for >= ATTENTION_QUIET_MS
                 // #576: masked here too. This is the same self-latch the
                 // delivery gate has, arriving at a different consumer: a
                 // loomux notice ending in `(y/n)` sits in the tail, the pane
@@ -491,6 +495,9 @@ impl OrchRegistry {
                 // is the same default the in-loop expression had — no entry
                 // means this agent had no tail this tick.
                 && signals.get(&a.id).map(|s| s.shaped).unwrap_or(false);
+            let waiting = !recently_typed
+                && !waiting_ack.contains(&a.id)
+                && waits_on_human(state, screen_waiting);
 
             let (reason, detail): (&'static str, String) = if self
                 .structured_pane(&a.id)
@@ -549,6 +556,7 @@ impl OrchRegistry {
         tails: &HashMap<u32, String>,
         last_inputs: &HashMap<u32, u64>,
         agent_ptys: &HashSet<u32>,
+        states: &HashMap<u32, ProgramState>,
     ) -> Vec<AttentionItem> {
         // #1702: the same per-pane mask work `attention_tick` moved out of its
         // locks, hoisted out of this one's for the same reason.
@@ -602,9 +610,7 @@ impl OrchRegistry {
                 .get(&pty)
                 .map(|&t| t != 0 && now.saturating_sub(t) < ATTENTION_RECENT_INPUT_MS)
                 .unwrap_or(false);
-            let waiting = !recently_typed
-                && !waiting_ack.contains(&key)
-                && quiet_for >= ATTENTION_QUIET_MS
+            let screen_waiting = quiet_for >= ATTENTION_QUIET_MS
                 // #576: masked for the same reason as the agent path
                 // above. A plain pane is not delivered to, so it is the less
                 // likely of the two to hold a notice — but a human pasting one
@@ -614,6 +620,9 @@ impl OrchRegistry {
                 // the same default the in-loop expression had — no entry means
                 // this pane had no tail this tick.
                 && prompt_shaped.get(&pty).copied().unwrap_or(false);
+            let waiting = !recently_typed
+                && !waiting_ack.contains(&key)
+                && waits_on_human(states.get(&pty).copied(), screen_waiting);
             if waiting {
                 out.push(AttentionItem {
                     agent_id: String::new(),
@@ -653,10 +662,20 @@ impl OrchRegistry {
         pane_tails: &HashMap<u32, String>,
         pane_inputs: &HashMap<u32, u64>,
         agent_ptys: &HashSet<u32>,
+        states: &HashMap<u32, ProgramState>,
     ) -> Vec<AttentionItem> {
-        let mut items = self.attention_tick(now, agent_outputs, agent_tails, agent_inputs);
-        items.extend(self.plain_pane_attention(now, pane_outputs, pane_tails, pane_inputs, agent_ptys));
+        let mut items = self.attention_tick(now, agent_outputs, agent_tails, agent_inputs, states);
+        items.extend(self.plain_pane_attention(now, pane_outputs, pane_tails, pane_inputs, agent_ptys, states));
         items
+    }
+
+    /// Every live pane's last OSC 7501 report (#3983). Empty without an app
+    /// handle.
+    fn program_states(&self) -> HashMap<u32, ProgramState> {
+        let Some(app) = self.app.lock_safe().clone() else {
+            return HashMap::new();
+        };
+        app.state::<crate::pty::PtyManager>().program_states()
     }
 
     pub fn run_attention(&self, now: u64) {
@@ -664,8 +683,9 @@ impl OrchRegistry {
         let (outputs, tails, last_inputs) = self.attention_inputs();
         // Also scan plain (non-agent) panes for an interactive prompt (#40).
         let (p_out, p_tails, p_ins, agent_ptys) = self.pane_attention_inputs();
+        let states = self.program_states();
         let items = self.attention_scan(
-            now, &outputs, &tails, &last_inputs, &p_out, &p_tails, &p_ins, &agent_ptys,
+            now, &outputs, &tails, &last_inputs, &p_out, &p_tails, &p_ins, &agent_ptys, &states,
         );
         // #1702: bound BEFORE the branch — an `if let` scrutinee's
         // temporaries live for the whole body in edition 2021, so branching on `self.app.lock_safe().clone()`

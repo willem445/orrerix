@@ -192,6 +192,15 @@ const ENUMERATORS: &[Enumerator] = &[
         parse: parse_models_from_table,
         windows: Some(parse_context_windows_from_table),
     },
+    // `omp models --json` (#3983): one JSON document with each model's selector
+    // and context window (`cli/models-cli.ts`). Never `refresh`, which forces a
+    // catalog fetch.
+    Enumerator {
+        program: "omp",
+        args: "models --json",
+        parse: parse_omp_models,
+        windows: Some(parse_omp_context_windows),
+    },
     // `agy models` (#3919). Its layout is undocumented, so the parser reads the
     // slug column and no other, and the probe caches nothing it cannot read.
     Enumerator {
@@ -289,6 +298,60 @@ pub fn parse_models_from_list(out: &str) -> Vec<String> {
         }
     }
     models
+}
+
+/// Each row of `omp models --json` as its `provider/id` selector and its context
+/// window, if it states one. omp writes `{"models":[…]}`; the document is read
+/// from the first `{`, so a notice printed above it does not lose the list. A
+/// row whose selector is not id-shaped is dropped, and an unreadable document
+/// yields nothing, which `probe_with` treats as an incomplete answer.
+fn omp_model_rows(out: &str) -> Vec<(String, Option<u64>)> {
+    let Some(start) = out.find('{') else {
+        return Vec::new();
+    };
+    let Some(Ok(doc)) = serde_json::Deserializer::from_str(&out[start..])
+        .into_iter::<serde_json::Value>()
+        .next()
+    else {
+        return Vec::new();
+    };
+    let Some(models) = doc.get("models").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("selector").and_then(serde_json::Value::as_str)?;
+            if !(id.contains('/') && is_id_shaped(id)) {
+                return None;
+            }
+            let window = m.get("contextWindow").and_then(serde_json::Value::as_u64).filter(|w| *w > 0);
+            Some((id.to_string(), window))
+        })
+        .collect()
+}
+
+/// The model ids `omp models --json` lists (#3983).
+pub fn parse_omp_models(out: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for (id, _) in omp_model_rows(out) {
+        if !models.contains(&id) {
+            models.push(id);
+        }
+    }
+    models
+}
+
+/// The context window of each model `omp models --json` lists (#3983). The
+/// figures are exact, so none is marked rounded.
+pub fn parse_omp_context_windows(out: &str) -> ContextWindows {
+    let mut windows = ContextWindows::default();
+    for (id, window) in omp_model_rows(out) {
+        if let Some(tokens) = window {
+            windows.tokens.entry(id).or_insert(tokens);
+        }
+    }
+    windows
 }
 
 /// `agy models` — one model per row, as a slug column then a label column. The
@@ -1174,6 +1237,51 @@ Options:
         "\u{1b}[33mWarning: errors loading models.json:\n",
         "models.json:3:5 unknown provider \"acme\"\u{1b}[39m\n",
     );
+
+    /// Built from the row shape `toModelJson` writes (`cli/models-cli.ts`);
+    /// no omp was run to collect it (constraint 3).
+    const OMP_MODELS_JSON: &str = concat!(
+        "Warning: models.yml validation failed\n",
+        "{\"models\":[",
+        "{\"provider\":\"anthropic\",\"id\":\"claude-sonnet-4-5\",\"selector\":\"anthropic/claude-sonnet-4-5\",\"contextWindow\":200000},",
+        "{\"provider\":\"openrouter\",\"id\":\"z-ai/glm-5\",\"selector\":\"openrouter/z-ai/glm-5\",\"contextWindow\":null},",
+        "{\"provider\":\"bad\",\"id\":\"x y\",\"selector\":\"bad/x y\",\"contextWindow\":1}",
+        "]}\n",
+    );
+
+    #[test]
+    fn parses_omp_models_json_into_selectors_and_exact_windows() {
+        assert_eq!(
+            parse_omp_models(OMP_MODELS_JSON),
+            vec!["anthropic/claude-sonnet-4-5".to_string(), "openrouter/z-ai/glm-5".to_string()],
+            "a selector that is not id-shaped is dropped"
+        );
+        let windows = parse_omp_context_windows(OMP_MODELS_JSON);
+        assert_eq!(windows.tokens.get("anthropic/claude-sonnet-4-5"), Some(&200_000));
+        assert_eq!(windows.tokens.len(), 1, "a null window adds no entry");
+        assert!(windows.rounded.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_omp_listing_yields_nothing() {
+        for out in ["", "No models available.\n", "{\"models\":", "{\"other\":1}"] {
+            assert!(parse_omp_models(out).is_empty(), "{out:?}");
+        }
+        assert!(!parse_omp_models(OMP_MODELS_JSON).is_empty(), "control: the parser does read a listing");
+    }
+
+    #[test]
+    fn omp_enumerates_through_models_json_and_nothing_else() {
+        let calls = RefCell::new(Vec::new());
+        let (probe, complete) = probe_with("omp", |program, args| {
+            calls.borrow_mut().push(format!("{program} {args}"));
+            Ok(if args == "--help" { PI_STYLE_HELP.to_string() } else { OMP_MODELS_JSON.to_string() })
+        });
+        assert_eq!(calls.borrow().clone(), vec!["omp --help".to_string(), "omp models --json".to_string()]);
+        assert!(complete);
+        assert_eq!(probe.models.len(), 2);
+        assert_eq!(probe.model_context_windows.get("anthropic/claude-sonnet-4-5"), Some(&200_000));
+    }
 
     #[test]
     fn parses_pi_model_table_into_provider_slash_model_ids() {

@@ -140,8 +140,8 @@ Renaming the pane updates the name recorded against the session, so the session
 browser shows what you called it.
 
 **One thing worth knowing.** Some agent CLIs get their session id the moment
-they start, because orrerix puts it on the command line — Claude Code and pi do
-this. Others mint their own a little later, on their first turn; Copilot CLI,
+they start, because orrerix puts it on the command line — Claude Code, pi and
+omp do this. Others mint their own a little later, on their first turn; Copilot CLI,
 OpenCode and Codex are the ones that do that today. A note you write on one of the
 latter *before* its first prompt is held in memory and attached as soon as
 orrerix learns the id — but if you restart the app in that window, that note is
@@ -412,11 +412,11 @@ be rearranged in place:
   so you can tell a Copilot pane from a Claude one across a wall of terminals
   without reading the titles. Each CLI orrerix ships support for has its own hue
   (Claude terracotta, Codex teal, Copilot blue, opencode green, Gemini indigo,
-  Hermes mauve, Ante citron, pi cyan); anything else keeps the violet that just
-  means "an agent". The same colours mark the CLI chips in the session list.
+  Hermes mauve, Ante citron, pi cyan, omp bright purple); anything else keeps the
+  muted violet that just means "an agent". The same colours mark the CLI chips in the session list.
   Agents with a recognisable mark show it; everything else shows a
   lettered badge with the program's initial (`C` for Claude and for Codex, `O`
-  for opencode, `P` for pi),
+  for opencode, `P` for pi; omp shows `M`, for oh-my-pi),
   and `?` if orrerix couldn't make out what was launched. Hover it for the program
   name. A plain shell pane has no agent, so it carries no mark at all. An **SSH
   pane** shows the CLI its saved connection runs on the far end — not `ssh`,

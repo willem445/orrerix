@@ -207,21 +207,22 @@ From here you can:
   falls back to PowerShell rather than failing to start.
 - **Name** a pane with `F2` so you can tell your agents apart.
 - **Restore a past agent session** with the session browser (`Ctrl+Shift+P`) —
-  it scans your machine for resumable Claude Code, Copilot CLI, OpenCode, pi and
-  Codex sessions and drops the one you pick back into a pane, in its original
+  it scans your machine for resumable Claude Code, Copilot CLI, OpenCode, pi, omp
+  and Codex sessions and drops the one you pick back into a pane, in its original
   folder.
   See the [session browser](features/session-browser.html).
 
 ## Your first agent pane
 
 Orrerix is built to run AI coding agents, but it doesn't bundle them — it drives
-the CLIs you already have installed. The four first-class ones are:
+the CLIs you already have installed. The five first-class ones are:
 
 - **[Claude Code](https://claude.com/claude-code)** — the `claude` CLI.
 - **[GitHub Copilot CLI](https://github.com/github/copilot-cli)** — the
   `copilot` CLI.
 - **[OpenCode](https://opencode.ai/)** — the `opencode` CLI.
 - **[pi](https://pi.dev/)** — the `pi` CLI.
+- **[omp](https://omp.sh/)** (oh-my-pi) — the `omp` CLI.
 
 Make sure at least one is installed and on your `PATH`. Then, to open an agent
 in a pane:
@@ -249,8 +250,10 @@ autopilot mode" dialog on the pane's first submit, which for a lone pane is your
 own first Enter — so orrerix runs a watcher that answers it for you rather than
 leaving it on screen. For OpenCode it's `--auto`, which answers each permission
 ask itself as it comes up rather than opening a separate confirmation dialog, so
-no watcher is needed on a fresh launch. Uncheck the box to launch in the CLI's
-normal interactive mode. For Antigravity (`agy`) the box is on by default and adds
+no watcher is needed on a fresh launch. For omp it adds `--yolo`. omp's own
+default approval mode is already yolo, so an unchecked box does not make omp ask:
+set `tools.approvalMode` in omp's settings for that. Uncheck the box to launch in
+the CLI's normal interactive mode. For Antigravity (`agy`) the box is on by default and adds
 `--dangerously-skip-permissions`, so agy runs commands, web requests and MCP tools
 without asking, unless one of your own ask or deny rules matches. Apart from
 Antigravity, Orrerix never uses `--dangerously-skip-permissions`.
@@ -287,7 +290,7 @@ independent agent panes at once.
 
 | For | Requirement |
 | --- | --- |
-| Running an agent pane | `claude`, `copilot`, `opencode` and/or `pi` on your `PATH` |
+| Running an agent pane | `claude`, `copilot`, `opencode`, `pi` and/or `omp` on your `PATH` |
 | The issues/PR view | `gh` CLI, authenticated (`gh auth login`) |
 | Voice prompts (Windows, opt-in) | a whisper.cpp runtime + a model — see [Voice prompts](features/voice-prompts.html) |
 

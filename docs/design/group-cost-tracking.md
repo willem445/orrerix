@@ -246,7 +246,7 @@ panes actually running. See docs/design/polled-payload-shapes.md §1. Each total
 is `estimated` (all token-derived), `reported` (all CLI statusline), `mixed`, or
 `null` — so a total that blends estimated and reported dollars is never hidden
 under one label. Each agent row carries its token breakdown, `source`
-(`transcript`/`pi-transcript`/`codex-transcript`/`session-db`/`stream`/`statusline`/`none`),
+(`transcript`/`pi-transcript`/`omp-transcript`/`codex-transcript`/`session-db`/`stream`/`statusline`/`none`),
 `model`,
 `cost_usd`, and an `estimated` flag.
 

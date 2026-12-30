@@ -33,7 +33,7 @@ import {
   type TabRef,
 } from "../src/agentrows.ts";
 import { ACTIVITY_FLOOR_BYTES } from "../src/paneactivity.ts";
-import { AGENTS, LAUNCHABLE_AGENT_PROGRAMS } from "../src/agents.ts";
+import { AGENTS, LAUNCHABLE_AGENT_PROGRAMS, premintsSessionId } from "../src/agents.ts";
 import { agentMark, markProgram } from "../src/agenticons.ts";
 import { sessionCliFromCommand } from "../src/panerestore.ts";
 import { AGENT_STATE_LABEL, emptyMessage } from "../src/agentsviewmodel.ts";
@@ -748,7 +748,7 @@ test("the launchable set is the launcher's own catalog (#2514)", () => {
   // tab's membership rather than a silent widening.
   assert.deepEqual(
     [...LAUNCHABLE_AGENT_PROGRAMS].sort(),
-    ["agy", "ante", "claude", "codex", "copilot", "gemini", "hermes", "opencode", "pi"],
+    ["agy", "ante", "claude", "codex", "copilot", "gemini", "hermes", "omp", "opencode", "pi"],
   );
   // And that it is DERIVED, not a copy that can drift: exactly the catalog
   // minus the `custom` row, whose command names no program.
@@ -757,6 +757,22 @@ test("the launchable set is the launcher's own catalog (#2514)", () => {
   for (const notAnAgent of ["bash", "pwsh", "cmd", "ssh", "make"]) {
     assert.equal(LAUNCHABLE_AGENT_PROGRAMS.has(notAnAgent), false, `${notAnAgent} is not an agent CLI`);
   }
+});
+
+test("the launcher mints a session id for exactly the CLIs the engine says take one (#3983)", () => {
+  const rust = readFileSync(new URL("../crates/loomux-engine/src/model.rs", import.meta.url), "utf8");
+  const table = rust.slice(rust.indexOf("pub const CLI_CAPS: &[CliCaps] = &["));
+  const rows = [
+    ...table.slice(0, table.indexOf("\n];")).matchAll(/cli: "([a-z]+)",[\s\S]*?premints_session_id: (true|false),/g),
+  ];
+  // Positive control: the table was parsed, and it holds both answers.
+  assert.ok(rows.length >= 7, `only ${rows.length} rows parsed`);
+  assert.ok(rows.some((r) => r[2] === "true") && rows.some((r) => r[2] === "false"));
+  for (const [, cli, takes] of rows) {
+    assert.equal(premintsSessionId(cli), takes === "true", `${cli}: premints on both sides or neither`);
+  }
+  assert.equal(premintsSessionId("omp.exe"), true, "the program name is normalized");
+  assert.equal(premintsSessionId(null), false);
 });
 
 test("the badge and the list are read off one filtered array (#2514)", () => {
@@ -931,7 +947,7 @@ test("the catalog cannot be widened at runtime behind the tab (#2514 review roun
   const snapshot = AGENTS.map((a) => a.id);
   assert.deepEqual(
     snapshot,
-    ["claude", "copilot", "codex", "opencode", "pi", "gemini", "agy", "hermes", "ante", "custom"],
+    ["claude", "copilot", "codex", "opencode", "pi", "omp", "gemini", "agy", "hermes", "ante", "custom"],
     "the catalog changed — widen LAUNCHABLE_AGENT_PROGRAMS' pin above deliberately",
   );
   assert.equal(LAUNCHABLE_AGENT_PROGRAMS.size, snapshot.length - 1);

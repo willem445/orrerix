@@ -95,7 +95,8 @@ one of these is enough:
   ones below: a profile may name a CLI orrerix does not know, and declaring one
   is you telling orrerix what runs there;
 - it was launched with one of the agent CLIs orrerix itself offers — Claude
-  Code, Copilot CLI, Codex, OpenCode, pi, Gemini CLI, Hermes, Ante.
+  Code, Copilot CLI, Codex, OpenCode, pi, omp, Gemini CLI, Antigravity, Hermes,
+  Ante.
 
 Everything else stays out of the list, and out of the count on the **agents**
 button:

@@ -105,7 +105,8 @@ pane of another repository, as before.
 
 `--strict-mcp-config` made Claude Code ignore the human's own MCP servers. The
 solo claude line no longer has it. Copilot's `--additional-mcp-config` and pi's
-`--mcp-config` already add. A codex profile overlays the base config.
+`--mcp-config` already add, as does omp's `-e` extension directory
+([omp.md](omp.md)). A codex profile overlays the base config.
 `stripSoloMcpFlags` takes a line with or without the flag, so a command recorded
 before this change still restores.
 

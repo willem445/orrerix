@@ -23,7 +23,7 @@ test("#3898: copilot forks by a TYPED /fork — the line is its plain resume of 
   assert.equal(canForkCli("copilot"), true, "the Solo gesture admits copilot");
   assert.equal(forkTypedCommand("copilot"), "/fork");
   // The other CLIs fork on the LINE; none of them is typed anything.
-  for (const cli of ["claude", "codex", "opencode", "pi", "gemini"]) assert.equal(forkTypedCommand(cli), null, cli);
+  for (const cli of ["claude", "codex", "opencode", "pi", "omp", "gemini"]) assert.equal(forkTypedCommand(cli), null, cli);
   // The line: the recorded copilot line, its OWN session excised (a pane
   // forked twice must not carry two), and `--resume=<parent>` — the `=` form
   // copilot's reference tells callers to pass. No fork token, no child id.

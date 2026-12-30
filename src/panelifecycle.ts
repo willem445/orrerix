@@ -131,6 +131,7 @@ export class PaneLifecycle {
     if (opts.badge) this.pane.setBadge(opts.badge);
     if (opts.orchAgent) this.pane.orchAgent = opts.orchAgent;
     if (opts.channelAgent) this.pane.channelAgentInfo = opts.channelAgent;
+    this.pane.views.syncSoloBoardBtns();
     // Build the steering strip BEFORE term.open/fit below, so the terminal sizes
     // to the reduced height once instead of resizing into scrollback later.
     this.applyOrchIdentity(opts);

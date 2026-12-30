@@ -139,7 +139,7 @@ export interface AgentLaunchSpec {
    *  on the pane's first Connect gesture (`orch_solo_adopt`), so a codex/gemini/
    *  custom launch incurs no `__solo__` identity nobody asked for. Also absent
    *  if the mint itself failed — best-effort, never blocks the launch. */
-  channelAgent?: { agentId: string; canSend: boolean };
+  channelAgent?: { agentId: string; canSend: boolean; group: string };
   /** #364: true when this pane is a copilot agent launched with `--autopilot`
    *  (the Autopilot checkbox was on). Copilot opens its blocking "Enable
    *  autopilot mode" dialog on the pane's first message submit — for a solo
@@ -860,7 +860,7 @@ export class WelcomeForm {
     const channelToolsLabel = document.createElement("label");
     channelToolsLabel.className = "dlg-toggle";
     const channelToolsText = document.createElement("span");
-    channelToolsText.textContent = "Channel tools — add the Orrerix MCP so this pane can send to channels";
+    channelToolsText.textContent = "Orrerix tools — task board, decision inbox, to-do and channels for this agent";
     channelToolsLabel.append(this.channelToolsInput, channelToolsText);
     this.channelToolsField = document.createElement("div");
     this.channelToolsField.className = "dlg-field";
@@ -2844,7 +2844,7 @@ export class WelcomeForm {
         // its answer from `CliCaps::mcp_argv_seam` and returns a delivery-only
         // agent with an empty `mcp_args` for a CLI whose row does not say
         // otherwise, so the pane simply boots lazy.
-        let channelAgent: { agentId: string; canSend: boolean } | undefined;
+        let channelAgent: { agentId: string; canSend: boolean; group: string } | undefined;
         // #2519: a LEAD mint REPLACES the solo one rather than joining it. Both
         // append an `--mcp-config` naming loomux's server to the same command
         // line, and two would be two servers and two identities for one pane;
@@ -2880,7 +2880,7 @@ export class WelcomeForm {
           try {
             const prepared = await soloPrepare(program, cwd ?? "", name);
             if (prepared.mcp_args) cmd = `${cmd} ${prepared.mcp_args}`;
-            channelAgent = { agentId: prepared.agent_id, canSend: !prepared.delivery_only };
+            channelAgent = { agentId: prepared.agent_id, canSend: !prepared.delivery_only, group: prepared.group };
           } catch {
             /* best-effort — falls back to lazy adopt-on-connect */
           }

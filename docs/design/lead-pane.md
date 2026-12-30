@@ -47,7 +47,9 @@ power*, pinned by
 `solo_role_tool_surface_is_exactly_channel_send_and_channel_status` and
 `solo_role_cannot_dispatch_any_group_scoped_tool`, and every existing
 channel-tools pane already holds a solo token. Widening it would re-grant fleet
-control to panes nobody opted in.
+control to panes nobody opted in. (Since #3968 a solo pane may also use its
+repository's board and inbox; it still holds no fleet tool —
+`docs/design/solo-tools.md`.)
 
 **So: a class.** `manager.md`'s own test for whether a new class is warranted is
 whether what distinguishes it is *structural*, and here it is on five axes at

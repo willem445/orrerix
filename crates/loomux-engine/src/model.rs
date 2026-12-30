@@ -139,12 +139,14 @@ pub enum Role {
     /// `orchestrator`: the manager is the human's fixture, not a delegate an
     /// orchestrator opens.
     Manager,
-    /// A standalone (non-orchestration) pane given a channel-scoped MCP
-    /// identity (#271 W3 addendum, part A). Its whole purpose is
-    /// `tool_defs`/`call_tool` returning/dispatching exactly `channel_send` +
-    /// `channel_status` — no group, no board, no delegates, zero group-scoped
-    /// power. Lives in the reserved `__solo__` pseudo-group. Never counts
-    /// against a live-agent cap (there is none for `__solo__`) and never
+    /// A standalone (non-orchestration) pane given an MCP identity (#271 W3
+    /// addendum, part A; #3968). It holds no orchestration power: no delegates,
+    /// no merge queue, no `report`. In the shared `__solo__` pseudo-group
+    /// (no usable folder, or no token) its surface is exactly `channel_send` +
+    /// `channel_status`. A pane started with Orrerix tools lives in a
+    /// per-repository group instead and also holds that repository's task
+    /// board, decision inbox and to-do tools (`mcp/solotools.rs`). Never counts
+    /// against a live-agent cap (there is none for either group) and never
     /// traverses `spawn_agent_ex`/`build_agent_command` — it has no block, no
     /// persona, no role template.
     Solo,
@@ -159,8 +161,9 @@ pub enum Role {
     /// A sixth capability class rather than an orchestrator with tools
     /// stripped, and the reason is #222's own rule: stripping tools by
     /// `role_hint` would make capability a function of *data*. It is also not a
-    /// widened [`Role::Solo`], whose contract is "zero group-scoped power" and
-    /// whose token every existing channel-tools pane already holds. What
+    /// widened [`Role::Solo`], whose contract is "no orchestration power" (it
+    /// may use the repository's board and inbox, never spawn or drive a pane)
+    /// and whose token every Orrerix-tools pane already holds. What
     /// distinguishes a lead is structural and no hint can express it: it holds
     /// fleet tools, it is **not** a delegate (no `report`, no
     /// `message_orchestrator` — there is no orchestrator), it is never reaped

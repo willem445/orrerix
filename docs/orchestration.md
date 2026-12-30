@@ -1720,10 +1720,11 @@ pane is the exception: it runs in agent panes only, and it never joins a channel
 A normal agent pane
 launches as the plain CLI, with no Orrerix MCP server, so your own MCP servers work in it
 as they do in any terminal. To let a fresh pane SEND to channels, tick the launcher's
-**Channel tools** checkbox before you launch it. It defaults off, and it adds Orrerix's MCP
-config to that pane's command line; on claude that config also hides your other MCP
-servers (`--strict-mcp-config`). A pane restored after a restart gets the MCP config only
-while the checkbox is on. Any other CLI (codex, gemini, opencode, a custom
+**Orrerix tools** checkbox before you launch it. It defaults off, and it ADDS Orrerix's MCP
+server to that pane's command line without hiding the servers you already use. The same
+checkbox gives the pane a task board, a decision inbox and your to-do list; see
+[Orrerix tools](features/orrerix-tools.html). A pane restored after a restart gets the
+MCP config again if it had it when it was launched. Any other CLI (gemini, opencode, a custom
 command), a claude/copilot pane launched with the checkbox off, or any pane that was
 already running before its channel tools were wired up, becomes connectable the first
 time you right-click it: it joins as a **receive-only** member (a dashed variant of the

@@ -1222,6 +1222,22 @@ test("stripSoloMcpFlags does not strip a third party's MCP flags", () => {
   );
 });
 
+// #3968: a solo claude line no longer carries `--strict-mcp-config` (it hid the human's
+// own MCP servers), so the strip must take the line WITHOUT it — and still take the
+// older line WITH it, which every command recorded before that change holds.
+test("stripSoloMcpFlags strips a solo claude line with or without --strict-mcp-config", () => {
+  const bare = (strict: boolean) =>
+    `claude --model opus --mcp-config "C:/g/configs/solo-6.json" ${strict ? "--strict-mcp-config " : ""}--allowedTools mcp__orrerix --resume abc`;
+  for (const strict of [false, true]) {
+    assert.deepEqual(stripSoloMcpFlags(bare(strict), null), { cli: "claude", command: "claude --model opus --resume abc" }, `string, strict=${strict}`);
+    const argv = ["claude", "--mcp-config", "C:/g/configs/solo-6.json", ...(strict ? ["--strict-mcp-config"] : []), "--allowedTools", "mcp__orrerix", "--resume", "abc"];
+    assert.deepEqual(stripSoloMcpFlags(null, argv), { cli: "claude", argv: ["claude", "--resume", "abc"] }, `argv, strict=${strict}`);
+  }
+  // The control: the same shape naming a server this app never minted is the human's own.
+  const theirs = "claude --mcp-config \"C:/x.json\" --allowedTools mcp__someoneelse --resume abc";
+  assert.deepEqual(stripSoloMcpFlags(theirs, null), { cli: null, command: theirs });
+});
+
 test("stripSoloMcpFlags on neither command nor argv reports no CLI and nothing to append to", () => {
   assert.deepEqual(stripSoloMcpFlags(null, null), { cli: null });
   assert.deepEqual(stripSoloMcpFlags("", []), { cli: null });

@@ -57,3 +57,6 @@ shell.
   run plan, work and review for you, with no orchestrator pane, no task board and
   no workflow file. It stops when the reviewer approves or a limit is reached,
   and it never merges anything.
+- **[Orrerix tools](orrerix-tools.html)** — one checkbox that gives a single agent
+  pane a task board, a decision inbox, your to-do list and channels, shared by
+  every pane in the same repository, with your own MCP servers left in place.

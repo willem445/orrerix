@@ -57,6 +57,29 @@ impl OrchRegistry {
         Ok(())
     }
 
+    /// Tell the pane that asked a question how the human settled it.
+    ///
+    /// An orchestration group has one asker that matters, its orchestrator, and
+    /// the notice goes there. A standalone pane's group (#3968) has none: the
+    /// asker is a live `Role::Solo` pane in this very group, so the notice goes
+    /// to IT. That asker is looked up by the id the question recorded, in this
+    /// group, never by role alone — another repository's pane cannot be reached
+    /// through a question it did not ask. A dead or unknown asker falls through
+    /// to the orchestrator lookup, which fails the same quiet way it always did:
+    /// the question is settled durably and `list_questions` has the answer.
+    fn deliver_question_notice(&self, group: &GroupId, asker: &str, text: &str) -> Result<(), String> {
+        let solo = self
+            .agents
+            .lock_safe()
+            .get(asker)
+            .filter(|a| a.role == Role::Solo && &a.group == group && a.status != AgentStatus::Dead)
+            .map(|a| a.id.clone());
+        match solo {
+            Some(id) => self.deliver_prompt(&id, text, "human", Delivery::MidSession),
+            None => self.deliver_to_orchestrator(group, text, "human"),
+        }
+    }
+
     /// Register a question for the human and return it **immediately** (#946).
     ///
     /// Nothing here blocks or waits: this is a file write and an audit line.
@@ -251,10 +274,10 @@ impl OrchRegistry {
         // durably either way and a cold orchestrator finds it through
         // `list_questions`. That the registry is the record and the notice is
         // only a notification is the entire point of this design.
-        let _ = self.deliver_to_orchestrator(
+        let _ = self.deliver_question_notice(
             group,
+            &question.asker,
             &humanq::answer_notice(&question.id, &tag, &answer),
-            "human",
         );
         Ok(question)
     }
@@ -358,10 +381,10 @@ impl OrchRegistry {
         // leave that task blocked on a question that no longer exists.
         // Delivery failure never fails the dismissal — the row is settled
         // durably and a cold orchestrator finds it through `list_questions`.
-        let _ = self.deliver_to_orchestrator(
+        let _ = self.deliver_question_notice(
             group,
+            &question.asker,
             &humanq::dismiss_notice(&question.id, &tag, question.reason.as_deref()),
-            "human",
         );
         Ok(question)
     }

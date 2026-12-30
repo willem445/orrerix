@@ -83,6 +83,7 @@ import {
   type SubmitBlock,
 } from "./decisions";
 import { REQUEST_CHANGES_STATUS } from "./taskboard";
+import { boardAffordances, type BoardMode } from "./soloboard";
 
 function el(tag: string, cls: string, text?: string): HTMLElement {
   const e = document.createElement(tag);
@@ -174,6 +175,9 @@ export class DecisionsView {
        *  optional: an event-driven view that forgets it is the defect #1318
        *  fixed, and a default would let the next one forget it silently. */
       isVisible: () => boolean;
+      /** Whose inbox this is (#3968). On a `solo` pane's there is no orchestrator to
+       *  tell to build a prototype, so a card draws no Proceed. Default `orchestration`. */
+      mode?: BoardMode;
     }
   ) {
     this.el = el("div", "tasks-view decisions-view");
@@ -738,7 +742,7 @@ export class DecisionsView {
     // instead would mean a human looking at a parked prototype could not
     // promote it from here for a reason nothing on screen explains.
     const actions = el("div", "decisions-card-actions");
-    if (task?.canProceed) {
+    if (task?.canProceed && boardAffordances(this.opts.mode ?? "orchestration").proceed) {
       // The SAME command the board's own Proceed button calls, guarded the
       // same way — two surfaces, one gesture, so demo state cannot fork.
       const go = el("button", "dlg-btn primary", "Proceed") as HTMLButtonElement;

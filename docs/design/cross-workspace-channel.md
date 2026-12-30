@@ -342,7 +342,9 @@ label `"(standalone)"`. Each standalone pane is `AgentEntry{id: "solo-N", group:
 touching any other tier, and `call_tool` gates it a second time at the very top of dispatch
 (`caller.role == Role::Solo && !matches!(name, "channel_send" | "channel_status")` →
 denied) so a future tool addition can never silently leak onto a solo token. This is the
-direct, one-line answer to "a solo token must carry zero group-scoped power": it is
+direct, one-line answer to "a solo token must carry zero group-scoped power" (still the
+rule in the `__solo__` group; #3968 widens it for a pane with a repository board, see
+`docs/design/solo-tools.md`): it is
 neither listed nor dispatchable for anything else (pinned in
 `solo_role_tool_surface_is_exactly_channel_send_and_channel_status` and
 `solo_role_cannot_dispatch_any_group_scoped_tool`, `tests/orchestration/`).
@@ -391,7 +393,8 @@ actually viable for full membership: claude/copilot's MCP flags must be on the c
 line the process boots with, and by the time a human right-clicks Connect on an
 already-running pane it's too late to hand it new flags (the "you cannot inject an MCP
 server into an already-running CLI" constraint that motivates the whole adopt-on-connect
-design). So the launcher gained a persisted **"Channel tools"** checkbox, which since #3964
+design). So the launcher gained a persisted checkbox — "Channel tools", renamed **"Orrerix
+tools"** by #3968 (`docs/design/solo-tools.md`) — which since #3964
 defaults OFF (see the paragraph after this one) (`src/agents.ts`'s
 `getChannelTools`/`setChannelTools`, the identical default-ON/explicit-"0"-off shape as the
 existing autopilot toggle), shown only for claude/copilot, checked once at launch — no

@@ -8,9 +8,11 @@ import {
   encodeTabs,
   decodeTabs,
   persistedKindFor,
+  keptSessionsOf,
   SCHEMA_VERSION,
   type PersistedTabs,
   type PersistedLayoutNode,
+  type PersistedPane,
 } from "../src/tabstore.ts";
 
 test("encode → decode round-trips name / color / active index", () => {
@@ -1012,4 +1014,82 @@ test("#3318 F1: a pre-F1 record, and a blank or malformed forkOf, all decode as 
   );
   const okLeaf = ok?.tabs[0].layout;
   assert.equal(okLeaf?.kind === "leaf" ? okLeaf.pane.forkOf : null, "p-1");
+});
+
+// ---------- #3980: the kept session id on an ssh leaf ----------
+
+function keptLeaf(over: Record<string, unknown>): PersistedPane {
+  return {
+    paneKind: "ssh",
+    name: "gpu",
+    cwd: null,
+    command: null,
+    argv: null,
+    shellKind: null,
+    sessionId: null,
+    file: null,
+    sshProfileId: "m1",
+    watched: false,
+    forkOf: null,
+    ...over,
+  } as PersistedPane;
+}
+
+function keptRoundTrip(pane: PersistedPane): PersistedPane {
+  const back = decodeTabs(
+    encodeTabs({ tabs: [{ name: "t", color: null, layout: { kind: "leaf", weight: 1, pane } }], activeIndex: 0 })
+  );
+  const node = back?.tabs[0].layout;
+  assert.ok(node?.kind === "leaf", "the leaf survives");
+  return node.pane;
+}
+
+test("#3980 sshKeepId round-trips on an ssh leaf", () => {
+  assert.equal(keptRoundTrip(keptLeaf({ sshKeepId: "orx-0123456789abcdef" })).sshKeepId, "orx-0123456789abcdef");
+});
+
+test("#3980 a malformed sshKeepId reads as absent, and the leaf still restores", () => {
+  for (const bad of ["orx-0123", "orx-0123456789ABCDEF", "x; rm -rf ~", 42, null, ""]) {
+    const back = keptRoundTrip(keptLeaf({ sshKeepId: bad }));
+    assert.equal("sshKeepId" in back, false, JSON.stringify(bad));
+    assert.equal(back.sshProfileId, "m1", "the control: the rest of the leaf is kept");
+  }
+});
+
+test("#3980 another kind never carries sshKeepId, and an old snapshot has none", () => {
+  const terminal = keptRoundTrip(keptLeaf({ paneKind: "terminal", sshProfileId: null, sshKeepId: "orx-0123456789abcdef" }));
+  assert.equal("sshKeepId" in terminal, false);
+  assert.equal("sshKeepId" in keptRoundTrip(keptLeaf({})), false);
+});
+
+test("#3980 keptSessionsOf finds every kept ssh leaf, in the trees and the docks, and nothing else", () => {
+  const kept = (machine: string, id: string) => keptLeaf({ sshProfileId: machine, sshKeepId: id });
+  const state: PersistedTabs = {
+    tabs: [
+      {
+        name: "a",
+        color: null,
+        layout: {
+          kind: "split",
+          dir: "row",
+          weight: 1,
+          children: [
+            { kind: "leaf", weight: 1, pane: kept("m1", "orx-0000000000000001") },
+            { kind: "leaf", weight: 1, pane: keptLeaf({}) }, // an ssh pane that was not kept
+            { kind: "leaf", weight: 1, pane: keptLeaf({ paneKind: "terminal", sshProfileId: null, sshKeepId: "orx-0000000000000009" }) },
+          ],
+        },
+        docked: [kept("m2", "orx-0000000000000002")],
+      },
+      { name: "b", color: null, layout: { kind: "leaf", weight: 1, pane: kept("m1", "orx-0000000000000003") } },
+      { name: "c", color: null },
+    ],
+    activeIndex: 0,
+  };
+  assert.deepEqual(keptSessionsOf(state), [
+    { machine: "m1", id: "orx-0000000000000001" },
+    { machine: "m2", id: "orx-0000000000000002" },
+    { machine: "m1", id: "orx-0000000000000003" },
+  ]);
+  assert.deepEqual(keptSessionsOf({ tabs: [], activeIndex: 0 }), []);
 });

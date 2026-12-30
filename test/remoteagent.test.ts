@@ -82,6 +82,13 @@ function remoteWords(argv: string[]): { cwd: string | null; words: string[] } {
   const prefix = `exec "$SHELL" -l -i -c `;
   assert.ok(line.startsWith(prefix), `a posix remote command, got ${line}`);
   const core = unquote(line.slice(prefix.length));
+  // A kept launch (#3980): the keep script's positional parameters are the wrapper, the
+  // id, the folder, the mode and the sweep days, and the CLI words follow them.
+  const kept = /^exec sh -c '[^']*' orrerix-keep (.*)$/s.exec(core);
+  if (kept) {
+    const args = splitQuoted(kept[1]);
+    return { cwd: args[2] === "" ? null : args[2], words: args.slice(5) };
+  }
   const m = /^(?:cd (.*?) && )?exec (.*)$/s.exec(core);
   assert.ok(m, `core shape: ${core}`);
   return { cwd: m[1] === undefined ? null : unquote(m[1]), words: splitQuoted(m[2]) };

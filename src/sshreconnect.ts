@@ -2,6 +2,10 @@
 // card a restored pane mounts and the card that floats over a dropped connection.
 // Moved out of main.ts by #3951, which needed room there and gave this logic a
 // second input (the Run on launch record).
+//
+// #3980 adds the kept session: the pane's recorded keep id is reused (attaching to a
+// session that exists is the only way not to start a second agent), and an AUTOMATIC
+// attempt is attach-only and never starts a machine. See docs/design/remote-session-keep.md.
 
 import { showToast } from "./toast";
 import { discoverSsh, loadSshProfiles } from "./pty";
@@ -16,6 +20,8 @@ import { decodeSshProfiles } from "./sshprofile";
 import type { SshRemoteLaunch } from "./remoteagent";
 import { prepareMachineForLaunch } from "./machinepower";
 import { resetProbe } from "./proberesets";
+import { flushPendingEnds } from "./tmuxend";
+import { KEEP_REPORT_WAIT_MS, mintKeepId } from "./tmuxkeep.ts";
 import type { Pane } from "./pane";
 
 /** What a reconnect card shows: it worked, or why not. Same shape as main.ts's
@@ -27,6 +33,18 @@ export interface SshPaneIdentity {
   profileId: string;
   defaultCli: string | null;
   remote: SshRemoteLaunch | null;
+  /** The kept session this launch runs in (#3980), or null. */
+  keepId: string | null;
+}
+
+/** How one reconnect runs (#3980). */
+export interface SshReconnectOptions {
+  /** The kept session the pane recorded, or null. Reconnect fresh passes null, after
+   *  ending the recorded session, so a new id is minted. */
+  keepId?: string | null;
+  /** An automatic attempt: attach to the recorded session or exit 76, never start a
+   *  machine, and show no "new conversation" notice (nothing new is started). */
+  auto?: boolean;
 }
 
 /** How the caller (re)starts the pane itself, which is the one thing that differs
@@ -91,12 +109,13 @@ export async function reconnectSshPane(
   profileId: string | null,
   recordedSessionId: string | null,
   remote: SshRemoteLaunch | null,
-  launch: SshRelaunch
+  launch: SshRelaunch,
+  opts: SshReconnectOptions = {}
 ): Promise<SshReconnectResult> {
   return withSubmitLatch(
     sshReconnectLatch(pane),
     () => ({ ok: false as const, message: SSH_RECONNECT_IN_FLIGHT }),
-    () => reconnectSshPaneOnce(profileId, recordedSessionId, remote, launch)
+    () => reconnectSshPaneOnce(pane, profileId, recordedSessionId, remote, launch, opts)
   );
 }
 
@@ -104,11 +123,14 @@ export async function reconnectSshPane(
  *  the gate above so the gate is impossible to skip: every caller reaches this
  *  through `reconnectSshPane`, and nothing else calls it. */
 async function reconnectSshPaneOnce(
+  pane: Pane,
   profileId: string | null,
   recordedSessionId: string | null,
   remote: SshRemoteLaunch | null,
-  launch: SshRelaunch
+  launch: SshRelaunch,
+  opts: SshReconnectOptions
 ): Promise<SshReconnectResult> {
+  const auto = !!opts.auto;
   if (!profileId) return { ok: false, message: SSH_PROFILE_GONE };
   const program = await discoverSsh().catch(() => null);
   if (!program) return { ok: false, message: SSH_NO_CLIENT };
@@ -124,15 +146,20 @@ async function reconnectSshPaneOnce(
   if (!profile) return { ok: false, message: SSH_PROFILE_GONE };
   // A machine with power commands is started and waited for first (#3952); one without
   // returns at once. The machine that comes back may carry this launch's resolved host.
-  const ready = await prepareMachineForLaunch(profile);
+  // An automatic attempt never starts a machine (#3980): a stopped one is a refusal.
+  const ready = await prepareMachineForLaunch(profile, {}, { mayStart: !auto });
   if (!ready.ok) return { ok: false, message: ready.message };
   profile = ready.machine;
-  resetProbe(profile.id); // a human acted: a machine that was unreadable may be readable now (#3953)
+  if (!auto) resetProbe(profile.id); // a human acted: a machine that was unreadable may be readable now (#3953)
   let plan;
   try {
     // Web Crypto — the webview's, never a getrandom crate (constraint 2 governs
     // the Rust graph); the same mint the launch form makes for a fresh connect.
-    plan = sshReconnectArgv(program, profile, recordedSessionId, () => crypto.randomUUID(), remote);
+    plan = sshReconnectArgv(program, profile, recordedSessionId, () => crypto.randomUUID(), remote, {
+      recordedId: opts.keepId ?? null,
+      attachOnly: auto,
+      mint: () => mintKeepId(),
+    });
   } catch (err) {
     // The one refusal the builder raises: a remote-command token cmd.exe cannot
     // be handed safely (a newline, a trailing backslash). A fixable data problem
@@ -145,13 +172,31 @@ async function reconnectSshPaneOnce(
     // wait for. So the far-end CLI travels with the argv (#992 review B1). A Run on
     // launch names its own CLI and keeps its record; the profile's default is for the
     // panes that have none.
+    // A new conversation on a KEPT launch is only true when the script had to create the
+    // session; an attach is the conversation that was running. So the notice waits for the
+    // launch's report (`tmux-new`). Set before the spawn, read by the pane's report handler.
+    pane.keepNoticeOnNew = null;
+    if (plan.newConversation && !auto && plan.keepId !== null) pane.keepNoticeOnNew = { text: newConversationText(profile.name) };
     await launch(plan.argv, plan.sessionId, {
       profileId: profile.id,
       defaultCli: remote?.cli ?? profile.defaultCli,
       remote,
+      keepId: plan.keepId,
     });
   } catch (err) {
     return { ok: false, message: String(err) };
+  }
+  // The machine answered: send any end that could not reach it before (#3980).
+  flushPendingEnds(profile.id);
+  // No report at all (an old ConPTY drops the OSC, or a slow login): after a wait the
+  // notice shows anyway, which is what every Reconnect did before kept sessions.
+  const pending = pane.keepNoticeOnNew;
+  if (pending !== null) {
+    window.setTimeout(() => {
+      if (pane.keepNoticeOnNew !== pending || pane.sshKeepReport !== null || pane.isDisposed) return;
+      pane.keepNoticeOnNew = null;
+      showToast(pending.text, "info");
+    }, KEEP_REPORT_WAIT_MS);
   }
   // A reconnect into a new conversation is the one outcome the human would
   // otherwise misread: the pane comes back looking exactly like a resume, on a
@@ -160,12 +205,14 @@ async function reconnectSshPaneOnce(
   // not one the probe session found (`sshCanResumeRecordedId`, copilot and codex).
   // Say so rather than let them discover it by asking the agent about work it has no
   // memory of.
-  if (plan.newConversation) {
-    showToast(
-      `${profile.name}: reconnected with a NEW remote session — orrerix has no session id ` +
-        `to resume for this pane, so the earlier conversation is not the one on screen.`,
-      "info"
-    );
-  }
+  if (plan.newConversation && !auto && plan.keepId === null) showToast(newConversationText(profile.name), "info");
   return { ok: true };
+}
+
+/** The notice for a reconnect into a new conversation. One paragraph. */
+export function newConversationText(machine: string): string {
+  return (
+    `${machine}: reconnected with a NEW remote session — orrerix has no session id ` +
+    `to resume for this pane, so the earlier conversation is not the one on screen.`
+  );
 }

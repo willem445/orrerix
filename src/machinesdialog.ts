@@ -23,7 +23,7 @@
 
 import { AGENTS } from "./agents";
 import {
-  MACHINE_DRAFT_FIELDS,
+  MACHINE_TEXT_FIELDS,
   MachineDrafts,
   NEW_MACHINE_KEY,
   classifySshTest,
@@ -34,16 +34,19 @@ import {
   machineSubtitle,
   machineTestArgs,
   machineWriteFeedback,
+  keepaliveHint,
   type MachineDraft,
+  type MachineTextField,
 } from "./machinesmodel";
 import { sshTestConnection } from "./pty";
 import { resetProbe } from "./proberesets";
-import { livePanesOnMachine, readMachineStatus, startMachine, stopMachine } from "./machinepower";
+import { keptSessionsOnMachine, livePanesOnMachine, readMachineStatus, startMachine, stopMachine } from "./machinepower";
 import {
   argvToText,
   fillPlaceholders,
   placeholderValueError,
   statusChipText,
+  stopQuestionText,
   type MachineStatus,
 } from "./machinepowermodel";
 import { MACHINE_PRESETS, PLACEHOLDER_LABELS, presetById, type PlaceholderName } from "./machinepresets";
@@ -242,9 +245,10 @@ export function openMachinesDialog(): Promise<void> {
       if (outcome.ok) await refreshStatus(m);
     };
 
-    /** Stop asks first when panes are open on the machine: they lose their connection. */
+    /** Stop asks first when panes are open on the machine (they lose their connection), or
+     *  when a kept agent session may run on it (it stops with the machine, #3980). */
     const askOrStop = (m: SshProfile): void => {
-      if (livePanesOnMachine(m.id) > 0) {
+      if (livePanesOnMachine(m.id) > 0 || keptSessionsOnMachine(m.id) > 0) {
         confirmingStop = m.id;
         render();
       } else {
@@ -364,9 +368,8 @@ export function openMachinesDialog(): Promise<void> {
         });
         actions.append(yes, no);
       } else if (confirmingStop === m.id) {
-        const n = livePanesOnMachine(m.id);
         actions.appendChild(
-          el("span", "machines-ask", `Stop “${m.name}”? ${n} pane${n === 1 ? " is" : "s are"} open on it and will lose the connection.`)
+          el("span", "machines-ask", stopQuestionText(m.name, livePanesOnMachine(m.id), keptSessionsOnMachine(m.id)))
         );
         const yes = el("button", "dlg-btn danger", "Stop machine");
         yes.addEventListener("click", () => void runPower(m, "stop"));
@@ -442,7 +445,7 @@ export function openMachinesDialog(): Promise<void> {
      *  are what gets saved. The values typed for it are not part of the draft. */
     const renderPower = (
       key: string,
-      inputs: Record<keyof MachineDraft, HTMLInputElement | HTMLSelectElement>,
+      inputs: Record<MachineTextField, HTMLInputElement | HTMLSelectElement>,
       initial: MachineDraft
     ): HTMLElement => {
       const box = el("details", "machines-power");
@@ -545,7 +548,7 @@ export function openMachinesDialog(): Promise<void> {
       const topRow = el("div", "machines-top");
       topRow.append(back, head);
 
-      const inputs: Record<keyof MachineDraft, HTMLInputElement | HTMLSelectElement> = {
+      const inputs: Record<MachineTextField, HTMLInputElement | HTMLSelectElement> = {
         name: textInput("e.g. build box"),
         destination: textInput("user@host, host, or an ssh_config alias — required"),
         port: numInput("22", MIN_SSH_PORT, MAX_SSH_PORT),
@@ -571,13 +574,32 @@ export function openMachinesDialog(): Promise<void> {
         resolveHost: textInput("prints the current host — optional"),
         idleStopMinutes: numInput("never", MIN_IDLE_STOP_MINUTES, MAX_IDLE_STOP_MINUTES),
       };
-      for (const k of MACHINE_DRAFT_FIELDS) inputs[k].value = initial[k];
+      for (const k of MACHINE_TEXT_FIELDS) inputs[k].value = initial[k];
+      // The keep switch (#3980) is the one checkbox. Its state lives in the draft like
+      // every field, and the element is a view of it.
+      const keepBox = el("input", "dlg-check");
+      keepBox.type = "checkbox";
+      keepBox.checked = initial.keepSessions;
+      const keepLabel = el("label", "dlg-toggle") as HTMLLabelElement;
+      keepLabel.title =
+        "Run a remote agent inside a tmux session on the machine (tmux 3.0 or later), so it keeps working " +
+        "when the connection drops. Closing the pane ends the session; closing Orrerix does not.";
+      keepLabel.append(keepBox, el("span", "", "Keep agents running when the connection drops"));
+      const keepHint = el("div", "dlg-hint");
 
       const collect = (): MachineDraft => {
         const d = emptyMachineDraft();
-        for (const k of MACHINE_DRAFT_FIELDS) (d as unknown as Record<string, string>)[k] = inputs[k].value;
+        for (const k of MACHINE_TEXT_FIELDS) (d as unknown as Record<string, string>)[k] = inputs[k].value;
+        d.keepSessions = keepBox.checked;
         return d;
       };
+      const paintKeepHint = (): void => {
+        const text = keepaliveHint(collect());
+        keepHint.textContent = text;
+        keepHint.hidden = !text;
+      };
+      paintKeepHint();
+      const focusField = (k: keyof MachineDraft): void => (k === "keepSessions" ? keepBox : inputs[k]).focus();
       const powerBox = renderPower(key, inputs, initial);
       const error = el("div", "dlg-error");
       const showError = (text: string): void => {
@@ -596,9 +618,14 @@ export function openMachinesDialog(): Promise<void> {
 
       /** Write the form back to the draft book on every keystroke. */
       const remember = (): void => drafts.set(key, collect(), seed);
-      for (const k of MACHINE_DRAFT_FIELDS) {
+      for (const k of MACHINE_TEXT_FIELDS) {
         inputs[k].addEventListener("input", remember);
         inputs[k].addEventListener("change", remember);
+      }
+      keepBox.addEventListener("change", remember);
+      for (const target of [inputs.keepaliveSeconds, inputs.remoteShell, keepBox]) {
+        target.addEventListener("input", paintKeepHint);
+        target.addEventListener("change", paintKeepHint);
       }
 
       const testBtn = el("button", "dlg-btn", "Test connection");
@@ -608,7 +635,7 @@ export function openMachinesDialog(): Promise<void> {
         const built = machineFromDraft(id, collect());
         if (!built.ok) {
           showError(built.error);
-          inputs[built.field].focus();
+          focusField(built.field);
           return;
         }
         showError("");
@@ -622,10 +649,11 @@ export function openMachinesDialog(): Promise<void> {
       const syncDiscard = (): void => {
         discard.disabled = machineDraftIsPristine(collect(), seed);
       };
-      for (const k of MACHINE_DRAFT_FIELDS) {
+      for (const k of MACHINE_TEXT_FIELDS) {
         inputs[k].addEventListener("input", syncDiscard);
         inputs[k].addEventListener("change", syncDiscard);
       }
+      keepBox.addEventListener("change", syncDiscard);
 
       const leave = (): void => {
         paintFormStatus = null;
@@ -646,7 +674,7 @@ export function openMachinesDialog(): Promise<void> {
         const built = machineFromDraft(id, collect());
         if (!built.ok) {
           showError(built.error);
-          inputs[built.field].focus();
+          focusField(built.field);
           return;
         }
         saving = true;
@@ -671,7 +699,7 @@ export function openMachinesDialog(): Promise<void> {
         leave();
       };
       saveBtn.addEventListener("click", () => void submit());
-      for (const k of MACHINE_DRAFT_FIELDS) {
+      for (const k of MACHINE_TEXT_FIELDS) {
         inputs[k].addEventListener("keydown", (e) => {
           const ke = e as KeyboardEvent;
           if (ke.key === "Enter" && inputs[k].tagName === "INPUT") {
@@ -698,6 +726,8 @@ export function openMachinesDialog(): Promise<void> {
           field("Keepalive (s)", inputs.keepaliveSeconds, "blank = your ssh config")
         ),
         field("Extra ssh flags", inputs.extraArgs, "space-separated, passed through in order"),
+        field("Agent sessions", keepLabel, "needs tmux 3.0 or later on the machine; POSIX only"),
+        keepHint,
         row(
           field("Default CLI", inputs.defaultCli, "what a pane on this machine starts"),
           field("Default folder", inputs.remoteCwd, "cd'd into before the CLI starts")

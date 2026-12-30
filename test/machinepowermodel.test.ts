@@ -8,6 +8,9 @@ import {
   GENERIC_STATUS_WORDS,
   IDLE_GRACE_MS,
   IdleTracker,
+  MACHINE_STOPPED_NO_AUTO,
+  idleWarningText,
+  stopQuestionText,
   runIdleStop,
   argvToText,
   backoffMs,
@@ -648,4 +651,46 @@ test("a lost warning is given again, and the machine then gets one more full gra
   g.tick(11 * MIN);
   g.tick(11 * MIN + IDLE_GRACE_MS);
   assert.deepEqual(g.tick(11 * MIN + 2 * IDLE_GRACE_MS), []);
+});
+
+// ---------- #3980: an automatic reconnect never starts a machine ----------
+
+test("#3980 mayStart false: a stopped machine is refused and the start command runs zero times", async () => {
+  const h = harness({ status: [out("stopped")], ssh: [OK] });
+  const r = await prepareMachine(machine(), h.deps, DEFAULT_PREPARE_LIMITS, { mayStart: false });
+  assert.deepEqual(r, { ok: false, cancelled: false, message: MACHINE_STOPPED_NO_AUTO });
+  assert.equal(h.calls.filter((c) => c === "go").length, 0, "no start command");
+  assert.ok(!MACHINE_STOPPED_NO_AUTO.includes("\n"));
+});
+
+test("#3980 mayStart false on a running machine goes on (the control)", async () => {
+  const h = harness({ status: [out("running")], ssh: [OK] });
+  const r = await prepareMachine(machine(), h.deps, DEFAULT_PREPARE_LIMITS, { mayStart: false });
+  assert.ok(r.ok && !r.started);
+  // And with mayStart left out, the same stopped machine IS started: the option is the only difference.
+  const human = harness({ status: [out("stopped"), out("running")], ssh: [OK] });
+  const started = await prepareMachine(machine(), human.deps);
+  assert.ok(started.ok && started.started);
+  assert.equal(human.calls.filter((c) => c === "go").length, 1);
+});
+
+test("#3980 the idle warning names the kept sessions that may still run on a machine", () => {
+  const text = idleWarningText(
+    [
+      { name: "gpu", minutes: 20, kept: 2 },
+      { name: "box", minutes: 30, kept: 0 },
+    ],
+    60_000
+  );
+  assert.equal(text, "No open panes on gpu (20 min; 2 agent sessions may still be running there), box (30 min). Stopping in 60 seconds.");
+  assert.equal(idleWarningText([{ name: "box", minutes: 30, kept: 0 }], 60_000), "No open panes on box (30 min). Stopping in 60 seconds.", "the control: no kept session, no phrase");
+});
+
+test("#3980 the Stop question counts open panes and kept sessions", () => {
+  assert.equal(stopQuestionText("gpu", 1, 0), "Stop “gpu”? 1 pane is open on it and will lose the connection.");
+  assert.equal(stopQuestionText("gpu", 0, 2), "Stop “gpu”? 2 agent sessions may still be running on it and will stop with it.");
+  assert.equal(
+    stopQuestionText("gpu", 2, 1),
+    "Stop “gpu”? 2 panes are open on it and will lose the connection. 1 agent session may still be running on it and will stop with it."
+  );
 });

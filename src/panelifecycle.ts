@@ -96,6 +96,7 @@ export class PaneLifecycle {
     this.pane.sshProfileId = opts.ssh?.profileId ?? null;
     this.pane.sshDefaultCli = opts.ssh?.defaultCli ?? null;
     this.pane.sshRemote = opts.ssh?.remote ?? null;
+    this.pane.sshKeepId = opts.ssh?.keepId ?? null; // the kept session, when there is one (#3980)
     seedRemoteCwd(this.pane, opts.ssh?.remote); // the launch folder, on the machine (#3953)
     this.pane.setName(opts.name ?? "shell");
     this.pane.views.syncTransferBtn(); // the file transfer button is for SSH panes (#3962)
@@ -245,6 +246,8 @@ export class PaneLifecycle {
    *  fresh-session backstop (`respawnFresh`) can reuse it without re-opening the
    *  terminal (#194 BUG-1). */
   private async attachPty(opts: PaneOptions): Promise<void> {
+    // The keep report is per spawn (#3980): the process about to start has said nothing.
+    this.pane.sshKeepReport = null;
     try {
       await ensureOutputRouter();
       const cols = Number.isFinite(this.pane.term.cols) && this.pane.term.cols > 1 ? this.pane.term.cols : 80;
@@ -457,13 +460,19 @@ export class PaneLifecycle {
    *  fallback (the caller also makes the fallback one-shot).
    *
    *  "Fresh" describes the PROCESS, not the conversation: the command it is
-   *  handed can perfectly well be `claude --resume <its own id>`. */
-  async respawnFresh(opts: PaneOptions = {}): Promise<void> {
+   *  handed can perfectly well be `claude --resume <its own id>`.
+   *
+   *  `keepScreen` (#3980): an automatic attach attempt of a kept pane does not reset
+   *  the terminal, so an attempt that fails leaves the pane's history where it was. The
+   *  launch script clears the screen and the scrollback itself, on the attach branch
+   *  only, just before it replays the session's history. */
+  async respawnFresh(opts: PaneOptions = {}, keepScreen = false): Promise<void> {
     if (this.pane.disposed) return;
     if (opts.ssh) {
       this.pane.sshProfileId = opts.ssh.profileId;
       this.pane.sshDefaultCli = opts.ssh.defaultCli ?? null;
       this.pane.sshRemote = opts.ssh.remote ?? null;
+      this.pane.sshKeepId = opts.ssh.keepId ?? null;
       seedRemoteCwd(this.pane, opts.ssh.remote);
     }
     // #887 S4: this pane is coming back to life, so any floating Reconnect card
@@ -512,7 +521,7 @@ export class PaneLifecycle {
     // session. They are bytes `reset()` was always going to erase; the only
     // choice is whether they are erased or resurrected in the wrong place.
     this.discardOutput();
-    this.pane.term.reset(); // wipe the "No conversation found …" error + resume banner
+    if (!keepScreen) this.pane.term.reset(); // wipe the "No conversation found …" error + resume banner
     this.pane.writer = createOrderedWriter(); // a fresh input pipe for the new PTY
     await this.attachPty(opts);
   }

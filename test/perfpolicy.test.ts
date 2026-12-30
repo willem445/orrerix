@@ -484,6 +484,23 @@ const TIMERS: TimerRow[] = [
     overlapGate: null,
   },
   {
+    key: "src/main.ts@KEEP_COUNTDOWN_MS",
+    cadenceMs: 1000,
+    policy: "component-scoped",
+    reason:
+      "The Reconnect card's countdown for a kept remote pane whose connection dropped (#3980). " +
+      "Armed only while that card is mounted with an automatic attempt pending, at most one per " +
+      "pane, and cleared by the attempt it fires, by Stop retrying, by a human Reconnect, and by " +
+      "the first tick that finds the card detached or the pane disposed. A tick is one Date.now() " +
+      "and one textContent write, with NO IPC; the attempt it fires at the due time goes through " +
+      "the card's own state machine. The run itself is bounded to five attempts (keepretry.ts), " +
+      "so the timer cannot outlive the schedule. Not visibility-gated on purpose: a dropped " +
+      "connection is often noticed while the window is in the background, and the attempt is " +
+      "the whole point.",
+    debt: null,
+    overlapGate: null,
+  },
+  {
     key: "src/main.ts@20_000",
     cadenceMs: 20000,
     policy: "argued",

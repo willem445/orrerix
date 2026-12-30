@@ -30,6 +30,7 @@
 import type { ShellKind } from "./panesetup";
 import { isPlainHookKey } from "./agyhook.ts";
 import { decodeSshRemote, type SshRemoteLaunch } from "./remoteagent.ts";
+import { decodeKeepId } from "./tmuxkeep.ts";
 
 /** Bump when the persisted shape changes in a way decode must branch on. v1 was
  *  the pre-#194 {tabs,activeIndex} blob; v2 adds layout + restorePref. */
@@ -224,6 +225,11 @@ export interface PersistedPane {
    *  every snapshot written before #3951; a value that is not a launch reads as
    *  absent (`decodeSshRemote`), and Reconnect then uses the profile's own CLI. */
   sshRemote?: SshRemoteLaunch;
+  /** The kept tmux session an "ssh" pane runs in (#3980): `orx-` and 16 hex digits.
+   *  Reconnect attaches to it, and closing the pane ends it. Absent for every other kind,
+   *  for a launch that was not kept, and for every snapshot written before #3980; a value
+   *  that is not an id reads as absent (`decodeKeepId`). */
+  sshKeepId?: string;
 }
 
 /** A tab's pane layout: the split tree with PersistedPane leaves. Mirrors grid's
@@ -327,6 +333,12 @@ function sshRemoteField(kind: PersistedPaneKind, v: unknown): { sshRemote?: SshR
   return remote ? { sshRemote: remote } : {};
 }
 
+/** The `sshKeepId` key of a leaf, or nothing: only an ssh leaf has one. */
+function sshKeepIdField(kind: PersistedPaneKind, v: unknown): { sshKeepId?: string } {
+  const id = kind === "ssh" ? decodeKeepId(v) : null;
+  return id ? { sshKeepId: id } : {};
+}
+
 /** Validate one persisted pane leaf, returning null on any malformation so its
  *  whole layout tree degrades (see decodeLayout).
  *
@@ -373,6 +385,8 @@ function decodePane(v: unknown): PersistedPane | null {
     ...(typeof r.agyHookKey === "string" && isPlainHookKey(r.agyHookKey) ? { agyHookKey: r.agyHookKey } : {}),
     // #3951: only an ssh leaf carries one, and only an allowlisted launch survives.
     ...sshRemoteField(kind as PersistedPaneKind, r.sshRemote),
+    // #3980: only an ssh leaf carries one, and only a well-formed id survives.
+    ...sshKeepIdField(kind as PersistedPaneKind, r.sshKeepId),
   };
 }
 
@@ -462,4 +476,25 @@ export function decodeTabs(raw: string | null): PersistedTabs | null {
       ? obj.schemaVersion
       : 1; // no version → the pre-#194 v1 blob
   return { tabs, activeIndex, restorePref, schemaVersion };
+}
+
+/** Every kept remote session a saved layout names (#3980): the machine and the keep id of
+ *  each "ssh" leaf that has both, in the layout trees and the docks of every tab. A fresh
+ *  start that discards the snapshot for good ends these, so no agent keeps running on a
+ *  machine with no pane left to show or close it. */
+export function keptSessionsOf(state: PersistedTabs): { machine: string; id: string }[] {
+  const out: { machine: string; id: string }[] = [];
+  const visit = (p: PersistedPane): void => {
+    if (p.paneKind === "ssh" && p.sshProfileId && p.sshKeepId) out.push({ machine: p.sshProfileId, id: p.sshKeepId });
+  };
+  const walk = (node: PersistedLayoutNode | null | undefined): void => {
+    if (!node) return;
+    if (node.kind === "leaf") visit(node.pane);
+    else for (const child of node.children) walk(child);
+  };
+  for (const tab of state.tabs) {
+    walk(tab.layout);
+    for (const p of tab.docked ?? []) visit(p);
+  }
+  return out;
 }

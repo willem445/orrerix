@@ -1519,13 +1519,24 @@ test("an ssh pane restores DORMANT with its connection + recorded session — ne
     profileId: "prof-7",
     sessionId: "remote-1",
     remote: null,
+    keepId: null,
   });
+});
+
+test("a kept ssh pane restores dormant carrying its keep id (#3980)", () => {
+  // Still a dormant card: the one attach a restored kept pane makes is the caller's,
+  // when the pane is first on screen, and it can only attach.
+  const action = planPaneRestore(
+    pane({ paneKind: "ssh", name: "gpu", sshProfileId: "m1", sshKeepId: "orx-0123456789abcdef" })
+  );
+  assert.equal(action.type, "dormant-ssh");
+  assert.equal(action.type === "dormant-ssh" ? action.keepId : "unreachable", "orx-0123456789abcdef");
 });
 
 test("a Run on record restores dormant carrying what it ran, and no host field (#3951)", () => {
   const remote = { cli: "pi", flags: ["--x"], cwd: "/srv/app" };
   const action = planPaneRestore(pane({ paneKind: "ssh", name: "gpu", sshProfileId: "m1", sshRemote: remote }));
-  assert.deepEqual(action, { type: "dormant-ssh", name: "gpu", profileId: "m1", sessionId: null, remote });
+  assert.deepEqual(action, { type: "dormant-ssh", name: "gpu", profileId: "m1", sessionId: null, remote, keepId: null });
 });
 
 test("an ssh pane with no recorded session still restores dormant (a login shell / non-claude CLI)", () => {
@@ -1533,7 +1544,7 @@ test("an ssh pane with no recorded session still restores dormant (a login shell
   // — and a plain login shell — restores with no session to resume. That is a
   // reconnect with a fresh conversation, not a pane that fails to come back.
   const action = planPaneRestore(pane({ paneKind: "ssh", name: "box", sshProfileId: "p1" }));
-  assert.deepEqual(action, { type: "dormant-ssh", name: "box", profileId: "p1", sessionId: null, remote: null });
+  assert.deepEqual(action, { type: "dormant-ssh", name: "box", profileId: "p1", sessionId: null, remote: null, keepId: null });
 });
 
 test("an ssh pane whose profile was never recorded restores dormant with a null connection", () => {

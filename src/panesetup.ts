@@ -54,6 +54,7 @@ import {
 } from "./sshcommand.ts";
 import { remoteFlagsRefusal, type SshRemoteLaunch } from "./remoteagent.ts";
 import { resumeWords, sshCanResumeRecordedId } from "./remotesessions.ts";
+import { keepFor, type KeepLaunch } from "./tmuxkeep.ts";
 
 export type PaneKind =
   | "agent"
@@ -564,7 +565,8 @@ export function sshRemoteCliWarning(remoteCli: string | null, known: readonly st
 export function sshLaunchParams(
   profile: SshProfile,
   sessionId: string | null,
-  remote?: SshRemoteLaunch | null
+  remote?: SshRemoteLaunch | null,
+  keep?: KeepLaunch | null
 ): SshCommandParams {
   const remoteCli = remote?.cli ?? profile.defaultCli;
   const refusal = remote ? remoteFlagsRefusal(profile.remoteShell, remote.flags) : null;
@@ -591,6 +593,10 @@ export function sshLaunchParams(
     // connection, and `sshRemoteCwdWarning` says so while the form is still open.
     remoteCwd: remoteCommand ? (remote ? remote.cwd : profile.remoteCwd) ?? undefined : undefined,
     remoteCommand,
+    // A kept launch (#3980) wraps the remote command, so it means nothing without one.
+    // Absent rather than `undefined` when unused, so the params of every launch that is
+    // not kept are the object they were before the field existed.
+    ...(keep && remoteCommand ? { keep } : {}),
   };
 }
 
@@ -606,10 +612,42 @@ export function sshLaunchArgv(
   program: string,
   profile: SshProfile,
   sessionId: string | null,
-  remote?: SshRemoteLaunch | null
+  remote?: SshRemoteLaunch | null,
+  keep?: KeepLaunch | null
 ): string[] {
-  return buildSshArgv(program, sshLaunchParams(profile, sessionId, remote));
+  return buildSshArgv(program, sshLaunchParams(profile, sessionId, remote, keep));
 }
+
+/** The keep id one launch of `profile` runs under, or null when it is not kept (#3980).
+ *  `keepFor` decides; a recorded id is reused and otherwise `mint` makes one. The far-end
+ *  CLI is the launch's own (`remote`), else the profile's default, exactly as
+ *  `sshLaunchParams` chooses it, so the two cannot disagree about whether there is a
+ *  remote command to wrap. */
+export function sshKeepIdFor(
+  profile: SshProfile,
+  remote: SshRemoteLaunch | null | undefined,
+  recordedId: string | null,
+  mint: () => string
+): string | null {
+  const cli = remote?.cli ?? profile.defaultCli;
+  if (!keepFor(profile, cli !== null, recordedId)) return null;
+  return recordedId ?? mint();
+}
+
+/** The keep half of a Reconnect (#3980): the id the pane recorded, whether this attempt
+ *  may only attach, and how to mint a new id. */
+export interface SshReconnectKeep {
+  recordedId: string | null;
+  /** An automatic attempt: attach to the recorded session, or exit 76. Never create. */
+  attachOnly: boolean;
+  mint: () => string;
+}
+
+/** Refused when an attach-only Reconnect has no kept session to attach to. An automatic
+ *  attempt is only made for a pane with a recorded id on a POSIX machine with a CLI, so
+ *  this is a guard, not a message a human normally sees. */
+export const SSH_ATTACH_NOTHING =
+  "There is no kept session to attach to, so nothing was started. Click Reconnect to start the agent again.";
 
 /** Shown (and refused with) when no OpenSSH client can be found. Names the two
  *  places loomux looked and the feature that installs one, so the human can act
@@ -651,6 +689,10 @@ export interface SshReconnect {
    *  claude and pi, for copilot and codex with a recorded id, and for a plain login
    *  shell, which has no conversation to lose. The caller says so in a notice. */
   newConversation: boolean;
+  /** The keep id this launch runs under and the pane records (#3980), or null when the
+   *  launch is not kept. The recorded id when there is one, else a new one when the
+   *  machine's switch is on. */
+  keepId: string | null;
 }
 
 /** Rebuild an SSH pane's launch from its SAVED PROFILE for a reconnect (#887 S4)
@@ -687,6 +729,12 @@ export interface SshReconnect {
  *  constraint 2 governs the Rust graph), and taking it as a parameter is what
  *  keeps this module pure and its fresh/resume split unit-testable.
  *
+ *  `keep` is the kept-session half (#3980). What gets wrapped is the command in its
+ *  final, resume form: the session flags are rewritten first and the keep script wraps
+ *  the result, so a session that is gone is recreated running the resumed CLI. An
+ *  attach-only attempt with nothing to attach to throws `SSH_ATTACH_NOTHING`: it must
+ *  never fall back to a plain launch, which would start a second agent.
+ *
  *  Throws only what `buildSshArgv` throws (a remote-command token cmd.exe cannot
  *  be handed safely — a newline, a trailing backslash), which the card surfaces
  *  as its error state, the same way the launch form does. */
@@ -695,8 +743,25 @@ export function sshReconnectArgv(
   profile: SshProfile,
   recordedSessionId: string | null,
   mintSessionId: () => string,
-  remote?: SshRemoteLaunch | null
+  remote?: SshRemoteLaunch | null,
+  keep?: SshReconnectKeep | null
 ): SshReconnect {
+  const keepId = keep ? sshKeepIdFor(profile, remote, keep.recordedId, keep.mint) : null;
+  if (keep?.attachOnly && (keepId === null || keep.recordedId === null)) throw new Error(SSH_ATTACH_NOTHING);
+  const launchKeep: KeepLaunch | null = keepId ? { id: keepId, attachOnly: !!keep?.attachOnly } : null;
+  const plan = sshReconnectPlan(program, profile, recordedSessionId, mintSessionId, remote, launchKeep);
+  return { ...plan, keepId };
+}
+
+/** The resume-or-fresh half of `sshReconnectArgv`, with the keep decision already made. */
+function sshReconnectPlan(
+  program: string,
+  profile: SshProfile,
+  recordedSessionId: string | null,
+  mintSessionId: () => string,
+  remote: SshRemoteLaunch | null | undefined,
+  keep: KeepLaunch | null
+): Omit<SshReconnect, "keepId"> {
   const cli = remote?.cli ?? profile.defaultCli;
   const mints = cli !== null && sshMintsSessionId(cli);
   if (cli !== null && mints && recordedSessionId) {
@@ -706,7 +771,7 @@ export function sshReconnectArgv(
     // own once-implemented rewrite, rather than a second "compose it in resume
     // form" path here that would need its own coverage.
     return {
-      argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId, remote), recordedSessionId, cli),
+      argv: sshResumeArgv(program, sshLaunchParams(profile, recordedSessionId, remote, keep), recordedSessionId, cli),
       sessionId: recordedSessionId,
       mode: "resume",
       newConversation: false,
@@ -716,7 +781,7 @@ export function sshReconnectArgv(
   // the pane recorded it (#3953). The CLI's own resume shape goes through the one local
   // restore function (`resumeWords`).
   if (cli !== null && recordedSessionId !== null && sshCanResumeRecordedId(cli, recordedSessionId)) {
-    const params = sshLaunchParams(profile, null, remote);
+    const params = sshLaunchParams(profile, null, remote, keep);
     return {
       argv: buildSshArgv(program, {
         ...params,
@@ -729,7 +794,7 @@ export function sshReconnectArgv(
   }
   const sessionId = mints ? mintSessionId() : null;
   return {
-    argv: sshLaunchArgv(program, profile, sessionId, remote),
+    argv: sshLaunchArgv(program, profile, sessionId, remote, keep),
     sessionId,
     mode: "fresh",
     newConversation: cli !== null && !mints,

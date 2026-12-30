@@ -42,7 +42,7 @@
 // (`OrchRegistry::compute_group_usage`), for `cacheage.ts`'s reason: a second
 // copy in TypeScript is a second place for the answer to drift.
 //
-// NO INTRA-`src` IMPORTS (the `tokencharts.ts` rule): the wire shapes below are
+// NO INTRA-`src` IMPORTS (the pure-module rule): the wire shapes below are
 // structural, so `StripViewPayload` satisfies them at the call site and a
 // renamed field fails the VIEW's compile. That is also why the two formatters
 // at the bottom are restated rather than imported from `cacheage.ts` —
@@ -618,47 +618,4 @@ function inputsRow(r: PromptCostReading, e: PromptCostEstimate, c: CostContext):
  *  whether `costContextFor` gave the pane a context. */
 export function gapTitleWithEstimate(gapTitle: string, priced: boolean): string {
   return priced ? `${gapTitle} Click for what the next prompt would cost.` : gapTitle;
-}
-
-/** The compose strip's one line, and its tooltip. `null` when there is nothing
- *  to estimate from, and the strip then shows nothing.
- *
- *  One line by contract: the strip's slot has a fixed height
- *  (`.orch-compose-foot`), so this never grows the strip and never resizes the
- *  terminal above it. */
-export function composeCostLine(
-  r: PromptCostReading,
-  e: PromptCostEstimate,
-  c: CostContext
-): { text: string; title: string } | null {
-  if (e.warm === null || e.cold === null) return null;
-  // With a state: "now", then the other one. With none: cold, then warm, and
-  // the line says the state is unknown — it is read without its tooltip.
-  const parts: string[] =
-    e.now === null
-      ? [`cold ${figureText(e.cold)}`, `warm ${figureText(e.warm)}`]
-      : e.now === "cold"
-        ? [`now ${figureText(e.cold)}`, `warm ${figureText(e.warm)}`]
-        : [`now ${figureText(e.warm)}`, `cold ${figureText(e.cold)}`];
-  // Text that is typed but cannot be counted is SAID on the line itself, not
-  // only in the tooltip: the line is what is read while typing, and figures
-  // that silently leave the draft out would read as including it.
-  const typed =
-    c.promptChars <= 0
-      ? ""
-      : e.promptTokens !== null
-        ? ` incl. ≈${formatCostTokens(e.promptTokens)} typed`
-        : " (typed not counted)";
-  if (e.fresh !== null) parts.push(`fresh ${figureText(e.fresh)}`);
-  // Queued images are in no figure, and an images-only draft would otherwise
-  // read as an estimate of the whole send.
-  const images = c.attachments > 0 ? ` (${imagesText(c.attachments)} not counted)` : "";
-  const unknown = e.now === null ? " (cache state unknown)" : "";
-  // "est." leads: the line is read at a glance, without its tooltip, and must
-  // not pass for a measurement.
-  const text = `est. next: ${parts.join("  |  ")}${typed}${images}${unknown}`;
-  const title = promptCostRows(r, e, c)
-    .map((row) => `${row.label}\n  ${row.reason}`)
-    .join("\n");
-  return { text, title };
 }

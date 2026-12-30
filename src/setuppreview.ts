@@ -31,25 +31,6 @@ export interface SetupPreviewInput {
   /** The SSH section's remote-CLI id. `""` is its own "None — a plain login shell" entry,
    *  which is a real choice rather than an unfilled field. */
   sshCli: string;
-  /**
-   * In orchestrator mode: the CLI the orchestrator pane will actually run, ALREADY RESOLVED
-   * — `orchestratorCliOf(roster, groupCli)` (src/roster.ts). `null` means the answer is not
-   * available yet, and this module draws nothing for it. Ignored for every other kind.
-   *
-   * **A resolved answer rather than a control, and that distinction is the fix** (#1020
-   * rev-740 blocking 1 and 1b). This preview was wrong twice, both times because it read a
-   * form control while the launch reads the resolved roster: first the group-default picker
-   * when the pane launches on the per-role one, then the per-role select when the advanced
-   * toggle makes `create_group_ex` discard the form's blocks for the declared file's
-   * entirely. Every such fix names a control and produces the next twin. Taking the roster's
-   * own answer ends the class — the two cannot disagree, because there is only one
-   * resolution and the human is already reading its output in the roster box below.
-   *
-   * Hence `null` is a real state rather than a defensive `?`: a roster resolves
-   * asynchronously (the backend reads the repo), and a badge drawn from the previous repo's
-   * answer would be the same confident-wrong-answer one refresh later.
-   */
-  orchestratorCli: string | null;
 }
 
 /** The Agent picker's escape hatch, whose command the human types themselves. */
@@ -88,12 +69,6 @@ export const ICON_SETUP_PREVIEW_PX = 20;
  *   * **`agent`, `custom…`, box filled** — read the command, exactly as a pane does. Which
  *     means a path-qualified or `.exe`-suffixed first token resolves (`programFromRestore`,
  *     via `agentMark`), a shell or transport lands neutral, and gibberish lands neutral.
- *   * **`orchestrator`** — the CLI the RESOLVED ROSTER gives the orchestrator block, handed
- *     in already worked out (`orchestratorCliOf`); no form control is read. That roster is
- *     the form's per-role picks in the ordinary case and the declared workflow file's blocks
- *     when the advanced toggle is on, which is exactly the substitution the backend makes —
- *     so the badge cannot disagree with the pane, or with the roster box beneath it. Nothing
- *     resolved yet ⇒ nothing drawn. `custom…` is refused, never badged `C`.
  *   * **`ssh`, a remote CLI chosen** — that CLI, as the AUTHORITATIVE answer, which is what
  *     `knownCli` means: the launch line will be the local ssh client, so reading it would
  *     name the transport. `remote` rides along for the same reason it does on a live pane.
@@ -103,9 +78,7 @@ export const ICON_SETUP_PREVIEW_PX = 20;
  */
 export function setupPreviewMark(input: SetupPreviewInput, size?: number): AgentMarkView | null {
   const { kind } = input;
-  // `quick` (#3679) is with them for a different reason: it launches up to three CLIs,
-  // one per step, so there is no single agent for the card to name.
-  if (kind === "terminal" || kind === "quick" || isContentKind(kind)) return null;
+  if (kind === "terminal" || isContentKind(kind)) return null;
 
   if (kind === "ssh") {
     const cli = input.sshCli.trim();
@@ -113,18 +86,6 @@ export function setupPreviewMark(input: SetupPreviewInput, size?: number): Agent
   }
 
   const agentId = input.agentId.trim();
-
-  if (kind === "orchestrator") {
-    // Whatever the roster resolved, and nothing else — no control is consulted here, which
-    // is the point (see `orchestratorCli`). `null` (not resolved yet, or a roster naming no
-    // orchestrator) draws nothing rather than falling back to a form value: a fallback is
-    // how this went wrong twice.
-    const cli = input.orchestratorCli?.trim();
-    // Orchestrator mode never runs a hand-typed command line — the group's blocks are
-    // spawned from a supported CLI's adapter — so `custom` is a transient value the form is
-    // about to overwrite, not a choice with a program behind it.
-    return cli && cli !== CUSTOM ? agentMarkFor(cli, size) : null;
-  }
 
   if (agentId === CUSTOM) {
     const command = input.customCommand.trim();

@@ -4,24 +4,19 @@
 // itself, a fresh two-party directional completion, and a join onto an already-driven
 // channel.
 //
-// #407 adds the promote-to-orchestrator item and its eligibility matrix at the
-// bottom of this file — a SECOND, independent gesture on the same menu, which is
-// why its tests assert on the promote item alone rather than on `kinds()` of the
-// whole menu.
+// The fork item, the watch item, the terminal-mode reset and "Back to launcher"
+// are independent gestures on the same menu, which is why their tests assert on
+// each item alone rather than on `kinds()` of the whole menu.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { ORCH_CLIS } from "../src/orchclis.ts";
-import { WORKFLOW_CLIS } from "../src/workflowtypes.ts";
-import { LEAD_CLIS, SOLO_MCP_CLIS } from "../src/panerestore.ts";
+import { SOLO_MCP_CLIS } from "../src/panerestore.ts";
 import { isPaneOnlyCli } from "../src/agents.ts";
 import {
   buildPaneMenu,
-  forkActionFor,
   forkClickRefusal,
   RESET_TERMINAL_MODES_LABEL,
   BACK_TO_LAUNCHER_LABEL,
-  BACK_TO_LAUNCHER_GROUP_REASON,
   backToLauncherItem,
   type PaneConnectState,
   type PaneMenuItem,
@@ -32,13 +27,11 @@ const free = (overrides: Partial<PaneConnectState> = {}): PaneConnectState => ({
   group: "g1",
   agentId: "w-1",
   name: "w-1",
-  role: "worker",
   channelId: null,
   canSend: true,
   senderId: null,
   senderName: null,
-  // #407: an orchestration worker pane — an agent pane, but never promotable
-  // (it already belongs to a group). The promote fixtures below override these.
+  // The fork fixtures below read these.
   agentCli: "claude",
   sessionId: "11111111-2222-3333-4444-555555555555",
   workdir: "/repo/poc",
@@ -69,25 +62,23 @@ const pendingFrom = (overrides: Partial<PendingConnect> = {}): PendingConnect =>
 
 /** The CONNECT items alone — the gesture this file's first block is about.
  *
- *  `toggle-watch` (#3319) is dropped here for the same reason #407's promote
- *  tests assert on the promote item alone: it is a THIRD independent gesture on
+ *  `toggle-watch` (#3319) is dropped here because it is an independent gesture on
  *  the same menu, offered on every pane unconditionally, so folding it into
  *  every connect expectation would say "and a watch item" eleven times and
  *  pin it nowhere. It has its own block at the bottom of this file, where it
  *  can be asserted as the thing it is.
  *
- *  #3318 F2's `fork-delegate` row is dropped for the same reason: it is
- *  offered on EVERY orchestration delegate pane — which is what most of this
- *  file's fixtures are — so it would otherwise say "and a fork row" in every
- *  connect expectation. Its own block at the bottom pins it.
+ *  The `fork` row is dropped for the same reason: it is offered on every
+ *  agent pane with a session — which is what most of this file's fixtures are —
+ *  so it would otherwise say "and a fork row" in every connect expectation.
+ *  Its own block pins it.
  *
  *  #3894's `reset-terminal-modes` is dropped for the watch's reason: it is
  *  on every terminal pane, and its own block at the bottom pins it. So is
- *  "Back to launcher", matched by LABEL because its disabled row (on every
- *  orchestration member, which most fixtures here are) carries no action. */
+ *  "Back to launcher", matched by LABEL. */
 const kinds = (items: ReturnType<typeof buildPaneMenu>) =>
   items
-    .filter((i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL)
+    .filter((i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL)
     .map((i) => i.action?.kind);
 
 /** Everything the menu offers, watch item included — for the assertions that
@@ -100,7 +91,7 @@ const allKinds = (items: ReturnType<typeof buildPaneMenu>) =>
  *  not about the menu's length. */
 const connectItemsOf = (items: ReturnType<typeof buildPaneMenu>): PaneMenuItem[] =>
   items.filter(
-    (i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork-delegate" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL
+    (i) => !i.separator && i.action?.kind !== "toggle-watch" && i.action?.kind !== "fork" && i.action?.kind !== "reset-terminal-modes" && i.label !== BACK_TO_LAUNCHER_LABEL
   );
 
 test("a free, MCP-capable pane with no pending arm offers only Connect (arm)", () => {
@@ -108,18 +99,15 @@ test("a free, MCP-capable pane with no pending arm offers only Connect (arm)", (
   assert.deepEqual(kinds(items), ["connect-arm"]);
 });
 
-test("a non-orchestration pane (shell/content) offers a single disabled item, never a live action", () => {
+test("a pane with no agent (shell/content) offers a single disabled item, never a live action", () => {
   // `agentCli: null` is what makes this a SHELL pane rather than an agent pane
-  // whose adopt-on-connect failed. Before #407 nothing in the state told those
-  // two apart, and this fixture meant both; now they diverge (an agent pane
-  // keeps a promote item — see the #407 block below), so the fixture has to say
-  // which one it is. The connect assertion itself is unchanged.
+  // whose adopt-on-connect failed (which keeps its fork item).
   // Asserted on the CONNECT items, not on `items.length` (#3319): the menu now
   // also carries an unconditional watch item, and the property this test is
   // about — an ineligible pane is offered no LIVE connect action, only a
   // disabled one saying why — is unchanged by that. Relocating it onto a
   // witness that still distinguishes, rather than relaxing it to fit.
-  const items = buildPaneMenu(free({ group: null, agentId: null, role: null, agentCli: null }), null);
+  const items = buildPaneMenu(free({ group: null, agentId: null, agentCli: null }), null);
   const connect = connectItemsOf(items);
   assert.equal(connect.length, 1);
   assert.equal(connect[0].disabled, true);
@@ -127,23 +115,15 @@ test("a non-orchestration pane (shell/content) offers a single disabled item, ne
   assert.equal(connect[0].action, undefined);
 });
 
-test("a planner pane offers a single disabled item naming why, even though it has an agent id", () => {
-  const items = buildPaneMenu(free({ role: "planner" }), null);
-  const connect = connectItemsOf(items);
-  assert.equal(connect.length, 1);
-  assert.equal(connect[0].disabled, true);
-  assert.match(connect[0].reason ?? "", /planner/i);
-});
-
 test("a standalone solo pane with a channel identity is capable — it offers Connect like any other agent pane", () => {
-  const solo = free({ group: "__solo__", agentId: "solo-3", role: "solo", canSend: true });
+  const solo = free({ group: "__solo__", agentId: "solo-3", canSend: true });
   const items = buildPaneMenu(solo, null);
-  // Connect first, then #407's promote item, then #3318 F1's fork — a solo
-  // claude pane with a known session is exactly the shape all three gestures
-  // apply to, so this is the one place they appear together. (#3319's watch is
-  // on every pane, so `kinds` filters it out rather than repeating it in every
-  // assertion in this file.)
-  assert.deepEqual(kinds(items), ["connect-arm", "promote", "fork"]);
+  // Connect, and #3318 F1's fork — a solo claude pane with a known session is
+  // the shape both gestures apply to, so this is the one place they appear
+  // together. (#3319's watch is on every pane, so `kinds` filters it out rather
+  // than repeating it in every assertion in this file.)
+  assert.deepEqual(kinds(items), ["connect-arm"]);
+  assert.ok(forkOf(items), "the fork item is offered beside Connect");
 });
 
 test("right-clicking the ARMED pane again offers Cancel, not a second arm (self-click cancels)", () => {
@@ -264,22 +244,13 @@ test("a delivery-only RECEIVER never gets 'Make this pane the sender' — it has
   assert.deepEqual(kinds(items), ["disconnect"]);
 });
 
-// ---------- promote to orchestrator (#407 slice B, plan step 6) ----------
-//
-// The eligibility matrix. Promotion is a SECOND gesture on this menu, decided
-// independently of the connect state: a pane with no channel identity at all
-// (adopt-on-connect failed, or the pane predates channel tools) is still a
-// perfectly promotable claude session, so the promote item must be built OUTSIDE
-// the connect short-circuits rather than after them.
+// ---------- the standalone pane fixture ----------
 
-/** A standalone claude agent pane that has been adopted as `__solo__` — the
+/** A standalone claude agent pane that has been adopted as a solo agent — the
  *  common shape at menu-build time, since `adoptIfEligible` runs before every
  *  right-click. */
 const soloPane = (overrides: Partial<PaneConnectState> = {}): PaneConnectState =>
-  free({ group: "__solo__", agentId: "solo-3", name: "poc", role: "solo", ...overrides });
-
-const promoteOf = (items: PaneMenuItem[]): PaneMenuItem | undefined =>
-  items.find((i) => /^Promote/.test(i.label));
+  free({ group: "__solo__", agentId: "solo-3", name: "poc", ...overrides });
 
 /** #3318 F1's item, found the same way — by LABEL, so a DISABLED row (which
  *  carries no action to match on) is found too. That is the whole reason both
@@ -287,120 +258,6 @@ const promoteOf = (items: PaneMenuItem[]): PaneMenuItem | undefined =>
  *  are about. */
 const forkOf = (items: PaneMenuItem[]): PaneMenuItem | undefined =>
   items.find((i) => /^Fork session/.test(i.label));
-
-test("#407: a standalone claude pane with a session and a workdir offers Promote, carrying everything the backend call needs", () => {
-  const items = buildPaneMenu(soloPane(), null);
-  const promote = promoteOf(items);
-  assert.ok(promote, "a standalone claude pane must offer the promote item");
-  assert.equal(promote.disabled, undefined);
-  assert.match(promote.label, /orchestrator/i);
-  assert.deepEqual(promote.action, {
-    kind: "promote",
-    repo: "/repo/poc",
-    sessionId: "11111111-2222-3333-4444-555555555555",
-    cli: "claude",
-    // The `__solo__` identity the promotion retires (PromoteConfig.soloAgentId).
-    soloAgentId: "solo-3",
-  });
-});
-
-test("#407: an agent pane with NO channel identity yet still offers promote — the connect short-circuit must not swallow it", () => {
-  // `adoptIfEligible` is best-effort: when it fails, the pane has no group/agentId
-  // and `buildPaneMenu` returns the not-capable CONNECT item. Promotion does not
-  // need a channel identity at all (soloAgentId is optional backend-side), so the
-  // item has to survive that arm — this is the ordering trap the plan named.
-  const pane = free({ group: null, agentId: null, role: null, name: "poc" });
-  const items = buildPaneMenu(pane, null);
-  const promote = promoteOf(items);
-  assert.ok(promote, "an un-adopted claude agent pane is still promotable");
-  assert.equal(promote.disabled, undefined);
-  assert.deepEqual(promote.action, {
-    kind: "promote",
-    repo: "/repo/poc",
-    sessionId: "11111111-2222-3333-4444-555555555555",
-    cli: "claude",
-    soloAgentId: null, // nothing to retire — there is no solo identity
-  });
-  // …and the connect half is unchanged: still exactly one disabled Connect item.
-  // Every gesture that is not connect is excluded — `connectItemsOf` drops the
-  // separators and #3319's watch, and these two drop #407's promote and #3318
-  // F1's fork. Naming what this filter KEEPS is what stops the next gesture
-  // silently reddening a connect assertion again.
-  const connect = connectItemsOf(items).filter((i) => i !== promote && i !== forkOf(items));
-  assert.equal(connect.length, 1);
-  assert.equal(connect[0].disabled, true);
-});
-
-test("#407: a non-claude agent pane offers promote DISABLED, naming the v1 limit rather than silently omitting it", () => {
-  const items = buildPaneMenu(soloPane({ agentCli: "copilot" }), null);
-  const promote = promoteOf(items);
-  assert.ok(promote);
-  assert.equal(promote.disabled, true);
-  assert.equal(promote.action, undefined, "a disabled item must never carry a fireable action");
-  assert.match(promote.reason ?? "", /claude/i);
-});
-
-test("#407: an agent pane whose session id loomux has not learned offers promote DISABLED — a promotion resumes a conversation", () => {
-  const items = buildPaneMenu(soloPane({ sessionId: null }), null);
-  const promote = promoteOf(items);
-  assert.ok(promote);
-  assert.equal(promote.disabled, true);
-  assert.equal(promote.action, undefined);
-  assert.match(promote.reason ?? "", /conversation|session/i);
-});
-
-test("#407: an agent pane with no working directory offers promote DISABLED — its cwd becomes the group's repo", () => {
-  const items = buildPaneMenu(soloPane({ workdir: null }), null);
-  const promote = promoteOf(items);
-  assert.ok(promote);
-  assert.equal(promote.disabled, true);
-  assert.equal(promote.action, undefined);
-  assert.match(promote.reason ?? "", /director|repositor/i);
-});
-
-test("#407: a pane that is already an orchestration member has NO promote item at all", () => {
-  // Two conflicting role contracts in one session is what the backend's
-  // `promote-already-managed` refuses; the frontend refuses it by never offering
-  // the gesture, so a delegate's menu doesn't grow a permanently-dead row.
-  for (const role of ["worker", "reviewer", "orchestrator"]) {
-    const items = buildPaneMenu(free({ role }), null);
-    assert.equal(promoteOf(items), undefined, `a ${role} pane must not offer promote`);
-  }
-});
-
-test("#407: a planner pane offers neither promote nor connect — its single disabled item is unchanged", () => {
-  const items = buildPaneMenu(free({ role: "planner" }), null);
-  assert.equal(promoteOf(items), undefined);
-  const connect = connectItemsOf(items);
-  assert.equal(connect.length, 1);
-  assert.match(connect[0].reason ?? "", /planner/i);
-});
-
-test("#407: no recognized agent CLI, no promote item — a shell, a content pane, and a command that isn't an agent CLI are one case (rev-1 N1, rev-2 B1)", () => {
-  // One test because they are one predicate. `agentCli === null` is the whole
-  // gate: a shell and a content pane have no command at all, and a `npm run dev`
-  // or `htop` pane has one that resolves to no CLI — for all three, a greyed
-  // "promotion is Claude-only" row would be the permanently-dead row the
-  // absent-vs-disabled rule exists to avoid. (These used to be two tests split
-  // on `isAgentPane`, which `agentCli` subsumes — see promoteItem.)
-  const shell = free({ group: null, agentId: null, role: null, agentCli: null, sessionId: null });
-  const buildWatcher = free({ group: null, agentId: null, role: null, agentCli: null, name: "npm run dev" });
-  for (const pane of [shell, buildWatcher]) {
-    assert.equal(promoteOf(buildPaneMenu(pane, null)), undefined, pane.name);
-  }
-  const items = buildPaneMenu(shell, null);
-  const connect = connectItemsOf(items);
-  assert.equal(connect.length, 1, "a non-agent pane keeps its single not-capable item");
-  assert.equal(connect[0].disabled, true);
-});
-
-test("#407: promote is offered alongside an in-progress connect gesture, not swallowed by it", () => {
-  // A pending arm rewrites the CONNECT half of the menu entirely (completion
-  // items instead of "Connect…"); promotion is orthogonal and must survive.
-  const items = buildPaneMenu(soloPane(), pendingFrom());
-  assert.ok(promoteOf(items), "an armed connect elsewhere must not hide promote");
-  assert.equal(kinds(items).filter((k) => k === "connect-complete").length, 2);
-});
 
 
 // ---------- #3319: the watch item, a third independent gesture ----------
@@ -414,8 +271,7 @@ test("#3319: every pane offers the watch item, including the ones connect refuse
   // that short-circuit, plus one that does not.
   const cases: [string, PaneConnectState][] = [
     ["a worker", free()],
-    ["a shell", free({ group: null, agentId: null, role: null, agentCli: null })],
-    ["a planner", free({ role: "planner" })],
+    ["a shell", free({ group: null, agentId: null, agentCli: null })],
     ["a connected pane", free({ channelId: "c1", senderId: "orch-1", senderName: "orch-1" })],
   ];
   for (const [what, pane] of cases) {
@@ -444,9 +300,9 @@ test("#3319: the watch item is last, behind its own separator", () => {
   const items = buildPaneMenu(soloPane(), null);
   assert.equal(items[items.length - 1].action?.kind, "toggle-watch");
   assert.equal(items[items.length - 2].separator, true);
-  // And it does not displace what was there: promote is still offered on the
+  // And it does not displace what was there: fork is still offered on the
   // same menu.
-  assert.ok(promoteOf(items));
+  assert.ok(forkOf(items));
 });
 
 test("#3319: a watch toggle names no pane — it is always the menu's own", () => {
@@ -458,8 +314,8 @@ test("#3319: a watch toggle names no pane — it is always the menu's own", () =
 });
 
 // ---------------------------------------------------------------------------
-// #3318 F1 — the Fork item: a THIRD independent gesture on this menu, with
-// the same null-vs-disabled rule as promote and its own eligibility matrix.
+// #3318 F1 — the Fork item: an independent gesture on this menu, with
+// a null-vs-disabled rule and its own eligibility matrix.
 // ---------------------------------------------------------------------------
 
 const forkLine = "claude --session-id 11111111-2222-3333-4444-555555555555 --model opus";
@@ -476,7 +332,6 @@ test("#3318 F1: a solo claude pane with a session, a workdir and a line offers F
     command: forkLine,
     argv: null,
     sourceName: soloPane().name,
-    sourceWasLead: false,
   });
 });
 
@@ -523,59 +378,6 @@ test("#3318 F1: each ineligibility is a DISABLED row naming its own reason, neve
   assert.equal(reasons.size, cases.length, "each refusal says its own thing");
 });
 
-test("#3318 F2: three routes by owner — a delegate forks through the backend, a lead into a Solo pane, a fixture pane not at all", () => {
-  // A shell/build-watcher pane: no agent CLI at all, so no permanently-dead row.
-  assert.equal(forkOf(buildPaneMenu(free({ group: null, agentId: null, role: null, agentCli: null }), null)), undefined);
-  // An orchestration DELEGATE, every class: the backend route, carrying the
-  // identity only — the session, line and workspace are the roster's.
-  for (const role of ["worker", "reviewer", "planner"]) {
-    const fork = forkOf(buildPaneMenu(free({ role }), null));
-    assert.deepEqual(
-      fork?.action,
-      { kind: "fork-delegate", group: "g1", agentId: "w-1", sourceName: "w-1" },
-      role
-    );
-  }
-  // A delegate with no agent id has no route — never the Solo route, which
-  // would fork a group agent as a standalone pane no roster knows.
-  assert.equal(forkOf(buildPaneMenu(free({ agentId: null }), null)), undefined);
-  // A delegate on a CLI with no seam is a DISABLED row, not a backend call
-  // that can only fail.
-  assert.equal(forkOf(buildPaneMenu(free({ agentCli: "gemini" }), null))?.disabled, true);
-  // A LEAD's own pane: the frontend route, marked so the child sheds the
-  // lead's identity — a Solo pane, never a second lead.
-  const lead = forkOf(buildPaneMenu(free({ role: "lead", agentId: "lead-1" }), null));
-  assert.equal(lead?.action?.kind, "fork");
-  assert.equal(lead?.action?.kind === "fork" && lead.action.sourceWasLead, true);
-  // The orchestrator and the manager: no row at all — neither is a delegate
-  // anyone may open a second of, and the backend refuses both.
-  for (const role of ["orchestrator", "manager"]) {
-    assert.equal(forkOf(buildPaneMenu(free({ role }), null)), undefined, role);
-  }
-});
-
-test("#3898: a copilot pane forks through the Solo route only — its delegate row is disabled and says why", () => {
-  const line = "copilot --model gpt-5 --resume=11111111-2222-3333-4444-555555555555";
-  // Solo and lead panes: the frontend route, enabled, carrying the copilot line.
-  for (const pane of [soloPane({ agentCli: "copilot", command: line }), free({ role: "lead", agentId: "lead-1", agentCli: "copilot", command: line })]) {
-    const fork = forkOf(buildPaneMenu(pane, null));
-    assert.equal(fork?.disabled, undefined, `${pane.role}: enabled`);
-    assert.equal(fork?.action?.kind, "fork", `${pane.role}: the Solo route`);
-    assert.equal(fork?.action?.kind === "fork" && fork.action.cli, "copilot");
-  }
-  // A copilot DELEGATE, every class: disabled, with the typed-fork reason —
-  // never the backend route, which `fork_delegate_refusal` refuses.
-  for (const role of ["worker", "reviewer", "planner"]) {
-    const fork = forkOf(buildPaneMenu(free({ role, agentCli: "copilot" }), null));
-    assert.equal(fork?.disabled, true, role);
-    assert.equal(fork?.action, undefined, `${role}: a disabled row fires nothing`);
-    assert.match(fork?.reason ?? "", /\/fork.*new worktree/, role);
-  }
-  // The control: the same delegate on claude IS the backend route, so the
-  // refusal above is about copilot and not about delegates.
-  assert.equal(forkOf(buildPaneMenu(free({ role: "worker" }), null))?.action?.kind, "fork-delegate");
-});
-
 test("#3331: the click re-reads the pane — a session or CLI that moved since the menu opened refuses the fork", () => {
   const action = { sessionId: "11111111-2222-3333-4444-555555555555", cli: "claude" };
   // The control first: nothing moved, nothing refused.
@@ -591,36 +393,13 @@ test("#3331: the click re-reads the pane — a session or CLI that moved since t
   assert.match(forkClickRefusal(action, { sessionId: action.sessionId, agentCli: "codex" }) ?? "", /different CLI/);
 });
 
-test("#3318 F2: forkActionFor holds a backend-requested fork to the menu's own rules", () => {
-  // The lead's self-fork arrives with no menu open; it must build exactly what
-  // a right-click would, and refuse exactly where one would.
-  const lead = forkActionFor(free({ role: "lead", agentId: "lead-1" }));
-  assert.ok("action" in lead && lead.action.sourceWasLead, "a lead's own pane yields its Solo fork action");
-  const nosession = forkActionFor(free({ role: "lead", sessionId: null }));
-  assert.ok("refusal" in nosession && /prompt/i.test(nosession.refusal), JSON.stringify(nosession));
-  // A delegate is never built here — its fork is the backend's.
-  assert.ok("refusal" in forkActionFor(free()), "a delegate yields no FRONTEND fork action");
-});
-
-test("#3318 F2 review round 1: a request naming a pane this window does not have is a refusal with its own reason", () => {
-  // The lead's self-fork listener used to return silently when no pane matched;
-  // the decision is here now, so "no pane" has a sentence the listener toasts
-  // and acks the backend with.
-  const none = forkActionFor(null);
-  assert.ok("refusal" in none, JSON.stringify(none));
-  assert.match(none.refusal, /not open in this window/);
-  // …and it is not the generic fallback a pane-with-no-route gets.
-  const delegate = forkActionFor(free());
-  assert.ok("refusal" in delegate && delegate.refusal !== none.refusal);
-});
-
 test("#3318 F1: the fork item survives every connect short-circuit the menu has", () => {
-  // `promoteItem`'s lesson, re-run for the second gesture: ordering the fork
+  // Ordering the fork
   // decision after a connect branch is exactly how the row goes missing on the
   // panes it exists for. A solo pane whose adopt-on-connect FAILED has no
   // group and no agent id, so its connect half is the NOT_CAPABLE row — and it
   // is still a perfectly forkable session.
-  const unadopted = soloPane({ group: null, agentId: null, role: null });
+  const unadopted = soloPane({ group: null, agentId: null });
   assert.ok(forkOf(buildPaneMenu(unadopted, null)), "un-adopted, still forkable");
   // ...and mid-connect-gesture, where the menu is showing completion items.
   const pending = pendingFrom();
@@ -638,9 +417,8 @@ test("#3894: every terminal pane offers Reset terminal modes, including the ones
   // is exactly the pane every connect branch short-circuits on — so this is
   // the case a reset composed inside `connectItems` would lose.
   const cases: [string, PaneConnectState][] = [
-    ["a shell", free({ group: null, agentId: null, role: null, agentCli: null })],
+    ["a shell", free({ group: null, agentId: null, agentCli: null })],
     ["a worker", free()],
-    ["a planner", free({ role: "planner" })],
     ["a solo pane", soloPane()],
     ["a connected pane", free({ channelId: "c1", senderId: "orch-1", senderName: "orch-1" })],
   ];
@@ -654,11 +432,11 @@ test("#3894: every terminal pane offers Reset terminal modes, including the ones
 });
 
 test("#3894: a content pane (no terminal on screen) is not offered the reset", () => {
-  const items = buildPaneMenu(free({ group: null, agentId: null, role: null, agentCli: null, terminal: false }), null);
+  const items = buildPaneMenu(free({ group: null, agentId: null, agentCli: null, terminal: false }), null);
   assert.equal(resetOf(items), undefined);
   // Control: the same pane as a terminal IS offered it, so the absence above is
   // the `terminal` flag's doing and not a menu that never offers the item.
-  assert.ok(resetOf(buildPaneMenu(free({ group: null, agentId: null, role: null, agentCli: null }), null)));
+  assert.ok(resetOf(buildPaneMenu(free({ group: null, agentId: null, agentCli: null }), null)));
   // And the content pane's menu is otherwise intact — still the watch item last.
   assert.equal(items[items.length - 1].action?.kind, "toggle-watch");
 });
@@ -676,10 +454,10 @@ test("#3894: the reset sits in its own section directly above the watch item", (
 // ---------- #3939: agy is an agent pane only ----------
 //
 // An agy pane cannot join a channel, as sender or receiver, and it is never
-// promoted. Its Solo fork and its watch item stay. The row-by-row pin reads the
+// connected. Its Solo fork and its watch item stay. The row-by-row pin reads the
 // engine's capability table, so a CLI the frontend does not mirror fails here.
 
-/** The Connect rows alone: the menu also carries promote and fork rows, which are not this gesture. */
+/** The Connect rows alone: the menu also carries the fork row, which are not this gesture. */
 const connectOnly = (items: PaneMenuItem[]): PaneMenuItem[] => items.filter((i) => /^Connect/.test(i.label));
 
 const agySolo = (overrides: Partial<PaneConnectState> = {}): PaneConnectState =>
@@ -728,16 +506,6 @@ test("#3939: an agy pane adoption never reached is refused with the same reason,
   assert.match(connect[0].reason ?? "", /agent panes? only/);
 });
 
-test("#3939: an agy pane has no promote item at all, not even a disabled one", () => {
-  assert.equal(promoteOf(buildPaneMenu(agySolo(), null)), undefined);
-});
-
-test("#3939: control: a claude solo pane still offers Connect and Promote", () => {
-  const items = buildPaneMenu(soloPane(), null);
-  assert.deepEqual(connectOnly(items).map((i) => i.label), ["Connect…"]);
-  assert.ok(promoteOf(items), "claude keeps its promote item");
-});
-
 test("#3939: an agy pane keeps its Solo fork and its watch item", () => {
   const items = buildPaneMenu(agySolo(), null);
   const fork = forkOf(items);
@@ -757,20 +525,10 @@ test("#3939: the pane-only answer is the engine's, row by row", () => {
   }
 });
 
-test("#3939: no role, workflow or lead picker offers a pane-only CLI", () => {
-  for (const [cli, paneOnly] of engineRows().filter(([, po]) => po)) {
-    assert.ok(!ORCH_CLIS.some((c) => c.id === cli), `${cli} is not an orchestrator or role CLI`);
-    assert.ok(!(WORKFLOW_CLIS as readonly string[]).includes(cli), `${cli} is not a workflow block CLI`);
-    assert.ok(!(LEAD_CLIS as readonly string[]).includes(cli), `${cli} gets no "orrerix subagents" toggle`);
-    assert.ok(!(SOLO_MCP_CLIS as readonly string[]).includes(cli), `${cli} gets no "Channel tools" toggle`);
-    assert.equal(paneOnly, true);
-  }
-});
-
 // ---------- Back to launcher ----------
 //
 // End what runs in a pane and show the launcher in its slot, so the human can
-// pick a different CLI there. Offered on every pane outside an orchestration
+// pick a different CLI there. Offered on every pane outside a group
 // group; disabled, with a reason, on a member, whose group still counts on it.
 
 const backOf = (items: PaneMenuItem[]) => items.find((i) => i.label === BACK_TO_LAUNCHER_LABEL);
@@ -778,10 +536,10 @@ const backOf = (items: PaneMenuItem[]) => items.find((i) => i.label === BACK_TO_
 test("Back to launcher: a Solo agent, a bare agent, a shell and a content pane are all offered it, enabled", () => {
   const cases: [string, PaneConnectState][] = [
     ["a solo pane", soloPane()],
-    ["an agent pane with no channel identity", free({ group: null, agentId: null, role: null })],
+    ["an agent pane with no channel identity", free({ group: null, agentId: null })],
     ["a codex solo pane", soloPane({ agentCli: "codex" })],
-    ["a shell", free({ group: null, agentId: null, role: null, agentCli: null })],
-    ["a content pane", free({ group: null, agentId: null, role: null, agentCli: null, terminal: false })],
+    ["a shell", free({ group: null, agentId: null, agentCli: null })],
+    ["a content pane", free({ group: null, agentId: null, agentCli: null, terminal: false })],
   ];
   for (const [what, pane] of cases) {
     const back = backOf(buildPaneMenu(pane, null));
@@ -791,20 +549,8 @@ test("Back to launcher: a Solo agent, a bare agent, a shell and a content pane a
   }
 });
 
-test("Back to launcher: every orchestration role gets the item DISABLED, naming why", () => {
-  for (const role of ["orchestrator", "worker", "reviewer", "planner", "manager", "lead"]) {
-    const back = backOf(buildPaneMenu(free({ role }), null));
-    assert.ok(back, `a ${role} pane has no item at all — the human would not learn why`);
-    assert.equal(back.disabled, true, `a ${role} pane's item is live`);
-    assert.equal(back.reason, BACK_TO_LAUNCHER_GROUP_REASON);
-    assert.equal(back.action, undefined);
-  }
-  // Control: the same fixture as a Solo pane is enabled, so the refusal is the role's.
-  assert.equal(backToLauncherItem(free({ role: "solo" }))?.disabled, undefined);
-});
-
 test("Back to launcher: a pane that already shows the launcher has no item", () => {
-  const shell = free({ group: null, agentId: null, role: null, agentCli: null });
+  const shell = free({ group: null, agentId: null, agentCli: null });
   assert.equal(backOf(buildPaneMenu({ ...shell, welcome: true }, null)), undefined);
   // Control: the same pane off the launcher IS offered it.
   assert.ok(backOf(buildPaneMenu({ ...shell, welcome: false }, null)));

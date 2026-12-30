@@ -40,16 +40,14 @@ test("Alt+BracketRight alone (no Ctrl+Shift) matches nothing", () => {
   assert.equal(matchShortcut(evt({ altKey: true, code: "BracketRight" })), null);
 });
 
-// --- the progress timeline's binding (#608) --------------------------------
+// --- chords the removed orchestration views used ---------------------------
 
-test("Alt+W toggles the progress timeline", () => {
-  assert.equal(matchShortcut(evt({ altKey: true, code: "KeyW" })), "toggle-timeline");
-});
-
-test("Alt+W does not disturb the audit log's own Alt+A", () => {
-  // The two views are siblings on the same panes; a copy-paste that pointed
-  // both at one action would be invisible until someone pressed Alt+A.
-  assert.equal(matchShortcut(evt({ altKey: true, code: "KeyA" })), "toggle-audit");
+test("Alt+A, Alt+W, Alt+K, Alt+O and Alt+P are unbound now their views are gone", () => {
+  for (const code of ["KeyA", "KeyW", "KeyK", "KeyO", "KeyP"]) {
+    assert.equal(matchShortcut(evt({ altKey: true, code })), null, `Alt+${code} should reach the pane`);
+  }
+  // Positive control: the sweep above is not vacuous while a neighbouring chord still binds.
+  assert.equal(matchShortcut(evt({ altKey: true, code: "KeyQ" })), "toggle-decisions");
 });
 
 // --- the NEEDS-YOU panel's binding (#1091) ---------------------------------
@@ -59,9 +57,8 @@ test("Alt+Q toggles the NEEDS-YOU panel", () => {
 });
 
 test("Alt+Q does not disturb the task board's own Alt+T", () => {
-  // Same sibling-collision check the timeline/audit pair above makes: the panel
-  // and the board are both orchestrator-pane embeds and sit beside each other
-  // in the same switch, which is exactly where a copy-paste points two keys at
+  // Sibling-collision check: the panel and the board are both board embeds and
+  // sit beside each other in the same switch, which is exactly where a copy-paste points two keys at
   // one action and nobody notices until a key stops working.
   assert.equal(matchShortcut(evt({ altKey: true, code: "KeyT" })), "toggle-tasks");
 });
@@ -81,9 +78,8 @@ test("plain Q and Ctrl+Q are untouched — Ctrl+Q is Copilot CLI's queue-a-messa
   assert.equal(matchShortcut(evt({ ctrlKey: true, code: "KeyQ" })), null);
 });
 
-test("Ctrl+Shift+W is still close-pane, not the timeline", () => {
-  // W is now bound under two different modifier sets; the modifier guards are
-  // what keep them apart, and close-pane is the destructive one.
+test("Ctrl+Shift+W is still close-pane", () => {
+  // close-pane is the destructive one, so its modifier guards are pinned.
   assert.equal(matchShortcut(evt({ ctrlKey: true, shiftKey: true, code: "KeyW" })), "close-pane");
 });
 
@@ -103,22 +99,18 @@ test("plain Ctrl+A is NOT taken — it is the shell's and the agent's start-of-l
   assert.equal(matchShortcut(evt({ code: "KeyA" })), null);
 });
 
-test("Alt+A still opens the audit log, and Ctrl+Shift+Alt+A is nobody's", () => {
-  // A is now bound under two modifier sets on the same panes — the same
-  // collision the timeline/audit pair above guards against.
-  assert.equal(matchShortcut(evt({ altKey: true, code: "KeyA" })), "toggle-audit");
+test("Ctrl+Shift+Alt+A is nobody's", () => {
   assert.equal(
     matchShortcut(evt({ ctrlKey: true, shiftKey: true, altKey: true, code: "KeyA" })),
     null
   );
 });
 
-test("plain W, Ctrl+W and Alt+Shift+W are not the timeline (Ctrl+W is the shell's kill-word)", () => {
+test("plain W and Ctrl+W are not app chords (Ctrl+W is the shell's kill-word)", () => {
   assert.equal(matchShortcut(evt({ code: "KeyW" })), null);
   // Ctrl+W must keep reaching the shell: it is readline's unix-word-rubout,
   // and swallowing it inside an agent pane would be a real regression.
   assert.equal(matchShortcut(evt({ ctrlKey: true, code: "KeyW" })), null);
-  assert.equal(matchShortcut(evt({ altKey: true, shiftKey: true, code: "KeyW" })), null);
 });
 
 test("Alt+J opens or focuses the To-Do pane (#3263 S4)", () => {
@@ -171,9 +163,8 @@ test("plain Ctrl+H stays with the CLI — it is the backspace byte (#3319)", () 
 });
 
 test("the watch pair is two chords on one letter, and they are different actions", () => {
-  // H is now bound under two modifier sets, the same collision the audit/
-  // timeline and Ctrl+Shift+A/Alt+A pairs above guard against — and here it is
-  // deliberate, because the pair IS one idea. What must hold is that the two
+  // H is bound under two modifier sets, the same collision the Ctrl+Shift+A
+  // pair above guards against — and here it is deliberate, because the pair IS one idea. What must hold is that the two
   // chords stay distinct actions: a switch whose first matching case wins would
   // otherwise let one silently shadow the other.
   const toggle = matchShortcut(evt({ altKey: true, code: "KeyH" }));

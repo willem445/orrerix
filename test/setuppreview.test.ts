@@ -20,7 +20,6 @@ function input(over: Partial<SetupPreviewInput> = {}): SetupPreviewInput {
     agentId: "claude",
     customCommand: "",
     sshCli: "",
-    orchestratorCli: null,
     ...over,
   };
 }
@@ -41,7 +40,7 @@ test("a pane that runs no agent CLI shows nothing at all", () => {
   // CLI, so there is no program to name — and the neutral `?` badge is NOT the right answer
   // for them, because `?` means "loomux cannot tell which agent this is", which asserts
   // there is one.
-  for (const kind of ["terminal", "files", "editor", "git", "workflow"] as PaneKind[]) {
+  for (const kind of ["terminal", "files", "editor", "git", "todo"] as PaneKind[]) {
     assert.equal(
       setupPreviewMark(input({ kind, agentId: "claude" })),
       null,
@@ -81,45 +80,6 @@ test("a hand-typed shell or transport is refused, not badged", () => {
     assert.equal(view?.program, null);
     assert.equal(/Agent CLI:/.test(view?.label ?? ""), false, `${command} was captioned as an agent`);
   }
-});
-
-test("orchestrator mode draws the RESOLVED roster's CLI, and reads no control at all", () => {
-  // rev-740 blocking 1 + 1b, which were the same defect reached two ways: the badge used to
-  // be derived from a form control (first the group default, then the per-role select) while
-  // the launch derives it from the resolved roster. `orchestratorCliOf` (src/roster.ts) is
-  // now the single answer, worked out before it gets here — so what this module owes is only
-  // that it draws THAT and nothing else.
-  const resolved = setupPreviewMark(
-    input({ kind: "orchestrator", agentId: "claude", orchestratorCli: "copilot" })
-  );
-  assert.equal(resolved?.program, "copilot", "the resolved CLI must win");
-  assert.equal(resolved?.kind, "mark");
-  // The group default is present and DIFFERENT, so a build that fell back to a control
-  // would draw claude's letter badge here instead.
-  assert.notEqual(resolved?.svg, setupPreviewMark(input({ kind: "orchestrator", agentId: "claude" }))?.svg);
-});
-
-test("an unresolved roster draws nothing rather than falling back to a form value", () => {
-  // `null` is the async gap — the roster is re-resolved whenever the repo, the toggle or a
-  // role CLI changes, and the backend has to read the repo to answer. A fallback to
-  // `agentId` here is exactly how 1b happened: the group default would be drawn over a pane
-  // that a declared workflow file is about to launch on something else entirely.
-  assert.equal(setupPreviewMark(input({ kind: "orchestrator", agentId: "claude", orchestratorCli: null })), null);
-  assert.equal(setupPreviewMark(input({ kind: "orchestrator", agentId: "claude", orchestratorCli: "  " })), null);
-});
-
-test("orchestrator mode refuses custom…", () => {
-  // `custom` is not launchable as a group (no orchestration adapter behind a hand-typed
-  // command), so it is a value the form is about to replace — never a `C` badge, and never
-  // one indistinguishable from Claude's.
-  assert.equal(
-    setupPreviewMark(input({ kind: "orchestrator", agentId: "custom", customCommand: "aider" })),
-    null
-  );
-  assert.equal(
-    setupPreviewMark(input({ kind: "orchestrator", agentId: "claude", orchestratorCli: "custom" })),
-    null
-  );
 });
 
 test("an SSH pane previews its REMOTE CLI, never the local ssh client", () => {

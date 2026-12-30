@@ -15,7 +15,7 @@
 // ids loomux already knew would be a NARROWER field than the free text it
 // replaces: Bedrock inference profiles, gateway deployment names and any model
 // newer than this build all arrive as ids no curated list or probe carries. The
-// picker fails open, exactly like `selectorknobs.ts` does on an id it cannot
+// picker fails open, on an id it cannot
 // place.
 
 import { INHERIT_MODEL_LABEL, detectedModelOptionLabel, modelSummaryLine } from "./modelnames.ts";

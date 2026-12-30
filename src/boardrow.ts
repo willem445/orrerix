@@ -40,10 +40,6 @@ export type RowField =
   | "rollupDone"
   | "parentMissing"
   | "ready"
-  | "start"
-  | "approve"
-  | "changes"
-  | "proceed"
   | "depPicker"
   | "nest"
   | "kindPicker"
@@ -97,10 +93,6 @@ const FIELD_TIER: Record<RowField, RowTier> = {
   rollupDone: 4,
   parentMissing: 4,
   ready: 4,
-  start: 4,
-  approve: 4,
-  changes: 4,
-  proceed: 4,
   depPicker: 4,
   nest: 4,
   kindPicker: 4,
@@ -129,10 +121,6 @@ const DETAIL_ORDER: readonly RowField[] = [
   "rollupDone",
   "parentMissing",
   "ready",
-  "start",
-  "approve",
-  "changes",
-  "proceed",
   "depPicker",
   "nest",
   "kindPicker",

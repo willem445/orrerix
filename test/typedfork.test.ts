@@ -7,7 +7,6 @@ import {
   adoptableSessionId,
   agentForkCommand,
   canForkCli,
-  canForkDelegateCli,
   forkLineNamesParent,
   forkPremintsChild,
   forkRecordCommand,
@@ -35,13 +34,6 @@ test("#3898: copilot forks by a TYPED /fork — the line is its plain resume of 
   const argv = agentForkCommand(null, ["copilot", "--resume", CHILD, "--model", "m"], PARENT, "x");
   assert.deepEqual(argv?.argv, ["copilot", "--model", "m", `--resume=${PARENT}`]);
   assert.equal(forkPremintsChild("copilot"), false, "copilot names its child; orrerix learns it");
-});
-
-test("#3898: a copilot DELEGATE is not forkable — the frontend mirror of fork_delegate_refusal", () => {
-  assert.equal(canForkDelegateCli("copilot"), false);
-  // Controls: every line-fork CLI forks a delegate, and an unforkable one does not.
-  for (const cli of ["claude", "codex", "opencode", "pi"]) assert.equal(canForkDelegateCli(cli), true, cli);
-  assert.equal(canForkDelegateCli("gemini"), false);
 });
 
 test("#3898: a typed fork's line never adopts the parent's id — forkOf is what tells the two apart", () => {

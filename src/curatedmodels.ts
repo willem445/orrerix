@@ -1,29 +1,22 @@
-// The launcher's orchestrator-mode CLI catalog: which agent CLIs a group can be
-// launched on, the curated model ids each one suggests, and the per-role default.
+// The launcher's curated model suggestions: for each agent CLI, the model ids its
+// model picker offers before anything the CLI itself reports.
 //
-// DOM-free and I/O-free so `test/orchclis.test.ts` can pin it directly — it used
-// to be a `const` inside launcher.ts, where the one thing worth testing about it
-// (that a role's default is a model the picker actually offers, and that loomux
-// never quietly pins a model the human didn't ask for) could not be.
+// DOM-free and I/O-free so `test/curatedmodels.test.ts` can pin it directly.
 //
-// **This is a SUGGESTION list, not a capability claim.** Membership here says
-// "the launcher can start a group on this CLI"; what a CLI can *do* is the
-// backend's to state (`CLI_CAPS` / `cli_can_host`, and `agent_cli_knobs` for the
-// knobs). The model lists are shortcuts for the ids this repo's issues actually
-// target — the picker merges whatever the CLI's own `--help` reports and always
-// keeps a `custom…` entry, so a missing id costs a human one line of typing, and
-// a stale id in a hardcoded table would cost them a failed spawn (#329).
+// **This is a SUGGESTION list, not a capability claim.** What a CLI can *do* is the
+// backend's to state (`agent_cli_knobs` for the knobs). The model lists are shortcuts
+// for the ids this repo's issues actually target — the picker merges whatever the
+// CLI's own `--help` reports and always keeps a `custom…` entry, so a missing id
+// costs a human one line of typing, and a stale id in a hardcoded table would cost
+// them a failed spawn (#329).
 //
 // That "shortcut" sizing holds for every row whose CLI can be asked something.
 // It does NOT hold for copilot, whose row is a full catalog because nothing on
 // the machine will answer for it — see the row itself for why, and for what
 // retires it (#1020).
 //
-// Every id here is one PATH probe (`probe_agent_cli`) away from being refused at
-// submit: the `id` IS the program name the launcher probes, which is why
-// `orchclis.test.ts` pins it against `AGENTS`.
-
-import type { OrchRole } from "./roster";
+// Every id here is the program name the launcher probes on PATH, which is why
+// `curatedmodels.test.ts` pins it against `AGENTS`.
 
 /** The curated-list entry that means **no `--model` at all**: the pane runs on
  *  whatever model the human's own CLI config selects.
@@ -36,37 +29,17 @@ import type { OrchRole } from "./roster";
  *  form can *say* "inherit" instead of leaving a role looking unset. */
 export const INHERIT_MODEL = "";
 
-export interface OrchCli {
+export interface CuratedCli {
   /** The CLI id AND the program name the launcher probes on PATH. */
   id: string;
   /** Curated model ids to suggest, in menu order. */
   models: string[];
-  /** The model each capability class starts on. `INHERIT_MODEL` means "send
-   *  nothing and let the CLI decide" — never a silent pick. Every value must be
-   *  either `INHERIT_MODEL` or one of `models`, or the picker would open on its
-   *  `custom…` branch with a prefilled id (pinned in `orchclis.test.ts`).
-   *
-   *  `Record<OrchRole, …>` on purpose: a new capability class is a compile
-   *  error here rather than a silent hole. `manager` (#1161) has a row for
-   *  exactly that reason and renders NO launcher form field — a manager arrives
-   *  through the repo's workflow file, never the built-in roster, so this value
-   *  is only ever the fallback a declared block inherits when it pins no
-   *  `model:` of its own (mirroring the backend's `default_model(cli,
-   *  Role::Manager)`). `lead` (#2519) also renders no launcher field — it is
-   *  minted by the subagents toggle, never the per-role form — and copies its
-   *  row's ORCHESTRATOR default: a lead is a human-driven pane in the
-   *  orchestrator's model class, not an executing one. */
-  defaults: Record<OrchRole, string>;
 }
 
-export const ORCH_CLIS: OrchCli[] = [
+export const CURATED_CLIS: CuratedCli[] = [
   {
     id: "claude",
     models: ["sonnet", "opus", "haiku", "fable"],
-    // Reasoning-heavy roles (orchestrator, planner) default to the strong
-    // tier; executing roles (worker, reviewer) to the mid tier. `lead` copies
-    // the orchestrator's tier (#2519 — the human-driven class).
-    defaults: { orchestrator: "opus", worker: "sonnet", reviewer: "sonnet", planner: "opus", manager: "opus", lead: "opus", quick: "opus" },
   },
   {
     // The one row that carries a FULL vendor catalog rather than a shortcut, and
@@ -140,7 +113,6 @@ export const ORCH_CLIS: OrchCli[] = [
       "grok-4.6",
       "mai-code-1.1-flash",
     ],
-    defaults: { orchestrator: "auto", worker: "auto", reviewer: "auto", planner: "auto", manager: "auto", lead: "auto", quick: "auto" },
   },
   {
     // #722. Model ids here are `provider_id/model_id` — the `/` is part of the
@@ -162,23 +134,6 @@ export const ORCH_CLIS: OrchCli[] = [
     // (#329), against a `custom…` entry that already accepts any id.
     id: "opencode",
     models: [INHERIT_MODEL, "opencode/deepseek-v4-flash-free", "opencode/deepseek-v4-flash", "opencode/gpt-5.1-codex"],
-    // NO default, on every role — the one CLI where that is the honest answer.
-    // opencode has no vendor-neutral alias at all (no `sonnet`, no `auto`, no
-    // `pro`): its catalog spans dozens of providers, so any default loomux
-    // picked would be both a hardcoded model table and a silent override of the
-    // human's own `opencode.json` / `/models` choice. This mirrors the backend's
-    // `default_model("opencode", _)` — the launcher and the spawn path have to
-    // agree, or the form would advertise an inheritance it then overrode.
-    defaults: {
-      orchestrator: INHERIT_MODEL,
-      worker: INHERIT_MODEL,
-      reviewer: INHERIT_MODEL,
-      planner: INHERIT_MODEL,
-      manager: INHERIT_MODEL,
-      lead: INHERIT_MODEL,
-
-      quick: INHERIT_MODEL,
-    },
   },
   {
     // #2126. Model ids here are `provider/id` with an optional `:<thinking>`
@@ -201,16 +156,6 @@ export const ORCH_CLIS: OrchCli[] = [
     //      a live one.
     id: "pi",
     models: [INHERIT_MODEL],
-    defaults: {
-      orchestrator: INHERIT_MODEL,
-      worker: INHERIT_MODEL,
-      reviewer: INHERIT_MODEL,
-      planner: INHERIT_MODEL,
-      manager: INHERIT_MODEL,
-      lead: INHERIT_MODEL,
-
-      quick: INHERIT_MODEL,
-    },
   },
   {
     // #2515 C1. Inherit-only, like opencode's and pi's rows, and here it is not
@@ -227,52 +172,8 @@ export const ORCH_CLIS: OrchCli[] = [
     // `codex --help` reports in front of this list, and a hardcoded shortcut
     // here could only ever be a staler copy of a live answer.
     //
-    // **Both knobs are real on codex, and only one is orrerix-settable.** Effort
-    // is `model_reasoning_effort` in the generated profile, and codex accepts
-    // EVERY level orrerix has: its `ReasoningEffort::from_str` maps `max`
-    // alongside `none`/`minimal`/`ultra`/`persistent` and a `Custom(String)`
-    // catch-all, so its vocabulary is a strict SUPERSET of orrerix's five and
-    // the backend's row takes `EFFORT_LEVELS` whole. (An earlier version of
-    // this comment said `max` had no codex spelling and was refused on a codex
-    // block. Both halves were false — carried over from #2515's slice plan,
-    // which the PR's own D7 correction retracts — and nothing in the parser
-    // refuses it: `validate_knob` errors only for a value outside the CLI's own
-    // list.) Context is model-determined, with no variant key.
     //
-    // Neither is a launcher field on this row; both are read from the backend's
-    // `agent_cli_knobs`, which quotes `CliCaps` directly, so nothing here can
-    // disagree with it — which is exactly why the wrong sentence above survived
-    // to review: no code depended on it.
-    //
-    // Membership here is spawnability. codex hosts a worker, an orchestrator or
-    // a lead; a reviewer, planner or manager on it is refused by
-    // `cli_can_host`, because its only containment axis is an all-or-nothing
-    // `sandbox_mode`. `lead` is on the hosted side by the same one comparison —
-    // `Role::Lead` is `Containment::None` — rather than by anyone adding it
-    // here.
     id: "codex",
     models: [INHERIT_MODEL],
-    defaults: {
-      orchestrator: INHERIT_MODEL,
-      worker: INHERIT_MODEL,
-      reviewer: INHERIT_MODEL,
-      planner: INHERIT_MODEL,
-      manager: INHERIT_MODEL,
-      // #2519 arrived while this branch was open, and the `Record<OrchRole, …>`
-      // above did exactly what its doc promises: a missing key was a compile
-      // error rather than a silent hole. `INHERIT_MODEL` is this row's
-      // orchestrator default, which is the rule that doc states for `lead` —
-      // and on codex every role inherits anyway.
-      lead: INHERIT_MODEL,
-
-      quick: INHERIT_MODEL,
-    },
   },
 ];
-
-/** The catalog row for a CLI id, falling back to the first row — the launcher's
- *  Agent field can hold an id that orchestrator mode does not offer (a solo-only
- *  CLI, `custom`), and every caller here needs *a* row rather than a crash. */
-export function orchCliFor(id: string): OrchCli {
-  return ORCH_CLIS.find((c) => c.id === id) ?? ORCH_CLIS[0]!;
-}

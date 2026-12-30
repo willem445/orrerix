@@ -60,7 +60,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { AUDIT_READ_MAX_AGE_MS } from "../src/auditstore.ts";
 
 // ---------- the manifests ----------
 
@@ -184,26 +183,6 @@ const STREAMS: StreamRow[] = [
     debt: null,
   },
   {
-    event: "orch-pane-event",
-    rate: "producer",
-    bound: "rAF-gated",
-    cite: "src/structuredpane.ts",
-    reason:
-      "The structured pane's event stream (#2891, harness-adapters.md §5.6). Bounded TWICE, " +
-      "and the second bound is the one that matters here: the backend coalescer coalesces the " +
-      "same 16 ms / 64 KiB way it does for pty-output — it is the same sink, and it does not " +
-      "know what it is coalescing — while the handler does no DOM work at all. It hands the " +
-      "batch to that agent's view in O(1) through a registry (never a scan over every pane in " +
-      "every tab, which at up to 60 batches/s per pane would be O(panes²) per second), the " +
-      "view folds it into its pure projection and sets a dirty flag, and ONE " +
-      "requestAnimationFrame renders whatever arrived in that frame. That is P5, the same " +
-      "gate ft-files established. The frame itself does every write before every read, so a " +
-      "burst costs one forced layout rather than one per row — the O(n²) follow-the-live-end " +
-      "defect the S0 mock's storm fixture found (its DESIGN.md §7, PR #2945 — the mock " +
-      "tree was removed by #3315).",
-    debt: null,
-  },
-  {
     event: "fm-hash",
     rate: "producer",
     bound: "rAF-gated",
@@ -239,67 +218,16 @@ const STREAMS: StreamRow[] = [
     debt: null,
   },
   {
-    event: "orch-spawn-request",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per spawn request an orchestrator issues — a lifecycle event, not a stream. The " +
-      "handler's pane-opening work is proportional to one agent.",
-    debt: null,
-  },
-  {
-    event: "orch-spawn-cancelled",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per cancelled spawn. The handler's O(panes) sweep for a zombie pane is acceptable at " +
-      "that rate; it cannot be driven faster than spawns are requested.",
-    debt: null,
-  },
-  {
-    event: "orch-focus",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per focus request (an orchestrator or human action). Tab switch plus pane focus, once.",
-    debt: null,
-  },
-  {
-    event: "orch-fork-solo-request",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src-tauri/src/orchestration/registry/solo.rs",
-    reason:
-      "One per lead `fork_session` on its own pane (#3318 F2), and each one is admitted through " +
-      "the group's spawn-rate backstop (`request_solo_fork` → `check_and_record_spawn`) before it " +
-      "is emitted, so a runaway lead is bounded by `max_spawns_per_hour` like any spawn. The " +
-      "handler is one O(panes) sweep to find the lead's pane, then the ordinary fork gesture.",
-    debt: null,
-  },
-  {
     event: "orch-session-learned",
     rate: "lifecycle",
     bound: "argued-none",
-    cite: "src/orchestration.ts",
+    cite: "src/backendevents.ts",
     reason:
       "At most ONE per pane, ever (#1563): `associate_session` binds an id only while the " +
       "roster record has none, so the second and every later discovery for a pane is refused " +
       "backend-side and emits nothing. The handler is an O(panes) sweep across tabs plus one " +
-      "`persistLayout()`, which itself dedups on the encoded snapshot — the same shape and the " +
-      "same cost as orch-spawn-cancelled's sweep, and it can run at most once per agent.",
-    debt: null,
-  },
-  {
-    event: "orch-rename",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per rename, which is idempotent and touches a single pane's title. Renames are " +
-      "gesture- and lifecycle-driven, never producer-driven.",
+      "`persistLayout()`, which itself dedups on the encoded snapshot, and it can run at " +
+      "most once per agent.",
     debt: null,
   },
   {
@@ -316,113 +244,10 @@ const STREAMS: StreamRow[] = [
     debt: null,
   },
   {
-    event: "orch-delivery-held",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per hold event, touching the one pane that is held. Holds are driven by delivery " +
-      "attempts, not by a producer's output rate.",
-    debt: null,
-  },
-  {
-    event: "orch-delivery-held-cleared",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "The release half of orch-delivery-held: at most one per hold, and it clears one pane's " +
-      "badge.",
-    debt: null,
-  },
-  {
-    event: "orch-queue-depth",
-    rate: "cadenced",
-    bound: "argued-none",
-    cite: "src-tauri/src/orchestration/registry/idle.rs",
-    reason:
-      "The delivery-queue depth badge (#814), pushed from the same 3 s attention tick as " +
-      "orch-attention because the age it shows must keep growing and the frontend has no clock " +
-      "(adding one would be a TIMERS row, not a free lunch). Bounded backend-side by a skip, not " +
-      "by a coalescer: queue_depth_push emits nothing when the set is identical to the last one " +
-      "pushed, and the wait it carries is coarsened to what the badge can render differently " +
-      "(coarsen_waiting_ms — 1 s under a minute, 1 min above), so an app with nothing queued emits " +
-      "zero events and a pane stuck for an hour costs ~1/min rather than 1/tick. The skip is itself " +
-      "bounded (INV-6): a non-empty set is re-pushed every QUEUE_DEPTH_REPUSH_MS (30 s) because the " +
-      "suppression's signal is a memory of an emit, not an acknowledgement — a reloaded webview, a " +
-      "lost emit, or a pane restored/spawned after the last push would otherwise wear no badge on " +
-      "exactly the stalled pane whose reading never changes, so that window is also this stream's " +
-      "worst-case latency for a newly-appeared pane. Not " +
-      "one of INV-3's three named mechanisms — a skip is not a coalescer — so it is argued here, " +
-      "the same way orch-attention's diff is.",
-    debt: null,
-  },
-  {
-    event: "orch-mailbox-changed",
-    rate: "producer",
-    bound: "argued-none",
-    cite: "src-tauri/src/orchestration/registry/managermail.rs",
-    reason:
-      "The manager pane's unread-mail chip (#1161 M5). Emitted from write_mailbox — the single " +
-      "mutation point — so its rate is set by an agent, not by a clock: the orchestrator's " +
-      "message_manager posts and the manager's own check_mail read.\n\n" +
-      "WHAT ACTUALLY BOUNDS IT, since it is not one of the four names above: a REFUSAL CAP, " +
-      "enforced by the WRITER's own entry point. `OrchRegistry::post_to_manager` reads the " +
-      "mailbox under its lock and returns an Err — audited `mail-reject`, reason `unread-cap` — " +
-      "once mailbox::UNREAD_MAX (32) rows are unread, and it never evicts a row to make space. So " +
-      "an orchestrator cannot drive this stream past 32 emits without the manager CONSUMING, and " +
-      "the manager consumes only when its human speaks to it. The budget is ~32 emits per human " +
-      "turn, per group, and it is zero for the overwhelming majority of groups, which declare no " +
-      "manager and so never write the file at all.\n\n" +
-      "WHY `argued-none` RATHER THAN ONE OF THE OTHER THREE — this is the nearest existing term, " +
-      "not the right one, and each alternative is rejected for a reason rather than by " +
-      "elimination. `backend-coalesced` would be a FALSE claim: there is no coalescer, and every " +
-      "write genuinely changes the count, so a skip-if-unchanged would never fire. `throttled` is " +
-      "false the same way and this test would catch it (the cite carries no throttle). " +
-      "`rAF-gated` is not the shape at all — the handler is a chip update, not a render loop. " +
-      "That leaves `argued-none`, whose own doc reads as \"no gate today, owned as debt\", which " +
-      "undersells a hard cap. The row is therefore an ARGUED POSITION, not a shrug: the honest " +
-      "label would be a fifth term, and inventing one HERE would widen a closed vocabulary " +
-      "mid-PR, which this test's own BOUNDS refusal says is a design-note change first. The gap " +
-      "is filed as #1511 to be decided on its own.\n\n" +
-      "COST OF ONE EMIT: a filter over live panes plus one idempotent text write on at most one " +
-      "of them (MANAGER_MAX is 1) — the shared render path returns early on an unchanged count, " +
-      "so a re-push costs the scan and nothing else. No view refresh and no refetch hangs off " +
-      "this stream, so INV-4's visibility question does not arise for it: a chip on a pane nobody " +
-      "is looking at is a DOM write already paid for.",
-    debt: "#1511 owns the VOCABULARY gap (INV-3 has no term for a refusal cap). #1161 owns the " +
-      "BOUND: if the mailbox ever gains a writer that is not turn-bound, the cap stops being the " +
-      "bound and this row needs a real mechanism rather than a better word.",
-  },
-  {
-    event: "orch-group-ended",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "Once per group teardown. A group ends far less often than it is polled, and the handler " +
-      "runs one sweep.",
-    debt: null,
-  },
-  {
-    event: "orch-quick-changed",
-    rate: "lifecycle",
-    bound: "argued-none",
-    cite: "src/orchestration.ts",
-    reason:
-      "One per arc of a quick run that the backend takes on its own account (#3723): a described " +
-      "run's task beginning or finishing, a hold. A run takes a handful of arcs per task and each " +
-      "is caused by an agent's tool call or a human's verb, so there is no producer rate to " +
-      "bound. The handler drops the event for a run this window does not show, and otherwise " +
-      "makes one status read — the read the poll would have made, which this event exists to " +
-      "replace for an idle run that is deliberately not polled.",
-    debt: null,
-  },
-  {
     event: "orch-channel",
     rate: "gesture",
     bound: "argued-none",
-    cite: "src/orchestration.ts",
+    cite: "src/backendevents.ts",
     reason:
       "Emitted per channel mutation, which is human-gesture-bound (connect/disconnect), so the " +
       "handler's O(panes x tabs) scan plus tab-bar refresh is paid at gesture rate. No defensive " +
@@ -437,7 +262,7 @@ const STREAMS: StreamRow[] = [
     cite: "src/refreshgate.ts",
     reason:
       "Emitted on every questions.json write — an ask, an answer, a withdraw, a prune — so " +
-      "its rate is set by the orchestrator, not by a clock. Both the NEEDS-YOU panel and the " +
+      "its rate is set by the agent, not by a clock. Both the NEEDS-YOU panel and the " +
       "task board (#1091 slice G's board-marker chip) refresh through their OWN " +
       "CoalescingRefresh (#743 S5): single-flight with a trailing-edge merge, so a burst costs " +
       "each open view the refetch already in flight plus exactly one more, and the trailing " +
@@ -604,38 +429,6 @@ const TIMERS: TimerRow[] = [
     overlapGate: null,
   },
   {
-    key: "src/quickruns.ts@QUICK_POLL_MS",
-    cadenceMs: 4000,
-    policy: "gated",
-    reason:
-      "The quick run's status chip (#3679). Wanted only while some run this window shows is in a " +
-      "WORKING state: a parked run moves when the human resumes or stops it (which refreshes it " +
-      "directly) and a finished one never moves, so QuickRuns.retime() disables the gate the " +
-      "moment none is working — a finished task leaves no timer behind. Inside that scope it is " +
-      "gated on window visibility through pollgate.ts like every other poll, with one catch-up " +
-      "read on the way back. Each tick is ONE orch_quick_status invoke per working run — a read " +
-      "of one small file backend-side, no registry map held across it — and a run's hops are " +
-      "announced by the panes that open for them, so 4 s only has to keep the chip's words " +
-      "honest. One timer serves every run in the window.",
-    debt: null,
-    overlapGate: { field: "tickFlight", className: "SingleFlight" },
-  },
-  {
-    key: "src/groupview.ts@POLL_MS",
-    cadenceMs: 2000,
-    policy: "gated",
-    reason:
-      "Armed by show() and cleared by hide() on every close/eviction path, and gated on window " +
-      "visibility inside that scope (#743 S6) — the two are different questions, and a panel left " +
-      "open behind a minimized window used to keep paying a ten-invoke Promise.all plus a full " +
-      "render every 2 s. The batch is now ONE invoke (orch_group_view, #1608), served from a " +
-      "published snapshot by pointer clone rather than by ten commands each taking a registry " +
-      "lock; the render is unchanged. The gate's arm keeps the defensive clear-before-arm " +
-      "show() used to do.",
-    debt: null,
-    overlapGate: { field: "loadGate", className: "RefreshGate" },
-  },
-  {
     key: "src/agyhooklearn.ts@AGY_POLL_MS",
     cadenceMs: 1000,
     policy: "gated",
@@ -648,52 +441,6 @@ const TIMERS: TimerRow[] = [
       "30 s notice.",
     debt: null,
     overlapGate: { field: "flight", className: "SingleFlight" },
-  },
-  {
-    key: "src/auditview.ts@FOLLOW_MS",
-    cadenceMs: 1500,
-    policy: "gated",
-    reason:
-      "Opt-in: armed only by the follow toggle, cleared by the toggle, by a close/eviction " +
-      "(AuditView.hide, #1318) and by dispose(), so it outlives neither the view nor the panel " +
-      "being on screen — and gated within that, so an armed follow behind a hidden window " +
-      "refetches nothing and re-renders nothing until the window is back, then catches up once " +
-      "(#743 S6). Until #1318 the close was the missing one: PollGate pauses this behind a hidden " +
-      "WINDOW, and nothing stopped it behind a closed PANEL.",
-    debt: null,
-    overlapGate: null,
-  },
-  {
-    key: "src/timelineview.ts@FOLLOW_MS",
-    cadenceMs: 1500,
-    policy: "gated",
-    reason:
-      "The timeline's follow toggle, same shape and same gate as auditview's: armed on toggle, " +
-      "cleared on toggle, on close (hide()) and on dispose, suppressed while the window is " +
-      "hidden (#743 S6) — the view that had the close half right first. Its gh " +
-      "half is separately self-gated to GH_REFRESH_MS (60 s) in timelinechrome.ts, so a tick is " +
-      "at most one orch_audit refetch, not two shell-outs — and since #1317 a tick that lands " +
-      "inside AUDIT_READ_MAX_AGE_MS of the audit viewer's is served that read instead of firing " +
-      "its own, because both views read one AuditStore per pane rather than one each.",
-    debt: null,
-    overlapGate: null,
-  },
-  {
-    key: "src/tokenchartsview.ts@FOLLOW_MS",
-    cadenceMs: 30000,
-    policy: "gated",
-    reason:
-      "The token charts' follow toggle, same shape and same gate as auditview's and " +
-      "timelineview's: armed on toggle, cleared on toggle, on close (hide()) and on " +
-      "dispose, suppressed while the window is hidden (#743 S6). TWENTY TIMES the two " +
-      "follow cadences above it, and deliberately so: the series it reads advances once " +
-      "per SERIES_BUCKET_MS (5 min) by construction, so a faster tick could only redraw " +
-      "the same picture, and orch_usage_series reads a whole append-only file that grows " +
-      "without bound. This does not widen the publisher's 1 s tiers (polled-views.md). " +
-      "The AuditStore read a tick also takes is the pane's shared one (#1317), never a " +
-      "second orch_audit.",
-    debt: null,
-    overlapGate: null,
   },
   {
     key: "src/agentsview.ts@AGENTS_TICK_MS",
@@ -846,7 +593,7 @@ interface TimerHit {
 }
 
 /** `listen(`, `listen<T>(` — including the multi-line form where the event
- *  name is on the next line (`orchestration.ts`'s longer generics). The
+ *  name is on the next line (a long generic type). The
  *  `\b` refuses `unlisten(`. */
 const LISTEN_CALL_SRC = "\\blisten\\s*(?:<[\\s\\S]*?>)?\\s*\\(";
 /** …with the event name as a literal: capture 1 is the quote, capture 2 the name. */
@@ -1074,25 +821,6 @@ test("every backend event stream src/ listens to is declared in the stream manif
     [],
     "a STREAMS row names an event no src/ file listens for — delete the row (or fix the " +
       "event name); a stale row makes the manifest fiction"
-  );
-});
-
-test("the shared audit read's window stays under the cadences that share it", () => {
-  // `AUDIT_READ_MAX_AGE_MS`'s own doc requires it be strictly under the follow
-  // cadence: at or above it, a view's own tick would be served its own previous
-  // read and the log would advance at half the rate this manifest advertises
-  // (#1317 review N8). Both operands are already here — the two FOLLOW_MS rows
-  // in TIMERS are asserted against source by the tests around this one — so the
-  // coupling costs three lines and no production change. Without it, a reviewer
-  // lowering a cadence gets a green suite and a silently broken window.
-  const cadences = TIMERS.filter((t) => t.key.endsWith("@FOLLOW_MS")).map((t) => t.cadenceMs);
-  // Positive control: this asserts a MINIMUM over a filtered list, and an empty
-  // list would make `Math.min()` Infinity and the assertion vacuously true.
-  assert.ok(cadences.length >= 2, `expected both follow timers in TIMERS, found ${cadences.length}`);
-  assert.ok(
-    AUDIT_READ_MAX_AGE_MS < Math.min(...cadences),
-    `AUDIT_READ_MAX_AGE_MS (${AUDIT_READ_MAX_AGE_MS}) must be strictly under the smallest ` +
-      `cadence that shares the read (${Math.min(...cadences)}) — see its doc in src/auditstore.ts`
   );
 });
 

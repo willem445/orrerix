@@ -32,15 +32,13 @@ import {
   setGitWatch,
   ptyBackendInfo,
 } from "./pty";
-import { sshOrchestrationRefusal } from "./panesetup";
 import { getSettings } from "./settings";
 import { createOrderedWriter } from "./ptywrite";
 import { hintXtermSyncParse } from "./xtermreach";
 import { decideFlush, WOKEN, MAX_PENDING_BYTES } from "./panethrottle";
 import { sharedVisibility } from "./pollgate";
 import { planWebglRetry } from "./webglretry";
-import { seedMailUnread } from "./orchestration";
-import { type PersistedPane, type PersistedPaneKind } from "./tabstore";
+import { type PersistedPane } from "./tabstore";
 import { adoptableSessionId } from "./panerestore";
 import { seedRemoteCwd } from "./remotecwd";
 import type { PaneOptions, Pane } from "./pane";
@@ -48,9 +46,8 @@ import type { PaneOptions, Pane } from "./pane";
 export class PaneLifecycle {
   /** Dormant restore placeholder (#194 P4): a pane rebuilt from a persisted leaf
    *  that we deliberately did NOT auto-spawn — an agent CLI with no resumable id
-   *  (a Start button), or an orchestration pane whose whole group stays dormant
-   *  until the human resumes it (a Resume button). No PTY until acted on, so the
-   *  no-resize invariant holds. `dormantRecord` is the leaf it was built from, so
+   *  (a Start button), or an ssh pane awaiting Reconnect. No PTY until acted on,
+   *  so the no-resize invariant holds. `dormantRecord` is the leaf it was built from, so
    *  capture() re-serializes it verbatim: a session closed without resuming
    *  still offers the same restore next boot. Null for any live/welcome pane. */
   dormantEl: HTMLElement | null = null;
@@ -82,7 +79,7 @@ export class PaneLifecycle {
   /** True while this pane's project tab is hidden (#63). Held so `tryWebgl`
    *  refuses to create a context for a hidden pane — start() calls tryWebgl
    *  unconditionally, so a pane opened INTO a hidden tab (a background
-   *  orchestrator spawn) would otherwise take a GL context it isn't showing. */
+   *  spawn) would otherwise take a GL context it isn't showing. */
   private hiddenTab = false;
   /** #720: losses handled in the current streak, and when the live context was
    *  acquired — the two inputs `planWebglRetry` needs to tell a transient loss
@@ -96,14 +93,6 @@ export class PaneLifecycle {
 
   /** Open the terminal in the DOM and spawn its PTY. Call after `el` is attached. */
   async start(opts: PaneOptions = {}, takeFocus = true): Promise<void> {
-    // #887/#888 boundary, checked BEFORE anything is opened or spawned so a
-    // refusal costs no process: an SSH pane can never carry an orchestration
-    // identity. Fails closed and loudly (the caller's catch surfaces it) rather
-    // than quietly dropping the identity — a group member whose gh merge gate
-    // silently isn't enforced is precisely the outcome this refuses. See
-    // `sshOrchestrationRefusal` for why each of those mechanisms cannot follow a
-    // pane onto a remote host.
-    this.refuseSshOrchestration(opts);
     this.pane.sshProfileId = opts.ssh?.profileId ?? null;
     this.pane.sshDefaultCli = opts.ssh?.defaultCli ?? null;
     this.pane.sshRemote = opts.ssh?.remote ?? null;
@@ -118,7 +107,7 @@ export class PaneLifecycle {
     this.pane.spawnArgv = opts.argv ?? null;
     this.pane.spawnShellKind = opts.shellKind ?? null;
     this.pane.refreshAgentMark();
-    // #440: a caller (the launcher, an orch spawn) that already knows the id
+    // #440: a caller (the launcher) that already knows the id
     // wins outright. Otherwise, learn it from the command/argv line itself —
     // a human-typed `claude --resume <id>` / `--session-id <id>` custom
     // command already names its own session (D1); adoptableSessionId is the
@@ -128,13 +117,8 @@ export class PaneLifecycle {
     this.pane.agentSessionId = opts.sessionId ?? adoptableSessionId(opts.command ?? null, opts.argv ?? null, opts.forkOf ?? null);
     this.pane.forkOf = opts.forkOf ?? null;
     this.pane.firstInputMs = null; // this process hasn't been typed into yet (#440 B2)
-    if (opts.badge) this.pane.setBadge(opts.badge);
-    if (opts.orchAgent) this.pane.orchAgent = opts.orchAgent;
     if (opts.channelAgent) this.pane.channelAgentInfo = opts.channelAgent;
     this.pane.views.syncSoloBoardBtns();
-    // Build the steering strip BEFORE term.open/fit below, so the terminal sizes
-    // to the reduced height once instead of resizing into scrollback later.
-    this.applyOrchIdentity(opts);
     // Seed the toolbar from the startup directory. Interactive shells refine
     // this via OSC 7; command panes (agents) keep this initial value since
     // they have no prompt to report from.
@@ -249,83 +233,11 @@ export class PaneLifecycle {
       this.pane.termEl.addEventListener(ev, () => this.pane.markHumanInput(), true);
     }
     this.pane.resizeObs.observe(this.pane.termEl);
-    // A background (orchestrator-driven) spawn must not pull focus from the
-    // pane the human is typing in (#117); grid.openPane decides takeFocus.
+    // A background spawn must not pull focus from the pane the human is typing
+    // in (#117); grid.openPane decides takeFocus.
     if (takeFocus) this.pane.focus();
 
     await this.attachPty(opts);
-  }
-
-  /** Throw if this spawn would give an SSH pane an orchestration identity
-   *  (#887 S3). The decision itself is pure and unit-tested
-   *  (`sshOrchestrationRefusal` in panesetup.ts); this is only the two call sites
-   *  that can reach it — a fresh spawn and an in-place relaunch.
-   *
-   *  Both sides are handed over WHOLE — the options describing what the pane is
-   *  about to become, and the state it already carries — because a relaunch's
-   *  options describe the former while the boundary is about the latter, and that
-   *  is true of the orchestration identity in exactly the same way it is true of
-   *  ssh-ness. The union rule lives in the pure function so these two call sites
-   *  cannot drift apart on it (PR #921 review, rev-441). */
-  private refuseSshOrchestration(opts: PaneOptions): void {
-    const refusal = sshOrchestrationRefusal(
-      {
-        ssh: !!opts.ssh,
-        orchGroup: opts.orchGroup,
-        orchRole: opts.orchRole,
-        orchAgent: opts.orchAgent,
-      },
-      {
-        ssh: this.pane.isSshPane,
-        orchGroup: this.pane.orchGroup,
-        orchRole: this.pane.orchRoleName,
-        orchAgent: this.pane.orchAgent,
-      }
-    );
-    if (refusal) throw new Error(refusal);
-  }
-
-  /** Give this pane an orchestration identity and the group chrome that comes
-   *  with it. Split out of `start` so an IN-PLACE promotion (#407) can apply the
-   *  same identity to a pane that is already running — one definition of "what an
-   *  orchestration pane looks like", rather than a second copy in `respawnFresh`
-   *  that would drift the day a button is added here.
-   *
-   *  A no-op without `opts.orchGroup`, so both callers can call it unconditionally. */
-  private applyOrchIdentity(opts: PaneOptions): void {
-    if (!opts.orchGroup) return;
-    this.pane.orchGroup = opts.orchGroup;
-    this.pane.orchRoleName = opts.orchRole ?? null;
-    // The board lives on the orchestrator's pane; workers report there.
-    this.pane.views.tasksBtn.hidden = opts.orchRole !== "orchestrator";
-    // The NEEDS-YOU panel sits beside the board, on the same pane and the same
-    // terms (#1091): the orchestrator is who asks the human, and the demos it
-    // shows are its own board rows.
-    this.pane.views.decisionsBtn.hidden = opts.orchRole !== "orchestrator";
-    // The audit log is per-group and read-only, so it's useful from any
-    // agent pane in the group, not just the orchestrator's.
-    this.pane.views.auditBtn.hidden = false;
-    // The progress timeline reads the same per-group log (plus gh), and is
-    // read-only in exactly the same sense — gated identically (#608).
-    this.pane.views.timelineBtn.hidden = false;
-    // The token charts read the same per-group series and audit log, and are
-    // read-only in exactly the same sense — gated identically (#2011).
-    this.pane.views.tokensBtn.hidden = false;
-    // Group lifecycle controls (pause / end orchestration) live on the
-    // orchestrator's pane, alongside the task board.
-    this.pane.views.groupBtn.hidden = opts.orchRole !== "orchestrator";
-    // Same for the fold-group toggle (#46): it acts on the orchestrator's
-    // own worker/reviewer panes.
-    this.pane.groupMinBtn.hidden = opts.orchRole !== "orchestrator";
-    // Steering strip (#43): only the orchestrator pane gets one. Guarded so a
-    // second application (a promotion of a pane that somehow already had one)
-    // can't stack two strips.
-    if (opts.orchRole === "orchestrator" && !this.pane.compose.composeInput) this.pane.compose.buildComposeStrip();
-    // Unread-mail chip (#1161 M5): the push says nothing about mail that was
-    // already waiting when this pane opened, so the chip is seeded here — the
-    // one place a pane learns it is the manager. `seedMailUnread` is a no-op for
-    // every other role, decided by the same gate the push uses.
-    seedMailUnread(this.pane);
   }
 
   /** Spawn (or respawn) the PTY for this already-open terminal and wire output /
@@ -544,20 +456,10 @@ export class PaneLifecycle {
    *  writer bound to the new PTY. Not itself a resume, so it can't re-trigger the
    *  fallback (the caller also makes the fallback one-shot).
    *
-   *  #407 gave it a second caller: an in-place PROMOTION, where the pane keeps
-   *  its terminal but comes back as an orchestrator (`opts.orchGroup`/`orchRole`/
-   *  `orchAgent`/`badge`, and `opts.env` — a promoted pane's gh-shim PATH and
-   *  `LOOMUX_GROUP_DIR` are carried by `attachPty` below exactly as a spawned
-   *  agent pane's are). "Fresh" describes the PROCESS, not the conversation: the
-   *  command it is handed can perfectly well be `claude --resume <its own id>`. */
+   *  "Fresh" describes the PROCESS, not the conversation: the command it is
+   *  handed can perfectly well be `claude --resume <its own id>`. */
   async respawnFresh(opts: PaneOptions = {}): Promise<void> {
     if (this.pane.disposed) return;
-    // The promotion door onto the #887/#888 boundary (#407 relaunches a pane
-    // in place WITH an orchestration identity). It closes here rather than only
-    // in `start`, because a promotion never calls `start` — and it reads this
-    // pane's EXISTING ssh-ness, not just `opts`, since a promotion's options
-    // describe the orchestrator it wants, not the pane it is rewriting.
-    this.refuseSshOrchestration(opts);
     if (opts.ssh) {
       this.pane.sshProfileId = opts.ssh.profileId;
       this.pane.sshDefaultCli = opts.ssh.defaultCli ?? null;
@@ -590,8 +492,7 @@ export class PaneLifecycle {
     this.pane.spawnArgv = opts.argv ?? null;
     this.pane.spawnShellKind = opts.shellKind ?? null;
     // A respawn can change the program outright — a dormant shell Started with a
-    // recorded agent command, or a welcome pane promoted to an orchestrator — so the
-    // mark is re-derived here rather than only at first start.
+    // recorded agent command — so the mark is re-derived here rather than only at first start.
     this.pane.refreshAgentMark();
     // Same learn-it-from-the-line fallback as start() (#440) — a fresh respawn
     // (BUG-1 backstop, or a dormant Start with a recorded command) can equally
@@ -613,31 +514,6 @@ export class PaneLifecycle {
     this.discardOutput();
     this.pane.term.reset(); // wipe the "No conversation found …" error + resume banner
     this.pane.writer = createOrderedWriter(); // a fresh input pipe for the new PTY
-    // #407: an in-place PROMOTION also changes what this pane IS. Applied here,
-    // before the spawn below, for two reasons: the badge/board chrome must be up
-    // when the orchestrator's first bytes arrive, and the steering strip changes
-    // the terminal's height — doing it now means the fit below is computed once,
-    // against a pane with NO live pty, so the geometry never reaches a ConPTY as
-    // a resize (CLAUDE.md constraint 1).
-    if (opts.orchGroup) {
-      if (opts.badge) this.pane.setBadge(opts.badge);
-      if (opts.orchAgent) this.pane.orchAgent = opts.orchAgent;
-      // The standalone channel identity does not survive: the promotion retired
-      // that `__solo__` agent backend-side, so leaving the carrier on would show
-      // a channel chip for an endpoint nothing can deliver to. Scoped to this
-      // arm — `respawnFresh` still ignores `opts.channelAgent` for every other
-      // caller (main.ts's BUG-1 fallback sets it explicitly afterwards).
-      //
-      // The CHIP goes with it, explicitly rather than by waiting for the
-      // `orch-channel` disconnect event: that event is matched to a pane by agent
-      // id, and this pane's id is about to become the orchestrator's — so an
-      // event landing a moment later would find nothing to clear and leave a live
-      // chip on a channel this pane is no longer in.
-      this.pane.channelAgentInfo = null;
-      this.pane.setConnected(null);
-      this.applyOrchIdentity(opts);
-      this.pane.fit.fit();
-    }
     await this.attachPty(opts);
   }
 
@@ -688,18 +564,9 @@ export class PaneLifecycle {
     this.reconnectEl = null;
   }
 
-  /** The kind of a dormant placeholder ("agent" | "orch" | "ssh"), or null when
-   *  not dormant. Lets the grid/tab-bar tell a dormant Start pane from a dormant
-   *  group pane — and from a dormant SSH Reconnect card (#887 S4) — without
-   *  re-reading the whole record. */
-  get dormantKind(): PersistedPaneKind | null {
-    return this.pane.dormantRecord?.paneKind ?? null;
-  }
-
   /** Convert a dormant agent placeholder into a live pane when the human clicks
    *  Start: tear down the placeholder and spawn the recorded command in place.
-   *  Only used for `dormant-agent` (no-session CLIs) — a dormant GROUP is revived
-   *  through resumeOrchSession, never here (the double-spawn contract).
+   *  Only used for `dormant-agent` (no-session CLIs).
    *
    *  #479 review finding 2: this used to remove the placeholder element from
    *  the document IMMEDIATELY, before awaiting `start()` at all — so ANY

@@ -2,7 +2,7 @@
 //
 // DOM-free and pure so its state machine is unit-tested in Node
 // (test/gitqueue.test.ts) rather than by racing real invokes — the repo's
-// extract-pure-logic convention (layout.ts, steer.ts, refreshgate.ts, …).
+// extract-pure-logic convention (layout.ts, refreshgate.ts, …).
 //
 // Why it exists. Every git-shelling `#[tauri::command]` used to be synchronous,
 // so Tauri ran it on the webview main thread and the window froze for the whole

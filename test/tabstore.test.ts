@@ -13,13 +13,11 @@ import {
   type PersistedLayoutNode,
 } from "../src/tabstore.ts";
 
-test("encode → decode round-trips name / color / group / active index", () => {
+test("encode → decode round-trips name / color / active index", () => {
   const state: PersistedTabs = {
     tabs: [
-      // A bound tab now carries its group SET (#485); `groupId` stays as the
-      // first of them so an older build still reads a binding.
-      { name: "loomux", color: "#9ece6a", groupId: "grp-1", groupIds: ["grp-1"] },
-      { name: "scratch", color: null, groupId: null },
+      { name: "loomux", color: "#9ece6a" },
+      { name: "scratch", color: null },
     ],
     activeIndex: 1,
     restorePref: "restore",
@@ -29,50 +27,20 @@ test("encode → decode round-trips name / color / group / active index", () => 
   assert.deepEqual(back, { ...state, schemaVersion: SCHEMA_VERSION });
 });
 
-test("a tab bound to TWO groups round-trips both (#485)", () => {
-  // The state #481/#478 makes reachable from the primary split gesture: one
-  // tab, two orchestration groups. The old schema had room for one binding, so
-  // the second group came back unrouted — its rejoined panes landing in a
-  // freshly minted background tab instead of the tab they were closed in.
-  const state: PersistedTabs = {
-    tabs: [{ name: "two", color: null, groupId: "a", groupIds: ["a", "b"] }],
-    activeIndex: 0,
-    restorePref: "restore",
-  };
-  const back = decodeTabs(encodeTabs(state));
-  assert.deepEqual(back?.tabs[0].groupIds, ["a", "b"], "both bindings survive");
-  assert.equal(back?.tabs[0].groupId, "a", "the legacy field names the first, never a third value");
-});
-
-test("a pre-#485 tab (groupId only) decodes as a one-group set", () => {
-  // Migration: nothing invalidates, and a single-group tab binds exactly what
-  // it always did — as one entry in the set the resume path now reads.
-  const back = decodeTabs(
-    JSON.stringify({ tabs: [{ name: "t", color: null, groupId: "solo" }], activeIndex: 0 })
-  );
-  assert.deepEqual(back?.tabs[0].groupIds, ["solo"]);
-  assert.equal(back?.tabs[0].groupId, "solo");
-  // …and a plain tab stays plain: no bindings, and the key is omitted entirely.
-  const plain = decodeTabs(JSON.stringify({ tabs: [{ name: "t", color: null }], activeIndex: 0 }));
-  assert.equal(plain?.tabs[0].groupId, null);
-  assert.equal(plain?.tabs[0].groupIds, undefined);
-});
-
-test("a malformed groupIds degrades to the legacy binding, never a junk group id", () => {
-  // A group id is a path segment on the backend (group_dir), so a decode that
-  // let `null`/`""`/a number through would be handing that to a group-scoped
-  // command. Junk entries are dropped; nothing but a non-blank string survives.
+test("a tab written by an orchestration build decodes with its group fields ignored", () => {
+  // Older builds bound a tab to one or more orchestration groups (`groupId` /
+  // `groupIds`). Nothing reads those now. They must neither fail the tab nor
+  // survive into the decoded value, or a re-save would carry dead ids forever.
   const back = decodeTabs(
     JSON.stringify({
-      tabs: [{ name: "t", color: null, groupId: "keep", groupIds: [null, "", 7, "  ", "real", "real"] }],
+      tabs: [{ name: "t", color: null, groupId: "g-1", groupIds: ["g-1", "g-2"] }],
       activeIndex: 0,
     })
   );
-  assert.deepEqual(back?.tabs[0].groupIds, ["real"], "only the usable entry survives, deduped");
-  const junk = decodeTabs(
-    JSON.stringify({ tabs: [{ name: "t", color: null, groupId: "keep", groupIds: "nope" }], activeIndex: 0 })
-  );
-  assert.deepEqual(junk?.tabs[0].groupIds, ["keep"], "a non-array falls back to the legacy binding");
+  assert.equal(back?.tabs.length, 1, "the tab survives (positive control)");
+  assert.deepEqual(back?.tabs[0], { name: "t", color: null });
+  assert.equal(decodeTabs(encodeTabs(back!))?.tabs[0].name, "t");
+  assert.equal(encodeTabs(back!).includes("groupId"), false, "a re-save drops the dead binding");
 });
 
 test("docked panes round-trip (captured outside the layout tree, #194 P4)", () => {
@@ -81,7 +49,6 @@ test("docked panes round-trip (captured outside the layout tree, #194 P4)", () =
       {
         name: "loomux",
         color: null,
-        groupId: null,
         docked: [
           {
             paneKind: "agent",
@@ -91,14 +58,10 @@ test("docked panes round-trip (captured outside the layout tree, #194 P4)", () =
             argv: null,
             shellKind: null,
             sessionId: "abc",
-            role: null,
-            groupId: null,
             file: null,
             sshProfileId: null,
-            lead: false,
             forkOf: null,
             watched: false,
-            embeds: [],
           },
         ],
       },
@@ -112,7 +75,7 @@ test("docked panes round-trip (captured outside the layout tree, #194 P4)", () =
 
 test("an empty docked list is omitted (old-file shape preserved)", () => {
   const encoded = encodeTabs({
-    tabs: [{ name: "a", color: null, groupId: null, docked: [] }],
+    tabs: [{ name: "a", color: null, docked: [] }],
     activeIndex: 0,
   });
   assert.equal(encoded.includes("docked"), false, "no docked key written for an empty list");
@@ -121,7 +84,7 @@ test("an empty docked list is omitted (old-file shape preserved)", () => {
 
 test("a malformed docked entry is dropped, not fatal to the tab", () => {
   const raw = JSON.stringify({
-    tabs: [{ name: "a", color: null, groupId: null, docked: [{ paneKind: "bogus" }, { nope: 1 }] }],
+    tabs: [{ name: "a", color: null, docked: [{ paneKind: "bogus" }, { nope: 1 }] }],
     activeIndex: 0,
   });
   const back = decodeTabs(raw);
@@ -132,7 +95,7 @@ test("a malformed docked entry is dropped, not fatal to the tab", () => {
 test("encode stamps the current schema version and defaults restorePref to ask", () => {
   // A pre-#194 snapshot object (no restorePref/schemaVersion) must still encode —
   // this is what lets main.ts keep calling encodeTabs(tabs.snapshot()) unchanged.
-  const encoded = encodeTabs({ tabs: [{ name: "a", color: null, groupId: null }], activeIndex: 0 });
+  const encoded = encodeTabs({ tabs: [{ name: "a", color: null }], activeIndex: 0 });
   const parsed = JSON.parse(encoded);
   assert.equal(parsed.schemaVersion, SCHEMA_VERSION);
   assert.equal(parsed.restorePref, "ask");
@@ -149,18 +112,18 @@ test("decode returns null for missing / non-JSON / shapeless input", () => {
 test("decode drops malformed tab entries and coerces bad fields", () => {
   const raw = JSON.stringify({
     tabs: [
-      { name: "keep", color: 123, groupId: {} }, // bad color/group → null
+      { name: "keep", color: 123 }, // bad color → null
       { color: "#fff" }, // no name → dropped
       { name: "  " }, // blank name → dropped
-      { name: "second", color: "#7aa2f7", groupId: "g" },
+      { name: "second", color: "#7aa2f7" },
     ],
     activeIndex: 0,
   });
   const back = decodeTabs(raw);
   assert.deepEqual(back, {
     tabs: [
-      { name: "keep", color: null, groupId: null },
-      { name: "second", color: "#7aa2f7", groupId: "g", groupIds: ["g"] },
+      { name: "keep", color: null },
+      { name: "second", color: "#7aa2f7" },
     ],
     activeIndex: 0,
     restorePref: "ask",
@@ -170,7 +133,7 @@ test("decode drops malformed tab entries and coerces bad fields", () => {
 
 test("decode clamps an out-of-range or missing activeIndex to 0", () => {
   const mk = (activeIndex: unknown) =>
-    JSON.stringify({ tabs: [{ name: "a", color: null, groupId: null }], activeIndex });
+    JSON.stringify({ tabs: [{ name: "a", color: null }], activeIndex });
   assert.equal(decodeTabs(mk(9))?.activeIndex, 0, "beyond range → 0");
   assert.equal(decodeTabs(mk(-1))?.activeIndex, 0, "negative → 0");
   assert.equal(decodeTabs(mk("x"))?.activeIndex, 0, "non-number → 0");
@@ -182,12 +145,12 @@ test("decode clamps an out-of-range or missing activeIndex to 0", () => {
 test("an old (pre-#194) file decodes shells-only — no layout key, defaults applied", () => {
   // Exactly what a v1 file looks like: no schemaVersion, no restorePref, no layout.
   const raw = JSON.stringify({
-    tabs: [{ name: "loomux", color: "#9ece6a", groupId: null }],
+    tabs: [{ name: "loomux", color: "#9ece6a" }],
     activeIndex: 0,
   });
   const back = decodeTabs(raw);
   assert.deepEqual(back, {
-    tabs: [{ name: "loomux", color: "#9ece6a", groupId: null }],
+    tabs: [{ name: "loomux", color: "#9ece6a" }],
     activeIndex: 0,
     restorePref: "ask",
     schemaVersion: 1,
@@ -214,14 +177,10 @@ const NESTED_LAYOUT: PersistedLayoutNode = {
         argv: null,
         shellKind: "gitbash",
         sessionId: null,
-        role: null,
-        groupId: null,
         file: null,
         sshProfileId: null,
-        lead: false,
         forkOf: null,
         watched: false,
-        embeds: [],
       },
     },
     {
@@ -240,14 +199,10 @@ const NESTED_LAYOUT: PersistedLayoutNode = {
             argv: ["claude", "--resume", "abc-123"],
             shellKind: null,
             sessionId: "abc-123",
-            role: null,
-            groupId: null,
             file: null,
             sshProfileId: null,
-            lead: false,
             forkOf: null,
             watched: false,
-            embeds: [],
           },
         },
         {
@@ -261,14 +216,10 @@ const NESTED_LAYOUT: PersistedLayoutNode = {
             argv: null,
             shellKind: null,
             sessionId: "orch-sess-9",
-            role: "orchestrator",
-            groupId: null,
             file: null,
             sshProfileId: null,
-            lead: false,
             forkOf: null,
             watched: false,
-            embeds: [],
           },
         },
         {
@@ -284,14 +235,10 @@ const NESTED_LAYOUT: PersistedLayoutNode = {
             argv: null,
             shellKind: null,
             sessionId: null,
-            role: null,
-            groupId: null,
             file: null,
             sshProfileId: null,
-            lead: false,
             forkOf: null,
             watched: false,
-            embeds: [],
           },
         },
       ],
@@ -301,7 +248,7 @@ const NESTED_LAYOUT: PersistedLayoutNode = {
 
 test("layout tree round-trips exactly (nested split, weights, all pane kinds)", () => {
   const state: PersistedTabs = {
-    tabs: [{ name: "loomux", color: null, groupId: "g", layout: NESTED_LAYOUT }],
+    tabs: [{ name: "loomux", color: null, layout: NESTED_LAYOUT }],
     activeIndex: 0,
     restorePref: "restore",
   };
@@ -320,18 +267,14 @@ test("a files leaf round-trips its root — and needed NO new field or schema bu
     argv: null,
     shellKind: null,
     sessionId: null,
-    role: null,
-    groupId: null,
     file: null,
     sshProfileId: null,
-    lead: false,
     forkOf: null,
     watched: false,
-    embeds: [],
   };
   const state: PersistedTabs = {
     tabs: [
-      { name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: files } },
+      { name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: files } },
     ],
     activeIndex: 0,
   };
@@ -339,7 +282,7 @@ test("a files leaf round-trips its root — and needed NO new field or schema bu
   const leaf = back?.tabs[0].layout;
   assert.ok(leaf?.kind === "leaf");
   assert.deepEqual(leaf.pane, files);
-  // The root rides in the EXISTING `cwd`, exactly as `role` rode in for orch panes —
+  // The root rides in the EXISTING `cwd`, as a file tree's root does —
   // so the decoder stays shape-driven and v2 files (which simply never contain a
   // "files" leaf) still decode unchanged. A bump here would be a false signal.
   assert.equal(back?.schemaVersion, 2);
@@ -355,7 +298,6 @@ test("a files leaf with no root decodes (null) rather than dropping the whole ta
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "split",
           dir: "row",
@@ -384,7 +326,7 @@ test("editor and git leaves round-trip their root — and the editor's open FILE
   // The third and fourth members of the same family (#214's files was the first). The
   // editor's FOLDER and the git pane's REPO both ride in the existing `cwd`; the editor
   // also carries the file it was showing — a PATH, never a buffer (#217). Both are
-  // additive in exactly the way `role` and the files root were: a decoder that has never
+  // additive in exactly the way the files root was: a decoder that has never
   // heard of them is not needed, because old snapshots simply never carry them.
   const mk = (paneKind: PersistedPane["paneKind"], file: string | null = null): PersistedPane => ({
     paneKind,
@@ -394,21 +336,16 @@ test("editor and git leaves round-trip their root — and the editor's open FILE
     argv: null,
     shellKind: null,
     sessionId: null,
-    role: null,
-    groupId: null,
     file,
     sshProfileId: null,
-    lead: false,
     forkOf: null,
     watched: false,
-    embeds: [],
   });
   const state: PersistedTabs = {
     tabs: [
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "split",
           dir: "row",
@@ -438,7 +375,6 @@ test("a rootless editor/git leaf decodes (null) rather than dropping the whole t
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "split",
           dir: "row",
@@ -473,7 +409,6 @@ test("a malformed layout node degrades that tab's whole layout to null (not a th
       {
         name: "loomux",
         color: null,
-        groupId: null,
         layout: {
           kind: "split",
           dir: "row",
@@ -495,7 +430,7 @@ test("a malformed layout node degrades that tab's whole layout to null (not a th
 
 test("a leaf with no pane, an empty split, and a bad root all degrade to null", () => {
   const mk = (layout: unknown) =>
-    decodeTabs(JSON.stringify({ tabs: [{ name: "t", color: null, groupId: null, layout }], activeIndex: 0 }))
+    decodeTabs(JSON.stringify({ tabs: [{ name: "t", color: null, layout }], activeIndex: 0 }))
       ?.tabs[0].layout;
   assert.equal(mk({ kind: "leaf", weight: 1 }), null, "leaf missing pane");
   assert.equal(mk({ kind: "split", dir: "row", weight: 1, children: [] }), null, "empty split");
@@ -515,13 +450,11 @@ test("malformed pane fields inside a valid leaf coerce to null, not a drop", () 
       argv: ["ok", 7], // non-string element → whole argv null
       shellKind: "fish", // unknown → null
       sessionId: null,
-      role: 99, // non-string → null
       file: 7, // non-string → null (#217)
-      embeds: "0.4", // not an array → [] (#361)
     },
   };
   const back = decodeTabs(
-    JSON.stringify({ tabs: [{ name: "t", color: null, groupId: null, layout }], activeIndex: 0 })
+    JSON.stringify({ tabs: [{ name: "t", color: null, layout }], activeIndex: 0 })
   );
   assert.deepEqual(back?.tabs[0].layout, {
     kind: "leaf",
@@ -534,358 +467,17 @@ test("malformed pane fields inside a valid leaf coerce to null, not a drop", () 
       argv: null,
       shellKind: null,
       sessionId: null,
-      role: null,
-      groupId: null,
       file: null,
       sshProfileId: null,
-      lead: false,
       forkOf: null,
       watched: false,
-      embeds: [],
     },
   });
 });
 
-// ---------- #361 embedded views (multi-slot: left/right/bottom) ----------
-
-test("embed preferences ({view, side, share}), one per docked edge, round-trip through encode/decode", () => {
-  const orch: PersistedPane = {
-    paneKind: "orch",
-    name: "orchestrator",
-    cwd: "/repo",
-    command: null,
-    argv: null,
-    shellKind: null,
-    sessionId: "orch-1",
-    role: "orchestrator",
-    groupId: null,
-    file: null,
-    sshProfileId: null,
-    lead: false,
-    forkOf: null,
-    watched: false,
-    embeds: [
-      { view: "group", side: "bottom", share: 0.42 },
-      { view: "tasks", side: "left", share: 0.3 },
-    ],
-  };
-  const state: PersistedTabs = {
-    tabs: [
-      { name: "t", color: null, groupId: "g", layout: { kind: "leaf", weight: 1, pane: orch } },
-    ],
-    activeIndex: 0,
-  };
-  const back = decodeTabs(encodeTabs(state));
-  const leaf = back?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [
-    { view: "group", side: "bottom", share: 0.42 },
-    { view: "tasks", side: "left", share: 0.3 },
-  ]);
-});
-
-test("git and editor are valid embed views too (#361 scope increase), round-trip like any other kind", () => {
-  const orch: PersistedPane = {
-    paneKind: "orch",
-    name: "orchestrator",
-    cwd: "/repo",
-    command: null,
-    argv: null,
-    shellKind: null,
-    sessionId: "orch-1",
-    role: "orchestrator",
-    groupId: null,
-    file: null,
-    sshProfileId: null,
-    lead: false,
-    forkOf: null,
-    watched: false,
-    embeds: [
-      { view: "git", side: "left", share: 0.35 },
-      { view: "editor", side: "right", share: 0.4 },
-    ],
-  };
-  const state: PersistedTabs = {
-    tabs: [
-      { name: "t", color: null, groupId: "g", layout: { kind: "leaf", weight: 1, pane: orch } },
-    ],
-    activeIndex: 0,
-  };
-  const back = decodeTabs(encodeTabs(state));
-  const leaf = back?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [
-    { view: "git", side: "left", share: 0.35 },
-    { view: "editor", side: "right", share: 0.4 },
-  ]);
-});
-
-test("the progress timeline (#608) is a valid embed view and round-trips like any other kind", () => {
-  const orch: PersistedPane = {
-    paneKind: "orch",
-    name: "orchestrator",
-    cwd: "/repo",
-    command: null,
-    argv: null,
-    shellKind: null,
-    sessionId: "orch-1",
-    role: "orchestrator",
-    groupId: null,
-    file: null,
-    sshProfileId: null,
-    lead: false,
-    forkOf: null,
-    watched: false,
-    embeds: [{ view: "timeline", side: "bottom", share: 0.45 }],
-  };
-  const state: PersistedTabs = {
-    tabs: [
-      { name: "t", color: null, groupId: "g", layout: { kind: "leaf", weight: 1, pane: orch } },
-    ],
-    activeIndex: 0,
-  };
-  const back = decodeTabs(encodeTabs(state));
-  const leaf = back?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "timeline", side: "bottom", share: 0.45 }]);
-});
-
-test("a snapshot written BEFORE #608 still decodes its other embeds unchanged", () => {
-  // The additive half of the compatibility contract: nothing about an older
-  // file changes just because a new value became representable.
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            embeds: [{ view: "audit", side: "right", share: 0.5 }],
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "audit", side: "right", share: 0.5 }]);
-});
-
-test("an UNKNOWN embed view from a newer build drops that entry, never the pane", () => {
-  // The other direction of the same contract: an older loomux reading a
-  // snapshot a newer one wrote must lose only the slot it cannot show. This is
-  // exactly the path `timeline` itself takes on a pre-#608 build.
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            embeds: [
-              { view: "hologram", side: "left", share: 0.3 }, // a kind from the future
-              { view: "timeline", side: "bottom", share: 0.4 },
-            ],
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const decoded = decodeTabs(raw);
-  const leaf = decoded?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf", "the pane must survive an unknown embed kind");
-  assert.equal(decoded?.tabs.length, 1);
-  assert.deepEqual(leaf.pane.embeds, [{ view: "timeline", side: "bottom", share: 0.4 }]);
-});
-
-test("an old snapshot with no embeds key decodes it as [] (overlay mode, unchanged)", () => {
-  // A pre-#361 file never wrote the key at all — additive, like `role` and the
-  // files root before it: no schema bump, no decoder branch needed.
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: { paneKind: "orch", name: "orchestrator", role: "orchestrator" },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, []);
-});
-
-test("a malformed entry inside a valid embeds array is dropped, not the whole array", () => {
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            groupId: null,
-            embeds: [
-              { view: "group", side: "bottom", share: 0.4 }, // valid
-              { view: "issues", side: "left", share: 0.3 }, // not a RESTORABLE kind
-              { view: "tasks", side: "sideways", share: 0.3 }, // bad side
-              { view: "audit", side: "right", share: "big" }, // bad share
-              "not even an object",
-            ],
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "group", side: "bottom", share: 0.4 }]);
-});
-
-test("two entries claiming the SAME side: the first wins, the second is dropped", () => {
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            groupId: null,
-            embeds: [
-              { view: "tasks", side: "left", share: 0.3 },
-              { view: "audit", side: "left", share: 0.5 }, // same side, stale/malformed data
-            ],
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "tasks", side: "left", share: 0.3 }]);
-});
-
-test("a legacy single-slot embed:{view,share} (pre-multi-slot #361 shape) migrates to bottom", () => {
-  // The single-embed-slot shape never shipped in a release (generalized to
-  // multiple sides within the same PR) — but decode stays lenient
-  // regardless: bottom was the only side that shape could ever mean.
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            groupId: null,
-            embed: { view: "audit", share: 0.5 },
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "audit", side: "bottom", share: 0.5 }]);
-});
-
-test("a legacy taskEmbed:number (pre-generalization #361 shape, oldest of the three) migrates to [{tasks, bottom}]", () => {
-  // taskEmbed never shipped in a release either (renamed, then generalized,
-  // within the same PR, #404's review rounds) — decode stays lenient for
-  // the same reason: the cost of tolerating an old shape is a few lines,
-  // the cost of not is a silently dropped preference on the next boot after
-  // a stray hand-edited or pre-rebase tabs.json.
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: { paneKind: "orch", name: "orchestrator", role: "orchestrator", taskEmbed: 0.3 },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "tasks", side: "bottom", share: 0.3 }]);
-});
-
-test("the newest present shape wins when a pane somehow carries more than one", () => {
-  const raw = JSON.stringify({
-    tabs: [
-      {
-        name: "t",
-        color: null,
-        groupId: null,
-        layout: {
-          kind: "leaf",
-          weight: 1,
-          pane: {
-            paneKind: "orch",
-            name: "orchestrator",
-            role: "orchestrator",
-            groupId: null,
-            embeds: [{ view: "group", side: "right", share: 0.6 }],
-            embed: { view: "audit", share: 0.5 }, // stale — ignored when `embeds` is present
-            taskEmbed: 0.9, // stalest — ignored too
-          },
-        },
-      },
-    ],
-    activeIndex: 0,
-  });
-  const leaf = decodeTabs(raw)?.tabs[0].layout;
-  assert.ok(leaf?.kind === "leaf");
-  assert.deepEqual(leaf.pane.embeds, [{ view: "group", side: "right", share: 0.6 }]);
-});
-
 test("restorePref and schemaVersion coerce unknown values to safe defaults", () => {
   const mk = (extra: object) =>
-    decodeTabs(JSON.stringify({ tabs: [{ name: "t", color: null, groupId: null }], activeIndex: 0, ...extra }));
+    decodeTabs(JSON.stringify({ tabs: [{ name: "t", color: null }], activeIndex: 0, ...extra }));
   assert.equal(mk({ restorePref: "restore" })?.restorePref, "restore", "valid pref kept");
   assert.equal(mk({ restorePref: "fresh" })?.restorePref, "fresh", "valid pref kept");
   assert.equal(mk({ restorePref: "maybe" })?.restorePref, "ask", "unknown pref → ask");
@@ -910,18 +502,14 @@ test("an ssh leaf round-trips its connection + recorded session, and carries NO 
     argv: null,
     shellKind: null,
     sessionId: "remote-sess-1",
-    role: null,
-    groupId: null,
     file: null,
     sshProfileId: "prof-7",
-    lead: false,
     forkOf: null,
     watched: false,
-    embeds: [],
   };
   const state: PersistedTabs = {
     tabs: [
-      { name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: ssh } },
+      { name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: ssh } },
     ],
     activeIndex: 0,
   };
@@ -946,7 +534,6 @@ test("an ssh leaf with no recorded profile decodes to null rather than failing i
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: { kind: "leaf", weight: 1, pane: { paneKind: "ssh", name: "box" } },
       },
     ],
@@ -959,14 +546,13 @@ test("an ssh leaf with no recorded profile decodes to null rather than failing i
 });
 
 test("a blank sshProfileId reads as absent, never as an id that matches no profile", () => {
-  // Same reason `groupId` treats blank as absent: the value is looked up in a
+  // A blank value reads as absent: the value is looked up in a
   // store, and "" is not a lookup — it is a miss wearing the shape of a hit.
   const raw = JSON.stringify({
     tabs: [
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "leaf",
           weight: 1,
@@ -987,7 +573,6 @@ test("sshProfileId is null on every non-ssh leaf (nothing else grew a connection
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "leaf",
           weight: 1,
@@ -1002,127 +587,116 @@ test("sshProfileId is null on every non-ssh leaf (nothing else grew a connection
   assert.equal(leaf.pane.sshProfileId, null);
 });
 
-// ---------- the lead flag (#2519 C2) ----------
+// ---------- legacy pane kinds and fields written by an orchestration build ----------
 
-test("a lead pane's flag round-trips, and only an exact `true` is one", () => {
-  // Default-OFF with the same polarity as the launcher toggle that mints one
-  // (`subagentsFromStored`), and for the same reason: a corrupted or
-  // hand-edited snapshot must not silently mint a real orchestration group,
-  // with a cap's worth of live agents, on the next boot. Every value that is
-  // not the boolean `true` reads false — including the STRING "true", which is
-  // what a hand-edit is most likely to write.
-  const leaf = (lead: unknown) => ({
-    kind: "leaf",
-    weight: 1,
-    pane: {
-      paneKind: "agent",
-      name: "lead",
-      cwd: "/repo",
-      command: "claude",
-      argv: null,
-      shellKind: null,
-      sessionId: "s-1",
-      role: null,
-      groupId: null,
-      file: null,
-      sshProfileId: null,
-      lead,
-      embeds: [],
-    },
-  });
-  const decode = (lead: unknown) => {
-    const back = decodeTabs(
-      JSON.stringify({ tabs: [{ name: "t", color: null, groupId: null, layout: leaf(lead) }], activeIndex: 0 })
-    );
-    const node = back?.tabs[0].layout;
-    assert.equal(node?.kind, "leaf", "the leaf decoded at all (positive control)");
-    return node?.kind === "leaf" ? node.pane.lead : undefined;
-  };
-  assert.equal(decode(true), true, "a real lead comes back as one");
-  assert.equal(decode(false), false);
-  assert.equal(decode(undefined), false, "every pre-#2519 snapshot");
-  assert.equal(decode("true"), false, "a hand-edited string is not a lead");
-  assert.equal(decode(1), false);
+const legacyLeaf = (pane: Record<string, unknown>) => ({
+  kind: "leaf",
+  weight: 1,
+  pane: {
+    name: "p",
+    cwd: "/repo",
+    command: null,
+    argv: null,
+    shellKind: null,
+    sessionId: null,
+    file: null,
+    sshProfileId: null,
+    ...pane,
+  },
+});
+const decodeLeaf = (pane: Record<string, unknown>) => {
+  const back = decodeTabs(
+    JSON.stringify({ tabs: [{ name: "t", color: null, layout: legacyLeaf(pane) }], activeIndex: 0 })
+  );
+  const node = back?.tabs[0].layout;
+  assert.equal(node?.kind, "leaf", "the leaf decoded at all (positive control)");
+  return node?.kind === "leaf" ? node.pane : undefined;
+};
+
+test("the orch and workflow pane kinds still decode, so a saved layout is never lost", () => {
+  // No build writes these any more. A snapshot from an earlier build still holds them, and a
+  // decode that refused the kind would drop the WHOLE tab layout, siblings included.
+  assert.equal(decodeLeaf({ paneKind: "orch", name: "grp" })?.paneKind, "orch");
+  assert.equal(decodeLeaf({ paneKind: "workflow", name: "wf" })?.paneKind, "workflow");
+  // A kind no build ever knew still degrades the way it always did: the layout is dropped.
+  const unknown = decodeTabs(
+    JSON.stringify({ tabs: [{ name: "t", color: null, layout: legacyLeaf({ paneKind: "bogus" }) }], activeIndex: 0 })
+  );
+  assert.equal(unknown?.tabs[0].layout, null);
 });
 
-// ---------- `persistedKindFor`: what a live pane comes back AS (#2519 C2) ----------
+test("a legacy orch leaf does not take its siblings down with it", () => {
+  const raw = JSON.stringify({
+    tabs: [
+      {
+        name: "t",
+        color: null,
+        layout: {
+          kind: "split",
+          dir: "row",
+          weight: 1,
+          children: [legacyLeaf({ paneKind: "orch", name: "grp", groupId: "g-1", role: "orchestrator" }), legacyLeaf({ paneKind: "agent", name: "solo", command: "claude" })],
+        },
+      },
+    ],
+    activeIndex: 0,
+  });
+  const layout = decodeTabs(raw)?.tabs[0].layout;
+  assert.ok(layout?.kind === "split");
+  assert.deepEqual(
+    layout.children.map((c) => (c.kind === "leaf" ? c.pane.paneKind : "split")),
+    ["orch", "agent"]
+  );
+});
+
+test("the old group, role and embed fields on a pane are tolerated and dropped", () => {
+  const pane = decodeLeaf({
+    paneKind: "agent",
+    name: "a",
+    command: "claude",
+    role: "worker",
+    groupId: "g-1",
+    embeds: [{ view: "group", side: "right", share: 0.6 }],
+    taskEmbed: 0.4,
+  });
+  assert.ok(pane);
+  for (const dead of ["role", "groupId", "embeds", "taskEmbed"]) {
+    assert.equal(dead in pane, false, `${dead} must not survive a decode`);
+  }
+});
+
+test("a lead flag is still read, and only an exact `true` is one", () => {
+  // The restore turns a lead agent pane into a plain agent pane and strips its lead-only MCP
+  // flags, so the record has to keep saying "this was a lead". Every value that is not the
+  // boolean true reads as absent — a hand-edited string above all.
+  assert.equal(decodeLeaf({ paneKind: "agent", lead: true })?.lead, true);
+  for (const v of [false, undefined, "true", 1]) {
+    assert.equal(decodeLeaf({ paneKind: "agent", lead: v })?.lead, undefined, `lead: ${String(v)}`);
+  }
+});
+
+// ---------- `persistedKindFor`: what a live pane comes back AS ----------
 
 const LIVE = {
   contentKind: null,
-  structured: false,
   ssh: false,
-  orchRole: null,
-  orchGroup: null,
   launchedCommand: false,
 } as const;
-
-test("a LEAD persists as the agent pane it is, never as a resumable orch placeholder", () => {
-  // The whole restore contract for a lead, and the reason it is a rung of its
-  // own: `orch` means "a member of a group a whole-group RESUME brings back",
-  // and a lead group cannot be resumed. Persisted that way it would return as a
-  // Resume button that can only fail, with the human's command line discarded.
-  const lead = { ...LIVE, orchRole: "lead", orchGroup: "g-lead", launchedCommand: true };
-  assert.equal(persistedKindFor(lead), "agent");
-  // The operands COLLIDE, which is what makes the assertion above fail-able:
-  // this pane really does carry a group, so a rung that read `orchGroup` first
-  // would answer "orch" for it. The control is the same pane one field over.
-  assert.equal(persistedKindFor({ ...lead, orchRole: "worker" }), "orch", "any OTHER role in a group is orch");
-});
-
-test("a structured pane persists as the agent it is, never as ssh or orch", () => {
-  // #2891 S4's rung. A structured pane has no PTY — so every reflex says "content"
-  // — but it is a view of ONE AGENT's event log, and the four content kinds restore
-  // from their root alone, which for a transcript restores nothing.
-  //
-  // THE OPERANDS COLLIDE, which is what makes this fail-able (#1300): the fixture
-  // carries `ssh` AND a group AND a launched command, so every rung below the
-  // structured one would answer something else. Delete `if (pane.structured)` from
-  // the ladder and this row goes to "ssh"; a disjoint fixture would hold under both.
-  const structured = {
-    ...LIVE,
-    structured: true,
-    ssh: true,
-    orchGroup: "g",
-    launchedCommand: true,
-  };
-  assert.equal(persistedKindFor(structured), "agent");
-  // The control is the same pane one field over — so this pair fails if the rung
-  // stops reading `structured`, and also if it starts answering "agent" for
-  // everything.
-  assert.equal(
-    persistedKindFor({ ...structured, structured: false }),
-    "ssh",
-    "without the flag the very same pane takes the rung below"
-  );
-  // And it does NOT outrank content: a files/editor/git pane that somehow carried
-  // the flag is still a content pane, because `contentKind` is the first rung.
-  assert.equal(
-    persistedKindFor({ ...structured, contentKind: "editor" }),
-    "editor",
-    "content is still the first rung"
-  );
-});
 
 test("the persisted-kind ladder answers each rung, with the rung below it varied", () => {
   // Fixture-per-rung (#1182): each row differs from the one that would win
   // beneath it, so a rung deleted from the ladder reddens exactly its own row
   // rather than being masked by an arm further down.
   assert.equal(
-    persistedKindFor({ ...LIVE, contentKind: "editor", ssh: true, orchGroup: "g", launchedCommand: true }),
+    persistedKindFor({ ...LIVE, contentKind: "editor", ssh: true, launchedCommand: true }),
     "editor",
     "content outranks everything — it has no process at all"
   );
   assert.equal(
-    persistedKindFor({ ...LIVE, ssh: true, orchRole: "lead", orchGroup: "g" }),
+    persistedKindFor({ ...LIVE, ssh: true, launchedCommand: true }),
     "ssh",
-    "ssh outranks lead and orch (the #887/#888 boundary, belt: an ssh pane can hold neither)"
+    "ssh outranks agent: an ssh pane launches an argv, so `launchedCommand` is false for it in practice"
   );
-  assert.equal(
-    persistedKindFor({ ...LIVE, ssh: true }),
-    "ssh",
-    "…and outranks terminal, which is the fallthrough it exists to prevent: an ssh pane launches an argv, so `launchedCommand` is false for it"
-  );
-  assert.equal(persistedKindFor({ ...LIVE, orchGroup: "g" }), "orch");
   assert.equal(persistedKindFor({ ...LIVE, launchedCommand: true }), "agent");
   assert.equal(persistedKindFor(LIVE), "terminal", "a bare shell");
 });
@@ -1139,18 +713,14 @@ test("a todo leaf round-trips, and its workspace root rides in cwd (#3263 S4)", 
     argv: null,
     shellKind: null,
     sessionId: null,
-    role: null,
-    groupId: null,
     file: null,
     sshProfileId: null,
-    lead: false,
     forkOf: null,
     watched: false,
-    embeds: [],
   };
   const state: PersistedTabs = {
     tabs: [
-      { name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: todo } },
+      { name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: todo } },
     ],
     activeIndex: 0,
   };
@@ -1175,18 +745,14 @@ test("a ROOTLESS todo leaf survives, where a rootless content leaf is the unrest
     argv: null,
     shellKind: null,
     sessionId: null,
-    role: null,
-    groupId: null,
     file: null,
     sshProfileId: null,
-    lead: false,
     forkOf: null,
     watched: false,
-    embeds: [],
   };
   const state: PersistedTabs = {
     tabs: [
-      { name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: todo } },
+      { name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: todo } },
     ],
     activeIndex: 0,
   };
@@ -1209,7 +775,6 @@ test("a kind from a NEWER build still degrades exactly as it always did (#3263 S
       {
         name: "known",
         color: null,
-        groupId: null,
         layout: {
           kind: "leaf",
           weight: 1,
@@ -1219,7 +784,6 @@ test("a kind from a NEWER build still degrades exactly as it always did (#3263 S
       {
         name: "newer",
         color: null,
-        groupId: null,
         layout: {
           kind: "leaf",
           weight: 1,
@@ -1285,7 +849,6 @@ test("#3319: a watch rides the restore record — set, saved, and read back set"
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: {
           kind: "split",
           dir: "row",
@@ -1317,7 +880,7 @@ test("#3319: a pre-#3319 snapshot reads as unwatched, not as undefined", () => {
   const legacy = { ...FILES_LEAF } as Record<string, unknown>;
   delete legacy.watched;
   const state = {
-    tabs: [{ name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: legacy } }],
+    tabs: [{ name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: legacy } }],
     activeIndex: 0,
   };
   const back = decodeTabs(JSON.stringify(state));
@@ -1337,7 +900,6 @@ test("#3319: a malformed watch decodes off rather than on", () => {
         {
           name: "t",
           color: null,
-          groupId: null,
           layout: { kind: "leaf", weight: 1, pane: { ...FILES_LEAF, watched: bad } },
         },
       ],
@@ -1356,7 +918,6 @@ test("#3319: a malformed watch decodes off rather than on", () => {
       {
         name: "t",
         color: null,
-        groupId: null,
         layout: { kind: "leaf", weight: 1, pane: { ...FILES_LEAF, watched: true } },
       },
     ],
@@ -1379,14 +940,10 @@ const FILES_LEAF: PersistedPane = {
   argv: null,
   shellKind: null,
   sessionId: null,
-  role: null,
-  groupId: null,
   file: null,
   sshProfileId: null,
-  lead: false,
   forkOf: null,
   watched: false,
-  embeds: [],
 };
 // ---------- #3318 F1: a forked agent leaf ----------
 
@@ -1407,17 +964,13 @@ test("#3318 F1: a forked agent leaf round-trips its parent session, and a legacy
     argv: null,
     shellKind: null,
     sessionId: child,
-    role: null,
-    groupId: null,
     file: null,
     sshProfileId: null,
-    lead: false,
     watched: false,
     forkOf: parent,
-    embeds: [],
   };
   const state: PersistedTabs = {
-    tabs: [{ name: "t", color: null, groupId: null, layout: { kind: "leaf", weight: 1, pane: forked } }],
+    tabs: [{ name: "t", color: null, layout: { kind: "leaf", weight: 1, pane: forked } }],
     activeIndex: 0,
   };
   const back = decodeTabs(encodeTabs(state));

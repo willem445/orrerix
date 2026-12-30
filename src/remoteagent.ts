@@ -155,7 +155,7 @@ export function planRemoteAgent(input: RemoteAgentInput): RemoteAgentPlan {
 }
 
 /** The launcher controls a picked machine takes away, by name. */
-export type RunOnLocalControl = "count" | "repo" | "worktree" | "channelTools" | "subagents" | "guardrails";
+export type RunOnLocalControl = "count" | "repo" | "worktree" | "channelTools";
 
 export interface RunOnFormState {
   /** The pane count the form must show, or null when the machine does not set it. */
@@ -167,9 +167,9 @@ export interface RunOnFormState {
 
 /** The rule: a picked machine opens exactly one pane, and the controls that need
  *  this PC are not shown. Each one is a local thing — worktrees are local git, the
- *  channel and subagent tools reach a loopback server on this PC, and the
+ *  channel tools reach a loopback server on this PC, and the
  *  repository field names a local folder (the Remote folder field replaces it). */
 export function runOnFormState(machinePicked: boolean): RunOnFormState {
   if (!machinePicked) return { forceCount: null, hide: [] };
-  return { forceCount: 1, hide: ["count", "repo", "worktree", "channelTools", "subagents", "guardrails"] };
+  return { forceCount: 1, hide: ["count", "repo", "worktree", "channelTools"] };
 }

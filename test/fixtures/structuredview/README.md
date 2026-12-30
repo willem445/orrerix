@@ -1,5 +1,9 @@
 # `structuredview` fixtures
 
+**Only the backend reads these now.** The structured pane and its `structuredview.ts` model were
+removed, and `crates/loomux-engine/src/harness/transcript.rs` still includes both files. The text
+below describes them as they were written for that pane.
+
 `session.harness.jsonl` is one line per `HarnessEvent` **as it serializes** —
 `loomux_engine::harness::HarnessEvent` is `#[serde(tag = "kind", rename_all =
 "snake_case")]` with transparent newtype ids, so a line is

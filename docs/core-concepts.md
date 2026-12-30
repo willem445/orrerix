@@ -28,7 +28,7 @@ full color, escape-sequence, and wide-character fidelity. Panes can be **named**
 Split the grid far enough and a pane's header runs out of room for its icons. It
 doesn't crowd them: below a threshold it keeps **minimize**, **maximize** and the
 **pane name** in the row and folds everything else — the splits, the overlay
-toggles, open-in-editor, the orchestration buttons, and the ✕ — behind a single
+toggles, open-in-editor, and the ✕ — behind a single
 **`⋯`** button. Hover it (or tab to it) and a small strip drops down carrying all
 of them, each with the tooltip and the action it had in the header.
 
@@ -59,15 +59,13 @@ There is no global mode — each pane declares its own kind:
 | Kind | What it is |
 | --- | --- |
 | **Agent** | A coding-agent CLI — Claude Code, Copilot CLI, Codex, OpenCode, Gemini CLI, Hermes, Ante, or your own custom command. Optionally fans out to *N* panes, each in its own git worktree, cut fresh from the default branch — unless that worktree name is already a branch (locally, or only on origin), which is checked out instead; if it doesn't contain the default branch, the whole launch fails naming that branch, no pane opens, and any worktrees already cut for earlier panes of the fan-out are left on disk. Use another name, or delete the old branch, to get a fresh cut. |
-| **Orchestrator + workers** | An orchestrator pane plus idle workers, in its own project tab, with guardrails. See the [orchestration guide](orchestration). |
 | **Terminal** | A plain shell — PowerShell, Command Prompt, or Git Bash. |
 | **File explorer** | A native-style **file manager** rooted at a folder you choose. |
 | **File editor** | The file tree + code editor (the `Alt+F` surface) as a pane, rooted at a folder you choose. |
 | **Git** | The git view (the `Alt+G` surface) as a pane, over a repo you choose. |
-| **Workflow** | The repo's agent workflow — which blocks a run may use, the path between them, the gate that must pass before a merge — as an editable pane over `.orrerix/workflow.yml`. Point it at a repo that has no workflow file yet and the pane offers to create one. See [custom agent workflows](orchestration.html#custom-agent-workflows). |
-| **SSH** | A remote shell — or an agent CLI on a remote host — over *your own* ssh client, with saved connections that hold no credentials. A solo pane: it can never join an orchestration group, and every orrerix feature that needs a local filesystem is switched off rather than left to guess. See [SSH panes](features/ssh-panes.html). |
+| **SSH** | A remote shell — or an agent CLI on a remote host — over *your own* ssh client, with saved connections that hold no credentials. Every orrerix feature that needs a local filesystem is switched off rather than left to guess. See [SSH panes](features/ssh-panes.html). |
 
-**File explorer**, **File editor**, **Git** and **Workflow** are **content
+**File explorer**, **File editor** and **Git** are **content
 panes**: a pane that *is* a surface rather than a process. No shell, no CLI, no
 PTY — just the surface, in a pane. They split, dock,
 drag, maximize and restore exactly like a terminal pane, and they never count
@@ -78,23 +76,16 @@ toward a tab's agent badge, because a viewer is not an agent.
 it — and shows the welcome screen in the same place, with its folder set to the
 pane's folder. Pick a different CLI (or any other kind) and it opens there. The
 rest of the layout does not move. If the pane holds unsaved edits, it asks first.
-Panes that belong to an orchestration group (an orchestrator, a worker, a lead
-and so on) cannot do this, because their group still counts on them: close the
-pane, or end the group, instead. Standalone agent panes, shells and content
-panes all can.
+Agent panes, shells and content panes all can.
 
 **Not every CLI in the Agent list runs everywhere.** The picker offers what
 orrerix can launch; availability is the CLI's own. **Ante** is the one standing
 exception worth knowing before you pick it: Antigma documents it as macOS- and
 Linux-only and ships no Windows binary, so on Windows it will fail to launch no
 matter how the pane is configured. The launcher also warns inline when a
-selected CLI isn't installed. Orchestration groups are narrower still — the
-launcher's own role pickers offer **Claude Code, Copilot CLI, or OpenCode**
-for orchestrator/worker/reviewer/planner. That's a curated suggestion list,
-not the full set orrerix can orchestrate on: a `.orrerix/workflow.yml` block
-can also name **Gemini CLI** for a reviewer lane (see
-[cross-model reviewers](orchestration.html#setting-up-a-cross-model-reviewer))
-— it just isn't one of the launcher's own dropdown options.
+selected CLI isn't installed. The **Orrerix tools** box (a task board and decision
+inbox for the agent) is offered only for the CLIs that can carry it — see
+[Orrerix tools](features/orrerix-tools.html).
 
 ### When moving the mouse types escape codes
 
@@ -184,8 +175,7 @@ What differs from the overlay, and only this:
   every unsaved file across every tab — including the `Alt+F` editors you left open
   inside terminal panes, which are the ones you forget — with **Quit anyway** or
   **Cancel**. If nothing is unsaved, quitting is silent, as it should be.
-- **Nothing automatic destroys a buffer.** A pane whose process exits (or whose
-  orchestration group is ended) *stays open* if its editor has unsaved edits, and its
+- **Nothing automatic destroys a buffer.** A pane whose process exits *stays open* if its editor has unsaved edits, and its
   banner says so. The agent is already dead; your half-written file needn't be.
 - **Discard means discard.** Answering "Discard unsaved changes?" with *Discard* drops
   the edits — the file goes back to what's on disk, and you aren't asked about that
@@ -366,8 +356,7 @@ end up looking at slivers.
 **Nesting.** Even placement is even *within one row or column*. Split *down*
 inside a pane of a row and that pane's slot becomes a stacked pair: the row is
 now shared between the panes beside it and the **pair**, so those come out as a
-half and two quarters rather than three thirds. An orchestrator opening a pane
-per agent nests the same way.
+half and two quarters rather than three thirds.
 
 **Dividers you dragged stay dragged** — deliberately, since a position you chose
 is not drift.
@@ -395,7 +384,7 @@ rearranges which panes sit beside which.
 
 ### Rearranging without re-splitting
 
-Panes get cramped fast once an orchestrator opens one per agent, so the grid can
+Panes get cramped fast once you run one per agent, so the grid can
 be rearranged in place:
 
 - **Drag to reorder or move** — grab a pane by its header and drag it over
@@ -411,18 +400,13 @@ be rearranged in place:
 - **Maximize** (`Ctrl+Shift+M` or the ⤢ button) blows one pane up to fill the
   grid; the same shortcut (or the ⤡ restore button) puts it back. The other
   panes are hidden rather than shrunk, so they don't repaint. Maximize is
-  **sticky**: when the orchestrator spawns an agent in the background, the new
-  pane joins the grid underneath without dropping you out of fullscreen.
+  **sticky**: when a pane opens in the background, it
+  joins the grid underneath without dropping you out of fullscreen.
 - **Minimize** (`Alt+M` or the — button) parks a pane in the **dock** strip at
   the bottom of the grid — it keeps running. Click its chip to bring it back, or
   click the chip's ✕ twice to close it for good.
-- **Fold a whole group** — an orchestrator pane has a fold toggle (the collapsing
-  chevrons) that minimizes *every* worker/reviewer pane in its group to the
-  dock at once, leaving just the orchestrator. Click again to restore them all.
-  Handy once a big group has opened a pane per agent and you want the screen
-  back. (More in the [orchestration guide](orchestration.html).)
 - **Which agent CLI is this?** A pane launched with an agent wears a small mark at
-  the far left of its header, before the role badge — **in that CLI's own colour**,
+  the far left of its header, before the pane name — **in that CLI's own colour**,
   so you can tell a Copilot pane from a Claude one across a wall of terminals
   without reading the titles. Each CLI orrerix ships support for has its own hue
   (Claude terracotta, Codex teal, Copilot blue, opencode green, Gemini indigo,
@@ -441,7 +425,7 @@ be rearranged in place:
 > says *which kind of thing* it is, not what state it's in: cyan for your
 > workspace (folders, paths, the file actions), amber for code you edit, jade
 > for data and documents you read, lime for git, violet for agents in general,
-> orchid for the group's boards (tasks, issues, audit, timeline),
+> orchid for the boards (tasks, decisions, issues),
 > rose for anything destructive, azure while the mic is capturing. These hues are
 > deliberately restrained — a muted, near-monochrome family beside the near-black
 > ground rather than the saturated set they replace. Agent *state*
@@ -449,13 +433,11 @@ be rearranged in place:
 > never compete for your attention. This legend is about **icon** marks
 > specifically, and the one exception is the agent mark: it wears its *own CLI's*
 > colour when orrerix has one for that program, and falls back to the violet above
-> when it doesn't. The same hue can mean something else elsewhere on screen — lime
-> also marks a human actor in the audit log and GitHub timeline, for instance,
-> and orchid also colours the prototype task column — as the rest of the
+> when it doesn't. The same hue can mean something else elsewhere on screen — orchid also colours the prototype task column — as the rest of the
 > interface adopts this palette. The file tree uses the same scheme, which is
 > why a listing separates folders from code from config at a glance.
 
-> **Why overlays, never re-splits, for the git/issues/board/audit panels:**
+> **Why overlays, never re-splits, for the git/issues/board panels:**
 > resizing a PTY forces the program inside it to repaint, which pollutes
 > scrollback. Orrerix's feature panels float *over* the terminal instead, so the
 > PTY box never changes size. You'll see this promise repeated across the
@@ -473,9 +455,8 @@ by side without their panes competing for space.
 - A background tab is **hidden, not torn down** — its terminals keep running and
   its scrollback stays intact, and switching never repaints a terminal (the same
   no-resize promise as maximize).
-- Launch an orchestrator and it opens **its own repo-named tab**; a blocked agent
-  in a hidden tab raises an alert on its tab so a background project can't hide
-  its ask.
+- A blocked agent in a hidden tab raises an alert on its tab so a background
+  project can't hide its ask.
 
 Full details — rename/color, live previews, per-project pause, and what survives
 a restart — are on the **[Project tabs](features/project-tabs.html)** feature page.
@@ -531,9 +512,8 @@ restores exactly the old behaviour in the meantime.
 ### What orrerix stops doing while its window is hidden
 
 Minimize orrerix (or leave it fully behind another window) and every timed
-refresh in the UI pauses: the tab strip's agent/cost chips, an open project
-panel, a hover preview, and an armed **▶ follow** in the audit or timeline
-view. Bring the window back and each one refreshes immediately, so what you see
+refresh in the UI pauses: the tab strip's agent chips, an open project
+panel, and a hover preview. Bring the window back and each one refreshes immediately, so what you see
 is current rather than up to a poll-interval stale.
 
 One thing goes the other way: the `unfocusedRenderThrottleMs` batching above
@@ -544,8 +524,7 @@ replies your panes' terminals send back to the programs running in them. A
 locked screen counts as hidden, which is when that matters most.
 
 **Your agents are not paused by this.** Panes keep running, output keeps
-arriving and scrolling, deliveries keep landing, and every backend watcher
-(orchestration, git, merge queue) is untouched — only the window's own polling
+arriving and scrolling, deliveries keep landing, and every backend watcher is untouched — only the window's own polling
 for things to *draw* stops, because nothing it draws can be seen. There is no
 setting: a hidden window has nothing to show, and the refresh on return is
 what makes that safe.
@@ -578,9 +557,8 @@ this table mirrors it.
 | Voice prompt | `Alt+S` (push-to-talk; `Esc` cancels) |
 | Copy / paste | `Ctrl+C` (with a selection) / `Ctrl+Shift+C`, `Ctrl+Shift+V` (`Ctrl+V` also pastes by default — [Settings](#settings)) |
 
-Orchestrator panes add a few more (steering strip, task board, audit viewer,
-progress timeline, lifecycle panel) — those live in the
-[orchestration guide](orchestration.html).
+A pane with [Orrerix tools](features/orrerix-tools.html) also has the task
+board (`Alt+T`) and the decision inbox (`Alt+Q`).
 
 ## Stack (what a pane actually is)
 

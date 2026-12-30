@@ -6,16 +6,12 @@
 // here without a matching edit.
 
 import { listSessions, type SessionInfo } from "./pty";
-import type { RecordedOrchestration, SessionRoleInfo } from "./orchestration";
-import { orchRows, type OrchRow } from "./orchlist";
 import {
+  sessionMatchesQuery,
   notesChipLabel,
   paneNameLine,
-  prLabel,
   refocusAfterRender,
-  repoBranchLine,
   sessionBadgeLabel,
-  taskSummary,
   type SessionFocusTarget,
   type SessionRowControl,
 } from "./sessionmeta";
@@ -25,27 +21,12 @@ import { SessionStore } from "./sessionstore";
 import {
   buildForkIndex,
   forkTreeRows,
-  gatherForkPointers,
   parentLink,
   sessionDisplayName,
   type ForkIndex,
   type ForkPointer,
   type ParentLink,
 } from "./forklineage";
-import {
-  DEFAULT_SESSION_MODE,
-  decodeSessionMode,
-  delegateToggleLabel,
-  partitionSessions,
-  type SessionMode,
-} from "./sessionfilter";
-
-/** Where the human's normal ⇄ orchestration choice is remembered (#2116).
- *  `loomux.*` is this app's UI-chrome convention, and `localStorage` is the
- *  right home for it for the reason `agents.ts` gives: it is a per-viewer
- *  reading preference, not durable state anything else reads. */
-const MODE_KEY = "loomux.sessions.mode";
-
 /** The notes chip's glyph — the same `file-text` the pane header's Notes button
  *  carries, so the two entry points into one overlay look like one thing. */
 const NOTES_ICON = icon("file-text", 12);
@@ -84,8 +65,7 @@ export interface SessionNotesHost {
 
 /** What the fork tree needs from the rest of the window (#3368): the pointers
  *  only main.ts can see (open panes' `forkOf`, the sessions log's `fork_of`),
- *  the sessions it knows of, and the one gesture. The roster's pointers this
- *  class reads itself, off the roles it already loads.
+ *  the sessions it knows of, and the one gesture.
  *
  *  Optional for the reason every dep above it is: without it the list is the
  *  flat pre-#3368 list, never a broken tree. */
@@ -106,16 +86,9 @@ export interface SessionForkHost {
    *  (#3930). Optional, like every member here: without it the list shows each pane's
    *  stored id. It must not reject. */
   followLive?(): Promise<void>;
-  /** Called after every refresh, once the roles (and so the roster's
-   *  pointers) are current — main.ts re-derives the header crumbs off it. */
+  /** Called after every refresh — main.ts re-derives the header crumbs off it. */
   refreshed?(): void;
 }
-
-const ROLE_CHIPS: Record<string, string> = {
-  orchestrator: "ORCH",
-  worker: "W",
-  reviewer: "REV",
-};
 
 /** Human "3h ago" / "just now" rendering for a `modified_ms` timestamp. Exported
  *  for the D2 dormant-card enrichment (#440, main.ts), which wants the identical
@@ -136,8 +109,8 @@ export class SessionBrowser {
    *  a child of this element, never of `this.el` directly: `this.el` is the
    *  tab body `leftpanel.ts` owns, a fixed-height flex column, and anything
    *  mounted straight into it grows with its content and is then simply clipped
-   *  — which is what happened to the Orchestrations group from #1563 until
-   *  #2334. The chrome above it (heading, filter box, mode tabs) is fixed-height
+   *  — which is what happened to a list mounted there until #2334. The chrome
+   *  above it (heading, filter box) is fixed-height
    *  and belongs there; a LIST never does. `test/sessionsscroll.test.ts`
    *  default-denies anything else being appended to the body.
    *
@@ -151,78 +124,28 @@ export class SessionBrowser {
    *  reconciler) goes through this same store, so no two of them can have a scan
    *  in flight at once. */
   private store = new SessionStore(listSessions);
-  private roles = new Map<string, SessionRoleInfo>();
   /** Single-flight guard (rev-9 review): the boot-time prefetch and a human
    *  opening the sidebar before it resolves must not run two concurrent
-   *  `listSessions()` + `loadRoles()` scans — the exact I/O the prefetch
+   *  `listSessions()` scans — the exact I/O the prefetch
    *  exists to front-load, doubled. Same mechanism IssuesView uses for its
    *  refresh loop; reused rather than a second de-dup scheme. This stays HERE
    *  and not in `SessionStore` (#493): the store's job is "never two scans at
-   *  once", while this gate also covers the `loadRoles()` half of a refresh and
-   *  the render, and owes a dropped caller its one trailing re-run. */
+   *  once", while this gate also covers the render, and owes a dropped caller its one trailing re-run. */
   private refreshGate = new RefreshGate();
-  /** The Orchestrations section's own DOM and data (#1563). Kept beside the
-   *  session list rather than inside it: a group is not a session row, and
-   *  the sessions list is emptied and rebuilt (including its empty state)
-   *  on every render. */
-  private orchEl: HTMLElement;
-  private orchestrations: RecordedOrchestration[] = [];
-  /** The "show hidden agent sessions" toggle (#1592). Its own element rather
-   *  than part of the list, because the list is emptied and rebuilt on every
-   *  render and the toggle must survive that with its state intact. */
-  private toggleEl: HTMLButtonElement;
-  /** Whether delegate (worker/reviewer/...) rows are shown. Default OFF: a
-   *  machine that has run a few fleets accumulates hundreds of them against a
-   *  handful the human would ever click, and each is respawned by its own
-   *  orchestrator rather than restarted by hand (`sessionfilter.ts`).
-   *
-   *  In-memory and per-window on purpose: this is a reading preference, not a
-   *  setting, and every session is still scanned and still one click away.
-   *  Nothing here bounds the SCAN — #1592's hang was a backend scaling defect
-   *  and is fixed there; this changes only what a human has to read. */
-  private showDelegates = false;
-  /** Whose sessions the list is showing (#2116) — the human's own panes, or an
-   *  orchestration's. Remembered per viewer, unlike `showDelegates`: the human
-   *  asked for an explicit control over which world they are looking at, and a
-   *  control that resets on every launch is not one.
-   *
-   *  Decoded totally (`decodeSessionMode`), so a hand-edited or future value in
-   *  `localStorage` opens the default view rather than a state no control can
-   *  name. */
-  private mode: SessionMode = DEFAULT_SESSION_MODE;
-  /** The Mine ⇄ Orchestration segmented control. Its own element for the same
-   *  reason the delegate toggle is: the list is emptied and rebuilt on every
-   *  render and this must survive that with its state intact. */
-  private modeEl: HTMLElement;
   /** Parents whose forks the human expanded (#3368). In memory and per window,
-   *  like `showDelegates`: a reading state, not a setting. Collapsed is the
+   *  a reading state, not a setting. Collapsed is the
    *  default so a session forked five times is one row until asked. */
   private expandedForks = new Set<string>();
 
   constructor(
     private el: HTMLElement,
     private onRestore: (session: SessionInfo) => void,
-    private loadRoles?: () => Promise<SessionRoleInfo[]>,
-    /** Recorded orchestration groups (#1563). Optional so a caller that only
-     *  wants the session list  and the tests  need not supply one. */
-    private loadOrchestrations?: () => Promise<RecordedOrchestration[]>,
-    /** Resume a recorded orchestration: the whole group comes back, exactly
-     *  as clicking its ORCH session row does. Only ever called with a row
-     *  `orchlist.ts` marked resumable. */
-    private onResumeOrchestration?: (groupId: string, sessionId: string) => void,
     /** Orrerix's own sessions log (#2116 slice E2) — the recorded pane name and
      *  the note count on each row, and the way into that session's notes.
      *  Optional so a caller that only wants the session list (and the tests)
      *  need not supply one; without it a row is exactly the pre-#2116 row. */
     private notes?: SessionNotesHost,
-    /** Reveal a live group's orchestrator pane (#2365). The `live` row's copy
-     *  has always told the human to focus that pane instead of resuming it;
-     *  this is the dep that makes the sentence actionable. Optional for the
-     *  same reason the two above it are — a caller that only wants the session
-     *  list, and the tests, need not supply one, and the button is not
-     *  rendered without it rather than being rendered dead. */
-    private focusGroup?: (groupId: string) => void,
-    /** The fork tree (#3368). Optional, for the reason the four above are. */
+    /** The fork tree (#3368). Optional, for the reason the sessions log above is. */
     private forks?: SessionForkHost
   ) {
     const head = document.createElement("div");
@@ -241,50 +164,24 @@ export class SessionBrowser {
     this.searchEl.placeholder = "Filter sessions…";
     this.searchEl.addEventListener("input", () => this.render());
 
-    this.mode = decodeSessionMode(localStorage.getItem(MODE_KEY));
-    this.modeEl = document.createElement("div");
-    this.modeEl.className = "sessions-mode";
-    this.modeEl.setAttribute("role", "tablist");
-    this.modeEl.setAttribute("aria-label", "Which sessions to list");
-    this.modeEl.append(
-      this.modeTab("mine", "Mine", "Sessions you started yourself"),
-      this.modeTab("orchestration", "Orchestration", "Sessions an orchestration group minted")
-    );
-
-    this.orchEl = document.createElement("div");
-    this.orchEl.className = "orch-list";
-
     this.listEl = document.createElement("div");
     this.listEl.className = "sessions-list";
-
-    this.toggleEl = document.createElement("button");
-    this.toggleEl.className = "sessions-delegate-toggle";
-    this.toggleEl.addEventListener("click", () => {
-      this.showDelegates = !this.showDelegates;
-      this.render();
-    });
 
     // The panel's fixed-width inner column belongs to `leftpanel.ts` as of
     // #2122 slice B: this class is handed a BODY inside it and appends its own
     // content there. It used to build `.sessions-inner` itself, which is what
     // made the browser and the panel one thing — they are two now, and only
     // the panel's own open/close moves a column (CLAUDE.md constraint 1).
-    //
-    // `modeEl` keeps #2116's position in this list (right after the search
-    // box): that slice augmented the append this slice replaced, and the mode
-    // control has to stay mounted wherever the column is built.
 
-    // ONE SCROLL BOX FOR THE WHOLE LIST (#2334). The orchestrations group, the
-    // session rows and the hidden-sessions footnote scroll together; only the
-    // heading, the filter box and the mode tabs stay put. Before this they were
-    // all direct children of the body, so `.sessions-list` scrolled alone and
-    // the `flex: none` orchestrations group above it could not be reached at all
-    // once it outgrew the panel.
+    // ONE SCROLL BOX FOR THE WHOLE LIST (#2334): only the heading and the filter
+    // box stay put. Before this the lists were direct children of the body, so a
+    // list above `.sessions-list` could not be reached at all once it outgrew the
+    // panel.
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "sessions-scroll";
-    this.scrollEl.append(this.orchEl, this.listEl, this.toggleEl);
+    this.scrollEl.append(this.listEl);
 
-    this.el.append(head, this.searchEl, this.modeEl, this.scrollEl);
+    this.el.append(head, this.searchEl, this.scrollEl);
 
     // A note added or deleted anywhere — this list, a pane's own header — moves
     // the chip on every row that shows that session, and a rename moves the
@@ -306,33 +203,6 @@ export class SessionBrowser {
    *  tab becomes the visible one — the moment the old `toggle()` did it. */
   focusSearch(): void {
     this.searchEl.focus();
-  }
-
-  /** One tab of the mode control. A `<button role="tab">` with `aria-selected`,
-   *  the same shape the side dock's tablist uses — the two tabs are one control
-   *  the human arrows through, not two independent toggles. */
-  private modeTab(mode: SessionMode, label: string, title: string): HTMLButtonElement {
-    const b = document.createElement("button");
-    b.className = "sessions-mode-tab";
-    b.dataset.mode = mode;
-    b.type = "button";
-    b.setAttribute("role", "tab");
-    b.textContent = label;
-    b.title = title;
-    b.addEventListener("click", () => this.setMode(mode));
-    return b;
-  }
-
-  /** Switch the view. Nothing here touches the panel's WIDTH: the mode control
-   *  sits inside `.sessions-inner`, a fixed-width column — built by
-   *  `leftpanel.ts` since #2122 slice B, which is also what makes the Sessions
-   *  and Agents TABS free of any width change — so a click here moves no layout
-   *  column and reaches no PTY resize (hard constraint 1). */
-  private setMode(mode: SessionMode): void {
-    if (this.mode === mode) return;
-    this.mode = mode;
-    localStorage.setItem(MODE_KEY, mode);
-    this.render();
   }
 
   /** The last-fetched session list, without triggering a scan (#440). The
@@ -360,37 +230,13 @@ export class SessionBrowser {
     return this.store.ensureLoaded();
   }
 
-  /** Orchestration identity for a session, merging the durable roster with
-   *  the transcript-signature fallback detected by the scanner. */
-  roleFor(session: SessionInfo): SessionRoleInfo | undefined {
-    const recorded = this.roles.get(session.id);
-    if (recorded) return recorded;
-    if (session.orch_role && session.orch_group) {
-      // Transcript-signature fallback (a session predating the durable
-      // roster): none of #1's metadata is derivable from the signature
-      // alone, so it's honestly absent rather than guessed.
-      return {
-        session_id: session.id,
-        group_id: session.orch_group,
-        role: session.orch_role,
-        agent_name: "",
-        group_live: false,
-        task: "",
-        branch: null,
-        repo: null,
-        pr: null,
-      };
-    }
-    return undefined;
-  }
-
-  /** The fork index over everything this window knows (#3368): the roster's
-   *  pointers (off the roles), the host's (open panes, the sessions log), and
-   *  every session any of them — or the CLI scan — has a record of. Derived on
+  /** The fork index over everything this window knows (#3368): the host's
+   *  pointers (open panes, the sessions log) and every session any of them — or
+   *  the CLI scan — has a record of. Derived on
    *  every call; there is nothing to keep in step. */
   forkIndex(): ForkIndex {
-    const pointers = [...gatherForkPointers({ roster: this.roles.values() }), ...(this.forks?.pointers() ?? [])];
-    const known = [...this.store.cached.map((s) => s.id), ...this.roles.keys(), ...(this.forks?.known() ?? [])];
+    const pointers = this.forks?.pointers() ?? [];
+    const known = [...this.store.cached.map((s) => s.id), ...(this.forks?.known() ?? [])];
     return buildForkIndex(pointers, known);
   }
 
@@ -399,7 +245,6 @@ export class SessionBrowser {
     return sessionDisplayName(sessionId, {
       paneName: (id) => this.forks?.openPaneName(id),
       loggedName: (id) => this.notes?.paneName(id),
-      agentName: (id) => this.roles.get(id)?.agent_name,
       title: (id) => this.store.cached.find((s) => s.id === id)?.title,
     });
   }
@@ -415,143 +260,21 @@ export class SessionBrowser {
       // #3930: the live panes' records first, so the rows and the fork tree name the
       // conversation each pane is on now.
       await (this.forks?.followLive?.() ?? Promise.resolve());
-      const [, roles, orchestrations] = await Promise.all([
+      await Promise.all([
         this.store.refresh(),
-        this.loadRoles?.().catch(() => []) ?? Promise.resolve([]),
-        // Best-effort, same rule as the roles above: a backend that cannot
-        // answer must not take the session list down with it. An empty
-        // result renders the section's own empty line, never a stale list.
-        this.loadOrchestrations?.().catch(() => []) ?? Promise.resolve([]),
         // The sessions log (#2116), so the first render already knows whether
         // it can state a count. Without this the store is read lazily — the
         // first thing to open the overlay — and every chip would sit in its
-        // "the notes file has not been read" state until then. Best-effort in
-        // the same sense as the two above: a rejected read leaves `loaded`
-        // false, which the chip states honestly rather than as a zero.
+        // "the notes file has not been read" state until then. Best-effort: a
+        // rejected read leaves `loaded` false, which the chip states honestly
+        // rather than as a zero.
         this.notes?.ensureLoaded().catch(() => false) ?? Promise.resolve(false),
       ]);
-      this.roles = new Map(roles.map((r) => [r.session_id, r]));
-      this.orchestrations = orchestrations;
       this.render();
       this.forks?.refreshed?.();
     } finally {
       if (this.refreshGate.end()) void this.refresh();
     }
-  }
-
-  /** The "Orchestrations" section (#1563), above the session list.
-   *
-   *  WHY IT IS ABOVE, AND WHY IT LISTS EVERY CLI. It is the only route into a
-   *  recorded orchestration that reads neither a CLI's session store nor
-   *  `tabs.json`: an opencode group's sessions live in
-   *  `<group>/opencode/opencode.db`, which the sidebar's scan deliberately
-   *  excludes (`docs/design/opencode.md`), and the dormant-group card that
-   *  #1563 slice A taught to carry a learned id needs the pane to have been
-   *  open when the watcher bound it AND that tab set to survive. This reads
-   *  the group's own `agents.json`, so it needs neither. Listing claude and
-   *  copilot groups here too — same shape, same button — makes this the
-   *  primary restart surface rather than an opencode special case, so the
-   *  docs have one thing to point at.
-   *
-   *  A ROW WITHOUT A RESUME STILL SAYS WHY. `orchlist.ts` decides that; this
-   *  method only renders it. The button exists exactly when `canResume` is
-   *  true, and `sessionId` is non-null whenever it is, so there is no path
-   *  here that can call the resume with nothing to resume.
-   *
-   *  Rendered whenever the section is drawn, including with an empty list —
-   *  a human whose orchestration "vanished" needs to see the section exist
-   *  and say it found nothing, not an absence they have to interpret. */
-  private renderOrchestrations(q: string): void {
-    this.orchEl.replaceChildren();
-    if (!this.loadOrchestrations) return;
-    const rows = orchRows(this.orchestrations, q);
-
-    const head = document.createElement("div");
-    head.className = "orch-list-head";
-    head.textContent = "Orchestrations";
-    this.orchEl.appendChild(head);
-
-    if (rows.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "orch-empty";
-      empty.textContent = q
-        ? "No orchestrations match."
-        : "No orchestration groups recorded yet.";
-      this.orchEl.appendChild(empty);
-      return;
-    }
-
-    for (const row of rows) {
-      this.orchEl.appendChild(this.orchRowEl(row));
-    }
-  }
-
-  /** One Orchestrations row. A resumable row is a button (the whole row is
-   *  the target, matching `.session-item`); every other row is a plain div,
-   *  so there is nothing clickable that cannot act. */
-  private orchRowEl(row: OrchRow): HTMLElement {
-    const item = document.createElement(row.canResume ? "button" : "div");
-    item.className = `orch-item ${row.state}`;
-
-    const top = document.createElement("div");
-    top.className = "orch-top";
-    const badge = document.createElement("span");
-    // Same `.session-badge <cli>` shape the session rows use, so the CLI
-    // colour table answers one question app-wide (styles.css, #1020 wave 2).
-    // A CLI with no rule renders uncoloured, never unlabelled.
-    //
-    // The CLASS keys off `cliKey` (the raw wire value) and the TEXT off `cli`
-    // (the display label): the label is "unknown CLI" for a damaged group, and
-    // interpolating that would put two junk classes — `unknown` and `CLI` — on
-    // the element (#1568 review N4). An empty key contributes no class at all,
-    // which is the same uncoloured-but-labelled result as an unknown CLI.
-    badge.className = row.cliKey ? `session-badge ${row.cliKey}` : "session-badge";
-    badge.textContent = row.cli;
-    const title = document.createElement("span");
-    title.className = "orch-title";
-    title.textContent = row.title;
-    title.title = row.groupId;
-    top.append(badge, title);
-
-    const detail = document.createElement("div");
-    detail.className = "orch-detail";
-    detail.textContent = row.detail;
-
-    item.append(top, detail);
-
-    if (row.canResume && row.sessionId) {
-      item.title = `Resume orchestration group ${row.groupId}`;
-      const sessionId = row.sessionId;
-      item.addEventListener("click", () =>
-        this.onResumeOrchestration?.(row.groupId, sessionId)
-      );
-    } else {
-      item.title = row.groupId;
-    }
-
-    // #2365: the one row state that can act without resuming. A CHILD button
-    // rather than the row itself — a `live` row is a div (`canResume` is
-    // false for it by construction, see `stateOf`), and the resumable row
-    // that IS a button must never gain a nested one. `orchlist.ts` decides
-    // which rows get this; the dep decides whether it can be offered at all,
-    // so a host that cannot reveal a pane shows no button rather than a dead
-    // one — the same rule `canResume` follows for Resume.
-    if (row.action === "focus" && this.focusGroup) {
-      const focus = document.createElement("button");
-      focus.className = "orch-focus bar-btn";
-      focus.textContent = "Focus";
-      focus.title = `Show group ${row.groupId}'s orchestrator pane`;
-      const groupId = row.groupId;
-      focus.addEventListener("click", (e) => {
-        // The row itself is not clickable in this state, but stop anyway:
-        // `stateOf` is free to change which states can resume, and a Focus
-        // that also fired a resume would be the worst of both.
-        e.stopPropagation();
-        this.focusGroup?.(groupId);
-      });
-      item.appendChild(focus);
-    }
-    return item;
   }
 
   private render(): void {
@@ -561,61 +284,13 @@ export class SessionBrowser {
     // "focus was never in this list".
     const held = this.heldRowFocus();
     const q = this.searchEl.value.trim().toLowerCase();
-    for (const tab of this.modeEl.querySelectorAll<HTMLElement>(".sessions-mode-tab")) {
-      const on = tab.dataset.mode === this.mode;
-      tab.classList.toggle("on", on);
-      tab.setAttribute("aria-selected", on ? "true" : "false");
-    }
-    // The Orchestrations section is the primary restart surface for a recorded
-    // GROUP (#1563), so it belongs with the orchestration sessions rather than
-    // in a view the human asked to be "my own". `renderOrchestrations` empties
-    // the element itself, so `mine` simply clears it — never a stale list left
-    // behind by the previous mode.
-    if (this.mode === "orchestration") this.renderOrchestrations(q);
-    else this.orchEl.replaceChildren();
-    const matching = this.store.cached.filter(
-      (s) =>
-        !q ||
-        s.title.toLowerCase().includes(q) ||
-        s.cwd.toLowerCase().includes(q) ||
-        s.source.includes(q)
-    );
-    // Role filter AFTER the text filter, so the toggle's count is "how many of
-    // the rows you searched for are hidden" rather than a machine-wide total
-    // that would not change as you type (#1592).
-    const { shown, hidden } = partitionSessions(
-      matching,
-      (s) => this.roleFor(s),
-      this.mode,
-      this.showDelegates
-    );
-
-    const toggleLabel = delegateToggleLabel(hidden, this.showDelegates, this.mode);
-    this.toggleEl.textContent = toggleLabel ?? "";
-    this.toggleEl.classList.toggle("hidden", toggleLabel === null);
+    const shown = this.store.cached.filter((s) => sessionMatchesQuery(s, q));
 
     this.listEl.replaceChildren();
     if (shown.length === 0) {
       const empty = document.createElement("div");
       empty.className = "sessions-empty";
-      // Three genuinely different situations, so three sentences: nothing
-      // matched, everything that matched is hidden, or there is nothing here
-      // at all. Collapsing the middle one into "no sessions match" would tell
-      // a human their search failed while the rows sit behind the toggle
-      // right below it.
-      // Four genuinely different situations, so four sentences. Each names the
-      // MODE, because the commonest reason a list looks empty is now that the
-      // rows are in the other one — an unqualified "no sessions match" would
-      // tell a human their search failed while the rows sit one click away.
-      const noun = this.mode === "orchestration" ? "orchestration sessions" : "sessions of your own";
-      empty.textContent =
-        hidden > 0
-          ? "Only delegate sessions here — use the button below to show them."
-          : q
-            ? `No ${noun} match.`
-            : this.mode === "orchestration"
-              ? "No orchestration sessions found on this machine."
-              : "No sessions of your own found on this machine.";
+      empty.textContent = q ? "No sessions match." : "No sessions found on this machine.";
       this.listEl.appendChild(empty);
       // Not an early return any more: the human may have been standing on a
       // row that this very render removed, and an empty list is the case where
@@ -678,36 +353,6 @@ export class SessionBrowser {
       title.textContent = s.title;
       top.append(badge, title);
 
-      // Orchestration identity: mark recorded orchestrator/worker/reviewer
-      // sessions; clicking one restores it INTO its group (MCP + task
-      // board) instead of a powerless plain resume.
-      const role = this.roleFor(s);
-      if (role) {
-        const chip = document.createElement("span");
-        chip.className = `session-badge orch-role ${role.role}`;
-        chip.textContent = ROLE_CHIPS[role.role] ?? role.role.toUpperCase();
-        chip.title =
-          role.role === "orchestrator"
-            ? `Orchestrator of group ${role.group_id}${role.group_live ? " (running)" : " — click to restore the whole orchestration"}`
-            : role.role === "quick"
-              ? // #3679: a quick run's own agent is not rejoined by hand — its run
-                // re-opens it — so the tooltip says where that is done.
-                `The agent of a quick run in group ${role.group_id} — resume the run from the Quick task form, or from its pane menu`
-              : `${role.role} "${role.agent_name}" of group ${role.group_id}${role.group_live ? " — click to rejoin its group" : " (group not running)"}`;
-        top.insertBefore(chip, title);
-      }
-
-      // PR chip (#1): "when known" per the issue, so it's absent rather than
-      // blank until the board records one for this session's task.
-      const pr = prLabel(role);
-      if (pr) {
-        const prChip = document.createElement("span");
-        prChip.className = "session-badge session-pr";
-        prChip.textContent = pr;
-        prChip.title = `Pull request ${pr}`;
-        top.appendChild(prChip);
-      }
-
       // The name the human gave the pane (#2116). `paneNameLine` decides when
       // one is worth a second line — the fallback IS the title the row already
       // shows, never a placeholder — so a `null` here renders nothing at all.
@@ -717,27 +362,6 @@ export class SessionBrowser {
         paneNameEl.className = "session-pane-name";
         paneNameEl.textContent = paneName!;
         paneNameEl.title = `You called this pane “${paneName!}”`;
-      }
-
-      // Task/goal line (#1): the brief this session's agent was spawned or
-      // resumed with — hidden entirely rather than shown empty for a legacy
-      // session or the orchestrator (which has no assigned task).
-      const goal = taskSummary(role);
-      const goalEl = goal ? document.createElement("div") : null;
-      if (goalEl) {
-        goalEl.className = "session-goal";
-        goalEl.textContent = goal;
-        goalEl.title = goal!;
-      }
-
-      // Repo/branch identity (#1): shown only when at least one is recorded,
-      // never a fabricated placeholder for a legacy session or a role (the
-      // orchestrator) that never has a branch.
-      const identity = repoBranchLine(role);
-      const identityEl = identity ? document.createElement("div") : null;
-      if (identityEl) {
-        identityEl.className = "session-identity";
-        identityEl.textContent = identity;
       }
 
       const meta = document.createElement("div");
@@ -760,8 +384,6 @@ export class SessionBrowser {
       item.append(top);
       if (forkLine) item.append(forkLine);
       if (paneNameEl) item.append(paneNameEl);
-      if (goalEl) item.append(goalEl);
-      if (identityEl) item.append(identityEl);
       item.append(meta);
       item.addEventListener("click", () => this.onRestore(s));
       row.appendChild(item);

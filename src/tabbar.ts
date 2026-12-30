@@ -1,8 +1,7 @@
 // The project-tab strip (#63): switch, close, new (+), double-click rename,
 // color swatch; a labelled attention chip on a tab whose (possibly hidden) pane
-// needs the human; a live status chip (agent count + cost); a hover thumbnail
-// compositing the tab's whole layout; and a right-click menu that pauses/resumes
-// the tab's orchestration group.
+// needs the human; a live agent-count chip; and a hover thumbnail compositing
+// the tab's whole layout.
 //
 // Pure tab state lives in TabManager (tabs.ts); this module renders it and turns
 // interactions into TabManager / backend calls, re-rendering on onChange.
@@ -13,24 +12,15 @@ import { makeRenameCommit } from "./panerename";
 import { CLOSE_ARM_WINDOW_MS, closeClickStep } from "./closearm";
 import { swapEditor } from "./domutil";
 import { attentionPresentation } from "./attention";
-import { pauseGroup, resumeGroup, stripView, type StripViewPayload } from "./orchestration";
-import {
-  recordSweepFailure,
-  recordSweepSuccess,
-  staleState,
-  type StaleState,
-} from "./viewstale";
-
-
+import { stripView, type StripViewPayload } from "./boardapi";
 import { tabCounts } from "./tabcounts";
 import { WATCHED_MARK } from "./watchedpanes";
 import { PollGate } from "./pollgate";
 import { SingleFlight } from "./singleflight";
 import { IDENTITY } from "./theme.ts";
 
-// Reuse the orchestration group palette (orchbadge.ts GROUP_COLORS) so a tab's
-// color vocabulary matches the group-accent colors the panes already use — the same six
-// identity hues, in the same order (#879 slice B).
+// The tab color vocabulary: the six identity hues, in the same order the
+// channel chips use (#879 slice B).
 const TAB_COLORS = [
   IDENTITY.azure,
   IDENTITY.jade,
@@ -68,13 +58,6 @@ const PREVIEW_MAX_SCALE = 1;
  *  input) from turning into a reorder attempt at the slightest hand tremor. */
 const DRAG_THRESHOLD_PX = 6;
 
-/** Live per-tab status pulled from the backend for a bound group. */
-interface TabStatus {
-  agents: number;
-  cost: number | null;
-  paused: boolean;
-}
-
 export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
   /** The id currently being renamed, so a re-render doesn't clobber the open
    *  input mid-edit. */
@@ -87,27 +70,18 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
    *  re-arm (and catch up) the timer it owns without reopening the popup. */
   private previewPaint: (() => void) | null = null;
   private previewWsId: string | null = null;
-  private status = new Map<string, TabStatus>();
   private statusTimer: number | null = null;
   /** Visibility gates for this strip's two timers (#743 S6, pollgate.ts). */
   private statusGate: PollGate;
   private previewGate: PollGate;
-  /** Single-flights `pollStatus()` (#1602, plan §3 Phase 2.2 of EPIC #1600):
-   *  one sweep over every group-bound tab per tick, so a tick firing while
-   *  the previous sweep is still awaiting a stuck backend call skips instead
-   *  of starting a second overlapping sweep on top of it — the doubled poll
-   *  site #1595 found late. This strip is a per-app singleton, so one
-   *  instance already scopes the gate to "this poll site", never global. */
+  /** Single-flights `pollStatus()` (#1602): a tick firing while the previous
+   *  read is still awaiting a stuck backend call skips instead of starting a
+   *  second overlapping read on top of it. This strip is a per-app singleton, so
+   *  one instance already scopes the gate to "this poll site", never global. */
   private statusFlight = new SingleFlight();
-  /** What the strip's last published read said about its own freshness
-   *  (#1608). Strip-wide rather than per-tab because the publisher computes
-   *  every group in one pass: when it is behind, it is behind on all of them,
-   *  and a per-tab badge would claim a distinction that does not exist. */
-  private stripStale: StaleState = { stale: false, label: "", detail: "" };
   /** The tab whose close is armed for a two-step confirm, when it was armed,
    *  and its auto-disarm timer. Every ✕ click arms first (closearm.ts), and so
-   *  does a destructive close from any route. Mirrors the group view's "End
-   *  orchestration" arm/confirm (groupview.ts). */
+   *  does a destructive close from any route. */
   private closeArmedId: string | null = null;
   private closeArmedAt: number | null = null;
   private closeArmTimer: number | null = null;
@@ -117,11 +91,11 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
    *  reference through every tab element. */
   private draggingId: string | null = null;
 
-  /** Who else wants each strip read (#2122 slice B). The strip poll is the
-   *  app's ONE read of `orch_strip_view` (docs/design/polled-views.md: one read
-   *  per strip), so a second consumer subscribes to what this one already
-   *  fetched rather than issuing a poll of its own — the Agents tab needs the
-   *  roster's `idle_since_ms` and that is the only place it arrives. */
+  /** Who wants each strip read. The strip poll is the app's ONE read of
+   *  `orch_strip_view` (docs/design/polled-views.md: one read per strip), so a
+   *  consumer subscribes to what this one already fetched rather than issuing a
+   *  poll of its own — the pane cache-age chips need the usage rows, and that is
+   *  the only place they arrive. */
   private stripListeners: ((strip: StripViewPayload) => void)[] = [];
 
   private el: HTMLElement;
@@ -135,25 +109,12 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     this.tabs = tabs;
     this.onNewTab = onNewTab ?? (() => void tabs.newTab());
     tabs.onChange(() => this.render());
-    // Poll bound groups for agent count / cost / paused (#63). Cheap; the
-    // strip only re-renders when a value actually differs.
+    // Poll the strip read for the pane cache-age chips (#3407). Cheap: one IPC
+    // answered from the backend's published snapshot.
     //
-    // Visibility-gated (#743 S6). This is the app's one app-lifetime poll —
-    // armed here and never cleared — and every tick used to invoke groupSummary
-    // AND groupUsage for EVERY group-bound tab (one orch_strip_view since
-    // #1608), so behind a minimized window it was
-    // the largest standing IPC cost in the app while feeding a strip nobody
-    // could see. The gate stops the timer outright while the window is hidden
-    // and runs one catch-up poll when it comes back, so the strip is current by
-    // the time it is looked at instead of up to 4 s stale.
-    //
-    // What is deliberately NOT done here: per-tab cadence tiers. The plan (#743
-    // S6) left open whether background tabs should stretch or skip groupUsage,
-    // and the answer is neither — a background tab's badge IS what the strip is
-    // for, so polling only the active tab would remove the feature to save its
-    // cost, and S4 already collapsed the expensive half (groupUsage now shares
-    // one ~1 s backend snapshot across every caller). Window visibility is the
-    // axis where the work is worth nothing; tab position is not.
+    // Visibility-gated (#743 S6): the gate stops the timer outright while the
+    // window is hidden and runs one catch-up poll when it comes back, so the chips
+    // are current by the time they are looked at instead of up to 4 s stale.
     this.statusGate = new PollGate({
       arm: () => {
         this.statusTimer = window.setInterval(() => void this.pollStatus(), 4000);
@@ -212,17 +173,12 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     if (ws && tabEl) this.openPreview(ws, tabEl);
   }
 
-  /** Close a tab, requiring a two-step confirm when the close is DESTRUCTIVE. Two
-   *  things make it so:
-   *
-   *   - the tab owns an orchestration group, so closing it KILLS that project's live
-   *     agents (unrecoverable, and it's what the human is really asking for when they
-   *     hit ✕ / Ctrl+Shift+K);
-   *   - a pane in it holds UNSAVED editor edits (#217) — closing the tab disposes every
-   *     pane, and those edits are gone. A single-pane close asks about them with a
-   *     modal (Pane.requestClose); a tab close tears down N panes synchronously, so it
-   *     asks the way this bar already asks about something irreversible: arm, then
-   *     confirm. Cheap, sync, and it reuses the affordance the human has already met.
+  /** Close a tab, requiring a two-step confirm when the close is DESTRUCTIVE: a
+   *  pane in it holds UNSAVED editor edits (#217) — closing the tab disposes every
+   *  pane, and those edits are gone. A single-pane close asks about them with a
+   *  modal (Pane.requestClose); a tab close tears down N panes synchronously, so it
+   *  asks the way this bar already asks about something irreversible: arm, then
+   *  confirm. Cheap, sync, and it reuses the affordance the human has already met.
    *
    *  The ✕ button ALWAYS arms first, so a stray click cannot close a tab, and a
    *  fast accidental double-click is ignored (closearm.ts). An ordinary tab
@@ -244,7 +200,7 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
       this.tabs.closeTab(id); // second action within the window — do it
       return;
     }
-    // Arm this tab; the window (matching groupview's End) then auto-disarms.
+    // Arm this tab; the window then auto-disarms.
     this.disarmClose();
     this.closeArmedId = id;
     this.closeArmedAt = Date.now();
@@ -257,14 +213,14 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     this.render();
   }
 
-  /** Would closing this tab destroy something the human can't get back — its group's
-   *  live agents, or unsaved editor edits in one of its panes (#217)? Asked fresh on
-   *  every close attempt and on every render, so saving the file (or ending the group)
-   *  disarms the confirm without anything having to remember to. */
+  /** Would closing this tab destroy something the human can't get back — unsaved
+   *  editor edits in one of its panes (#217)? Asked fresh on every close attempt and
+   *  on every render, so saving the file disarms the confirm without anything having
+   *  to remember to. */
   private destructiveClose(id: string): boolean {
     const ws = this.tabs.get(id);
     if (!ws) return false;
-    return !!this.tabs.groupForWorkspace(id) || ws.hasUnsavedWork();
+    return ws.hasUnsavedWork();
   }
 
   private disarmClose(): void {
@@ -293,8 +249,6 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     for (const ws of this.tabs.tabs) {
       const active = ws.id === this.tabs.activeTabId;
       const attn = this.tabs.attentionFor(ws.id);
-      const st = this.status.get(ws.id);
-      const groupId = this.tabs.groupForWorkspace(ws.id);
 
       const tab = document.createElement("div");
       tab.className = "tab" + (active ? " active" : "");
@@ -329,8 +283,8 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
       // blocked/waiting or otherwise needs the human. Render the SAME label the
       // pane header chip shows (attention.ts), red for the urgent `blocked`
       // class, amber otherwise, pulsing — so a blocked agent in a background tab
-      // can't be missed. Covers every attention class (blocked/waiting/report/
-      // gate) and both agent and plain (#40) panes.
+      // can't be missed. Covers every attention class (blocked/waiting/question)
+      // and both agent and plain (#40) panes.
       if (attn) {
         const chip = document.createElement("span");
         chip.className = "tab-attn";
@@ -340,12 +294,9 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
         tab.appendChild(chip);
       }
 
-      // Live agent counter + orchestration markers (#194 P4). The count is now
-      // DETERMINISTIC — derived from the panes actually open in this tab
-      // (tabcounts.ts), not the flaky 4s backend poll that made it render
-      // sometimes and flash a stray "+0". Cost/paused still come from the poll
-      // (backend-only facts), shown alongside.
-      const counts = tabCounts(ws.paneInfos(), !!groupId);
+      // Live agent counter (#194 P4). DETERMINISTIC — derived from the panes
+      // actually open in this tab (tabcounts.ts), never from a backend poll.
+      const counts = tabCounts(ws.paneInfos());
       // The human's own marks in THAT tab (#3319). Before the agent counter
       // rather than after it: when you come back to a wall of tabs, "which one
       // has the panes I said to look at" is the question you are asking, and
@@ -361,37 +312,9 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
       if (counts.agents > 0) {
         const status = document.createElement("span");
         status.className = "tab-status";
-        const cost = st?.cost != null ? ` · $${st.cost.toFixed(2)}` : "";
-        status.textContent = `✦${counts.agents}${cost}`;
-        status.title = `${counts.agents} live agent(s)${cost ? `, ${cost.slice(3)} so far` : ""}`;
-        this.markStale(status);
+        status.textContent = `✦${counts.agents}`;
+        status.title = `${counts.agents} live agent(s)`;
         tab.appendChild(status);
-      } else if (st?.cost != null && (groupId || counts.dormantOrch)) {
-        // No live agents, but the group's accrued cost is still worth showing —
-        // don't let it vanish when the last agent exits/idle-kills (#194 P4 LOW-8).
-        const status = document.createElement("span");
-        status.className = "tab-status";
-        status.textContent = `$${st.cost.toFixed(2)}`;
-        status.title = `$${st.cost.toFixed(2)} accrued (no live agents)`;
-        this.markStale(status);
-        tab.appendChild(status);
-      }
-      // Orchestration marker: a live icon when a group is running in this tab, or
-      // the static ORCH chip for a dormant (restored-but-not-resumed) group — a
-      // tab can mix normal agents with orchestration, so this is independent of
-      // the agent count. Never both at once (tabCounts guarantees it).
-      if (counts.liveOrch) {
-        const orch = document.createElement("span");
-        orch.className = "tab-orch live";
-        orch.textContent = "⛓";
-        orch.title = "Orchestration active in this tab";
-        tab.appendChild(orch);
-      } else if (counts.dormantOrch) {
-        const orch = document.createElement("span");
-        orch.className = "tab-orch dormant";
-        orch.textContent = "ORCH";
-        orch.title = "Dormant orchestration group — open the tab and Resume it";
-        tab.appendChild(orch);
       }
       // Cross-workspace channel dot (#271): a pane in this tab is connected, so
       // a hidden/background tab still surfaces it — the per-pane header chip
@@ -408,25 +331,11 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
             : `Panes in "${ws.name}" are connected to ${counts.connectedChannels} cross-workspace channels`;
         tab.appendChild(chan);
       }
-      if (st?.paused) {
-        const pause = document.createElement("span");
-        pause.className = "tab-paused";
-        pause.textContent = "⏸";
-        pause.title = "Project paused — prompts/kickoffs held";
-        tab.appendChild(pause);
-      }
-
       const close = document.createElement("button");
       close.className = "tab-close";
       const armed = this.closeArmedId === ws.id;
-      const ownsGroup = !!groupId;
-      // Say what will actually be lost. A tab can be destructive for two different
-      // reasons now (live agents, unsaved edits — #217) and it can be both at once;
-      // naming only the group would let a human confirm a close believing their edits
-      // were safe.
-      const stake = [ownsGroup ? "end its agents" : null, ws.hasUnsavedWork() ? "discard unsaved edits" : null]
-        .filter(Boolean)
-        .join(" and ");
+      // Say what will actually be lost: the unsaved edits (#217).
+      const stake = ws.hasUnsavedWork() ? "discard unsaved edits" : "";
       close.classList.toggle("confirm", armed);
       close.textContent = armed ? "✕?" : "✕";
       close.title = armed
@@ -581,16 +490,6 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     window.addEventListener("keydown", onKey, true);
   }
 
-  /** Annotate a tab's status chip when the published strip is stale
-   *  (#1608, #1604 review N3). A class rather than a second element, so the
-   *  disclosure costs no layout and cannot push a tab wider; the age goes in
-   *  the tooltip, where a human who wants to know how bad it is will look. */
-  private markStale(status: HTMLElement): void {
-    if (!this.stripStale.stale) return;
-    status.classList.add("stale");
-    status.title = `${status.title} — ${this.stripStale.label} ${this.stripStale.detail}`;
-  }
-
   /** Be told about every strip read that RESOLVED. Not called on a tick the
    *  backend refused: a failed read leaves every subscriber's previous
    *  reading in place, which is the same stale-but-true rule the badges
@@ -599,124 +498,29 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     this.stripListeners.push(cb);
   }
 
-  /** Poll each group-bound tab for its live status; re-render if anything
-   *  moved. Single-flighted through `statusFlight` (#1602): a tick that
-   *  fires while the previous sweep hasn't settled skips rather than issuing
-   *  a second full sweep over every group-bound tab. */
+  /** Read the strip snapshot and hand it to the subscribers. Single-flighted
+   *  through `statusFlight` (#1602): a tick that fires while the previous read
+   *  has not settled skips rather than issuing a second one on top of it. */
   private async pollStatus(): Promise<void> {
     await this.statusFlight.run(() => this.pollStatusOnce());
   }
 
   private async pollStatusOnce(): Promise<void> {
-    let changed = false;
-    const seen = new Set<string>();
-    // The binding witness the soak lane reads (see `tabStatusStats`). Rebuilt
-    // each sweep rather than accumulated, so a tab that loses its group stops
-    // being counted.
-    const boundIds: string[] = [];
-    const seenIds: string[] = [];
-
-    // ONE read for the WHOLE strip (#1608, plan #1600 §3 Phase 1). This used
-    // to be `groupSummary` + `groupUsage` per group-bound tab, awaited in
-    // turn — so a strip with five bound tabs made ten registry-locking calls
-    // every 4 s, and the fan-out grew with the human's tab count. The backend
-    // publishes one snapshot on a cadence and serves it by pointer clone, so
-    // the cost here is O(1) in tabs and the call cannot park.
-    // The bound ids go WITH the request: the publisher covers a restored
-    // orchestration only if a strip says it is bound to one (see stripView).
-    const boundNow: string[] = [];
-    for (const ws of this.tabs.tabs) {
-      const g = this.tabs.groupForWorkspace(ws.id);
-      if (g && !boundNow.includes(g)) boundNow.push(g);
-    }
-
     let strip;
     try {
-      strip = await stripView(boundNow);
+      // No tab binds a group, so there is nothing to lease: the published
+      // snapshot already covers the standalone agents' usage rows.
+      strip = await stripView([]);
     } catch {
-      // The backend is not answering this tick. Keep every badge exactly as it
-      // is — a stale-but-true count beats a fabricated zero — and let the next
-      // tick try again. Same rule the per-command version applied per group.
-      //
-      // But say so (#1625 review N6): a strip whose `orch_strip_view` fails
-      // every tick would otherwise show no disclosure at all, which is the
-      // silent freeze this slice exists to remove. The call can no longer PARK,
-      // so this is now the only path by which the strip can go quiet — and it is
-      // exactly the surface #1604 review N3 was raised about.
-      if (!this.stripStale.stale) {
-        this.stripStale = {
-          stale: true,
-          label: "stale",
-          detail:
-            "The tab counts could not be refreshed. They are the last values the backend " +
-            "reported; they update themselves as soon as it answers again.",
-        };
-        this.render();
-      }
-      // The witness has to see this too (#1625 review round 2, B6). `seen` is
-      // empty because this sweep resolved nothing; `bound` is what the strip
-      // still believes is bound, which is a fact about tabs rather than about
-      // the failed read.
-      recordSweepFailure(boundNow);
+      // The backend is not answering this tick. Every subscriber keeps its
+      // previous reading — stale-but-true beats a fabricated empty one — and the
+      // next tick tries again.
       return;
     }
-    // The strip's freshness is the OLDEST group's, so this says "nothing on
-    // this strip is older than that" (#1604 review N3: a single-flighted poll
-    // whose call never settles used to freeze these badges with nothing said).
-    const stale = staleState(strip.meta);
-    if (stale.label !== this.stripStale.label || stale.stale !== this.stripStale.stale) {
-      this.stripStale = stale;
-      changed = true;
-    }
-
-    for (const ws of this.tabs.tabs) {
-      const groupId = this.tabs.groupForWorkspace(ws.id);
-      if (!groupId) continue;
-      seen.add(ws.id);
-      boundIds.push(groupId);
-      const g = strip.groups[groupId];
-      if (g) seenIds.push(groupId);
-      // #904: the backend answers `null` for a group it refuses, and omits one
-      // created since the last publish pass. A tab badge has no way to say
-      // "unknown", and a stale-but-true count beats a fabricated zero — so
-      // leave the previous status in place rather than writing one built from
-      // a refusal.
-      if (!g || !g.summary || !g.usage) continue;
-      const next: TabStatus = {
-        agents: g.summary.live_agents,
-        cost: g.usage.live_cost_usd,
-        paused: g.summary.paused,
-      };
-      const prev = this.status.get(ws.id);
-      if (!prev || prev.agents !== next.agents || prev.cost !== next.cost || prev.paused !== next.paused) {
-        this.status.set(ws.id, next);
-        changed = true;
-      }
-    }
-    // Drop status for tabs that lost their group / closed.
-    for (const id of [...this.status.keys()]) {
-      if (!seen.has(id)) {
-        this.status.delete(id);
-        changed = true;
-      }
-    }
-    recordSweepSuccess(boundIds, seenIds, stale.stale, strip.meta.age_ms);
-    if (changed) this.render();
-    // LAST, deliberately: the strip's own bookkeeping and render are already
-    // done, so a subscriber that throws cannot cost this sweep its witness or
-    // leave the badges unpainted.
-    //
-    // AND ISOLATED PER SUBSCRIBER (#2259 review, rev-std finding 3). Ordering
-    // alone protects the STRIP; it does nothing for the subscribers after the
-    // one that throws, which an unguarded loop would silently stop delivering
-    // to — a second consumer starved by a defect in the first, with the strip
-    // itself perfectly healthy. There is one subscriber today, so this is the
-    // bound arriving before the second one does rather than after.
-    //
-    // Logged, never swallowed: this is not a best-effort read whose failure is
-    // expected (the `loadRoles().catch(() => [])` shape), it is a bug in a
-    // listener, and the only thing being bought here is that its neighbours
-    // still get their delivery.
+    // ISOLATED PER SUBSCRIBER (#2259 review, rev-std finding 3): a subscriber that
+    // throws must not starve the ones after it. Logged, never swallowed: this is
+    // a bug in a listener, and the only thing being bought here is that its
+    // neighbours still get their delivery.
     for (const cb of this.stripListeners) {
       try {
         cb(strip);
@@ -802,31 +606,11 @@ export class TabBar<T extends ManagedWorkspace = ManagedWorkspace> {
     this.palette = null;
   }
 
-  /** Right-click context menu: pause/resume the tab's orchestration group
-   *  (contains unattended spend, #63/#78), plus rename/close. Pause is only
-   *  offered when the tab owns a group. */
+  /** Right-click context menu: rename and close. */
   private openMenu(ws: ManagedWorkspace, x: number, y: number): void {
     this.closeMenu();
     const menu = document.createElement("div");
     menu.className = "tab-menu";
-
-    const groupId = this.tabs.groupForWorkspace(ws.id);
-    if (groupId) {
-      const paused = this.status.get(ws.id)?.paused ?? false;
-      const item = document.createElement("button");
-      item.className = "tab-menu-item";
-      item.textContent = paused ? "Resume project" : "Pause project";
-      item.title = paused
-        ? "Resume prompt/kickoff delivery to this project's agents"
-        : "Hold prompt/kickoff delivery so this project's agents idle out (contains spend)";
-      item.addEventListener("click", () => {
-        void (paused ? resumeGroup(groupId) : pauseGroup(groupId)).finally(() => {
-          void this.pollStatus();
-        });
-        this.closeMenu();
-      });
-      menu.appendChild(item);
-    }
 
     const rename = document.createElement("button");
     rename.className = "tab-menu-item";

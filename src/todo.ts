@@ -3,7 +3,7 @@
 // The ONLY module in the pane that reaches the backend, and it does so through
 // `./transport.ts` — never `@tauri-apps/*` directly (CLAUDE.md constraint 5;
 // `test/transport.test.ts` fails the suite if that stops being true). Its
-// siblings are `git.ts`, `fileapi.ts` and `orchestration.ts`: a typed wrapper
+// siblings are `git.ts`, `fileapi.ts` and `boardapi.ts`: a typed wrapper
 // per backend capability, and nothing else.
 //
 // The division of labour with `todomodel.ts` is deliberate and worth stating,

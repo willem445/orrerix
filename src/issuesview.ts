@@ -1,13 +1,13 @@
 // Per-pane GitHub issues view: lists the repo's open issues, creates new ones,
-// and toggles the orchestrator go-signal labels (agent-ready /
+// and toggles the agent go-signal labels (agent-ready /
 // agent-investigation). Toggled over the terminal like the git view; owns no PTY
 // state and NEVER resizes it (hard constraint 1). All GitHub access goes
 // through the typed src/issues.ts wrappers against the repo root resolved from
 // the pane's live cwd — the same availability model as the git view.
 //
-// "Start work" here is just *labelling*: applying agent-ready is what a running
-// orchestrator's poll loop pulls onto its board, so this view needs zero
-// orchestrator coupling (see docs/design/orchestration.md and the plan on #82).
+// "Start work" here is just *labelling*: applying agent-ready is a durable
+// signal on GitHub itself, so this view needs zero agent coupling (see the plan
+// on #82).
 
 import { gitRepoRoot } from "./git";
 import {
@@ -52,7 +52,7 @@ function ghErrText(err: unknown): string {
 export interface IssuesViewHost {
   /** The pane's live working directory (from shell integration). */
   getCwd(): string | null;
-  /** The orchestration group this pane belongs to, or null for a plain pane
+  /** The board group this pane belongs to, or null for a plain pane
    *  (#2663). The veto spelling is a property of the GROUP once one is in
    *  hand — `guardrails.intake.hold` is what its poller watches, and a group
    *  that applied a named workflow can be running a different spelling from
@@ -605,11 +605,11 @@ export class IssuesView {
       });
       actions.appendChild(btn);
     }
-    // agent-managed is orchestrator-owned; show it read-only when present so the
-    // human sees an orchestrator already claimed the issue (never toggled here).
+    // agent-managed is agent-owned; show it read-only when present so the
+    // human sees an agent already claimed the issue (never toggled here).
     if (issue.labels.includes(AGENT_MANAGED)) {
       const chip = el("span", "issues-toggle managed", LABEL_SHORT[AGENT_MANAGED]);
-      chip.title = "Owned by an orchestrator";
+      chip.title = "Owned by an agent";
       actions.appendChild(chip);
     }
     actions.appendChild(this.copyButton(issue.url, issue.number));
@@ -667,10 +667,10 @@ export class IssuesView {
         desired ? `Applied ${label} to #${issue.number}` : `Removed ${label} from #${issue.number}`,
         "ok"
       );
-      if (desired && isLabeledForAgents(issue) && !this.hasLiveOrchestratorHint()) {
-        // Durable-on-GitHub reassurance when no orchestrator is watching.
+      if (desired && isLabeledForAgents(issue)) {
+        // Durable-on-GitHub reassurance: the label stays on the issue.
         this.toast(
-          `Labeled #${issue.number} — picked up when an orchestrator runs on this repo.`,
+          `Labeled #${issue.number} — picked up when an agent runs on this repo.`,
           "ok"
         );
       }
@@ -680,13 +680,6 @@ export class IssuesView {
       this.busy.delete(issue.number);
       this.renderList();
     }
-  }
-
-  /** v1 has no live-group awareness in this view (it's not group-scoped), so we
-   *  always surface the durable-label reassurance. Kept as a seam for phase 2's
-   *  "push to board now" when a live orchestrator owns the pane's repo. */
-  private hasLiveOrchestratorHint(): boolean {
-    return false;
   }
 
   // ---------- detail pane ----------

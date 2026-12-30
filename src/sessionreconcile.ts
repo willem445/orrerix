@@ -1,6 +1,5 @@
 // Pure post-start session-id reconciliation (#440 D1 option B) + the D2
-// dormant-card resume candidate. DOM/IPC-free, like groupresume.ts and
-// panerestore.ts: main.ts builds these plain-data projections from live
+// dormant-card resume candidate. DOM/IPC-free, like panerestore.ts: main.ts builds these plain-data projections from live
 // Panes and the already-fetched listSessions() result, and applies the
 // result via Pane.adoptSessionId — this module never touches a Pane, the
 // DOM, or the backend, so the matching/refusal LOGIC is unit-tested without

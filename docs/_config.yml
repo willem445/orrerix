@@ -10,8 +10,8 @@
 title: Orrerix
 description: >-
   A dead-simple terminal multiplexer for AI agent management — instant matrix
-  splits, native agent-session restore, and a built-in orchestrator/worker
-  workflow.
+  splits, native agent-session restore, and an optional per-repository task
+  board for a single agent.
 
 # Project-pages hosting: https://willem445.github.io/orrerix/
 url: https://willem445.github.io

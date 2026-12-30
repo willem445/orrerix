@@ -37,9 +37,6 @@ const row = (state: AgentState, over: Partial<AgentRow> = {}): AgentRow => ({
   key: `pane-${++seq}`,
   name: `pane ${seq}`,
   harness: null,
-  group: null,
-  agentId: null,
-  role: null,
   state,
   notes: null,
   tab: WS,
@@ -88,9 +85,8 @@ test("every state a row can carry has a word for it", () => {
 });
 
 test("the reported state uses the header chip's own word (#2367)", () => {
-  // The pane header renders the `report` reason as "✓ reported" — the Agents
-  // tab used to call the same pane "question", which is the divergence #2367
-  // exists to fix. Pin the word, so the two surfaces cannot drift apart again.
+  // The pane header renders the `report` reason as "✓ reported". Pin the word, so
+  // the two surfaces cannot drift apart.
   assert.equal(AGENT_STATE_LABEL.reported, "reported");
 });
 
@@ -109,22 +105,22 @@ test("a chip is offered for every state present, and never for one that is not",
   assert.ok(chips.every((c) => (c.filter === "all") === c.selected));
 });
 
-// The chip you are STANDING ON must not vanish. If it did, selecting `held`
-// and watching the last held pane resolve would leave an empty list with no
+// The chip you are STANDING ON must not vanish. If it did, selecting `dormant`
+// and watching the last dormant pane resolve would leave an empty list with no
 // control to get back out of it — a filter you cannot clear.
 test("the selected chip survives its own rows going away", () => {
-  const chips = filterChips([row("working")], "held");
-  const held = chips.find((c) => c.filter === "held");
-  assert.ok(held, "the selected chip disappeared when its rows did");
-  assert.equal(held.count, 0);
-  assert.equal(held.selected, true);
+  const chips = filterChips([row("working")], "dormant");
+  const dormant = chips.find((c) => c.filter === "dormant");
+  assert.ok(dormant, "the selected chip disappeared when its rows did");
+  assert.equal(dormant.count, 0);
+  assert.equal(dormant.selected, true);
 });
 
 test("the filter decides which rows render, and the order never depends on it", () => {
   const rows = [row("idle", { name: "zeta" }), row("attention", { name: "alpha" }), row("idle", { name: "beta" })];
   assert.deepEqual(visibleNames(rows, "all"), ["alpha", "beta", "zeta"], "most-wants-you first, then by name");
   assert.deepEqual(visibleNames(rows, "idle"), ["beta", "zeta"]);
-  assert.deepEqual(visibleNames(rows, "held"), []);
+  assert.deepEqual(visibleNames(rows, "dormant"), []);
 });
 
 test("a tab whose every row is filtered out loses its header too (#2371)", () => {
@@ -143,20 +139,12 @@ test("a tab whose every row is filtered out loses its header too (#2371)", () =>
     visibleGroups(rows, "idle", "tab").map((g) => g.tab?.title),
     ["loomux"],
   );
-  assert.deepEqual(visibleGroups(rows, "held", "tab"), []);
+  assert.deepEqual(visibleGroups(rows, "dormant", "tab"), []);
 });
 
-test("the identity line names what a pane actually has, and nothing it does not", () => {
+test("the identity line names the CLI a pane runs, and nothing it does not", () => {
   assert.equal(agentIdentityLine(row("working")), "");
   assert.equal(agentIdentityLine(row("working", { harness: "claude" })), "claude");
-  assert.equal(
-    agentIdentityLine(row("working", { harness: "copilot", role: "worker", group: "g-1" })),
-    "copilot · worker · g-1"
-  );
-  // A group with no role, and a role with no group, both read honestly rather
-  // than emitting a stray separator.
-  assert.equal(agentIdentityLine(row("working", { group: "g-1" })), "g-1");
-  assert.equal(agentIdentityLine(row("working", { role: "reviewer" })), "reviewer");
 });
 
 // --- #2371 review round 2: the render sequence, as data ----------------------
@@ -372,7 +360,7 @@ test("a remote pane and its local twin draw the same mark for the same CLI", () 
 
 test("the mark's cache key moves whenever the resolver's answer would (#2371 review round 3, finding 1)", () => {
   // THE SCENARIO THE FINDING NAMES, first and by itself: a `hermes` pane promoted
-  // in place to a `gemini` orchestrator. `Pane.key` is readonly and survives
+  // in place to a `gemini` agent. `Pane.key` is readonly and survives
   // `respawnFresh`, so the row element outlives it — and `harness` is
   // `sessionCliFromCommand`, which answers null for BOTH, so the old guard saw
   // no change and the row kept `hermes`'s badge while the header drew `gemini`'s.
@@ -502,13 +490,6 @@ test("every group order has a word for it, and the control offers each exactly o
   }
   assert.deepEqual(ORDER_CHOICES, ["state", "tab"]);
   assert.equal(new Set(ORDER_CHOICES).size, ORDER_CHOICES.length, "an order is offered twice");
-});
-
-test("a workflow block shows as itself, not as the built-in role it resembles", () => {
-  // `orchRole` carries the declared block id for a workflow group (#222), so a
-  // `rev-security` agent must read `rev-security` here. Branching on a known
-  // role name to produce a label is the #722/#841 defect one channel over.
-  assert.equal(agentIdentityLine(row("working", { role: "rev-security" })), "rev-security");
 });
 
 // ---------- #3319 / #3320 review round 1 B2: the watched chip ----------

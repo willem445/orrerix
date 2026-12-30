@@ -47,8 +47,7 @@ test("a versioned id gets a row only where the vendor documents that version", (
 });
 
 test("an account-resolved alias has no model to look a window up for", () => {
-  // `best` and `default` resolve per account (the same reason `contextModelState`
-  // refuses them `[1m]`), so there is no single model whose window this could be.
+  // `best` and `default` resolve per account (so no `[1m]` suffix applies to them), so there is no single model whose window this could be.
   assert.equal(contextWindowFor("claude", "best"), null);
   assert.equal(contextWindowFor("claude", "default"), null);
 });

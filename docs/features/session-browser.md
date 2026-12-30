@@ -28,46 +28,12 @@ the Sessions tab; the *agents* button opens the other one. Switching between the
 does not resize your panes — only opening and closing the panel does, exactly as
 it always has.
 
-A **Mine ⇄ Orchestration** control at the top picks which world you are looking
-at, and orrerix remembers your choice:
-
-- **Mine** — the sessions you started yourself: every pane you launched by hand,
-  and nothing an orchestration minted.
-- **Orchestration** — everything an orchestration group minted, with the
-  **Orchestrations** list above it (the primary route back into a recorded
-  group, described below).
-
-The split is on whether orrerix recorded an orchestration identity for the
-session, not on a list of role names — so a workflow that invents a new role
-puts its sessions in **Orchestration**, where they belong, rather than quietly
-mixing them in with your own.
-
-### Orchestrations
-
-Shown in **Orchestration** mode, above the session list. Every orchestration
-group orrerix has a record of, on every agent CLI, newest
-activity first with running groups at the top. **Resume** brings the whole group
-back — same group id, state, task board and audit history, with fresh MCP
-identity wired into the resumed orchestrator conversation.
-
-This list is built from orrerix's own record of each group (`group.json` plus the
-orchestrator row of `agents.json`), not from any CLI's session store. That is why
-it is the reliable restart route: an OpenCode group's orchestrator session is
-never in the session list below (see below), and Copilot's is there only once
-orrerix has learned its session id.
-
-A row without a **Resume** button says why it has none:
-
-| What the row says | What happened | What to do |
-| --- | --- | --- |
-| *Running now* | The group has live agents in this window | Click **Focus** on the row — it brings that group's orchestrator pane back into view, out of the dock or out from behind a fullscreen pane, in whichever project tab holds it |
-| *Session not yet identified* | Copilot, OpenCode and Codex mint their session ids after boot, and orrerix has not learned this one yet (or its watcher timed out). Claude Code and pi never show this row — orrerix assigns their ids before the pane starts | Wait for it. If the watcher timed out there is nothing to resume by hand — start a fresh orchestrator, which reattaches to this group's existing board and roster |
-| *Recorded session is no longer in the … store* | The CLI's own history no longer holds that conversation | Start a fresh orchestrator — it reattaches to this group's existing board and roster |
-| *This group's record could not be read* | The group's `group.json` is missing or damaged | Repair or remove that file; until then orrerix cannot tell which CLI ran the group |
+The list shows every session orrerix found, including the ones an earlier
+Orrerix version's orchestration minted.
 
 ### Sessions
 
-Below that, the individual agent sessions orrerix found on this machine:
+The individual agent sessions orrerix found on this machine:
 
 - **Claude Code** — `~/.claude/projects/*/*.jsonl` (titled by the first real
   prompt, resumed with `claude --resume <id>`).
@@ -115,28 +81,11 @@ something in Codex takes it out of this list too, which is what archiving it
 was for. `codex unarchive <id>` brings it back.
 
 Only *your own* opencode and pi sessions are listed — the ones a solo pane or
-your own terminal created. Sessions belonging to an orchestration group live in
-that group's own store and are reopened by restoring the group from the
-**Orchestrations** list above, not as standalone panes: a bare
-`opencode --session <id>` or `pi --session <id>` pane would come back with no
-MCP tools and no task board.
-
-Codex is listed differently, and it is worth saying why: it keeps every session
-in *one* store, so a group's Codex sessions sit in the same place as your own
-and **do** appear here. Resuming one from this list gives you the conversation
-and nothing else — no MCP tools, no task board, no roster — so if the session
-belonged to a group, restore the group from **Orchestrations** instead. The row
-is a way back into the transcript, not a way back into the group.
+your own terminal created. A session an earlier version's orchestration minted
+is not reopened from here.
 
 Clicking a session opens a new pane in the session's original working directory
 and resumes it there. The pane is auto-named from the session.
-
-Clicking a **running** group's orchestrator session does not try to resume it —
-there is nothing to resume, the conversation is open. It reveals that pane
-instead, exactly as the **Focus** button above does. If the group is running
-somewhere other than this window, the row says so rather than failing with the
-backend's refusal. Worker and reviewer rows are unaffected: a running group
-still rejoins them.
 
 #### The name you gave the pane, and your notes
 
@@ -158,36 +107,6 @@ cannot read its notes file the button shows no number rather than a zero, and
 says so when you hover it — a zero there would claim a session has no notes
 when orrerix simply does not know.
 
-**Orchestration sessions** in this list are marked with `ORCH` / `W` / `REV`
-chips. Clicking a dead group's orchestrator session restores the *whole*
-orchestration, exactly as the **Orchestrations** list does; worker/reviewer
-sessions rejoin their group once it is running. Which route a click takes is
-decided by the recorded membership the chip reflects, never by which CLI wrote
-the session. See
-[Restart after orrerix closes](../orchestration.html#persistence--restart).
-
-#### Delegate sessions are hidden by default
-
-A group mints a session per delegate and a fresh one on every rejoin, so a
-machine that has run a few fleets accumulates hundreds of worker and reviewer
-rows against the handful you would ever click. In **Orchestration** mode the
-list therefore shows only **orchestrator** sessions by default; everything else
-sits behind a **Show N hidden agent sessions** button under the list, which
-toggles them all back on.
-
-The two controls answer different questions and compose rather than replace each
-other: the mode picks *whose* sessions, and this button then decides *how much*
-of an orchestration you see. In **Mine** there are no delegates to hide, so the
-button is not shown at all.
-
-Nothing is filtered out of the *scan* — every session is still found, still
-badged, and one click away. Restoring a group still brings its workers and
-reviewers back: the orchestrator respawns them from the group's own roster,
-which is why their individual rows are not a route you need.
-
-The button counts what your current search left hidden, so it changes as you
-type. It disappears entirely when nothing is hidden.
-
 ## Fork a session
 
 Right-click an agent pane's header and choose **Fork session…** to open a new
@@ -205,7 +124,7 @@ session list shows for that session from then on.
 The new pane opens beside the one you forked, in the same folder, running the
 same CLI with the same model and the same permissions you launched with. It
 gets its own session and its own identity for
-[connecting panes](../orchestration.html) — so anything you do in it is
+[connecting panes](../features/orrerix-tools.html) — so anything you do in it is
 invisible to the pane you forked.
 
 The fork is the CLI's own: orrerix asks the CLI to fork the session rather
@@ -238,19 +157,6 @@ If the pane restarted between opening the menu and clicking **Fork session…**,
 orrerix refuses and asks you to open the menu again, rather than forking the
 conversation the pane was having before.
 
-**Orchestration panes fork too.** On a worker, reviewer or planner the fork is
-a new agent of the same kind in its group — same persona, CLI and model — with
-its own worktree cut from the original's branch; it counts against the group's
-agent limit and reports to the orchestrator like any other. A pane a review or
-plan drive is using can't be forked while the drive runs. A **copilot** worker,
-reviewer or planner can't be forked: its fork would have to open in a new
-worktree, and copilot's documentation does not say whether a resumed session
-stays in that worktree or goes back to the original's. The item is greyed out
-with that reason. On a **lead** pane, the fork is a standalone pane for you
-(never a second lead), copilot included, and the lead can ask for the same thing
-itself. An orchestrator or manager pane has no Fork item.
-See [Orchestration](../orchestration.html#forking-an-agents-session).
-
 **There is no rejoin.** Nothing merges two conversations back together — no
 agent CLI offers it — so when a side quest is worth keeping, you copy what you
 want back into the original pane yourself.
@@ -277,14 +183,13 @@ show you the family tree:
   the parent resumed.
 
 This works for every CLI that can fork — Claude Code, codex, pi and opencode —
-and for orchestration forks as well as your own, and it survives closing the
+and it survives closing the
 fork's pane: the closed fork's row still sits under its parent.
 
 A fork whose parent orrerix no longer has any record of (its transcript
 deleted, say) still says so — `fork of session 1a2b3c4d — no longer on
 record` — and sits at the top of the list rather than pretending to be a
-conversation of its own. An orchestration fork's crumb appears once the session
-list has refreshed (opening the **Sessions** tab does it).
+conversation of its own.
 
 ## Open in editor
 

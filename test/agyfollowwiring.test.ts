@@ -30,7 +30,7 @@ test("the exit read runs before the keep-or-close branch, so a clean exit is rea
   const body = bodyOf(MAIN, "function closeOrKeep(");
   const read = body.indexOf("readAgyRecordAtExit(pane)");
   assert.ok(read >= 0, "closeOrKeep reads the record at exit");
-  assert.ok(read < body.indexOf("isDoaRevival("), "the read comes before the keep-or-close branch");
+  assert.ok(read < body.indexOf("if (keep)"), "the read comes before the keep-or-close branch");
 });
 
 test("the exit read is not in notifyExited alone, which a clean exit never reaches (#3927)", () => {

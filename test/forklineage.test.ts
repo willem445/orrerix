@@ -27,16 +27,15 @@ test("a fork of a fork walks back to the root, root-ward, every node once", () =
   assert.deepEqual(lineageOf(idx, "a"), { chain: ["a"], end: { kind: "root" } });
 });
 
-test("the chain is walked across all three records, not read from any one", () => {
-  // c's pointer is on the live pane, b's on the roster, a's… nowhere: a is the
-  // root. No one record holds the chain.
+test("the chain is walked across both records, not read from any one", () => {
+  // c's pointer is on the live pane, x's in the sessions log, b's… nowhere: b is
+  // the root. No one record holds the chain.
   const pointers = gatherForkPointers({
     panes: [{ sessionId: "c", forkOf: "b" }],
-    roster: [{ session_id: "b", forked_from: "a" }],
     log: [["x", { fork_of: "c" }]],
   });
-  const idx = buildForkIndex(pointers, ["a", "b", "c", "x"]);
-  assert.deepEqual(lineageOf(idx, "x").chain, ["x", "c", "b", "a"]);
+  const idx = buildForkIndex(pointers, ["b", "c", "x"]);
+  assert.deepEqual(lineageOf(idx, "x").chain, ["x", "c", "b"]);
 });
 
 test("a missing parent: the chain stops at the last known node and says which id it could not follow", () => {
@@ -72,8 +71,8 @@ test("disagreeing records: the live pane wins, the loser is kept as a conflict r
   const idx = buildForkIndex([ptr("c", "log-parent", "log"), ptr("c", "pane-parent", "pane")], []);
   assert.equal(idx.parentOf.get("c"), "pane-parent");
   assert.deepEqual(idx.conflicts, [{ child: "c", kept: "pane-parent", ignored: "log-parent", source: "log" }]);
-  // Agreeing copies (the normal case — one value written three times) are not a conflict.
-  const same = buildForkIndex([ptr("c", "p", "pane"), ptr("c", "p", "roster"), ptr("c", "p", "log")], []);
+  // Agreeing copies (the normal case — one value written twice) are not a conflict.
+  const same = buildForkIndex([ptr("c", "p", "pane"), ptr("c", "p", "log")], []);
   assert.deepEqual(same.conflicts, []);
 });
 
@@ -146,13 +145,11 @@ test("every listed id appears exactly once when everything is expanded", () => {
 });
 
 test("a CLOSED Solo fork still resolves its parent in the browser tree, from the sessions log alone", () => {
-  // The fork's pane is gone, so tabs.json has no forkOf for it and no roster
-  // knows it (a Solo pane is not a delegate). Only sessionlog.json's fork_of
-  // remains — and the browser rows (the CLI store scan) list both sessions.
+  // The fork's pane is gone, so tabs.json has no forkOf for it. Only
+  // sessionlog.json's fork_of remains — and the browser rows (the CLI store scan) list both sessions.
   const browserRows = ["fork", "parent"];
   const pointers = gatherForkPointers({
     panes: [{ sessionId: "parent", forkOf: null }],
-    roster: [],
     log: [
       ["fork", { fork_of: "parent" }],
       ["parent", {}],
@@ -177,7 +174,6 @@ test("gatherForkPointers ignores records that are not forks, and a pane with no 
         { sessionId: null, forkOf: "p" },
         { sessionId: "s", forkOf: null },
       ],
-      roster: [{ session_id: "r" }, { session_id: "r2", forked_from: null }],
       log: [["l", {}], ["l2", { fork_of: "" }]],
     }),
     []
@@ -186,16 +182,15 @@ test("gatherForkPointers ignores records that are not forks, and a pane with no 
 
 // ---------- names ----------
 
-test("a session's display name: pane, then log, then roster, then title, then the short id", () => {
+test("a session's display name: pane, then log, then title, then the short id", () => {
   const full = {
     paneName: () => "pane",
     loggedName: () => "log",
-    agentName: () => "agent",
     title: () => "title",
   };
   assert.equal(sessionDisplayName("0123456789", full), "pane");
   assert.equal(sessionDisplayName("0123456789", { ...full, paneName: () => "  " }), "log");
-  assert.equal(sessionDisplayName("0123456789", { ...full, paneName: undefined, loggedName: () => undefined }), "agent");
+  assert.equal(sessionDisplayName("0123456789", { ...full, paneName: undefined, loggedName: () => undefined }), "title");
   assert.equal(sessionDisplayName("0123456789", { title: () => "title" }), "title");
   assert.equal(sessionDisplayName("0123456789", {}), "session 01234567");
 });

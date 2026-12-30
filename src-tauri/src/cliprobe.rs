@@ -29,8 +29,8 @@ const HELP_TIMEOUT: Duration = Duration::from_secs(8);
 /// DATA, the `ENUMERATORS` pattern, so a second CLI needing its version read
 /// is a row here rather than a branch in `probe_with`. A CLI is listed only
 /// where loomux decides something from the version: claude, whose per-pane
-/// `--settings` file may carry a hook event only if the CLI knows it
-/// (`claude_supports_postcompact`). Every other CLI keeps its one or two runs.
+/// `--settings` file may carry a hook event only if the CLI knows it.
+/// Every other CLI keeps its one or two runs.
 const VERSION_PROBES: &[&str] = &["claude"];
 
 /// The version a `--version` run printed: the first whitespace-separated token

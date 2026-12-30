@@ -1,36 +1,22 @@
-//! Launching an agent pane: the `gh` shims and the per-pane environment
-//! (#83), the MCP config, the Gemini policy and the Claude `--settings` file
-//! with its compaction and statusline hooks, and the agent's command line and
-//! argv (`build_agent_command`, `build_agent_argv`), as an `impl OrchRegistry`
+//! The launch files of an agent pane: the per-agent MCP config
+//! (`write_mcp_config`) and the Gemini policy file, as an `impl OrchRegistry`
 //! block (#3498). The designs are `docs/design/orchestration.md` and
-//! `docs/design/shim-path-integrity.md`.
+//! `docs/design/harness-adapters.md`.
 
 use super::*;
 
 impl OrchRegistry {
-    // ---------- enforced merge gate (#83): gh shim + per-pane env ----------
+    // ---------- per-agent MCP config ----------
 
     /// Write the per-agent MCP config the agent CLI connects with, and return
     /// it together with the pane environment that CLI needs to read it (see
     /// [`AgentCliConfig`]). Claude and Copilot share the same core schema;
     /// Copilot additionally expects a `tools` allowlist inside the server entry.
     ///
-    /// `unattended` and `persona` are opencode's (#722): its single document
-    /// carries the permission posture (which differs for an attended pane) and
-    /// the block's agent entry (which `persona_inject` must have produced
-    /// first — hence the call order at both spawn sites). Both are ignored by
-    /// every other adapter.
-    ///
-    /// rev-4 review (N2): this file used to ALSO carry the #417 hook config
-    /// (folded into a top-level `hooks` key, passed a second time via
-    /// `--settings`) — one generated file, two flags. That only stays safe
-    /// while `--mcp-config`'s reader and `--settings`'s reader each happen to
-    /// ignore the other's top-level keys, which is a schema assumption
-    /// neither this file nor Claude Code's own docs pin down; a future
-    /// Claude Code release tightening either reader's validation would be a
-    /// silent breakage with no test able to catch it locally. Split instead
-    /// (see `write_hook_settings_file`): two small generated files, one per
-    /// flag, at the cost of one extra `fs::write` per Claude spawn.
+    /// `unattended` is read by opencode (#722) and codex: opencode's single
+    /// document carries the permission posture (which differs for an attended
+    /// pane), and codex's profile carries its approval policy. Every other
+    /// adapter ignores it.
     pub(in crate::orchestration) fn write_mcp_config(
         &self,
         group: &GroupId,
@@ -46,20 +32,13 @@ impl OrchRegistry {
         workdir: &Path,
         containment: Containment,
         unattended: bool,
-        // #2515 C1: read by the codex branch alone. codex has no effort FLAG —
-        // `model_reasoning_effort` is a key in the profile file this function
-        // writes — so a knob that is argv-borne on claude and pi is
-        // config-borne here, and the two builders emit nothing for it. Passed
-        // as the whole `ModelKnobs` rather than a bare `&str` so this parameter
-        // means the same thing as the builders' does; `context` is unread,
-        // because codex has no context-variant key (`CliCaps` says so).
     ) -> Result<AgentCliConfig, String> {
         let port = self.port();
         if port == 0 {
             return Err("loomux MCP server is not running".into());
         }
-        // #925: the agent id becomes three file names below this point
-        // (`{id}.json`, `{id}-gemini-policy.toml`, `{id}-hooks.json`). Parse
+        // #925: the agent id becomes file names below this point
+        // (`{id}.json`, `{id}-gemini-policy.toml`). Parse
         // once, here, and thread the proof — the same parse-at-the-boundary
         // shape `command_group` gives a group id.
         let agent_seg = PathSegment::parse(agent_id)
@@ -102,15 +81,15 @@ impl OrchRegistry {
         // branch, and `AgentCliConfig.path` documents itself as "the generated
         // file", which this is.
         //
-        // It carries far more than MCP: trust, approval posture, sandbox mode,
-        // network access, the effort knob and the role contract all ride it.
+        // It carries far more than MCP: trust, approval posture, sandbox mode
+        // and network access all ride it.
         // That is why the function's name undersells this branch, and why
         // `write_codex_profile` is where the argument for each key lives.
         if cli == "codex" {
             // #3456: the git metadata a commit writes, which a linked worktree
             // keeps OUTSIDE the pane's directory. A layout this does not
             // recognise grants nothing and says why in the audit log — the
-            // pane still spawns (it can still edit and `report`), but its first
+            // pane still spawns (it can still edit and call its tools), but its first
             // `git commit` would otherwise fail with no visible cause.
             let git_access = match codex_worktree_git_access(workdir) {
                 Ok(access) => access,
@@ -119,7 +98,7 @@ impl OrchRegistry {
                         group,
                         brand::AUDIT_ACTOR,
                         "codex-worktree-gitdir-unrecognised",
-                        // Capped like `codex_gh_token_env`'s reason: the
+                        // Capped, because the
                         // text can quote `commondir`, which the pane can
                         // write (#3456 review N1).
                         json!({
@@ -133,10 +112,9 @@ impl OrchRegistry {
             let (path, _name) = self.write_codex_profile(
                 group,
                 &agent_seg,
-                // A GROUP pane, so the token rides the pane environment and
-                // the file names the variable — plan D2. `solo_prepare` is the
-                // caller that cannot do this, and it passes `Literal`; see
-                // `CodexMcpAuth`.
+                // The token rides the pane environment and the file names the
+                // variable — plan D2. `solo_prepare` is the caller that cannot
+                // do this, and it passes `Literal`; see `CodexMcpAuth`.
                 CodexMcpAuth::EnvVar(CODEX_TOKEN_ENV),
                 workdir,
                 unattended,
@@ -165,7 +143,7 @@ impl OrchRegistry {
             // write that would fail for the same cause, instead of surfacing
             // several turns later as a session pi could not persist. The
             // resume lookup is separately tolerant of the directory being
-            // absent (`pi_session_cwd_in_dir` answers "not found"), so nothing
+            // absent (the pi resume lookup answers "not found"), so nothing
             // downstream depends on this having run.
             fs::create_dir_all(self.pi_sessions_dir(group)).map_err(|e| e.to_string())?;
             // Measure-and-warn, once per spawn, and NEVER a refusal — see
@@ -213,8 +191,8 @@ impl OrchRegistry {
     ///
     /// Failing to write this is an ERROR, not a fail-open: every other
     /// generated-file failure in this module is best-effort because the cost is
-    /// a missed hook or a stale breadcrumb, and the cost here is an
-    /// uncontained reviewer. `write_mcp_config`'s `?` sends it to the spawn's
+    /// a stale breadcrumb or audit copy, and the cost here is an
+    /// uncontained agent. `write_mcp_config`'s `?` sends it to the spawn's
     /// own error path.
     fn write_gemini_policy(
         &self,

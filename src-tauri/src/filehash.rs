@@ -11,8 +11,8 @@
 //! Tauri runs a synchronous command on the **main (webview) thread**. Hashing reads
 //! the file — every byte of it — so a sync `fm_hash(rel)` would freeze the entire
 //! window on the first multi-megabyte row, and a directory of them would freeze it
-//! for as long as the whole directory took. That is the same trap `ft_search` fell
-//! into in #207, and this takes the same way out: `fm_hash_start` spawns a worker
+//! for as long as the whole directory took. That is the same trap a synchronous search
+//! command falls into (#207), and this takes the same way out: `fm_hash_start` spawns a worker
 //! thread, streams results back as `fm-hash` events tagged with the caller's id, and
 //! polls a per-id cancel flag between files **and between chunks**, so navigating away
 //! from a directory mid-hash stops the work rather than letting it grind on for a view

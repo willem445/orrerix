@@ -1,15 +1,10 @@
-//! The background loops started at launch: the idle reaper, watchdog, gh
-//! poller, idle tick, compact nudge, workflow-gate reload, disk monitor,
-//! max-notice flusher, view publisher and attention.
+//! The background loops started at launch: the tab strip's view publisher and
+//! the attention scan with its stranded-prompt janitor.
 //! Design note: `docs/design/orchestration.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `OrchRegistry`,
-//! `crate::obs`. IO: threads/sleep. Sibling files it calls: `guardrails.rs`.
 
 use super::*;
 /// How often the attention scan recomputes which panes need the human
-/// (idle-with-prompt detection; report/gate signals are event-driven and
+/// (idle-with-prompt detection; question/gate signals are event-driven and
 /// picked up on the next tick).
 const ATTENTION_INTERVAL: Duration = Duration::from_secs(3);
 /// How many attention ticks apart the stuck-prompt badge janitor runs (#825
@@ -30,10 +25,10 @@ const ATTENTION_INTERVAL: Duration = Duration::from_secs(3);
 const STRANDED_JANITOR_EVERY_N_TICKS: u64 = 10;
 
 /// Background loop for the polled-view publisher (#1608, plan #1600 §3 Phase
-/// 1): every [`views::VIEW_PUBLISH_INTERVAL`] it recomputes the group-view and
-/// tab-strip payloads for every group the registry knows and publishes them as
-/// one immutable snapshot, so the two polled commands can be served by pointer
-/// clone instead of by acquiring registry mutexes on every tick.
+/// 1): every [`views::VIEW_PUBLISH_INTERVAL`] it recomputes the tab-strip
+/// payload for every group the registry knows and publishes it as one
+/// immutable snapshot, so the polled command can be served by pointer clone
+/// instead of by acquiring registry mutexes on every tick.
 ///
 /// **This is the thread that pays the wait.** If a registry lock is held
 /// pathologically long, exactly one thread parks here — not one per poller per
@@ -42,12 +37,11 @@ const STRANDED_JANITOR_EVERY_N_TICKS: u64 = 10;
 /// growing `age_ms`, and the frontend badges it stale past
 /// [`views::VIEW_STALE_AFTER_MS`]. Started once at app setup.
 ///
-/// **The pass is supervised** (#1702, `obs::TickSupervisor`). It was not, and
-/// `docs/design/polled-views.md` disclosed that: a panic inside one group's
-/// `compute_group` ended this thread permanently and froze the snapshot for
-/// BOTH polled surfaces at once, with only the stale badge between a dead
-/// publisher and a plausible-looking frozen UI. A panic now costs one pass and
-/// a `tick-panicked` breadcrumb; the badge still covers the interval, which is
+/// **The pass is supervised** (#1702, `obs::TickSupervisor`). A panic inside
+/// one group's compute would otherwise end this thread permanently and freeze
+/// the snapshot, with only the stale badge between a dead publisher and a
+/// plausible-looking frozen UI. A panic now costs one pass and a
+/// `tick-panicked` breadcrumb; the badge still covers the interval, which is
 /// what makes the degrade the same one the rest of that design already has.
 pub fn start_view_publisher(reg: Arc<OrchRegistry>) {
     std::thread::spawn(move || {
@@ -60,8 +54,8 @@ pub fn start_view_publisher(reg: Arc<OrchRegistry>) {
 }
 
 /// Background loop for attention routing (#6): every `ATTENTION_INTERVAL` it
-/// recomputes which panes need the human (idle-with-prompt, worker reports,
-/// human merge gates), pushes the set to the frontend for pane badges, and
+/// recomputes which panes need the human (idle-with-prompt, stranded prompts,
+/// pending questions, human gates), pushes the set to the frontend for pane badges, and
 /// toasts newly-attention panes in notification-enabled groups. Started once at
 /// app setup.
 /// (#825 M2) Every `STRANDED_JANITOR_EVERY_N_TICKS`th pass also runs the
@@ -147,8 +141,8 @@ pub fn start_view_publisher(reg: Arc<OrchRegistry>) {
 /// independent bodies, and they are supervised separately rather than as one
 /// pass: a panic in the janitor is not a reason to stop emitting attention
 /// badges, and `obs::TickSupervisor`'s consecutive-panic latch would otherwise
-/// take all three down for one broken one. `spawn_tick_loop` cannot express
-/// that, which is why this loop is still written out.
+/// take all three down for one broken one. A single supervised tick loop cannot express
+/// that, which is why this loop is written out.
 pub fn start_attention(reg: Arc<OrchRegistry>) {
     std::thread::spawn(move || {
         let mut tick: u64 = 0;

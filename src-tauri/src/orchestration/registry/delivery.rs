@@ -1,5 +1,5 @@
-//! Prompt delivery: the registry's delivery path (`deliver_prompt` /
-//! `deliver_to_orchestrator` and their `_as` forms), the per-delivery body
+//! Prompt delivery: the registry's delivery path (`deliver_prompt` and its
+//! `_as` form), the per-delivery body
 //! (`deliver_now`) and its late-confirmation monitor, the pane queues'
 //! read side (`queue_*`), and the stranded-prompt janitor and re-admission
 //! passes, as an `impl OrchRegistry` block (#3498). The queue's design is
@@ -8,8 +8,8 @@
 
 use super::*;
 
-/// #112 round 2 (restructured round 3 per rev-20 B1 — see `late_monitor_tick`
-/// for the precedence this now runs on): the extended, out-of-window monitor
+/// #112 round 2 (see `late_monitor_tick`
+/// for the precedence this runs on): the extended, out-of-window monitor
 /// for a delivery that finished its normal confirm/retry window still
 /// `Pending` or `Failed` via `ConfirmSource::BoxVeto` (Tier 1's veto isn't
 /// infallible — the design note's rejection-guard residual). Spawned as its
@@ -20,7 +20,7 @@ use super::*;
 /// episode needed 38+ minutes), and holding the delivery mutex that long
 /// would block every SUBSEQUENT delivery to the same pane.
 ///
-/// **Round 3 fix (rev-20 B1): supersession.** If a NEWER delivery to this
+/// **Supersession.** If a NEWER delivery to this
 /// same pty has recorded its own `DeliveryOutcome` since this monitor
 /// started (compared by `submit_sent_ms`, the one field every delivery's
 /// outcome carries and no two deliveries share), this monitor is stale —
@@ -46,7 +46,6 @@ fn run_late_confirmation_monitor(
     pasted_text: String,
     delivery_from: String,
     submit_sent_ms: u64,
-    target_is_orchestrator: bool,
     already_failed: bool,
     last_delivery: Arc<TrackedMutex<HashMap<u32, DeliveryOutcome>>>,
     reg: Option<Arc<OrchRegistry>>,
@@ -90,7 +89,7 @@ fn run_late_confirmation_monitor(
     // `NotHolding` badge (raised precisely because the text was already gone)
     // is never immediately un-raised by the same reading that raised it.
     let mut paste_seen_in_box = false;
-    // #559 (rev-13 N2): computed ONCE for this monitor, not per tick and not
+    // #559: computed ONCE for this monitor, not per tick and not
     // per arm. `pasted_text` is fixed for the monitor's whole life, so the
     // derived scan size is a constant of this delivery — and `Tier1Scan::for_
     // paste` normalizes the paste to measure it, which for a coalesced flush
@@ -243,7 +242,7 @@ fn run_late_confirmation_monitor(
                         // the three a pane reading answers), so the sole way
                         // this arm was skipped then and now is the transition
                         // clear.
-                        // rev-47 NB1: the badge says "loomux is re-sending
+                        // The badge says "loomux is re-sending
                         // it", but an admitted marker is not a fired one —
                         // `flush_stranded_text` re-decides at press time and
                         // can decline indefinitely (e.g. the human starts
@@ -320,7 +319,7 @@ fn run_late_confirmation_monitor(
                     "delivery_id": submit_sent_ms,
                 }));
                 if let Some(r) = &reg {
-                    // #539 (rev-13 finding A): withdraw this delivery from the
+                    // #539: withdraw this delivery from the
                     // coalescing bucket BEFORE anything else. Its alarm may
                     // still be waiting out a 15s window that this very tick
                     // has just proven wrong, and a notice naming an id we
@@ -330,13 +329,12 @@ fn run_late_confirmation_monitor(
                     // buffered there is nothing to correct, because it never
                     // went out. See `retract_unconfirmed_delivery`.
                     let withdrawn = r.retract_unconfirmed_delivery(&group, &agent, submit_sent_ms);
-                    // The correction notice is for an alarm the orchestrator
-                    // has ALREADY read. A withdrawn one never reached it, so
+                    // The correction notice is for an alarm already
+                    // announced. A withdrawn one never went out, so
                     // sending "stand down, the earlier alarm was wrong" would
-                    // refer to a message that does not exist — one more turn
-                    // spent, about nothing.
+                    // refer to a message that does not exist.
                     if correction && !withdrawn {
-                        r.notify_delivery_confirmed_late(&group, &agent, target_is_orchestrator);
+                        r.notify_delivery_confirmed_late(&group, &agent);
                     }
                     // #496 PR-C: the prompt landed after all — whatever
                     // badge the failure raised is stale, drop it.
@@ -347,9 +345,8 @@ fn run_late_confirmation_monitor(
             MonitorAction::DeclareFailed => {
                 failed = true;
                 // #496 PR-C: ACT on the failure instead of only announcing
-                // it — the announcement is suppressed entirely for an
-                // orchestrator target, which is exactly the case that
-                // wedged. Tier 1's own two signals decide whether a
+                // it — an announcement alone leaves a wedged pane wedged.
+                // Tier 1's own two signals decide whether a
                 // re-submit is safe: is our text still identifiably in the
                 // box (`box_holds_paste`), and has the box stayed ours
                 // since we pressed Enter (`tier1_trusted`)?
@@ -395,9 +392,9 @@ fn run_late_confirmation_monitor(
                 // #522: a pane that is simply DONE — our text consumed, no
                 // human characters outstanding, and (by `late_monitor_tick`'s
                 // own precondition for reaching this arm) the CLI at rest —
-                // is not a strand. Record it and stop, rather than telling the
-                // orchestrator to `get_output` and re-send a prompt that is
-                // not stuck. See `unconfirmed_disposition`.
+                // is not a strand. Record it and stop, rather than raising an
+                // alarm for a prompt that is not stuck. See
+                // `unconfirmed_disposition`.
                 //
                 // #559: reachable ONLY on an informative `NotHolding`. An
                 // `Unverifiable` reading takes the notice/self-heal/escalation
@@ -506,7 +503,7 @@ fn run_late_confirmation_monitor(
                     "delivery_id": submit_sent_ms,
                 }));
                 if let Some(r) = &reg {
-                    r.notify_unconfirmed_delivery(&group, &agent, target_is_orchestrator, false, eaten, submit_sent_ms);
+                    r.notify_unconfirmed_delivery(&group, &agent, false, eaten, submit_sent_ms);
                 }
                 // #518: bounded (see `human_input_block`). Once this releases,
                 // precedence carries the decision straight into the EXISTING
@@ -664,12 +661,10 @@ pub(in crate::orchestration) fn deliver_now(
     pty_id: u32,
     text: String,
     delivery_from: String,
-    confirm_autopilot: bool,
     wait_ready: bool,
     cli: String,
     lock: Arc<TrackedMutex<()>>,
     last_delivery: Arc<TrackedMutex<HashMap<u32, DeliveryOutcome>>>,
-    target_is_orchestrator: bool,
     reg: Option<Arc<OrchRegistry>>,
     // #517: `Some(brief)` when this is a FRESH spawn's kickoff — the brief
     // itself, so the late-confirmation monitor can re-deliver it if it turns
@@ -708,7 +703,7 @@ pub(in crate::orchestration) fn deliver_now(
     //
     // Each pair is admitted on its OWN merits — both #903 B1 terms run per
     // contribution — so a re-grounding notice riding in a batch is refused by
-    // its kind and a `resume_kickoff_notice` by its marker-led first line, no
+    // its kind and any other notice by its marker-led first line, no
     // matter what it is flushed alongside.
     record_contributions: Vec<(String, Delivery)>,
 ) -> DeliverOutcome {
@@ -808,36 +803,9 @@ pub(in crate::orchestration) fn deliver_now(
     // common no-op case where the box was already clear.
     let emit_held = |reason: HeldReason| {
         let _ = app.emit("orch-delivery-held", delivery_held_event(&agent, &group, pty_id, reason));
-        // #946 Q4 / #1091 slice H — the latched-attention belt. A blocking
-        // dialog held on the ORCHESTRATOR's own pane (never a delegate's —
-        // that stays a passive badge, since a human answering a delegate's
-        // dialog in person never stalls anyone else) strands every delegate
-        // report queued behind it: the `--disallowedTools` deny closes this
-        // for Claude, but a CLI with no tool-level deny can still land here.
-        // The `orch-delivery-held` event above only ever reaches a frontend that is
-        // subscribed and rendering AT THIS INSTANT; mirroring it into
-        // `attn_question_held` instead gives a client a state it can read at
-        // any later point too, the same way every other attention reason is
-        // polled rather than event-only. `reg` is `None` for a delivery with
-        // no registry behind it (see this function's doc) — no belt without
-        // one, same as every other `reg`-gated behavior here.
-        if target_is_orchestrator && reason == HeldReason::InteractiveQuestion {
-            if let Some(r) = &reg {
-                r.latch_question_held(&agent);
-            }
-        }
     };
     let emit_held_cleared = || {
         let _ = app.emit("orch-delivery-held-cleared", delivery_held_cleared_event(pty_id));
-        // Unconditional removal is safe, not merely convenient:
-        // `attn_question_held`'s doc explains why every hold this function
-        // enters is sequential within one locked delivery attempt, so
-        // clearing an id the latch was never holding for (a Typing/
-        // BoxOccupied hold's own clear) is a no-op, never a race with a
-        // DIFFERENT hold's latch.
-        if let Some(r) = &reg {
-            r.unlatch_question_held(&agent);
-        }
     };
 
     let start = std::time::Instant::now();
@@ -924,7 +892,7 @@ pub(in crate::orchestration) fn deliver_now(
     // hold a person's line, which must never be blind-submitted — the
     // pre-paste hold above already waited for them to go quiet).
     //
-    // #420 rev-15 B1: this Enter used to fire unconditionally — the
+    // #420: this Enter must not fire unconditionally — it is the
     // FIRST write this thread makes, before the interactive-question
     // checkpoint below ever runs. A question already on screen (from
     // BEFORE this delivery even started) would eat that Enter and
@@ -1143,8 +1111,8 @@ pub(in crate::orchestration) fn deliver_now(
         return DeliverOutcome::AbortedPrePaste(prepaste_admission.enqueue_reason());
     }
 
-    // #445 rev-35 B1 USED to re-check the queue right here, immediately
-    // before committing to paste — necessary back when a FRESH delivery
+    // The queue is NOT re-checked here, immediately
+    // before committing to paste. A recheck was necessary back when a FRESH delivery
     // could reach this point never having touched the queue at all (it
     // raced a raw per-pty mutex instead), so an earlier-arriving delivery
     // that timed out its own hold and enqueued WHILE this one was blocked
@@ -1250,7 +1218,7 @@ pub(in crate::orchestration) fn deliver_now(
     let mut last_change = std::time::Instant::now();
     // Whether the pane went quiet before we press Enter. If it never
     // does (busy CLI, hit SUBMIT_MAX_WAIT), the Enter lands mid-stream
-    // and submit confirmation can't be trusted off that stream (rev-32).
+    // and submit confirmation can't be trusted off that stream.
     let mut reached_quiet = false;
     while submit_start.elapsed() < SUBMIT_MAX_WAIT {
         std::thread::sleep(Duration::from_millis(200));
@@ -1272,7 +1240,7 @@ pub(in crate::orchestration) fn deliver_now(
             }
         }
     }
-    // #420 rev-19 B-A: the pre-Enter/retry question checkpoints below
+    // #420: the pre-Enter/retry question checkpoints below
     // no longer need a growth BASELINE at all — they mask our own
     // pasted text out of the tail by CONTENT (`mask_own_paste`), not
     // by comparing byte counts against a snapshot. A snapshot-based
@@ -1306,7 +1274,7 @@ pub(in crate::orchestration) fn deliver_now(
     // have taken long enough for a question to appear since the
     // pre-paste check, and the Enter below would select whichever option
     // is now highlighted rather than merely submitting text. Guarded
-    // against self-echo (rev-15 N1 / rev-19 B-A) via `mask_own_paste` —
+    // against self-echo via `mask_own_paste` —
     // this checkpoint's tail necessarily contains our OWN just-pasted,
     // not-yet-submitted text, so a bare `prompt_wait_detected` match
     // here would otherwise be indistinguishable from a genuine live
@@ -1370,7 +1338,7 @@ pub(in crate::orchestration) fn deliver_now(
                     "to": agent, "stage": "pre-enter", "held_ms": held_ms,
                     "matched": witness_audit(question_seen_preenter.as_ref()),
                 }));
-                // #420 rev-15 B3: unlike the pre-paste abort, the text IS
+                // #420: unlike the pre-paste abort, the text IS
                 // already pasted at this point — only the Enter was
                 // withheld. It's sitting unsubmitted in the box, exactly
                 // the shape the stranded-text flush (#81/#84) exists to
@@ -1403,7 +1371,7 @@ pub(in crate::orchestration) fn deliver_now(
     // (`drain_stranded_submit` → `flush_stranded_text`) now re-reads occupancy
     // too. So the delivery waits for the box to empty and then flushes.
     //
-    // The reading itself lives in `preenter_admission` (rev-12 B1) so this
+    // The reading itself lives in `preenter_admission` so this
     // call site has nothing left to get wrong beyond calling it, and so the
     // gate is drivable by a test without an `AppHandle` — the same extraction
     // `flush_stranded_text`'s doc makes the argument for.
@@ -1493,28 +1461,6 @@ pub(in crate::orchestration) fn deliver_now(
     );
     let _ = ptys.write_bytes(pty_id, submit);
 
-    // Copilot autopilot consent (#101/#179): a fresh --autopilot copilot
-    // opens its "Enable autopilot mode" dialog in response to this FIRST
-    // submit (not at boot). Answer it now — Enter selects the default
-    // "Enable all permissions", which enables autopilot AND lets the brief
-    // we just submitted proceed (verified live: the pending message is not
-    // discarded). Gated to a kickoff (fresh OR resumed, #364) of an
-    // unattended copilot boot; fail-soft, so if the dialog never shows
-    // (already consented, flow changed) delivery just continues to the
-    // retries. Must run before the confirm window so the dialog's Enter
-    // has landed before we judge whether the turn began.
-    //
-    // NOT gated by the interactive-question guard above (#420): this dialog
-    // can only appear AFTER the kickoff Enter this thread already sent
-    // (`submit`, above), while both question-guard checkpoints run BEFORE
-    // that Enter — pre-paste and pre-first-Enter — so they never see it. Kept
-    // exempt on purpose, not by omission: this watcher answering the dialog
-    // IS a deliberate programmatic answer to a pending question, exactly the
-    // shape the general guard exists to hold for everyone else.
-    if confirm_autopilot {
-        confirm_copilot_autopilot_dialog(&ptys, pty_id, &root, &group, &agent, AUTOPILOT_DIALOG_WAIT);
-    }
-
     // Confirm the submit landed (#112 round 2 — three-state redesign,
     // see the design note section of the same name). Tier 1 (box
     // consumption) governs TWO-SIDEDLY — confirmed OR definitively
@@ -1546,7 +1492,7 @@ pub(in crate::orchestration) fn deliver_now(
                 BoxReading::Holds => tier1_reading = Some(true),
                 BoxReading::NotHolding => {
                     tier1_reading = Some(false);
-                    // #112 round 3 (rev-20 B3): a box-clear caused by
+                    // #112 round 3: a box-clear caused by
                     // the HUMAN (they typed/submitted/cancelled their
                     // own line) reads identically to one the CLI
                     // cleared for our delivery. Only promote to a
@@ -1604,7 +1550,7 @@ pub(in crate::orchestration) fn deliver_now(
     // delivery mutex for up to `QUESTION_HOLD_MAX` — this guard
     // protects DELIVERIES, it is not a general question-watcher for a
     // pane that's already done receiving this one.
-    // #112 round 3 (rev-20 B2): whether the retry loop ran to
+    // #112 round 3: whether the retry loop ran to
     // NATURAL exhaustion — every delay slept, never cut short for a
     // question on screen, a human typing, or a failed retry write.
     // Starts true (covers the "never entered the loop at all"
@@ -1647,7 +1593,7 @@ pub(in crate::orchestration) fn deliver_now(
                     BoxReading::Holds => tier1_reading = Some(true),
                     BoxReading::NotHolding => {
                         tier1_reading = Some(false);
-                        // #112 round 3 (rev-20 B3): same trust gate
+                        // #112 round 3: same trust gate
                         // as the main window above.
                         if tier1_trusted(ptys.last_user_input_ms(pty_id).unwrap_or(0), submit_sent_ms) {
                             confirm_source = ConfirmSource::Box;
@@ -1670,7 +1616,7 @@ pub(in crate::orchestration) fn deliver_now(
             // every other checkpoint) before pressing this retry's
             // Enter; if it never clears, stop retrying rather than risk
             // a later retry blind-selecting an option. `pasted_text`
-            // (rev-19 B-A) is the self-echo content mask for every
+            // is the self-echo content mask for every
             // retry — they're all still trying to land the SAME
             // already-pasted text, so masking it out leaves only
             // whatever the CLI itself painted. The human-typing check
@@ -1678,7 +1624,7 @@ pub(in crate::orchestration) fn deliver_now(
             // (potentially minutes-long) question hold, exactly as it
             // did before this PR — a human mid-line means skip now, not
             // spend up to `QUESTION_HOLD_MAX` finding that out; `retry_
-            // gate` (rev-19 N9) only ever sees the question outcome,
+            // gate` only ever sees the question outcome,
             // since this check has already fully handled its own case.
             // #518: the same single derivation as every other consumer. Inside
             // this retry window the bound can never have elapsed (see
@@ -1689,7 +1635,7 @@ pub(in crate::orchestration) fn deliver_now(
             if human_input_block_now(&ptys, pty_id, submit_sent_ms).holds() {
                 append_audit(&root, &group, brand::AUDIT_ACTOR, "submit-retries-skipped",
                     json!({ "to": agent, "reason": "human typing in pane" }));
-                // #112 round 3 (rev-20 B2): a human mid-line means
+                // #112 round 3: a human mid-line means
                 // the box's contents aren't about our delivery
                 // either way — this is NOT natural exhaustion, so a
                 // veto must not fire off this exit.
@@ -1836,7 +1782,7 @@ pub(in crate::orchestration) fn deliver_now(
         // answered from the failures alone (that sample is selected on the
         // outcome). The successes are where the remaining headroom shows.
         "tier1_scan_census": tier1_census.to_json(),
-        // #112 round 3 (rev-20 N3): `null` when Tier 1 never
+        // #112 round 3: `null` when Tier 1 never
         // governed this delivery at all (nothing was ever measured,
         // not "measured and false") — a bare `bool` here would
         // conflate "never watched" with "watched and saw it clear",
@@ -1893,7 +1839,7 @@ pub(in crate::orchestration) fn deliver_now(
                 // #539: this pane's in-window alarm coalesces with any raised
                 // by a still-live monitor for an EARLIER delivery — same
                 // (group, agent, eaten) bucket, which is the point.
-                r.notify_unconfirmed_delivery(&group, &agent, target_is_orchestrator, false, false, submit_sent_ms);
+                r.notify_unconfirmed_delivery(&group, &agent, false, false, submit_sent_ms);
             }
         }
         DeliveryConfirmState::Pending => {}
@@ -1926,7 +1872,7 @@ pub(in crate::orchestration) fn deliver_now(
             run_late_confirmation_monitor(
                 app_for_monitor, root_for_monitor, group_for_monitor, agent_for_monitor,
                 pty_id, hook_marker_path_for_monitor, hook_baseline, pasted_text_for_monitor,
-                delivery_from_for_monitor, submit_sent_ms, target_is_orchestrator,
+                delivery_from_for_monitor, submit_sent_ms,
                 already_failed, last_delivery_for_monitor, reg_for_monitor,
                 recoverable_kickoff, submit_baseline, ready_observed,
             );
@@ -2250,65 +2196,15 @@ impl OrchRegistry {
         let Some(pty_id) = a.pty_id.or(a.pane_id) else {
             return Err("agent has no terminal yet".into());
         };
-        // Pause guardrail (#569, option 2 — the human's call): while a group
-        // is paused loomux still delivers NOTHING to its panes, so agents
-        // finish their turn and idle out exactly as before. What changed is
-        // where the payload goes in the meantime: it is ADMITTED to this
-        // pane's durable queue and flushed, in arrival order, when the human
-        // resumes — rather than destroyed with the caller told `Ok`, which
-        // was the last non-crash path where something a sender was told
-        // succeeded ceased to exist (#445/#523's "queued means safe" model,
-        // with pause as the one hole in it).
+        // Pause (#569): this front door does not look at the pause flag.
+        // Every delivery is ADMITTED to the pane's durable queue, and
+        // `run_queue_drainer` refuses to paste while the group is paused. So a
+        // paused group HOLDS a payload and flushes it, in arrival order, when
+        // the human resumes — it is not destroyed with the caller told `Ok`
+        // (#445/#523's "queued means safe" model).
         //
-        // **No drainer is kicked here, and that is the whole design.** The
-        // unpaused path below hands the `was_first` admission responsibility
-        // for spawning `run_queue_drainer`; a paused group must not have one
-        // running at all, because the point of a pause is that nothing pastes
-        // and nothing spends. `resume_group` picks that obligation up
-        // (`flush_paused_queues`) for every pane holding entries, which is
-        // also what covers a loomux restart in the middle of a pause: the
-        // entries come back through `recover_persisted_queue` and the resume
-        // is what starts draining them.
-        //
-        // `run_queue_drainer` ALSO refuses to paste while paused, and that
-        // second layer is load-bearing rather than belt-and-braces: a pane
-        // rebinding after a restart calls `readmit_recovered`, which kicks a
-        // drainer of its own with no idea the group is paused.
-        //
-        // The `pty_id` resolution moved ABOVE this branch on purpose: a queue
-        // is keyed by pane, so a target with no terminal yet has nowhere to
-        // hold anything, and the honest answer is the same `Err` an unpaused
-        // delivery to that same agent already gets. Pre-#569 it returned `Ok`
-        // — a success for a payload that was simply discarded.
-        //
-        // The `prompt` audit line is the SAME one the unpaused path writes,
-        // in the same position relative to admission — because a pause-held
-        // delivery is an ordinary delivery now. What distinguishes it lives
-        // where it belongs: the `delivery-queued` line's `reason`.
-        // DELIVERY TRIAGE (#3304 S1). The rule tier sits HERE — above the
-        // `prompt` audit line and above every admission — because a deferred
-        // notice must not look like one that was offered to a pane:
-        // `front_door_refusals`'s doc makes `prompt` mean exactly that, and a
-        // row written for a delivery nobody typed would corrupt every
-        // derivation over it, this feature's own wake count first.
-        //
-        // It is below the manager and dead/no-terminal refusals on purpose.
-        // Those are REFUSALS, and a refusal is a fact about the target that
-        // triage has no opinion on; putting triage above them would mean a
-        // notice bound for a dead pane could be "deferred" into a store that
-        // will flush it at a pane that no longer exists.
-        //
-        // With no `triage:` block — every repo that has not opted in — this
-        // resolves to the default before any I/O happens, returns
-        // `Deliver { flush: None }`, and the rest of this function is byte for
-        // byte what it was.
-        //
-        // A flush rides IN FRONT: it is admitted first, and the queue is FIFO,
-        // so the orchestrator reads what it slept through before the thing
-        // that woke it. It goes through `deliver_prompt` rather than being
-        // spliced in here, so it is an ordinary delivery with an ordinary
-        // `prompt` row — a framed summary of N notices IS a wake, and the
-        // audit must be able to say so.
+        // A target with no terminal yet has nowhere to hold anything, so the
+        // `Err` above is the honest answer for a paused group too.
         self.audit(&a.group, from, "prompt", json!({ "to": agent_id, "text": text }));
 
         // #470: `Arrival` regardless of whether this lands alone or behind
@@ -2359,18 +2255,9 @@ impl OrchRegistry {
             return Err("registry not shared".into());
         };
 
-        // A booted group copilot agent is launched with `--autopilot`, so it
-        // opens the "Enable autopilot mode" consent dialog; the worker thread
-        // answers it before pasting the brief. Both kickoff deliveries can show
-        // it — a fresh boot AND (#364) a resume, which does NOT reliably
-        // restore the consent as previously assumed — while mid-session is long
-        // past boot, and only an unattended copilot agent passes --autopilot —
-        // so the confirm (and its fail-soft wait) is gated to exactly those cases.
-        let confirm_autopilot = false;
         let fresh_first = FreshFirstAttempt {
             id: admitted.id,
             wait_ready: delivery.wait_ready(),
-            confirm_autopilot,
             fresh_kickoff: delivery.recovers_lost_kickoff(),
         };
         reg.ensure_drainer(app, a.group.clone(), pty_id, Some(fresh_first));
@@ -2522,16 +2409,4 @@ impl OrchRegistry {
     pub(in crate::orchestration) fn queue_archive_path(&self, group: &GroupId) -> PathBuf {
         self.group_dir(group).join("queue-orphans-archive.jsonl")
     }
-
-    pub fn deliver_to_orchestrator(&self, group: &GroupId, text: &str, from: &str) -> Result<(), String> {
-        let orch = self
-            .agents
-            .lock_safe()
-            .values()
-            .find(|a| a.group == group && a.role == Role::Orchestrator && a.status != AgentStatus::Dead)
-            .map(|a| a.id.clone())
-            .ok_or("no live orchestrator in this group")?;
-        self.deliver_prompt(&orch, text, from, Delivery::MidSession)
-    }
-
 }

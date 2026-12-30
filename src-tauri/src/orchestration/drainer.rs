@@ -1,13 +1,6 @@
 //! A pane queue's drainer thread (`run_queue_drainer`), its guard and first
 //! attempt, and the admit/deliver outcomes it reports.
 //! Design note: `docs/design/delivery-triage.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): `tauri`
-//! (`AppHandle`/`Emitter`), `PtyManager`, `OrchRegistry`, `crate::pty`,
-//! `lock_safe` (`crate::obs`). IO: threads/sleep. Sibling files it calls:
-//! `agentmodel.rs`, `holds.rs`, `noticemask.rs`, `questionhold.rs`,
-//! `strandedpolicy.rs`, `submit.rs`.
 
 use super::*;
 
@@ -41,12 +34,11 @@ pub struct AdmitOutcome {
 /// The part of a delivery target's identity that outlives a loomux restart
 /// (#467) — resolved once at admission by `OrchRegistry::durable_target` and
 /// stamped onto the queued entry, because at recovery time the agent it came
-/// from may not exist. See `queue::QueuedDelivery`'s `to_orchestrator` /
-/// `session_id` fields for why the obvious keys (`pty_id`, `agent_id`) are
-/// both re-minted by a restore and therefore cannot serve.
+/// from may not exist. See `queue::QueuedDelivery`'s `session_id` field for
+/// why the obvious keys (`pty_id`, `agent_id`) are both re-minted by a
+/// restore and therefore cannot serve.
 #[derive(Clone, Debug, Default)]
 pub(in crate::orchestration) struct DurableTarget {
-    pub(in crate::orchestration) is_orchestrator: bool,
     pub(in crate::orchestration) session_id: Option<String>,
 }
 
@@ -75,14 +67,11 @@ pub(in crate::orchestration) enum DeliverOutcome {
     /// NEXT thing to touch this pane's box sees it as stranded) — the caller's
     /// job is to queue a `StrandedSubmit` marker, never the text again.
     ///
-    /// **Carries its reason since #532 (rev-12 NB1).** This used to have one
-    /// cause — the question hold — so the drainer hardcoded
-    /// `EnqueueReason::Question` in the notice it sends. #532 gave the path a
-    /// second cause (the pre-Enter occupancy gate), which made that notice tell
-    /// the orchestrator "an interactive question is on screen" for a pane whose
-    /// only blocker was the human's own half-typed line — sending it to look
-    /// for a dialog that does not exist. Mirrors `AbortedPrePaste`, which has
-    /// carried its reason all along, and closes the same mislabel
+    /// **Carries its reason (#532).** The path has two causes — the question
+    /// hold and the pre-Enter occupancy gate — and the queued notice must name
+    /// the one that actually declined, not "an interactive question is on
+    /// screen" for a pane whose only blocker is the human's own half-typed
+    /// line. Mirrors `AbortedPrePaste`, and closes the same mislabel
     /// `write_admission_badges_the_gate_that_actually_blocked` exists to
     /// prevent.
     AbortedPreEnter(queue::EnqueueReason),
@@ -116,7 +105,7 @@ pub(in crate::orchestration) enum DeliverOutcome {
 /// There is no longer a separate "race a raw mutex, bypass the queue
 /// entirely" path for a later arrival to use to cut ahead — see
 /// `docs/design/orchestration.md`'s Ordering subsection for the argument
-/// this closes (a plain fair mutex does NOT: a reviewer proved a delivery
+/// this closes (a plain fair mutex does NOT: a delivery
 /// deferred at its OWN paste-point recheck can still lose its arrival
 /// position to a later arrival that queued via a bypass the fair lock never
 /// touched).
@@ -185,8 +174,7 @@ impl Drop for DrainerGuard {
     }
 }
 
-/// The kickoff-specific behavior (`Delivery::wait_ready`/
-/// `confirms_autopilot_dialog`) a FRESH delivery resolved at
+/// The kickoff-specific behavior (`Delivery::wait_ready`) a FRESH delivery resolved at
 /// `deliver_prompt`'s front door, threaded through to this drainer's very
 /// first pass ONLY (#470). Every pre-#470 replay already hardcoded
 /// `false, false` here — a queued entry, by the time anything replays it,
@@ -200,13 +188,12 @@ impl Drop for DrainerGuard {
 /// doc) race where a DIFFERENT, non-kickoff caller's `ensure_drainer` call
 /// happens to win the idempotent spawn instead of the kickoff's own: if the
 /// front entry on the first pass isn't this id, `wait_ready`/
-/// `confirm_autopilot` are NOT applied — falling back to the always-safe
+/// `fresh_kickoff` are NOT applied — falling back to the always-safe
 /// `false, false` rather than misapplying kickoff behavior to a different
 /// delivery.
 pub(in crate::orchestration) struct FreshFirstAttempt {
     pub(in crate::orchestration) id: u64,
     pub(in crate::orchestration) wait_ready: bool,
-    pub(in crate::orchestration) confirm_autopilot: bool,
     /// #517: this attempt is a FRESH spawn's kickoff brief specifically
     /// (`Delivery::FreshKickoff`), the one payload with no other route to
     /// the agent if it never lands. Deliberately NOT the same fact as
@@ -219,15 +206,12 @@ pub(in crate::orchestration) struct FreshFirstAttempt {
 /// The ONE place a decided `KickoffTreatment` is copied onto the attempt it
 /// arms (#620 review NB1).
 ///
-/// `KickoffTreatment`'s own doc argues these three flags are "the same type
-/// and mean opposite things, so a positional tuple is one transposed edit
-/// away from arming the autopilot watcher on a recovery" — and then every
-/// producer copied them across field by field, by hand. A transposition in
-/// one of those copies is invisible: the treatment functions still return the
-/// right answer (so their tests pass), `kickoff_panes` is derived from
-/// `is_some()` (so the audit test passes), and only the drainer — private
-/// struct, needs a real `AppHandle`, unreachable by every test in this repo —
-/// sees the wrong flags. The mapping cannot be made testable, so it is made
+/// `KickoffTreatment`'s flags have the same type and mean different things, so
+/// a hand copy field by field is one transposed edit away from the wrong
+/// behavior. A transposition in one of those copies is invisible: the
+/// treatment functions still return the right answer (so their tests pass),
+/// and only the drainer — private struct, needs a real `AppHandle`,
+/// unreachable by every test in this repo — sees the wrong flags. The mapping cannot be made testable, so it is made
 /// singular instead: #620 established that this treatment gains producers,
 /// and each new one now inherits the hazard rather than re-creating it.
 impl From<(u64, KickoffTreatment)> for FreshFirstAttempt {
@@ -235,7 +219,6 @@ impl From<(u64, KickoffTreatment)> for FreshFirstAttempt {
         FreshFirstAttempt {
             id,
             wait_ready: t.wait_ready,
-            confirm_autopilot: t.confirm_autopilot,
             fresh_kickoff: t.fresh_kickoff,
         }
     }
@@ -308,7 +291,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
     // when the chip is not already up FOR THIS REASON, so a pane held for hours
     // on one gate produces one event rather than one every `QUEUE_DRAIN_POLL`,
     // while a pane whose blocking gate actually changes re-words its chip. The
-    // frontend's `setHeld` overwrites, so a re-emit needs no paired clear.
+    // frontend overwrites its held state, so a re-emit needs no paired clear.
     let raise_chip = |agent_id: &str, reason: HeldReason| {
         if chip_reason.get() != Some(reason) {
             chip_reason.set(Some(reason));
@@ -391,40 +374,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
         if let Some(entries) = reg.commit_exit(&group, pty_id, generation, false) {
             debug_assert!(entries.is_empty(), "force:false only commits when the queue was already empty");
             return;
-        }
-        // #569: the human paused this group — the queue HOLDS. Nothing is
-        // planned, nothing is pasted, no notice is spent and no hold clock
-        // runs: a pause is not a stuck pane, and escalating one as though it
-        // were would badge the human about a state they set themselves.
-        //
-        // Placed AFTER the liveness checks and `commit_exit`, which is what
-        // makes those two still reachable during a pause: an empty paused
-        // queue exits its drainer rather than polling for the whole pause,
-        // and a pane whose agent died mid-pause has its queue dropped and
-        // announced through the ordinary `AgentDied` path instead of being
-        // retained forever with nothing left to look at it.
-        //
-        // Reached at all only because `deliver_prompt`'s pause branch is not
-        // the sole way a drainer starts: `readmit_recovered` kicks one when a
-        // pane rebinds after a restart, which for a group paused across that
-        // restart would otherwise paste straight into the pause.
-        //
-        // The chip comes down because the pane is no longer held on anything
-        // the human can clear from the pane — the group's paused state is
-        // what is holding it, and the group UI already says so
-        // (`HoldClass::GroupPaused`'s `PausedGroupUi` channel).
-        if reg.is_paused(&group) {
-            lower_chip();
-            // Only pass 1 sleeps here (review N2). Every later pass already
-            // slept at the loop top, and sleeping again would poll a paused
-            // pane at half cadence — doubling resume latency for a second
-            // sleep that reads as if it were doing something. Pass 1 skips the
-            // loop-top sleep by design (`immediate_first_pass`), so without
-            // this the gate would spin.
-            if immediate_first_pass {
-                std::thread::sleep(queue::QUEUE_DRAIN_POLL);
-            }
-            continue;
         }
         // Not empty (confirmed above) — safe to peek normally now; only
         // this single-consumer thread ever pops the front, so nothing can
@@ -514,10 +463,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 queue::undelivered_since(oldest_entry_ms, reg.hold_episode_since(pty_id));
             if queue::should_fire_still_queued_notice(waiting_since, now_ms(), already_notified) {
                 reg.queue_still_notified.lock_safe().insert(pty_id);
-                let minutes = queue::QUEUE_STILL_QUEUED_NOTICE_AFTER.as_secs() / 60;
-                let target_is_orchestrator = a.role == Role::Orchestrator;
-                reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
-                    &queue::still_queued_notice(&front.agent_id, depth, minutes));
             }
 
             // #532: the same `write_admission` the paste point uses, rather
@@ -688,7 +633,6 @@ pub(in crate::orchestration) fn run_queue_drainer(
             }
         }
 
-        let target_is_orchestrator = a.role == Role::Orchestrator;
         let cli = reg.cli_for_agent(&a);
         let lock = reg
             .delivery
@@ -710,11 +654,11 @@ pub(in crate::orchestration) fn run_queue_drainer(
         // notified once, at the moment this entry first became genuinely
         // queued, and a `BehindQueue` admission was never notified at all).
         let is_fresh_attempt = fresh_first.as_ref().is_some_and(|f| immediate_first_pass && f.id == front.id);
-        let (wait_ready, confirm_autopilot, fresh_kickoff) = fresh_first
+        let (wait_ready, fresh_kickoff) = fresh_first
             .as_ref()
             .filter(|_| is_fresh_attempt)
-            .map(|f| (f.wait_ready, f.confirm_autopilot, f.fresh_kickoff))
-            .unwrap_or((false, false, false));
+            .map(|f| (f.wait_ready, f.fresh_kickoff))
+            .unwrap_or((false, false));
 
         // #3930: a typed fork is sent alone and bare on every pass, and the entries this
         // pass takes are cut to match before anything is sent or consumed.
@@ -761,18 +705,17 @@ pub(in crate::orchestration) fn run_queue_drainer(
                         .collect();
                     let rendered =
                         queue::coalesced_flush_text(&items, plan.remaining, now_ms(), cause);
-                    // #632's door for this producer. `pause_suppression_notice`
-                    // can assert "masks away entirely"; a flush cannot, because
+                    // #632's door for this producer. A notice made only of
+                    // framing can assert "masks away entirely"; a flush cannot, because
                     // the constituent payloads are agent text by design and
                     // must stay unmasked. So the invariant asserted here is the
                     // exact split: everything loomux FRAMED is maskable, and
                     // the only survivors are payload rows. Written through the
                     // real `mask_loomux_notices` (via
                     // `unmaskable_framing_rows`) so it cannot drift from the
-                    // rule it stands in for, and `debug_assert` for the same
-                    // reason `OrchNoticeInbox::park`'s is — CI's test builds
-                    // are debug, a live release session must never panic over
-                    // a gate that merely holds too long.
+                    // rule it stands in for, and `debug_assert` because CI's
+                    // test builds are debug, while a live release session must
+                    // never panic over a gate that merely holds too long.
                     debug_assert!(
                         {
                             let payloads: Vec<&str> = items.iter().map(|c| c.text).collect();
@@ -827,8 +770,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // down here instead of being left to the reader.
                 let out = deliver_now(
                     app.clone(), root, group.clone(), front.agent_id.clone(), pty_id,
-                    payload, front.from.clone(), confirm_autopilot, wait_ready, cli, lock,
-                    reg.last_delivery.clone(), target_is_orchestrator, reg_for_call,
+                    payload, front.from.clone(), wait_ready, cli, lock,
+                    reg.last_delivery.clone(), reg_for_call,
                     fresh_kickoff.then(|| text.clone()),
                     question_overridden,
                     record_contributions,
@@ -858,11 +801,8 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 ) {
                     StrandedMarkerAction::Press => DeliverOutcome::Done,
                     StrandedMarkerAction::Retire(why) => DeliverOutcome::Retired(why),
-                    // #532 rev-12 NB1, arriving here: the gate that ACTUALLY
-                    // declined, never a hardcoded `Question`. This arm used to
-                    // report every decline as an interactive question, sending
-                    // the orchestrator to look for a dialog that a box-occupied
-                    // hold never painted.
+                    // #532: the gate that ACTUALLY declined, never a hardcoded
+                    // `Question`. A box-occupied hold paints no dialog.
                     StrandedMarkerAction::Retry(reason) => DeliverOutcome::AbortedPrePaste(reason),
                 }
             }
@@ -941,34 +881,17 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 reg.queue_still_notified.lock_safe().remove(&pty_id);
                 lower_chip();
             }
-            DeliverOutcome::AbortedPrePaste(reason) => {
-                // Nothing pasted (or the stranded flush declined) — leave
-                // the entry at the front exactly as it was; retry next tick.
-                // #470: the ONE point at which this entry transitions from
-                // "attempted immediately" to "now genuinely queued" — the
-                // moment #445's notice vocabulary exists to announce, and
-                // (unlike every later retry of the SAME entry, which stays
-                // silent) the only point it's still correct to announce,
-                // since a `BehindQueue` admission was never announced at
-                // admission time either.
-                if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
-                        &queue::queued_notice(&front.agent_id, reason));
-                }
+            DeliverOutcome::AbortedPrePaste(_) => {
+                // Nothing pasted (or the stranded flush declined). Leave the entry
+                // at the front exactly as it was; retry next tick.
             }
             DeliverOutcome::AbortedPreEnter(reason) => {
                 // The Text entry WAS pasted; only the Enter was withheld.
                 // Replace it at the front with a StrandedSubmit marker so
                 // draining resumes there next tick instead of re-pasting.
                 //
-                // rev-12 NB1: `reason` comes from the gate that actually
-                // declined, never a hardcoded `Question`. #532 gave this path
-                // a second cause, and the hardcode was telling the
-                // orchestrator to go find a dialog that did not exist.
-                if is_fresh_attempt {
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
-                        &queue::queued_notice(&front.agent_id, reason));
-                }
+                // #532: `reason` comes from the gate that actually declined,
+                // never a hardcoded `Question`; this path has two causes.
                 // #533-A: the paste that landed in the box was the WHOLE
                 // batch, so the whole batch closes out here and ONE marker
                 // stands for all of it. Popping only the front (the
@@ -990,16 +913,7 @@ pub(in crate::orchestration) fn run_queue_drainer(
                 // recorded under. It is the same value the notice above was
                 // already sent with; the audit line simply stopped disagreeing
                 // with the notice about one event.
-                if let Err(_queue_full) =
-                    reg.enqueue_stranded_front(&group, &front.agent_id, &front.from, pty_id, reason)
-                {
-                    // #533-A: the marker that failed to push stood for the
-                    // WHOLE batch that was pasted, so the count names every
-                    // delivery left pasted-but-unsubmitted — saying "1" here
-                    // would understate what a reader has to go look at.
-                    reg.notify_queue(&group, &front.agent_id, target_is_orchestrator,
-                        &queue::dropped_notice(&front.agent_id, closed.len(), queue::DropReason::QueueFull));
-                }
+                let _ = reg.enqueue_stranded_front(&group, &front.agent_id, &front.from, pty_id, reason);
             }
         }
     }

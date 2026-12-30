@@ -1,8 +1,7 @@
-//! The compact nudge, its hooks (PreCompact, promptsubmit) and the delivery-confirmation tiers.
+//! The promptsubmit hook records and the delivery-confirmation tiers: what a record proves, what the input box still holds, and how the tiers combine.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

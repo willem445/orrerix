@@ -236,6 +236,22 @@ fn a_dismissed_question_reads_as_dismissed_not_answered() {
 }
 
 #[test]
+fn the_pending_limit_refusal_tells_a_pane_what_it_can_do_and_names_no_removed_role() {
+    let (reg, _d, _t, _id, group, c) = one_pane(926);
+    for i in 0..humanq::PENDING_MAX {
+        solo_ok(&reg, &c, "ask_human", json!({ "text": format!("Question {i}?") }));
+    }
+    assert_eq!(reg.questions(&group).unwrap().len(), humanq::PENDING_MAX, "the inbox is exactly full");
+    let (err, text) = solo_call(&reg, &c, "ask_human", json!({ "text": "One too many?" }));
+    assert!(err, "a full inbox refuses: {text}");
+    assert!(text.contains("questions are already pending"), "{text}");
+    assert!(text.contains("withdraw_question") && text.contains("tell the human"), "{text}");
+    assert!(!text.contains("orchestrator"), "the refusal names a role that no longer exists: {text}");
+    assert!(!text.contains('\n') && !text.contains("          "), "one paragraph: {text:?}");
+    assert_eq!(reg.questions(&group).unwrap().len(), humanq::PENDING_MAX, "the refused ask left no row");
+}
+
+#[test]
 fn no_tool_on_the_surface_can_answer_a_question() {
     let (reg, _d, _t, _id, _g, c) = one_pane(924);
     solo_ok(&reg, &c, "ask_human", json!({ "text": "Which way?" }));
@@ -469,19 +485,3 @@ fn the_startup_sweep_leaves_the_profile_of_a_pane_this_process_holds() {
     assert!(held.exists(), "a live pane's profile is not an orphan");
 }
 
-// ---------- who may call the tools ----------
-
-#[test]
-fn a_token_that_is_not_a_solo_pane_is_refused_even_in_a_repository_group() {
-    let (reg, _d, _t, _id, group, solo) = one_pane(961);
-    for role in [Role::Orchestrator, Role::Worker, Role::Reviewer, Role::Planner, Role::Manager, Role::Lead, Role::Quick] {
-        let forged = Caller { agent_id: "w-1".to_string(), group: group.clone(), role };
-        let (err, text) = solo_call(&reg, &forged, "list_tasks", json!({}));
-        assert!(err && text.contains("permission denied"), "{role:?} must be refused: {text}");
-        let listing = dispatch(&reg, &forged, "tools/list", &Value::Null).unwrap();
-        assert!(listing["tools"].as_array().unwrap().is_empty(), "{role:?} is listed no tools");
-    }
-    // Control: the solo caller of the same group is served.
-    let (err, text) = solo_call(&reg, &solo, "list_tasks", json!({}));
-    assert!(!err, "{text}");
-}

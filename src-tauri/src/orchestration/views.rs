@@ -1,94 +1,49 @@
-//! The snapshot publisher for polled reads (#1608, plan #1600 §3 Phase 1).
+//! The snapshot publisher for the tab strip's polled read (#1608).
 //!
-//! # What this replaces
+//! # Why a snapshot
 //!
-//! Two loops used to poll the registry directly: the group view's 2 s batch of
-//! **ten** `orch_*` commands (`groupview.ts` `load()`), and the tab strip's 4 s
-//! sweep of **two per group-bound tab** (`tabbar.ts` `pollStatusOnce()`). Each
-//! of those commands acquires registry mutexes, and `lock_safe` was an
-//! infallible acquire — no timeout, no try-lock (#1609 added a bounded form;
-//! this file uses it per SECTION, below). So one long
-//! hold anywhere parked every poller; post-#1595 each parked a *blocking-pool*
-//! thread; at 2.5-5/s tokio's default 512 is reached in minutes; and from then
-//! on `write_pty` cannot be scheduled and no pane accepts input. #1600 §1.2.
+//! The tab strip polls `orch_strip_view` every few seconds. Computing that
+//! payload takes registry mutexes, and `lock_safe` is an infallible acquire, so
+//! one long hold anywhere would park every poller and, one blocking-pool thread
+//! at a time, starve the pool until no pane accepted input.
 //!
-//! #1602/#1604 made that accumulation unreachable by single-flighting the two
-//! poll sites — one outstanding call per site, never a queue. What it could not
-//! do is make the *view* recover: a call that never settles leaves the panel
-//! showing its last payload with no disclosure at all (#1604 review N3). This
-//! module is the other half.
-//!
-//! **The polled reads never needed the live registry; they needed a view of
-//! it.** One owned thread computes every payload on a cadence, under the
-//! registry locks, and publishes an immutable snapshot into a
+//! **The polled read never needed the live registry; it needed a view of it.**
+//! One owned thread computes the payload on a cadence, under the registry locks,
+//! and publishes an immutable snapshot into a
 //! [`Published`](loomux_engine::published::Published) cell. Every polled read
 //! is then a pointer clone: no registry lock, so no possible wait, so a wedged
-//! registry yields a **stale panel** — visible, bounded, recoverable (INV-6
-//! applied to the registry) — instead of an unbounded queue of parked threads.
-//! Exactly one thread parks: this module's.
+//! registry yields a **stale panel** — visible, bounded, recoverable — instead
+//! of an unbounded queue of parked threads. Exactly one thread parks: this
+//! module's.
 //!
-//! # The two tiers, and why
+//! # What is published
 //!
-//! - **Strip tier** (`summary`, `usage`) — computed every tick for every group
-//!   the registry knows, PLUS every id a tab strip has named as bound within
-//!   [`STRIP_LEASE_MS`]. The second half is not redundant and is not an
-//!   optimisation: a tab can be bound to a RESTORED orchestration, which lives
-//!   on disk and never enters `groups`, so a strip tier built from the registry
-//!   alone drops those tabs' badges entirely (#1625 review round 2). The tab
-//!   strip already polled every group-bound tab, so this adds no work; it just
-//!   moves it off the poll path.
-//! - **View tier** (the other eight) — computed only for a group holding a
-//!   *view lease*. [`orch_group_view`](super::orch_group_view) stamps
-//!   `lease(group) = now`; the publisher computes the view tier while that
-//!   lease is younger than [`VIEW_LEASE_MS`]. Without the lease, opening one
-//!   group view would put `merge_queue.json` reads, `workflow.yml` parses and
-//!   `git` default-branch spawns on **every** group forever, rather than on the
-//!   one view that is open — which is exactly today's rate.
-//!
-//! A lapsed lease **drops** the group's view tier rather than carrying it
-//! forward. Carrying it would let `orch_group_view` answer a reopened panel
-//! with ten-minute-old data under a fresh-looking `age_ms`, which is the false
-//! freshness this whole slice exists to remove. Dropping it means the first
-//! read after a reopen honestly says `view_ready: false`, and the caller
-//! re-asks on a short bounded ladder (`src/groupview.ts`).
+//! One tier, the **strip tier** (`summary`, `usage`), computed every tick for
+//! every group the registry knows, PLUS every id a tab strip has named as bound
+//! within [`STRIP_LEASE_MS`]. The second half is not an optimisation: a tab can
+//! be bound to a RESTORED group, which lives on disk and never enters `groups`,
+//! so a tier built from the registry alone would drop that tab's badge.
 //!
 //! # Freshness is per group, never per snapshot
 //!
 //! [`GroupView::computed_at`] stamps each group individually, and every
 //! `age_ms`/`stale` decision reads *that*, not the snapshot's own publication
 //! stamp. The snapshot stamp would be a lie in two ways that both really
-//! happen: [`OrchRegistry::publish_group_now`] republishes with **one** group
-//! recomputed, and a group added between passes is younger than the map it
-//! arrives in. [`strip_view_payload`] reports the **oldest** group's age for
+//! happen: a group that kept a section's previous value keeps that value's age,
+//! and a group added between passes is younger than the map it arrives in.
+//! [`strip_view_payload`] reports the **oldest** group's age for
 //! the same reason — "nothing in this payload is older than this" is a claim
 //! that survives a partial pass; an average or a snapshot stamp is not.
 //!
-//! # Staleness (INV-6, #1604 review N3)
+//! # Staleness
 //!
-//! `meta.stale = age_ms > `[`VIEW_STALE_AFTER_MS`] — deliberately the same
-//! 5 s as Phase 0's long-hold breadcrumb threshold, so the app has ONE
-//! definition of "stuck". It is **entered on the clock and released only on
-//! evidence**: nothing clears the badge but the next successful `store`, which
-//! is what re-stamps `computed_at`. A timer-released badge would come down
-//! while the registry was still wedged, which is the failure mode
-//! `.orrerix/lessons.md` names ("release on independent evidence, not elapsed
-//! time").
+//! `meta.stale = age_ms > `[`VIEW_STALE_AFTER_MS`]. It is **entered on the
+//! clock and released only on evidence**: nothing clears the badge but the next
+//! successful `store`, which re-stamps `computed_at`. A timer-released badge
+//! would come down while the registry was still wedged.
 //!
-//! `meta.partial` is reserved for Phase 2.1, where a section that hits a
-//! `Busy` timeout keeps its previous value and flips it. It is always `false`
-//! here, and is in the wire contract now so the frontend's staleness renderer
-//! (`src/viewstale.ts`) does not have to change shape when 2.1 lands.
-//!
-//! # Wire identity
-//!
-//! Every section is produced by the **same** registry function the command it
-//! replaces calls today — `group_summary`, `group_usage_live_within`,
-//! `is_paused`, `notify_enabled`, `spawn_expanded`, `autonomy_state_within`,
-//! `group_watches`, `workflow_status`, `merge_queue_view`, `lock_state`. The
-//! payloads are therefore wire-identical by construction rather than by
-//! reimplementation, and `a_published_view_carries_every_payload_the_ten_commands_return`
-//! pins it. The ten commands themselves stay: `tasksview.ts` reads summary and
-//! workflow status on open, and the MCP tools read their own paths.
+//! `meta.partial` is true when a section hit a `Busy` timeout and kept its
+//! previous value.
 //!
 //! See `docs/design/polled-views.md` for the wire contract this file implements.
 
@@ -108,22 +63,12 @@ use crate::obs::LockExt;
 use super::{GroupId, OrchRegistry, USAGE_POLL_MAX_AGE};
 
 /// How often the publisher recomputes. Equal to `USAGE_POLL_MAX_AGE`, so a
-/// payload served to the group view's 2 s poll is never staler than the memo
-/// that poll reads today — this slice changes where the work happens, not how
-/// fresh the answer is.
+/// served payload is never staler than the usage memo it is built from.
 pub const VIEW_PUBLISH_INTERVAL: Duration = Duration::from_millis(1000);
 
-/// How long a view lease stays fresh after `orch_group_view` stamps it — five
-/// poll periods, so a view whose poll ticks at 2 s keeps its lease alive with
-/// four ticks of slack before the tier is dropped.
-pub const VIEW_LEASE_MS: u64 = 10_000;
-
-/// How long a STRIP lease stays fresh after `orch_strip_view` stamps it.
-///
-/// Same window as the view lease, and for the same reason: five poll periods
-/// of the surface that stamps it (the strip polls at 4 s, so this is two and a
-/// half ticks of slack — tighter than the view's four, because a tab that
-/// stops being bound should stop being computed promptly).
+/// How long a STRIP lease stays fresh after `orch_strip_view` stamps it: two
+/// and a half ticks of the 4 s strip poll, because a tab that stops being
+/// bound should stop being computed promptly.
 pub const STRIP_LEASE_MS: u64 = 10_000;
 
 /// Past this age a payload is `stale` and the frontend badges it. The same
@@ -131,42 +76,19 @@ pub const STRIP_LEASE_MS: u64 = 10_000;
 /// definition of "stuck" in the app, not two.
 pub const VIEW_STALE_AFTER_MS: u64 = 5_000;
 
-/// The usage-memo window the publisher computes `usage` and `autonomy` with —
-/// the same `USAGE_POLL_MAX_AGE` the two commands pass today, re-exposed so a
+/// The usage-memo window the publisher computes `usage` with — the same `USAGE_POLL_MAX_AGE` the two commands pass today, re-exposed so a
 /// wire-identity test can make the IDENTICAL call rather than re-guessing the
 /// number (a pin that re-derives its own expectation pins nothing).
 pub const VIEW_USAGE_MAX_AGE: Duration = USAGE_POLL_MAX_AGE;
-
-/// The eight sections the group view needs and the tab strip does not — the
-/// expensive half (a `merge_queue.json` read, a `workflow.yml` parse, a
-/// memoised `git` default-branch resolution, a resource reconcile).
-///
-/// A struct rather than eight `Option`s on [`GroupView`] so "all eight or none"
-/// is a fact the type system holds: there is no way to assemble a half-computed
-/// view tier by accident, and `view_ready` in the wire meta is exactly
-/// `Option::is_some` rather than a flag someone has to remember to set.
-#[derive(Debug, Clone)]
-pub struct GroupViewTier {
-    pub paused: bool,
-    pub notify: bool,
-    pub spawn_expanded: bool,
-    pub autonomy: Value,
-    pub watches: Value,
-    pub workflow: Value,
-    pub merge_queue: Value,
-    pub locks: Value,
-}
 
 /// One group's published payloads, with the stamp every freshness claim about
 /// them is made from.
 #[derive(Debug, Clone)]
 pub struct GroupView {
-    /// `orch_group_summary`'s payload.
+    /// The group summary payload.
     pub summary: Value,
-    /// `orch_group_usage`'s payload.
+    /// The group usage payload.
     pub usage: Value,
-    /// The view tier, present only while the group holds a fresh view lease.
-    pub view: Option<GroupViewTier>,
     /// The instant the pass that produced this group STARTED. Every
     /// `age_ms`/`stale` decision reads this, never the snapshot's own
     /// publication stamp — see the module doc.
@@ -195,51 +117,40 @@ pub struct GroupView {
 /// What one publish pass produced.
 #[derive(Debug, Default)]
 pub struct ViewSnapshot {
-    /// `Arc` per group so a single-group republish clones POINTERS rather
-    /// than ten `serde_json::Value` trees per group it is not touching.
+    /// `Arc` per group so a pass that keeps a group's previous entry clones a
+    /// POINTER rather than the `serde_json::Value` trees.
     pub groups: HashMap<GroupId, Arc<GroupView>>,
     /// Whether ANY group in this snapshot is partial — a section that hit a
     /// `Busy` timeout and kept its previous value (#1609).
     ///
     /// Derived from the per-group flags rather than tracked separately, so
-    /// the two can never disagree. [`group_view_payload`] reports the GROUP's
-    /// own flag; this one is what [`strip_view_payload`] reports, because the
+    /// the two can never disagree. This one is what [`strip_view_payload`] reports, because the
     /// strip is one payload over many groups and its age is already the
     /// oldest group's — "nothing in this payload is better than this" is the
     /// claim both fields make together.
     pub partial: bool,
 }
 
-/// Owns the publish thread's state: the published cell, the view leases, and
-/// the two compute counters the lease test reads.
+/// Owns the publish thread's state: the published cell, the strip leases, and
+/// the compute counter the lease test reads.
 #[derive(Debug)]
 pub struct ViewPublisher {
     published: Published<ViewSnapshot>,
-    /// `group -> when its view lease was last stamped`.
-    ///
-    /// **Released** in [`ViewPublisher::publish_pass_at`], which drops every
-    /// entry whose group is no longer in the registry (INV-8a: an entity-keyed
-    /// collection names its release site). Its critical section is a single map
-    /// insert or a retain over a map bounded by the groups this session has
-    /// opened a view on — nothing holds it across anything, so unlike a
-    /// registry mutex it cannot be the lock a reader waits behind.
-    leases: Mutex<HashMap<GroupId, Instant>>,
     /// `group -> when the tab strip last named it as bound`.
     ///
     /// The strip's tier cannot be derived from the registry alone: a tab can
-    /// be bound to a RESTORED orchestration, which lives on disk and is not in
+    /// be bound to a RESTORED group, which lives on disk and is not in
     /// `groups` at all. Publishing only registry-known groups dropped those
     /// tabs' badges entirely (#1625 review round 2) — a regression against the
     /// per-tab reads this replaced, which answered for any bound id.
     ///
-    /// Released beside `leases` in [`ViewPublisher::publish_pass_at`]: an entry
-    /// whose lease has aged out is dropped, so a closed tab stops being
-    /// computed within one lease window.
+    /// Released in [`ViewPublisher::publish_pass_at`]: an entry whose lease
+    /// has aged out is dropped, so a closed tab stops being computed within one
+    /// lease window.
     strip_leases: Mutex<HashMap<GroupId, Instant>>,
     /// Serializes the read-modify-write half of a publish — never the
-    /// compute, which stays outside it. Two publishers exist (the thread's
-    /// full pass and a mutating command's single-group nudge) and both did
-    /// load -> modify -> store, which is a lost update with no lock.
+    /// compute, which stays outside it. The publish is a load -> modify ->
+    /// store, which is a lost update with no lock if two publishers ever run.
     ///
     /// **No reader ever takes this.** `load()` goes to the `Published` cell
     /// directly, so nothing about the liveness property depends on it, and
@@ -247,7 +158,6 @@ pub struct ViewPublisher {
     /// registry lock, no IO, nothing that can park.
     publish_lock: Mutex<()>,
     strip_tier_computes: AtomicU64,
-    view_tier_computes: AtomicU64,
 }
 
 impl Default for ViewPublisher {
@@ -260,11 +170,9 @@ impl ViewPublisher {
     pub fn new() -> Self {
         Self {
             published: Published::new(ViewSnapshot::default()),
-            leases: Mutex::new(HashMap::new()),
             strip_leases: Mutex::new(HashMap::new()),
             publish_lock: Mutex::new(()),
             strip_tier_computes: AtomicU64::new(0),
-            view_tier_computes: AtomicU64::new(0),
         }
     }
 
@@ -299,25 +207,11 @@ impl ViewPublisher {
             .collect()
     }
 
-    /// Whether `group` holds a view lease younger than [`VIEW_LEASE_MS`] at
-    /// `now`.
-    pub fn has_view_lease_at(&self, group: &GroupId, now: Instant) -> bool {
-        self.leases
-            .lock_safe()
-            .get(group)
-            .is_some_and(|at| now.saturating_duration_since(*at).as_millis() as u64 <= VIEW_LEASE_MS)
-    }
-
-    /// How many times a strip tier / view tier has been computed. The seam
-    /// `the_view_tier_is_not_computed_for_an_unleased_group` reads: a counter
-    /// rather than a timing observation, because "it was slower" is not
-    /// evidence about which branch ran.
+    /// How many times a strip tier has been computed. A counter rather than
+    /// a timing observation, because "it was slower" is not evidence about
+    /// which branch ran.
     pub fn strip_tier_computes(&self) -> u64 {
         self.strip_tier_computes.load(Ordering::Relaxed)
-    }
-
-    pub fn view_tier_computes(&self) -> u64 {
-        self.view_tier_computes.load(Ordering::Relaxed)
     }
 
     /// One publish pass at `now`: recompute every group the registry knows and
@@ -331,7 +225,7 @@ impl ViewPublisher {
     pub fn publish_pass_at(&self, reg: &OrchRegistry, now: Instant) {
         // Every group the registry knows, PLUS every group a tab strip has
         // named as bound. The second half is not redundant: a tab can be bound
-        // to a restored orchestration, which lives on disk and never enters
+        // to a restored group, which lives on disk and never enters
         // `groups`. Covering only the first half is what dropped those tabs'
         // badges (#1625 review round 2).
         // The pass's ENTRY acquisition is BOUNDED (#1609). A wedged `groups`
@@ -364,17 +258,11 @@ impl ViewPublisher {
             }
         }
 
-        // Leases for groups the registry no longer knows are dropped here —
-        // this is the release site the `leases` field's doc names.
-        {
-            let live: std::collections::HashSet<&GroupId> = ids.iter().collect();
-            self.leases.lock_safe().retain(|g, _| live.contains(g));
-            // Strip leases are released by AGE, not by registry membership —
-            // the whole point is that a leased group need not be in `groups`.
-            self.strip_leases.lock_safe().retain(|_, at| {
-                now.saturating_duration_since(*at).as_millis() as u64 <= STRIP_LEASE_MS
-            });
-        }
+        // Strip leases are released by AGE, not by registry membership — the
+        // whole point is that a leased group need not be in `groups`.
+        self.strip_leases.lock_safe().retain(|_, at| {
+            now.saturating_duration_since(*at).as_millis() as u64 <= STRIP_LEASE_MS
+        });
 
         // Read BEFORE computing: a section that runs out of budget falls back
         // to its previously published value, so the pass needs the old snapshot
@@ -387,9 +275,8 @@ impl ViewPublisher {
         // forward from whatever the swap-time snapshot has for them.
         let mut withheld: Vec<GroupId> = Vec::new();
         for id in ids {
-            let leased = self.has_view_lease_at(&id, now);
             let previous = prior.value.groups.get(&id).map(|g| g.as_ref());
-            let view = self.compute_group(reg, &id, leased, now, previous);
+            let view = self.compute_group(reg, &id, now, previous);
             // A group that went partial with NOTHING to inherit must not be
             // published (#1671's rule: a snapshot in front of per-item reads
             // inherits what those reads answered).
@@ -418,14 +305,11 @@ impl ViewPublisher {
 
         // The swap, under `publish_lock` and with the compute already done.
         //
-        // A pass stamps every group with its own START instant, so a nudge
-        // that landed WHILE this pass was computing carries a strictly later
-        // stamp — and it must win, because the pass's copy of that group was
-        // read before the write the nudge is reporting. Storing this pass
-        // wholesale would silently revert exactly the toggle the group view
-        // is about to re-read, which is the one thing the nudge exists to
-        // prevent. Keeping the later stamp is monotone: the NEXT pass, which
-        // starts after the write, replaces it with genuinely fresher data.
+        // A pass stamps every group with its own START instant. An entry that
+        // landed WHILE this pass was computing carries a strictly later stamp
+        // and must win: storing this pass wholesale would revert it to data read
+        // before it. Keeping the later stamp is monotone: the NEXT pass
+        // replaces it with genuinely fresher data.
         let _swap = self.publish_lock.lock_safe();
         let previous = self.published.load();
         let mut groups: HashMap<GroupId, Arc<GroupView>> = HashMap::with_capacity(computed.len());
@@ -439,8 +323,8 @@ impl ViewPublisher {
                 }
             }
         }
-        // A withheld group had no entry when this pass STARTED; a nudge may
-        // have published one while it ran. Dropping that would turn a
+        // A withheld group had no entry when this pass STARTED; another publish
+        // may have stored one while it ran. Dropping that would turn a
         // withheld-and-retried group into a group the strip loses, which is the
         // very miss the withholding exists to avoid.
         for id in withheld {
@@ -459,11 +343,6 @@ impl ViewPublisher {
         self.publish_pass_at(reg, Instant::now());
     }
 
-    /// Compute one group's payloads, view tier included iff `leased`.
-    ///
-    /// Every section is the SAME registry call its command makes today — the
-    /// wire-identity property, held by construction rather than by a second
-    /// implementation that has to be kept in step.
     /// Compute ONE published section under [`budget::POLL_LOCK_BUDGET`].
     ///
     /// On `Busy` the section keeps `fallback` — its previous published value —
@@ -513,7 +392,6 @@ impl ViewPublisher {
         &self,
         reg: &OrchRegistry,
         group: &GroupId,
-        leased: bool,
         at: Instant,
         previous: Option<&GroupView>,
     ) -> GroupView {
@@ -529,20 +407,6 @@ impl ViewPublisher {
             || reg.group_usage_live_within(group, VIEW_USAGE_MAX_AGE),
         );
         self.strip_tier_computes.fetch_add(1, Ordering::Relaxed);
-
-        // A view tier with NOTHING to inherit is withheld rather than
-        // fabricated (#1609 review N1). The three booleans below would
-        // otherwise fall back to `false` — a positive assertion ("this group
-        // is not paused") on exactly the ground this file refuses for the
-        // first-pass case, and one a human acts on. It bites a group whose
-        // previous entry was STRIP-ONLY: bound to a tab, never view-leased,
-        // so `prev` is `None` while `previous` is not.
-        //
-        // `view: None` is not a new degrade: it is the "not leased yet" state
-        // both payload builders already render, and `viewstale.ts`'s
-        // `view_ready` ladder already re-asks on it.
-        let _ = leased;
-        let view: Option<GroupViewTier> = None;
 
         let partial = partial.get();
         // A group that kept a section's previous value keeps that value's AGE
@@ -570,7 +434,6 @@ impl ViewPublisher {
         GroupView {
             summary,
             usage,
-            view,
             computed_at,
             computed_unix_ms,
             compute_ms: elapsed_ms(started),
@@ -580,10 +443,6 @@ impl ViewPublisher {
 }
 
 /// The `meta` block every published payload carries.
-///
-/// `view_ready` is present only on [`group_view_payload`]: the strip payload
-/// has no view tier, so the question is a category error there rather than a
-/// `true` worth writing down.
 fn meta(
     seq: u64,
     computed_at: Instant,
@@ -606,7 +465,7 @@ fn meta(
 }
 
 /// `orch_strip_view`'s payload: one entry per group, each carrying the two
-/// sections the tab strip renders. Pure, like [`group_view_payload`].
+/// sections the tab strip renders. Pure: it reads only the snapshot it is given.
 ///
 /// The `meta` reports the **oldest** group's age, so `age_ms`/`stale` mean
 /// "nothing in this payload is older than this". An average or the snapshot's

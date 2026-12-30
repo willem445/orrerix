@@ -1,333 +1,72 @@
-//! The orchestration **data model** — the closed capability classes, the deny
-//! tiers they map to, the per-CLI capability table, and the pure functions that
-//! read them (#888 slice A2 batch 4).
+//! The agent **data model** — the capability class, the deny tiers, the
+//! per-CLI capability table, and the pure functions that read them.
 //!
 //! Everything here is data plus `match`: no I/O, no registry state, no
-//! `AppHandle`. It moved ahead of the `workflow` cluster on purpose. `workflow`
-//! is the next batch, and it reaches for exactly these symbols — `CLI_CAPS` for
-//! its knob remedies, `EFFORT_LEVELS`/`CONTEXT_VARIANTS` for its closed
-//! vocabularies, `sanitize_model_opt` for a block's `model:`, and [`Role`] for a
-//! block's `kind:`. Had they stayed behind, moving `workflow` would have pointed
-//! the arrow back into `src-tauri`, which is the one thing this crate exists to
-//! prevent. Batch 3's finding applies again: an edge into `mod.rs` is not an
-//! edge into the registry, and a pure callee is cut by moving the callee.
+//! `AppHandle`. The crate has no Tauri dependency, so `src-tauri` re-exports
+//! these items through `orchestration::model` and the flat spellings
+//! (`orchestration::cli_caps`, …) its call sites use.
 //!
-//! # What deliberately did NOT come with `Role`
-//!
-//! `Role::template()` and `Role::instructions_file()` were inherent methods on
-//! this enum. Batch 4 turned both into free functions (`role_template`,
-//! `role_instructions_file`) and left both in
-//! `src-tauri/src/orchestration/mod.rs`, next to the `include_str!` templates
-//! they load (`role_template` and the templates now sit in
-//! `orchestration/templates.rs`, #3498 P2).
-//!
-//! An inherent impl has to live in the crate that defines the type, so keeping
-//! them as methods would have dragged `templates/*.md` — and with them the
-//! byte-golden fixture root `src-tauri/tests/fixtures/pre222/` that pins those
-//! four files — into this crate as a side effect of a data move. Role templates
-//! are product content governed by their own design notes and their own
-//! re-bless procedure; relocating their fixture root silently, as a consequence
-//! of a refactor, is a failure mode nothing catches. Rewriting the call sites
-//! is the other option, and it is one the compiler checks exhaustively: every
-//! missed site is a build error, on CI, before review. A mechanical failure the
-//! compiler finds beats a silent one no test watches. Same question batch 2
-//! asked of `GroupId`'s tripwire, answered the other way round: there, the
-//! guard had to follow the type; here, the content must not.
-//!
-//! **Batch 5 split that pair, and the split is the sharper reading of the same
-//! rule.** `role_template` stays: it loads the fixture-pinned bytes, so it is
-//! the half the argument above is actually about. [`role_instructions_file`]
-//! came across, because it loads nothing — it maps a class onto the file name
-//! the *group directory* carries, and `workflow::Block::instructions_file`
-//! calls it from inside this crate. Batch 4 kept them together on the ground
-//! that "the name and the bytes are one mapping"; that pairing turned out to be
-//! the weaker half of its own argument. What must not travel silently is
-//! content and the procedure that blesses it, and a bare `"worker.md"` is
-//! neither. The pin is unmoved either way: see this function's own doc comment
-//! for the test that would redden.
-//!
-//! # Widened on the way in
-//!
-//! `Role::prefix`, `Role::as_str`, `default_model` and `sanitize_model_opt`
-//! were `pub(crate)` in `src-tauri`. Their callers stayed there, so no
-//! visibility narrower than `pub` still reaches them — the same conversion
-//! batch 3 made for `notify::check_is_pending`/`check_is_failing`, and the same
-//! question to ask of it: whether the item is one this crate is content to
-//! expose, not merely whether it compiles. All four are total functions over a
-//! closed enum or a `&str`, with no state and no invariant a caller could
-//! violate by holding them. [`role_instructions_file`] joined them in batch 5
-//! on the same terms and for the same reason — `pub` here so both `workflow`
-//! and `mod.rs` can reach it.
-//!
-//! **What a `pub(crate) use` on the other side does and does not buy**, because
-//! the convenient phrasing for this is wrong and was written twice before it
-//! was caught. `orchestration` re-exports these `pub(crate)`, which governs the
-//! FLAT spelling — `orchestration::default_model`,
-//! `orchestration::role_instructions_file`, the ones every existing call site
-//! uses — and nothing else. It does not narrow the item, because `mod.rs` also
-//! re-exports this whole module publicly (`pub use loomux_engine::model::{self,
-//! …}`), so every `pub` item here is reachable as `orchestration::model::…`
-//! too. `role_instructions_file` was `pub(crate)` before batch 5 and is
-//! publicly reachable by that path now. So the accurate claim is **"no existing
-//! spelling widened"**, not "the public surface is unchanged".
-//!
-//! That reachability change is forced and harmless, which is why the answer is
-//! to state it rather than to contort the re-export chasing a literal
-//! "unchanged". Forced: the function has to be `pub` here for `src-tauri`'s
-//! call sites to reach it at all, and `model::` was already a public re-export
-//! before this batch. Harmless: `loomux-engine` is `publish = false` — an
-//! internal workspace boundary, not a shipped library API — so "public" here
-//! means reachable by a sibling crate in this repo, not a compatibility promise
-//! to anyone outside it.
+//! [`Role::prefix`] and [`Role::as_str`] are `pub`
+//! because `src-tauri` calls them. All are total functions over a closed enum
+//! or a `&str`. `loomux-engine` is `publish = false`, so `pub` here means
+//! "reachable by a sibling crate in this workspace", not a compatibility
+//! promise.
 
 use serde::{Deserialize, Serialize};
 
-/// An agent's **capability class** — the closed enum (#222).
+/// An agent's **capability class** — a closed enum.
 ///
-/// Before the block model this enum *was* an agent's identity: it decided the
-/// persona, the template, the model, the CLI and the capabilities all at once.
-/// Now identity is a `workflow::BlockId` and this enum carries only the part
-/// that must stay closed: **what an agent is structurally allowed to do**.
-///
-/// That closure is the security spine of #222. Personas are unbounded data
-/// authored in a repo file; capabilities are not. A workflow file *selects* a
-/// class here — it can never define one, and there is no `read_only: false`
-/// escape hatch. So a repo can declare five reviewers with five prompts and five
-/// models, and it cannot make one of them anything but a reviewer: the deny-flags
-/// (`build_agent_command`), the cwd rule (`spawn_agent_ex`) and the MCP tool
-/// scope (`mcp::tool_defs`) all key off this enum, and its values are a closed,
-/// hand-written list — five a workflow file may name ([`workflow::kind_from_str`](crate::workflow::kind_from_str))
-/// plus [`Role::Solo`] and [`Role::Lead`], which no workflow can reach.
-///
-/// What each class *is* varies, and the enum should not be read as promising more
-/// than it enforces — read [`Role::containment`] for the exact per-class tier. A
-/// planner is structurally read-only ([`Role::is_read_only`] — editing tools AND
-/// `git commit`/`git push` denied at the CLI). A reviewer (#462) is structurally
-/// denied the CLI's *file-editing tools*, but keeps the shell, so its "never
-/// pushes" stays instruction-backed; a manager (#1161) rides that same tier for
-/// the same reason. The guarantee is over which posture a block gets, not that
-/// every posture is a sandbox.
-///
-/// The name `Role` survives because ~72 call sites and the persisted wire
-/// format use it; read it as "capability class".
+/// One class remains: [`Role::Solo`], a single agent pane the human launched.
+/// The enum stays a closed type, and not a bare string, for two reasons. The
+/// class is persisted by name (`agents.json` and the audit log carry the
+/// lowercase form), and every consumer that needs a class takes this type, so
+/// a non-solo caller is unrepresentable. Roles removed with the multi-agent
+/// groups still appear as plain strings in old files; those rows decode as
+/// strings and never reach this type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
-    Orchestrator,
-    Worker,
-    Reviewer,
-    /// Read-only explorer: investigates the codebase and writes a structured
-    /// implementation plan (as a GitHub issue comment), then reports and
-    /// exits. A planner NEVER writes code, branches, or PRs. It counts as a
-    /// delegate against the live-agent cap, like a worker/reviewer.
-    Planner,
-    /// **The human's own interface to the group** (#1161) — a pane the human
-    /// converses with: project discussion, status, and the requirements
-    /// engineering that turns a rough feature request into a groomed brief
-    /// before the orchestrator ever sees it.
-    ///
-    /// A fifth capability class rather than a `role_hint` on a reviewer,
-    /// because what distinguishes it is *structural* and a hint cannot express
-    /// it: `docs/design/liaison.md` states its own promotion trip-wire — a third
-    /// capability tool granted off "faces the human" — and this class fires it.
-    ///
-    /// Optional and **workflow-only**: a manager exists only when a repo's
-    /// `.loomux/workflow.yml` declares `kind: manager`. The built-in roster is
-    /// still exactly four blocks (`builtin_roster`), so a group with no workflow
-    /// file never constructs one and behaves exactly as it did before this
-    /// variant existed. `spawn_agent` refuses it for the same reason it refuses
-    /// `orchestrator`: the manager is the human's fixture, not a delegate an
-    /// orchestrator opens.
-    Manager,
-    /// A standalone (non-orchestration) pane given an MCP identity (#271 W3
-    /// addendum, part A; #3968). It holds no orchestration power: no delegates,
-    /// no merge queue, no `report`. In the shared `__solo__` pseudo-group
-    /// (no usable folder, or no token) its surface is exactly `channel_send` +
-    /// `channel_status`. A pane started with Orrerix tools lives in a
-    /// per-repository group instead and also holds that repository's task
-    /// board, decision inbox and to-do tools (`mcp/solotools.rs`). Never counts
-    /// against a live-agent cap (there is none for either group) and never
-    /// traverses `spawn_agent_ex`/`build_agent_command` — it has no block, no
-    /// persona, no role template.
+    /// A standalone agent pane given an MCP identity. It holds no power over
+    /// other panes: in the shared `__solo__` pseudo-group (no usable folder,
+    /// or no token) its surface is `channel_send` + `channel_status`. A pane
+    /// started with Orrerix tools lives in a per-repository group and also
+    /// holds that repository's task board, decision inbox and to-do tools
+    /// (`mcp/solotools.rs`).
     Solo,
-    /// **A human-driven pane that may open helper panes of its own** (#2519) —
-    /// the "orrerix subagents" toggle. An ordinary agent pane the human
-    /// configured and types into, given the fleet-control slice of the
-    /// orchestrator's surface (`spawn_agent`, `send_prompt`, `get_output`,
-    /// `kill_agent`, `focus_agent`, `rename_agent`, `list_agents`) so that "go
-    /// research X and Y in parallel" becomes two watchable orrerix panes
-    /// instead of two invisible harness subagents.
-    ///
-    /// A sixth capability class rather than an orchestrator with tools
-    /// stripped, and the reason is #222's own rule: stripping tools by
-    /// `role_hint` would make capability a function of *data*. It is also not a
-    /// widened [`Role::Solo`], whose contract is "no orchestration power" (it
-    /// may use the repository's board and inbox, never spawn or drive a pane)
-    /// and whose token every Orrerix-tools pane already holds. What
-    /// distinguishes a lead is structural and no hint can express it: it holds
-    /// fleet tools, it is **not** a delegate (no `report`, no
-    /// `message_orchestrator` — there is no orchestrator), it is never reaped
-    /// and never counted against the delegate cap ([`Role::is_fixture`]), and
-    /// it IS a legitimate mid-session delivery target, because a child's report
-    /// is what the human turned the toggle on to receive.
-    ///
-    /// **Never nameable by a workflow file, and that is the no-recursion
-    /// enforcement.** [`workflow::kind_from_str`](crate::workflow::kind_from_str)
-    /// has no `lead` arm, so `kind: lead` in a `.orrerix/workflow.yml` is an
-    /// unknown kind (rejected, never coerced) and `spawn_agent`, which parses
-    /// its `kind` through that same function, cannot mint one either. A lead is
-    /// minted only by the launcher path that the human themselves toggled.
-    ///
-    /// The root of its group: a lead group has no orchestrator, and a lead pane
-    /// is what a child's `report` is typed into ([`Role::is_root`]).
-    Lead,
-    /// The **quick root** (#3679): the one agent of a DESCRIBED quick run. It
-    /// opens idle and the human gives it its tasks in its pane (#3723); for
-    /// each it decides whether the task wants a plan and a review, opens the
-    /// worker, reviewer and planner panes it needs, reads what they report,
-    /// and ends the task with its own `report`.
-    ///
-    /// **A class of its own, and neither of the two it resembles.** It is not
-    /// a [`Role::Lead`]: a lead is a pane the HUMAN launched and drives, so it
-    /// never reports and may open workers only; the quick root is opened by
-    /// orrerix for a run the human started, may open the three delegate
-    /// classes, and its `report` is the end of a task with limits. It
-    /// is not a [`Role::Orchestrator`] with tools stripped by a hint either —
-    /// that would make capability a function of data, which #222 forbids, and
-    /// an orchestrator holds exactly what a quick run must not: a board, a
-    /// merge queue, verdicts, issue comments, the human-question tools. What a
-    /// quick root may call is an enumerated surface, listed and re-checked.
-    ///
-    /// It shares two things with the other two, and both are predicates rather
-    /// than arms so they cannot be forgotten at one site: it is the ROOT of its
-    /// group ([`Role::is_root`] — a delegate's `report` is typed into it), and
-    /// it is a FIXTURE ([`Role::is_fixture`] — never reaped, never counted
-    /// against the cap it spends on its own delegates, never LISTED to an
-    /// agent as a block it could spawn, and never given a repo-authored
-    /// persona). That listing is cosmetic: what REFUSES a spawn of the root's
-    /// own block is the quick root's spawn rule in `src-tauri`, which admits
-    /// three classes and nothing else.
-    ///
-    /// **Never nameable by a workflow file, and that is the no-nesting
-    /// enforcement**, exactly as for a lead:
-    /// [`workflow::kind_from_str`](crate::workflow::kind_from_str) has no
-    /// `quick` arm, so `kind: quick` in a `.orrerix/workflow.yml` is an unknown
-    /// kind, and `spawn_agent`, which parses its `kind` through the same
-    /// function, cannot mint one. A quick root is minted by one path: the quick
-    /// drive opening the pane of a run a human started from the launcher.
-    Quick,
 }
 
 impl Role {
-    /// Agent-id prefix (`w-3`). Reached through `workflow::Block::prefix` at
-    /// the spawn sites — a block's prefix is derived from its class so ids stay
-    /// short and the roster/badge conventions that parse them keep working.
+    /// Agent-id prefix. Solo panes mint their id as `solo-N` in
+    /// `OrchRegistry::solo_prepare`; the persisted ids and the badge parser
+    /// both rely on this spelling.
     pub fn prefix(self) -> &'static str {
         match self {
-            Role::Orchestrator => "orch",
-            Role::Worker => "w",
-            Role::Reviewer => "rev",
-            Role::Planner => "plan",
-            // `mgr`, not `man`/`m`: the badge and roster conventions parse
-            // `<prefix>-<seq>`, and a prefix that reads as a word is what makes
-            // `mgr-3` legible next to `w-7`/`rev-5` in a task board row.
-            Role::Manager => "mgr",
-            // Same reasoning, and the word is already short: `lead-1` beside
-            // the `w-N` children it opened.
-            Role::Lead => "lead",
-            // `quick-1`: the word, like `lead`, because the pane is one of a
-            // kind in its group and the badge reads the prefix as its tag.
-            Role::Quick => "quick",
-            // Solo panes mint their id as `solo-N` directly (see
-            // `OrchRegistry::solo_prepare`), never through `block.prefix()` —
-            // they have no block. Never reached in practice.
             Role::Solo => "solo",
         }
     }
-    /// Lowercase wire/label name (matches the `Serialize` rename). Unlike
-    /// `role_template` (which stayed in `src-tauri` with the templates it loads)
-    /// and [`role_instructions_file`] (which came here in batch 5 — see this
-    /// module's doc), this one IS reached for a solo member —
+    /// Lowercase wire/label name (matches the `Serialize` rename).
     /// `channel_member_label` formats it into the identity line every channel
-    /// message/notice carries.
+    /// message and notice carries.
     pub fn as_str(self) -> &'static str {
         match self {
-            Role::Orchestrator => "orchestrator",
-            Role::Worker => "worker",
-            Role::Reviewer => "reviewer",
-            Role::Planner => "planner",
-            Role::Manager => "manager",
             Role::Solo => "solo",
-            Role::Lead => "lead",
-            Role::Quick => "quick",
         }
     }
-    /// The **deny tier** this class launches its CLI under — the single place
-    /// that decides what `build_agent_command`/`build_agent_argv` clamp (#462).
+    /// The **deny tier** this class launches its CLI under.
     ///
-    /// This is a `match` on the closed enum on purpose: a fifth capability class
-    /// cannot be added without deciding, at compile time, what it may do. That is
-    /// the same property that makes `Role` the security spine of #222 — a
-    /// containment tier is never *defaulted into*, and a workflow file selects a
-    /// class, never a tier.
+    /// A solo pane is an ordinary human-launched CLI that loomux only lends a
+    /// channel identity to, so there is no spawn of ours to clamp. The `match`
+    /// on the closed enum stays on purpose: a new class cannot be added
+    /// without deciding, at compile time, what it may do.
     pub fn containment(self) -> Containment {
         match self {
-            // Both exist to change the repo: an orchestrator drives git/gh and a
-            // worker writes the code. Denying either anything here would only
-            // break the flow the group is for.
-            Role::Orchestrator | Role::Worker => Containment::None,
-            // #462. A reviewer reads a diff and judges it — it never has a
-            // legitimate reason to reach for an editing tool, so that reach is
-            // structurally removed rather than merely discouraged. Its shell
-            // stays whole: running the tests and `gh pr checkout <n> --detach`
-            // ARE the job (see `Containment::NoEdits` for what that costs).
-            Role::Reviewer => Containment::NoEdits,
-            // #1161. The reviewer's tier, chosen for the reviewer's reason: a
-            // manager must READ the codebase to ground its questioning, and
-            // must not write it. `ReadOnly` is the wrong rung and not merely a
-            // stricter one — it forces unattended mode
-            // (`Containment::forces_unattended`), which is hostile to a pane
-            // whose entire purpose is a human sitting in front of it. As with a
-            // reviewer, "the manager never pushes" therefore stays
-            // instruction-backed; what is structural is the denied editing
-            // tools (see `Containment::NoEdits` for the exact size of that).
-            Role::Manager => Containment::NoEdits,
-            Role::Planner => Containment::ReadOnly,
-            // Solo panes never traverse `spawn_agent_ex`/`build_agent_command`
-            // (see the variant's doc) — an arbitrary human-launched CLI loomux
-            // only lends a channel identity to, so there is no spawn of ours to
-            // clamp. Unreachable rather than a policy statement.
             Role::Solo => Containment::None,
-            // #2519. `None` for the ORCHESTRATOR's reason, not the solo pane's
-            // — and the distinction matters, because this arm IS reached. A
-            // lead pane is a full working pane the human drives: they type into
-            // it, it edits their code and runs their commands, and it opens
-            // helpers to do more of the same. Clamping it would deny the human
-            // their own CLI in their own pane, which is not something a toggle
-            // that ADDS a capability may do. What bounds the fan-out is the
-            // group's live-agent cap and the spawn-rate backstop, not a deny
-            // tier.
-            Role::Lead => Containment::None,
-            // #3679. `None`, for the orchestrator's reason. The quick root's job
-            // is an orchestrator's in miniature — open delegates, read their
-            // reports, decide what is next — and nothing about that is a file
-            // edit a deny tier could usefully forbid: it has no worktree of
-            // its own and its instructions send the work to a worker. What
-            // bounds it is not a tier but the three things a tier cannot
-            // express: the enumerated tool surface (no board, no merge queue,
-            // no verdict, no issue comment), the delegate classes it may open,
-            // and the run's own time bound. It also means every CLI can host
-            // it (`cli_can_host` is a question about the tier), which is why a
-            // described run is not limited to the CLIs that can be held
-            // read-only.
-            Role::Quick => Containment::None,
         }
     }
 }
 
 /// How hard loomux clamps an agent's CLI at spawn — the **deny tier**, selected
-/// per capability class by [`Role::containment`] and consumed by
-/// `OrchRegistry::build_agent_command` / `OrchRegistry::build_agent_argv`.
+/// per capability class by [`Role::containment`].
 ///
 /// An ordered ladder, not a bag of independent switches: each tier is the one
 /// below it plus more. Spelling it as an enum rather than a pair of bools is
@@ -337,26 +76,24 @@ impl Role {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Containment {
     /// No CLI-level denial at all: the agent holds whatever its permission mode
-    /// gives it (orchestrator, worker).
+    /// gives it (a solo pane runs here).
     None,
-    /// **The CLI's file-editing tools are denied; the shell is not** (#462,
-    /// today: a reviewer). On Claude that is `--disallowedTools Edit Write
-    /// NotebookEdit`; on Copilot the `write` category. Deny beats allow on both
-    /// CLIs, so no persona `allow:` and no permission mode re-grants them.
+    /// **The CLI's file-editing tools are denied; the shell is not** (#462).
+    /// No class launches at this tier today. On Claude that is
+    /// `--disallowedTools Edit Write NotebookEdit`; on Copilot the `write`
+    /// category. Deny beats allow on both CLIs, so no `allow:` list and no
+    /// permission mode re-grants them.
     ///
     /// Be exact about the size of this guarantee, because it is smaller than
     /// "cannot write": it removes the *frictionless, default* path to editing a
     /// file — the one an agent takes without deciding to — and leaves the shell
     /// path (`sed -i`, a heredoc, `python -c`) reachable, because denying that
-    /// would mean denying `Bash`, and `Bash` is how a reviewer runs the tests.
-    /// So this is containment of the accident, not of the adversary; the
-    /// no-push half of a reviewer's contract stays instruction-backed and
-    /// bounded by its own worktree (#359), exactly as before.
+    /// would mean denying `Bash`, and `Bash` is how an agent runs the tests.
+    /// So this is containment of the accident, not of the adversary.
     NoEdits,
-    /// `NoEdits` **plus** the git-mutation subcommands (`commit`/`push`), and
-    /// always unattended regardless of the group's `auto_ops` (today: a
-    /// planner). `gh` deliberately stays reachable — the planner's deliverable
-    /// is a `gh issue comment` — so even this tier is not a full sandbox.
+    /// `NoEdits` **plus** the git-mutation subcommands (`commit`/`push`). No
+    /// class launches at this tier today. `gh` deliberately stays reachable, so
+    /// even this tier is not a full sandbox.
     ReadOnly,
 }
 
@@ -365,7 +102,7 @@ impl Containment {
     ///
     /// The doc above calls this type "an ordered ladder, not a bag of
     /// independent switches"; until #267 nothing could actually *ask* for that
-    /// order, so [`cli_can_host`] would have had to re-encode it as a `match`
+    /// order, so a capability check would have had to re-encode it as a `match`
     /// that a fifth tier could silently fall out of. Spelled once, here.
     pub fn rank(self) -> u8 {
         match self {
@@ -374,29 +111,29 @@ impl Containment {
             Containment::ReadOnly => 2,
         }
     }
-    /// Deny the CLI's file-editing tools (`CLAUDE_EDIT_DENY_TOOLS` /
-    /// `COPILOT_EDIT_DENY_TOOLS`).
+    /// Deny the CLI's file-editing tools (the per-CLI
+    /// `*_EDIT_DENY_TOOLS` lists).
     pub fn denies_edits(self) -> bool {
         !matches!(self, Containment::None)
     }
     /// Deny `git commit` / `git push` through the CLI's shell tool
-    /// (`CLAUDE_READONLY_DENY_GIT` / `COPILOT_READONLY_DENY_GIT`).
+    /// (the per-CLI `*_READONLY_DENY_GIT` lists).
     pub fn denies_git_mutation(self) -> bool {
         matches!(self, Containment::ReadOnly)
     }
 }
 
-/// Which agent CLI a group runs. Each needs an adapter in
-/// `build_agent_command` + `write_mcp_config`; anything unknown falls back
-/// to Claude (explicitly, in `clamped`, never silently at spawn time).
+/// Which agent CLIs loomux supports. Each needs an adapter in
+/// `write_mcp_config`; anything unknown falls back to Claude (explicitly,
+/// never silently at spawn time).
 ///
 /// Kept as a flat list because ~10 call sites read it as one (`contains`,
 /// `join(", ")` in error messages). The *reasons* a CLI is or isn't in it —
 /// and what it can do once it is — live in [`CLI_CAPS`], pinned against this
 /// list by `supported_clis_match_the_capability_table`.
 /// Order is load-bearing, not alphabetical: `supported_clis_match_the_
-/// capability_table` asserts this list equals [`CLI_CAPS`]' orchestration rows
-/// *in the same order*, and codex's row is last there because it was written as
+/// capability_table` asserts this list equals the [`CLI_CAPS`] rows with
+/// `orchestration: true` *in the same order*, and codex's row is last there because it was written as
 /// an evaluated-and-rejected row long before #2515 C1 gave it an adapter.
 /// Moving it would churn a large row for nothing.
 pub const SUPPORTED_CLIS: [&str; 6] = ["claude", "copilot", "gemini", "opencode", "pi", "codex"];
@@ -570,15 +307,13 @@ fn followed_by_a_word(rest: &str) -> bool {
 /// What loomux can actually make one agent CLI do — **the per-CLI capability
 /// record** (#267 stage 2).
 ///
-/// This exists because "loomux can spawn this CLI into a group" and "this CLI
-/// can host every capability class" turned out to be two different questions,
-/// and conflating them was already a latent panic: `solo_prepare` derived
-/// `has_seam` straight from [`SUPPORTED_CLIS`] and then matched the per-CLI MCP
-/// *flag string* with an `unreachable!()` arm, so the first CLI whose MCP config
-/// is not argv-deliverable would have crashed a solo launch on the day it was
-/// added. PR #323 named that gap when Ante hit it ("decouple 'is a legitimate
-/// group-spawn CLI' from 'has an MCP flag seam'"); gemini is the CLI that makes
-/// it real, and this table is that decoupling.
+/// This exists because "loomux can spawn this CLI" and "this CLI can be given
+/// every capability" are two different questions, and conflating them was
+/// already a latent panic: `solo_prepare` derived `has_seam` straight from
+/// [`SUPPORTED_CLIS`] and then matched the per-CLI MCP *flag string* with an
+/// `unreachable!()` arm, so the first CLI whose MCP config is not
+/// argv-deliverable would have crashed a solo launch on the day it was added.
+/// Gemini is the CLI that makes it real, and this table is that decoupling.
 ///
 /// **Data, not special-cases** (CLAUDE.md constraint 8). A capability difference
 /// between vendors is a fact about the vendor, so it is written down once, here,
@@ -596,27 +331,23 @@ pub struct CliCaps {
     pub compact_note: &'static str,
     /// Artifact that supplies pane context state in a future slice.
     pub context_reader: ContextReader,
-    /// The CLI's program name, as a block's `cli:` spells it.
+    /// The CLI's program name.
     pub cli: &'static str,
-    /// loomux has a group-spawn adapter for it (`build_agent_command` /
-    /// `build_agent_argv` / `write_mcp_config`) — i.e. it is in
+    /// loomux has an adapter for it (`write_mcp_config`) — i.e. it is in
     /// [`SUPPORTED_CLIS`].
     pub orchestration: bool,
-    /// The CLI runs only as a Solo agent pane (#3939). It may host
-    /// [`Role::Solo`] and no other class, it may not join a channel, and no
-    /// spawn, fork or promotion may take it as a pane subagent.
+    /// The CLI runs only as a plain agent pane (#3939). It may not join a
+    /// channel.
     ///
-    /// Read through [`cli_pane_only`] and [`cli_can_host`]. Each gate that
-    /// reads it reports [`pane_only_refusal`]. A prompt or a fork naming an
-    /// agy pane does not read it: `send_prompt` and `fork_session` name only
-    /// the caller's own group, and refuse that pane as they refuse any other.
+    /// Read through [`cli_pane_only`]. Each gate that reads it reports
+    /// [`pane_only_refusal`].
     pub pane_only: bool,
     /// Its per-agent MCP config can be delivered **entirely on argv**
     /// (claude's `--mcp-config`, copilot's `--additional-mcp-config`).
     ///
     /// False does not mean "no MCP": gemini's server is declared in a
     /// generated settings file pointed at by an environment variable
-    /// (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`), which a *group* spawn can set on
+    /// (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`), which a loomux spawn can set on
     /// the pane and a solo launch — which only appends a flag string to a
     /// command line the human owns — cannot. So this is the predicate
     /// `solo_prepare` needs, and it is NOT the same question as
@@ -632,26 +363,25 @@ pub struct CliCaps {
     /// one flag for both directions). False for copilot, gemini and opencode,
     /// each of which mints its own id somewhere inside boot.
     ///
-    /// **Why this is a row rather than an `if` at the two mint sites.** The
-    /// premise had been re-derived as `cli == "claude"` at `spawn_agent_ex`
-    /// and at the orchestrator's own spawn, and asked a THIRD time by name
-    /// inside `capture_session_baseline` — which is the "re-derived at a call
-    /// site that then silently disagrees" failure this whole table exists to
-    /// end. The two facts are one fact: a CLI that is handed its id has
+    /// **Why this is a row rather than an `if` at the mint sites.** The
+    /// premise had been re-derived as `cli == "claude"` at more than one spawn
+    /// site, and asked again by name inside the session-baseline capture —
+    /// which is the "re-derived at a call site that then silently disagrees"
+    /// failure this whole table exists to end. The two facts are one fact: a CLI that is handed its id has
     /// nothing to learn from a store, so a preminting CLI takes no session
     /// baseline, and both consult this field instead of naming a CLI.
     pub premints_session_id: bool,
     /// The deepest [`Containment`] tier loomux can actually *enforce* on this
     /// CLI at spawn. A class whose [`Role::containment`] sits above this may
-    /// not run on it — see [`cli_can_host`].
+    /// not run on it.
     ///
-    /// This is the field that keeps the #462 reviewer guarantee honest across
+    /// This is the field that keeps the #462 no-edit guarantee honest across
     /// vendors: containment is a property of the CLI's own permission engine,
     /// and a CLI that cannot express "deny the editing tools, keep the shell"
-    /// cannot host a reviewer no matter how good its model is.
+    /// cannot offer the `NoEdits` tier no matter how good its model is.
     pub max_containment: Containment,
     /// Why this CLI is limited to [`Self::max_containment`] — quoted into the
-    /// refusal so a rejected workflow says what is actually missing instead of
+    /// refusal so a rejected request says what is actually missing instead of
     /// "unsupported".
     pub containment_note: &'static str,
     /// The thinking-effort levels loomux can actually **set** on this CLI at
@@ -660,12 +390,11 @@ pub struct CliCaps {
     ///
     /// Empty is a claim, not an omission, and it is why the note below is not
     /// optional: a knob loomux cannot deliver renders **disabled with a
-    /// reason** in the launcher and is a **parse error** in a workflow file —
-    /// never silently ignored, which is the failure mode where a human sets a
-    /// thinking level and quietly does not get one.
+    /// reason** in the launcher — never silently ignored, which is the failure
+    /// mode where a human sets a thinking level and quietly does not get one.
     pub effort_levels: &'static [&'static str],
     /// How this CLI's effort level is (or is not) reachable — the launcher's
-    /// hint text and the parse error's reason. Always non-empty; pinned by
+    /// hint text. Always non-empty; pinned by
     /// `every_cli_row_explains_both_knobs`.
     pub effort_note: &'static str,
     /// The context-window variants loomux can set on this CLI — a subset of
@@ -696,21 +425,19 @@ pub struct CliCaps {
     /// It cannot lose a delivery, and it cannot make one wait longer than the
     /// pre-#1591 worst case.
     pub ready_marker: Option<ReadyMarker>,
-    /// The structured harness this CLI can be DRIVEN through — the `driver:
-    /// structured` block key's gate (#2850), and the structured-track sibling
-    /// of [`Self::effort_levels`] and [`Self::context_variants`]: a
-    /// capability a block may ask for only if its CLI's row says the CLI has
-    /// it, so the question is answered from the table and never re-derived as
-    /// an `if cli == ...` at a parse or spawn site.
+    /// The structured harness this CLI can be DRIVEN through (#2850), and the
+    /// structured-track sibling of [`Self::effort_levels`] and
+    /// [`Self::context_variants`]: a capability that is offered only if the
+    /// CLI's row says the CLI has it, so the question is answered from the
+    /// table and never re-derived as an `if cli == ...` at a spawn site.
     ///
     /// `None` does not mean "this CLI has no structured surface ever": it
     /// means loomux cannot drive this CLI over one YET. pi's row carries
     /// [`crate::harness::Harness::Pi`] (#2850 S3a — the RPC adapter, S1b);
     /// claude's decoder exists ([`crate::harness::Harness::Claude`]) but its
     /// spawn-path wiring is #84's R2,
-    /// so its row stays `None` until that lands — a structured claude block
-    /// refused at parse time is honest, where an accepted one that spawned a
-    /// PTY anyway would lie.
+    /// so its row stays `None` until that lands — a structured claude launch
+    /// that spawned a PTY anyway would lie.
     pub structured_driver: Option<crate::harness::Harness>,
     /// How loomux forks a session on this CLI (#3318) — see [`ForkSeam`].
     ///
@@ -724,11 +451,11 @@ pub struct CliCaps {
     /// one. See `screen::prompt_wait_match_with_palette` (#3930).
     pub command_palette_footer: Option<&'static str>,
     /// The provider prompt-cache TTL (minutes) loomux assumes for this CLI
-    /// when a block does not declare `cache_ttl_minutes:` (#3407) AND nothing
+    /// when no `cache_ttl_minutes` override is declared (#3407) AND nothing
     /// was read off the session's own cache writes (#3831) — the last rung of
     /// [`crate::cacheage::resolve_ttl`], and the input
-    /// to the pane's hot/cooling/cold chip and the orchestrator's
-    /// idle-compact backstop ([`crate::cacheage`]).
+    /// to the pane's hot/cooling/cold chip and the idle-compact backstop
+    /// ([`crate::cacheage`]).
     ///
     /// **The conservative value, deliberately.** A TTL is how long the
     /// provider keeps a prefix after the last request that read or wrote it;
@@ -736,7 +463,7 @@ pub struct CliCaps {
     /// "hot" over a cache that is gone, which is the one wrong answer this
     /// indicator exists to prevent. So a CLI whose provider documents several
     /// lifetimes takes the shortest, and an account on a longer one says so
-    /// on its block. `None` is a claim too: a CLI that routes to several
+    /// through an override. `None` is a claim too: a CLI that routes to several
     /// providers has no single TTL, and the chip shows age without a state.
     pub cache_ttl_minutes: Option<u32>,
 }
@@ -792,13 +519,12 @@ pub enum ForkSeam {
     /// ([command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference),
     /// checked 2026-11-17).
     ///
-    /// So loomux never types it into the SOURCE pane, which would invert the
-    /// roster. It opens a NEW pane on the CLI's ordinary resume of the parent
-    /// and delivers this command into THAT pane, naming the child with a
-    /// one-token marker it then learns the child's id by. Only a Solo pane can
-    /// take that route: a delegate fork is refused
-    /// ([`fork_delegate_refusal`]), and the line builders never see this
-    /// variant as a fork line. Never pre-mints — the vendor names the child.
+    /// So loomux never types it into the SOURCE pane, which would move that
+    /// pane into the new session. It opens a NEW pane on the CLI's ordinary
+    /// resume of the parent and delivers this command into THAT pane, naming
+    /// the child with a one-token marker it then learns the child's id by. The
+    /// line builders never see this variant as a fork line. Never pre-mints —
+    /// the vendor names the child.
     Slash(&'static str),
     /// A typed command that takes no name (#3919): agy's `/fork`. The command
     /// is typed bare into the new Solo pane, so no marker is typed, and the
@@ -844,10 +570,8 @@ impl ForkSeam {
 /// **Every reader selects its arm from this constant**, rather than from what
 /// a caller happened to pass — which is what makes the flip below a real
 /// one-line edit instead of a documented intention. claude's row carries it as
-/// its seam's `premints_child`, which `build_agent_command_ex` and
-/// `build_agent_argv_ex` (`src-tauri`) read inside their claude fork arm and
-/// which `fork_agent` reads to decide whether to mint the child an id (#3318
-/// F2); `src/panerestore.ts`'s `agentForkCommand` reads its mirror.
+/// its seam's `premints_child`; `src/panerestore.ts`'s `agentForkCommand`
+/// reads its mirror.
 ///
 /// `true` (shipped default) selects the PRE-MINT line, which keeps the exact-id
 /// property every claude pane already has: the child's id is known before it
@@ -871,15 +595,15 @@ impl ForkSeam {
 /// so the answer cannot be flipped on one side alone.
 pub const CLAUDE_FORK_PREMINTS_CHILD_ID: bool = true;
 
-/// The closed vocabulary of a block's `effort:` (#687) — the thinking level.
+/// The closed vocabulary of the `effort` setting (#687) — the thinking level.
 ///
-/// This is loomux's vocabulary, not one CLI's: a value outside it is a parse
-/// error whatever the CLI, and a value inside it is still refused on a CLI
+/// This is loomux's vocabulary, not one CLI's: a value outside it is refused
+/// whatever the CLI, and a value inside it is still refused on a CLI
 /// whose [`CliCaps::effort_levels`] omits it. `ultracode` is deliberately
 /// absent — it is a Claude Code orchestration mode, not a model effort level.
 pub const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// The closed vocabulary of a block's `context:` (#687) — the context-window
+/// The closed vocabulary of the `context` setting (#687) — the context-window
 /// variant. One entry today; the shape is a value set, not a boolean, so a
 /// future tier is a row here rather than a new key.
 pub const CONTEXT_VARIANTS: &[&str] = &["1m"];
@@ -893,10 +617,10 @@ pub const CONTEXT_VARIANTS: &[&str] = &["1m"];
 ///
 /// - **claude** — [CLI reference](https://code.claude.com/docs/en/cli-reference)
 ///   (`--mcp-config`, `--strict-mcp-config`, `--disallowedTools`); the deny
-///   list is what `CLAUDE_EDIT_DENY_TOOLS` rests on.
+///   list is what claude's edit denial rests on.
 /// - **copilot** — [CLI configuration guide](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/configure-copilot-cli)
-///   (`--additional-mcp-config`, `--deny-tool`); see
-///   `KNOWN_COPILOT_DENY_CATEGORIES`.
+///   (`--additional-mcp-config`, `--deny-tool`) for the
+///   deny categories.
 /// - **gemini** — MCP servers are a `settings.json` key with no CLI-flag
 ///   equivalent ([configuration reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md)),
 ///   hence `mcp_argv_seam: false`; containment comes from the
@@ -914,12 +638,9 @@ pub const CONTEXT_VARIANTS: &[&str] = &["1m"];
 ///   sub-agents, permission popups, plan mode…" are documented. The same
 ///   labelled-observation rule `docs/design/opencode.md` states applies: a
 ///   source-read fact is an observation against a pin, not a contract.
-/// - **codex** — spawnable since #2515 C1, and still **rejected as a reviewer
-///   or planner host**. Those are two separate findings and only the first of
-///   them changed: #267 stage 2 read the ceiling correctly and then concluded
-///   from it that loomux would never spawn codex at all, which does not follow
-///   — `Containment::None` is the ceiling every *worker* and *orchestrator*
-///   block already runs at.
+/// - **codex** — spawnable since #2515 C1, with a containment ceiling of
+///   [`Containment::None`]. A low ceiling does not stop loomux from spawning
+///   it: `Containment::None` is the tier a solo pane runs at anyway.
 ///
 ///   The ceiling stands, re-verified at the pin recorded in
 ///   `docs/design/codex.md`. codex's only containment axis is `sandbox_mode`
@@ -927,25 +648,21 @@ pub const CONTEXT_VARIANTS: &[&str] = &["1m"];
 ///   [config reference](https://developers.openai.com/codex/config-reference)),
 ///   and its `tools` section exposes only `view_image` / `web_search` — there
 ///   is no way to deny the editing tool by name. `read-only` is not the
-///   reviewer's tier either: per the
+///   `NoEdits` tier either: per the
 ///   [permissions docs](https://developers.openai.com/codex/permissions), in
 ///   read-only mode Codex "can read files and answer questions, but requires
 ///   approval to make edits, **run commands, or access network**" — which
-///   removes the tests and the `gh` a reviewer's job is made of. The
+///   removes the tests and the `gh` an agent's job is made of. The
 ///   rules engine (`prefix_rule(… decision="forbidden")`) *is* the missing
 ///   git-mutation deny, but rules load only from `CODEX_HOME/rules/*.rules`
 ///   and a project's `.codex/rules/` — neither of which is per-agent, so
 ///   loomux cannot give one pane a rule set and its neighbour another. That
 ///   leaves `workspace-write`, i.e. no containment at all, so the ceiling is
-///   [`Containment::None`] and a reviewer, planner or MANAGER block is refused
-///   by [`cli_can_host`] at parse time. Three classes, not the two #2515 D1
-///   named: `Role::Manager` is `NoEdits` too (#1161 — a manager must read the
-///   codebase and must not write it), and it is refused by the same one
-///   comparison rather than by a rule anyone had to remember.
+///   [`Containment::None`], and no class above that tier can run on codex.
 ///
 ///   Everything loomux configures on codex rides ONE generated profile file
 ///   selected by `-p/--profile` — trust, approval policy, sandbox mode,
-///   network access, the MCP server, the role contract and the effort knob.
+///   network access, the MCP server and the effort knob.
 ///   `docs/design/codex.md` carries every key and why it is there; the two
 ///   facts this row rests on are that `-p` names a file in `CODEX_HOME`
 ///   (so the config is argv-*selectable* even though it is not argv-*carried*
@@ -1015,13 +732,12 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // resuming, create a new session ID instead of reusing the original"
         // (CLI reference, checked 2026-09-21 per the `agent-cli-reference`
         // skill). It rides the resume line loomux already builds, so a fork is
-        // that line plus one token — see `build_agent_command_ex`'s claude
-        // arm. Whether the child is ALSO pre-minted is live check L1, and the
+        // that line plus one token. Whether the child is ALSO pre-minted is live check L1, and the
         // constant is the one place that answer is written.
         // Anthropic's prompt-caching docs (checked 2026-09-23): "By default, the
         // cache has a 5-minute lifetime", measured "from the start of the request
         // that writes or reads the cache entry", with a paid 1-hour option. Five is
-        // the conservative default; a block on the 1-hour TTL declares
+        // the conservative default; an account on the 1-hour TTL declares
         // `cache_ttl_minutes: 60` (#3407), and a session seen writing to the
         // 1-hour cache is read as 60 without it (#3831).
         cache_ttl_minutes: Some(5),
@@ -1059,7 +775,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // `/fork [NAME]`, which the reference documents as moving the pane
         // that types it into the new session while "the source session keeps
         // working in the background" — so typed into the source pane it would
-        // invert the roster. loomux types it into a NEW pane resuming the
+        // move that pane into the new session. loomux types it into a NEW pane resuming the
         // parent instead (#3898; `ForkSeam::Slash`), Solo only. Live check L4
         // (#3318 F4) is the human's.
         // Copilot routes to several providers, each with its own cache rule,
@@ -1113,7 +829,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         orchestration: true,
         pane_only: false,
         // Its MCP server is a config-document key with no CLI-flag equivalent,
-        // and the document is delivered by an environment variable a *group*
+        // and the document is delivered by an environment variable a loomux
         // spawn can set on the pane while a solo launch — which only appends a
         // flag string to a command line the human owns — cannot. Same shape as
         // gemini, so solo opencode panes stay delivery-only (#288).
@@ -1213,8 +929,8 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // name, and it is applied AFTER every allowlist — that is `NoEdits`,
         // and it is the ceiling: pi has no bash-pattern deny and no permission
         // prompts whatsoever, so there is no seam for `ReadOnly`'s denial of
-        // the commit/push git subcommands to land on. A planner block is
-        // refused on pi by `cli_can_host` for exactly that reason.
+        // the commit/push git subcommands to land on. A `ReadOnly` class cannot
+        // run on pi for exactly that reason.
         max_containment: Containment::NoEdits,
         containment_note: "--exclude-tools denies built-in tools by name and is applied after every allowlist, which reaches NoEdits — but pi has no bash-command deny and no permission prompts at all, so a ReadOnly class's git-mutation denial has nowhere to be expressed",
         effort_levels: EFFORT_LEVELS,
@@ -1232,7 +948,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // The RPC adapter (harness::pi, #2850 S1b) drives pi over `--mode
         // rpc` — strict JSONL with steer, follow-up queueing, usage and
         // extension-UI dialogs the PTY scrape cannot see. This row is what a
-        // block's `driver: structured` is checked against.
+        // structured launch is checked against.
         structured_driver: Some(crate::harness::Harness::Pi),
         // #3318 F2: `--fork <path|id>` — "Fork a session file or partial
         // session ID into a new session" (`docs/sessions.md`). Live check L2
@@ -1274,7 +990,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // The indirection has a consequence the argv-carried CLIs do not have,
         // and `solo_prepare`'s codex arm is where it is paid: a solo launch
         // sets no pane ENVIRONMENT, so a solo pane's token cannot ride
-        // `env_http_headers` the way a group pane's does. See
+        // `env_http_headers` the way a spawned pane's does. See
         // `write_codex_profile`.
         mcp_argv_seam: true,
         // No public pre-mint flag. The TUI `Cli` does carry a
@@ -1326,14 +1042,14 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // OpenAI's prompt-caching guide (checked 2026-09-23): a cached prefix
         // "remains eligible for reuse for 30 minutes" on GPT-5.6 and later, and
         // "typically remain[s] active for around 5 to 10 minutes of inactivity"
-        // on earlier models. The model is a block setting, so the default is the
-        // shorter rule; a block on a 30-minute model declares it (#3407).
+        // on earlier models. The model varies per pane, so the default is the
+        // shorter rule; an account on a 30-minute model declares it (#3407).
         cache_ttl_minutes: Some(5),
         command_palette_footer: None,
         fork: ForkSeam::Subcommand("fork"),
     },
     // agy (#3919, #3939). An agent pane only: `orchestration` stays false, and
-    // `pane_only` refuses every class but Solo. Its vendor facts are cited in
+    // `pane_only` is true. Its vendor facts are cited in
     // `docs/design/antigravity.md`.
     CliCaps {
         cli: "agy",
@@ -1358,7 +1074,7 @@ pub const CLI_CAPS: &[CliCaps] = &[
         // agy publishes no fixed cache lifetime loomux could assume (#3407).
         cache_ttl_minutes: None,
         // The fork is the interactive `/fork`, typed into a new Solo pane that
-        // resumes the parent (#3919 S3). A delegate fork is not offered.
+        // resumes the parent (#3919 S3).
         command_palette_footer: Some("↑/↓ navigate · enter select · tab complete"),
         fork: ForkSeam::SlashBare("/fork"),
     },
@@ -1375,7 +1091,7 @@ pub enum ContextReader {
 }
 
 /// The capability record for a CLI, or `None` for one loomux has never
-/// evaluated. Case-sensitive on purpose: block `cli:` values are already
+/// evaluated. Case-sensitive on purpose: `cli` values are already
 /// trimmed and matched exactly everywhere else.
 pub fn cli_caps(cli: &str) -> Option<&'static CliCaps> {
     CLI_CAPS.iter().find(|c| c.cli == cli)
@@ -1389,8 +1105,8 @@ pub fn cli_pane_only(cli: &str) -> bool {
 /// The refusal for a pane-only CLI asked for anything but a Solo pane (#3939).
 ///
 /// One sentence, on one line. Each gate that reads [`CliCaps::pane_only`]
-/// returns this text, so a human sees the same reason from a workflow file, a
-/// spawn, a quick run, a lead, a promotion, a group launch and a connect.
+/// returns this text, so a human sees the same reason from every gate that
+/// refuses it.
 pub fn pane_only_refusal(cli: &str) -> String {
     format!(
         "{cli:?} runs in agent panes only: it cannot take a role, join a channel, be opened as a \
@@ -1398,119 +1114,18 @@ pub fn pane_only_refusal(cli: &str) -> String {
     )
 }
 
-/// Default model for a capability class on a given CLI. Copilot picks its own
-/// best model ("auto"); on Claude the reasoning-heavy classes (orchestrator,
-/// planner, manager) get the strong tier and the executing ones (worker,
-/// reviewer) the mid tier.
-pub fn default_model(cli: &str, role: Role) -> &'static str {
-    if cli == "copilot" {
-        return "auto";
-    }
-    // Gemini: `pro` for every class, deliberately, unlike claude's strong/mid
-    // split. Its documented alias set is `pro` ("for complex reasoning tasks")
-    // against `flash`/`flash-lite` (speed tiers) — per the
-    // [CLI reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md)'s
-    // model-alias table — so there is no mid reasoning tier to map a worker or
-    // reviewer onto. Defaulting a cross-model reviewer (#267) onto a speed tier
-    // would hand back exactly the weakened second opinion the whole feature
-    // exists to avoid. A block pins its own `model:` when it wants otherwise.
-    //
-    // An ALIAS, not a model id (`gemini-2.5-pro`): the alias is what tracks the
-    // vendor's current best, and #329's lesson was that hardcoding a model
-    // table ages badly.
-    if cli == "gemini" {
-        return "pro";
-    }
-    // OpenCode: EMPTY, deliberately — read by every emit path as "say nothing",
-    // so the pane inherits whatever model the human configured (their
-    // `opencode.json`, their `/models` pick). Unlike claude's strong/mid pair
-    // or gemini's single `pro`, opencode has no vendor-neutral alias at all:
-    // its ids are `provider_id/model_id` against a catalog of dozens of
-    // providers, so any default loomux picked would be a hardcoded model table
-    // — the thing #329 says ages badly — and would also silently override a
-    // human who had already chosen. A block that wants a specific model pins
-    // its own `model:`, and the launcher offers a curated list.
-    if cli == "opencode" {
-        return "";
-    }
-    // pi: EMPTY, for the same argument as opencode's above and none of its
-    // own. Its `--model <pattern>` takes `provider/id` (optionally with a
-    // `:<thinking>` suffix) against 15+ providers, so it has no
-    // vendor-neutral alias to map a class onto — any default loomux picked
-    // would be the hardcoded model table #329 says ages badly, and would also
-    // silently override a human who had already set `defaultModel` in their
-    // own pi settings. A block that wants a specific model pins its own
-    // `model:`; the launcher offers whatever `pi --list-models` reports.
-    if cli == "pi" {
-        return "";
-    }
-    // codex (#2515 C1): EMPTY, for the same argument as opencode's and pi's,
-    // and with one of its own that makes it the clearest case of the three.
-    // codex's `model` key in the human's `~/.codex/config.toml` IS the
-    // "frontend-inherit" row — it is where they already chose, and the profile
-    // loomux layers on top deliberately does not name a model, so an unpinned
-    // block inherits it. Emitting `-m` here would override that choice
-    // silently, and any id loomux picked would be the hardcoded model table
-    // #329 says ages badly. A block that wants a specific model pins its own
-    // `model:`, and only then does `-m` appear on the line.
-    //
-    // Ahead of the `match` for the reason opencode's and pi's are: the role
-    // fallthrough below returns claude's aliases (`opus`/`sonnet`), which are
-    // not model ids codex could resolve at all. Falling through would put a
-    // flag on the line that fails at the CLI rather than a silence that
-    // inherits — the mistype shape #2515's per-CLI sweep classifies this site
-    // under.
-    if cli == "codex" {
-        return "";
-    }
-    match role {
-        // #1161: the manager joins the strong tier. Its output IS a
-        // conversation with the human — eliciting requirements, spotting the
-        // ambiguity nobody stated — so conversational quality is the product
-        // here rather than a nicety. A block pins its own `model:` to disagree.
-        //
-        // #3679: the quick root is in it for the orchestrator's reason — what
-        // it produces is decisions about other panes' work, and it is opened by
-        // orrerix, so unlike a lead it needs a default here. (A lead's is empty
-        // below because the human picked its model in their own launcher.)
-        Role::Orchestrator | Role::Planner | Role::Manager | Role::Quick => "opus",
-        Role::Worker | Role::Reviewer => "sonnet",
-        // A solo pane's model is whatever the human picked in the launcher —
-        // loomux never spawns or models it. Never reached.
-        Role::Solo => unreachable!("solo panes are never spawned through the model-resolution path"),
-        // #2519: EMPTY, on the opencode/pi argument above and NOT the solo
-        // pane's `unreachable!`. A lead's model is what the human picked in
-        // their own launcher, so loomux has no default to offer — but this arm
-        // IS reached, which is what rules the panic out: `Guardrails::clamped`
-        // normalizes every block's effective model, so it runs the moment a
-        // lead block exists in a roster, before any pane is opened. An
-        // `unreachable!` there would be a public normalization path that
-        // aborts the process on a class the same crate defines.
-        //
-        // Empty means "no `--model` flag and no model suffix", i.e. the CLI's
-        // own default — which for a pane the human configured is the only
-        // answer that is not an override of a choice they already made. (Its
-        // CHILDREN are ordinary workers and resolve `Role::Worker` here, as
-        // they always did.)
-        Role::Lead => "",
-    }
-}
-
-// #888 slice A3 batch 8 — four small pure items lifted out of
-// `src-tauri/src/orchestration/mod.rs`, joining this module because each is
-// data (a wire-form enum, two tunable defaults) rather than registry state.
-// `mod.rs` re-exports all four under their original names, so every existing
-// call site — in this crate and the integration suite — resolves unchanged.
-// See docs/design/engine-extraction.md §6 for the batch record.
+// Small pure items that live in this module because each is data (a
+// wire-form enum, a tunable default) rather than registry state.
+// `orchestration/mod.rs` re-exports them under their original names.
 
 /// How a `deliver_prompt` call relates to the pane's lifecycle. Governs the boot
 /// readiness wait AND the one-time copilot autopilot-consent confirm (#101).
 ///
 /// **#620: also a PERSISTED fact** (`queue::QueuedDelivery::delivery_kind`).
-/// A delivery held through a pause is drained minutes or hours later by
-/// `flush_paused_queues`, long after the `deliver_prompt` call that knew what
-/// kind it was returned — so the kind rides on the queue entry rather than
-/// living only on the calling thread's stack. Serialized kebab-case
+/// A queued delivery is drained minutes or hours later by
+/// the drainer, long after the `deliver_prompt` call that knew what kind it
+/// was returned — so the kind rides on the queue entry rather than living
+/// only on the calling thread's stack. Serialized kebab-case
 /// (`"fresh-kickoff"`) for the reason `QueuedPayload` spells its own tag out:
 /// a human reading a group's `queue.json` after a crash should not need
 /// serde's conventions to know what an entry is. `MidSession` is the `Default`
@@ -1550,22 +1165,19 @@ pub enum Delivery {
     /// being added to one of the `matches!` lists above.
     ///
     /// It exists for exactly one reason: it is the **only** mid-session text
-    /// loomux may type into a `Role::Manager` pane
-    /// ([`Delivery::permitted_into_manager_pane`], decision D2 on #1161). That
-    /// pane's transcript is a human's conversation, so the guarantee is that
-    /// nothing is injected into it; the sole carve-out is this notice, because
-    /// without it the directive-ledger survival mechanism — the one thing that
-    /// carries the human's own instructions across a compact nobody saw coming
-    /// — is dead for the one pane whose context IS the record of what the
-    /// human said.
+    /// that [`Delivery::permitted_into_manager_pane`] admits into a pane whose
+    /// transcript is a human's own conversation (#1161 D2). The guarantee is
+    /// that nothing else is injected into such a pane; the sole carve-out is
+    /// this notice, because without it the directive-ledger survival mechanism
+    /// — the one thing that carries the human's own instructions across a
+    /// compact nobody saw coming — is dead for the one pane whose context IS
+    /// the record of what the human said.
     ///
-    /// **Why a variant and not a private back door.** A guard reads every one
-    /// of its inputs by one rule; a carve-out spelled as a `Delivery` variant
-    /// for the kickoff and as a bypassing function call for the re-grounding is
-    /// two rules, and the second is invisible to any test that enumerates the
-    /// first. Here the whole permitted set is a property of this enum, so one
-    /// exhaustive set assertion covers it and a fourth carve-out cannot be
-    /// added without failing that count.
+    /// **Why a variant and not a private back door.** A carve-out spelled as a
+    /// `Delivery` variant for the kickoff and as a bypassing function call for
+    /// the re-grounding is two rules, and the second is invisible to any test
+    /// that enumerates the first. Here the whole permitted set is a property of
+    /// this enum.
     ///
     /// **Downgrade note:** this is a persisted kind
     /// (`queue::QueuedDelivery::delivery_kind`), so a `"regrounding"` entry
@@ -1577,26 +1189,20 @@ pub enum Delivery {
 }
 
 impl Delivery {
-    /// **Whether loomux may type this into a [`Role::Manager`] pane** — the
-    /// structural no-injection guarantee, as one pure predicate (#1161 M2).
+    /// **Whether loomux may type this into a pane whose transcript is a
+    /// human's own conversation** — the structural no-injection guarantee, as
+    /// one pure predicate (#1161 M2). The name is a kept compatibility name
+    /// from the removed manager pane class.
     ///
     /// `true` for the two kickoffs and for [`Delivery::Regrounding`]; `false`
     /// for [`Delivery::MidSession`], which is what every other producer in the
-    /// codebase sends: `channel_send`, `send_prompt`, watchdog and stall
-    /// notices, `[loomux] answer to q-N`, lock grants, watch notices, the
-    /// compact nudge. All of them funnel through `deliver_prompt`, so all of
+    /// codebase sends. All of them funnel through `deliver_prompt`, so all of
     /// them are refused by this one answer rather than by N conventions at N
     /// call sites.
     ///
     /// The kickoff is permitted because it is delivered *before* the pane is a
-    /// conversation — it is how every agent learns what it is — and the
-    /// re-grounding for the reason its own variant doc gives.
-    ///
-    /// **This is a counterfactual, so it is pinned as one.** The permitted set
-    /// is asserted as a SET over every variant
-    /// (`exactly_three_delivery_kinds_may_enter_a_manager_pane`), not as three
-    /// separate `assert!`s: a fourth carve-out folded in later fails the count,
-    /// which is the failure a per-variant test would not produce.
+    /// conversation, and the re-grounding for the reason its own variant doc
+    /// gives.
     pub fn permitted_into_manager_pane(self) -> bool {
         matches!(
             self,
@@ -1607,19 +1213,9 @@ impl Delivery {
     /// Whether to hold the paste until the CLI has painted its UI — true for
     /// either kickoff (the CLI has just been launched), false mid-session.
     ///
-    /// `pub` here though it was bare module-private in `src-tauri` — batch 8's
-    /// forced widening (same shape as this module's "Widened on the way in"
-    /// section above): `mod.rs`'s own callers (`kind.wait_ready()`,
-    /// `delivery.wait_ready()`) are on the other side of the crate boundary
-    /// now, so nothing narrower than `pub` still reaches them.
+    /// `pub` because its callers (`delivery.wait_ready()`) are on the other
+    /// side of the crate boundary, so nothing narrower than `pub` reaches them.
     pub fn wait_ready(self) -> bool {
-        matches!(self, Delivery::FreshKickoff | Delivery::ResumeKickoff)
-    }
-    /// Whether this delivery should watch for and answer copilot's "Enable
-    /// autopilot mode" consent dialog (#364): true for EITHER kickoff — a
-    /// fresh boot or a resume — since both can show the dialog; false
-    /// mid-session, which is long past boot and has nothing to confirm.
-    pub fn confirms_autopilot_dialog(self) -> bool {
         matches!(self, Delivery::FreshKickoff | Delivery::ResumeKickoff)
     }
     /// Whether a delivery of this kind may be RE-DELIVERED by the late
@@ -1629,116 +1225,60 @@ impl Delivery {
     /// above, which both include a resume. A fresh spawn's brief exists
     /// nowhere else: nothing will re-send it, and the agent has no other way
     /// to learn what it was spawned to do. A `ResumeKickoff` payload is a
-    /// re-sync notice re-derived from durable state (see
-    /// `resume_kickoff_notice`), and a `MidSession` prompt has a sender who
-    /// is still around — both keep the pre-#517 badge-and-stop behavior.
+    /// re-sync notice re-derived from durable state, and a `MidSession` prompt
+    /// has a sender who is still around — both keep the badge-and-stop
+    /// behavior.
     pub fn recovers_lost_kickoff(self) -> bool {
         matches!(self, Delivery::FreshKickoff)
     }
 }
 
-/// Autonomous mode (#83): default output-quiet window before an idle tick fires,
-/// when the group's `idle_tick_minutes` guardrail isn't set. Lowered from the
-/// original 15 to **5** after a live test: a human who turns autonomous mode on
-/// expects action within a few minutes, and a 15-minute default simply never fired
-/// in an 8-minute session. Per-group tunable (`set_idle_tick_minutes`) so the human
-/// can drop it to 1–2 min to verify quickly. See `idle_tick_should_fire`.
-///
-/// `pub` here though it was bare module-private in `src-tauri` — batch 8's
-/// forced widening, the same shape this module's "Widened on the way in"
-/// section (above) argues for `default_model`/`sanitize_model_opt`. State the
-/// reachability precisely rather than reach for "unchanged": `mod.rs`'s
-/// `pub(crate) use` narrows only the FLAT spelling
-/// (`orchestration::DEFAULT_IDLE_TICK_MINUTES`, the one `mod.rs` actually
-/// calls) back to "this crate". It does NOT narrow the item overall —
-/// `mod.rs` already re-exports the whole `model` module publicly (`pub use
-/// loomux_engine::model::{self, …}`), so this const is also reachable as
-/// `orchestration::model::DEFAULT_IDLE_TICK_MINUTES`, and since that path
-/// crosses no crate-private boundary, as
-/// `loomux_lib::orchestration::model::DEFAULT_IDLE_TICK_MINUTES` from outside
-/// the crate too. Forced (an item must be `pub` here to cross the crate
-/// boundary at all) and harmless (`loomux-engine` is `publish = false`; the
-/// module was already a public re-export before this batch, and "public"
-/// here means reachable by a sibling crate in this workspace, not a shipped
-/// API promise).
+/// Default output-quiet window, in minutes, before an idle tick fires (#83).
+/// Nothing in the app reads it today; it stays as a documented default. It is
+/// `pub` only because `src-tauri` re-exports this module. `loomux-engine` is
+/// `publish = false`, so "public" here means reachable by a sibling crate in
+/// this workspace, not a shipped API promise.
 pub const DEFAULT_IDLE_TICK_MINUTES: u32 = 5;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every capability class, listed once. The match is the check: a new
-    /// `Role` variant stops this compiling until it is named here.
-    fn every_role() -> [Role; 8] {
-        let roles = [
-            Role::Orchestrator,
-            Role::Worker,
-            Role::Reviewer,
-            Role::Planner,
-            Role::Manager,
-            Role::Solo,
-            Role::Lead,
-            Role::Quick,
-        ];
-        for role in roles {
-            match role {
-                Role::Orchestrator
-                | Role::Worker
-                | Role::Reviewer
-                | Role::Planner
-                | Role::Manager
-                | Role::Solo
-                | Role::Lead
-                | Role::Quick => {}
-            }
-        }
-        roles
-    }
-
     /// The wire/label name of every capability class, written out once as
     /// literals rather than derived from either producer.
     ///
     /// Deriving the expectation from `as_str()` would pin `Serialize` to
-    /// whatever `as_str` happens to say, and vice versa — the table has to be a
+    /// whatever `as_str` happens to say, and the reverse; the table has to be a
     /// third party or neither test means anything. These strings are a
-    /// **persisted and cross-process contract**: they are what `agents.json`
-    /// carries between app launches, what `list_agents`/`session_roles` hand
-    /// the webview, and what the frontend matches on to decide a roster row's
-    /// badge. Changing one is a breaking change to a state file, not a rename.
-    const WIRE_NAMES: [(Role, &str); 8] = [
-        (Role::Orchestrator, "orchestrator"),
-        (Role::Worker, "worker"),
-        (Role::Reviewer, "reviewer"),
-        (Role::Planner, "planner"),
-        (Role::Manager, "manager"),
-        (Role::Solo, "solo"),
-        (Role::Lead, "lead"),
-        (Role::Quick, "quick"),
-    ];
+    /// **persisted contract**: `agents.json` and the audit log carry them
+    /// between app launches. The match below is the check that a new variant
+    /// gets a row.
+    const WIRE_NAMES: [(Role, &str); 1] = [(Role::Solo, "solo")];
+
+    #[test]
+    fn every_role_has_a_wire_name_row() {
+        for (role, _) in WIRE_NAMES {
+            match role {
+                Role::Solo => {}
+            }
+        }
+    }
+
+    #[test]
+    fn solo_ids_keep_their_persisted_prefix() {
+        assert_eq!(Role::Solo.prefix(), "solo");
+        assert_eq!(Role::Solo.containment(), Containment::None);
+    }
 
     /// `Role`'s serde form is `rename_all = "lowercase"`, and this states it
     /// per variant in one place instead of leaving it to whichever behavioural
     /// test happens to round-trip a class.
     ///
-    /// Be precise about how much of this the integration suite already had,
-    /// because most of it did. `list_agents` assertions pin `worker`,
-    /// `reviewer` and `planner`, and `sessions_backfill_from_audit_when_roster_
-    /// predates_it` pins `orchestrator` — it deletes `agents.json` and reads the
-    /// class back out of the **audit log**, which is written through this same
-    /// `Serialize`. A planted `#[serde(rename)]` on `Orchestrator` reddens that
-    /// test, and it is not this one's to claim.
-    ///
-    /// `Solo` is the variant nothing reached, and the one this test is really
-    /// for. It is also the variant whose wire name is least likely to be
-    /// noticed: a solo pane is a `__solo__` pseudo-group member that never
-    /// traverses a spawn, so a rename on it would change what every future
-    /// `agents.json` records while every behavioural test stayed green.
-    ///
-    /// `manager` (#1161) is here for a third reason again: it is also the
-    /// string a repo's `.loomux/workflow.yml` writes as `kind:`
-    /// (`workflow::kind_from_str`) and the one `src/orchbadge.ts` matches to
-    /// label the pane `MGR`. Renaming its serde form would break a repo file
-    /// and a badge, not just a state file.
+    /// A solo pane is a `__solo__` pseudo-group member that never traverses a
+    /// spawn, so a rename on its variant would change what every future
+    /// `agents.json` records while every behavioural test stayed green. Rows
+    /// written by the removed classes decode as plain strings and never reach
+    /// this type.
     #[test]
     fn every_role_variant_serializes_to_its_documented_lowercase_wire_name() {
         for (role, want) in WIRE_NAMES {
@@ -1759,10 +1299,10 @@ mod tests {
     /// serde form is an attribute — so nothing stopped one from drifting.
     ///
     /// They are not interchangeable in practice, which is why both matter:
-    /// `session_roles` records a roster row through `as_str`, while
+    /// a session record is written through `as_str`, while
     /// `list_agents` emits the same agent's class through `Serialize`. A drift
-    /// between them is a session browser and a roster disagreeing about what
-    /// one agent is.
+    /// between them is a session browser and the agent list disagreeing about
+    /// what one agent is.
     #[test]
     fn as_str_returns_the_same_wire_name_serialization_does() {
         for (role, want) in WIRE_NAMES {
@@ -1774,15 +1314,9 @@ mod tests {
         }
     }
 
-    // No containment-tier table test here, deliberately. One was written and
-    // then removed: `src-tauri/tests/orchestration/`'s
-    // `every_capability_class_pins_its_deny_tier` already asserts exactly that
-    // mapping, and a planted `Role::Reviewer => Containment::None` reddens it
-    // plus five spawn-path tests. A second copy in this crate would have been a
-    // duplicated mechanism whose only red is one another test already produces
-    // — and it can never be the FIRST thing to fail, since cargo runs the
-    // `src-tauri` targets before this crate's and stops at the first failing
-    // one.
+    // No containment-tier table test here, deliberately.
+    // `solo_ids_keep_their_persisted_prefix` pins the one class's tier, and a
+    // second table would be a duplicated mechanism.
 }
 
 #[cfg(test)]
@@ -1791,15 +1325,14 @@ mod delivery_tests {
 
     #[test]
     fn the_regrounding_delivery_answers_every_lifecycle_predicate_like_midsession() {
-        // The variant exists to be distinguishable AT THE MANAGER GATE and
-        // nowhere else. If it ever picks up a boot treatment — a readiness
-        // wait, the copilot consent Enter, #517 re-delivery — that is a change
-        // to how a compacted pane is re-grounded in EVERY group, which is not
+        // The variant exists to be distinguishable AT THE HUMAN-CONVERSATION
+        // GATE and nowhere else. If it ever picks up a boot treatment — a
+        // readiness wait, the copilot consent Enter, #517 re-delivery — that is
+        // a change to how a compacted pane is re-grounded everywhere, which is not
         // what #1161 asked for and would arrive silently by someone adding it
         // to one of the `matches!` lists.
         for probe in [
             (Delivery::wait_ready as fn(Delivery) -> bool, "wait_ready"),
-            (Delivery::confirms_autopilot_dialog, "confirms_autopilot_dialog"),
             (Delivery::recovers_lost_kickoff, "recovers_lost_kickoff"),
         ] {
             let (f, name) = probe;

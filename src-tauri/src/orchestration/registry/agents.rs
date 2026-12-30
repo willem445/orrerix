@@ -1,8 +1,6 @@
-//! The live agents: token and id lookup, pane liveness on a session, the
-//! roster read (`list_agents`), kill, rename and focus, death and exit
-//! (`mark_dead`, `on_pty_exit`), and the reviewer scratch worktrees an exit
-//! reclaims, as an `impl OrchRegistry` block (#3498). The design is
-//! `docs/design/orchestration.md`.
+//! The live agents: token and id lookup, the CLI an agent runs, and death and
+//! exit (`mark_dead`, `on_pty_exit`), as an `impl OrchRegistry` block (#3498).
+//! The design is `docs/design/orchestration.md`.
 
 use super::*;
 
@@ -17,9 +15,8 @@ impl OrchRegistry {
             }
             a.clone()
         };
-        // Dropped the `agents` lock before taking `groups` — resolving the
-        // spawning block's role_hint needs both, and locking them together
-        // would pin a lock order no other call site promises to respect.
+        // The `agents` lock is dropped before the `Caller` is built, so no
+        // other lock is ever taken under it.
         Some(Caller { agent_id: a.id, group: a.group, role: a.role })
     }
 
@@ -27,16 +24,11 @@ impl OrchRegistry {
         self.agents.lock_safe().get(id).cloned()
     }
 
-    /// Which agent CLI to assume for delivery/usage bookkeeping. For every
-    /// orchestration-group agent this is the resolution keyed on THIS agent's
-    /// own block (`Guardrails::cli_for_block`) — not on its class's default
-    /// block, which is what this used to ask and is a different question the
-    /// moment a roster declares two blocks of one kind (#2167); a **solo** pane
-    /// instead carries its own CLI directly (`AgentEntry.solo_cli`), since
-    /// `__solo__` is one shared group across panes that may be running
-    /// different CLIs — a group-level lookup can't answer this for them. Falls
-    /// back to `"claude"` only when neither source has an answer (should not
-    /// happen for a live agent).
+    /// Which agent CLI to assume for delivery/usage bookkeeping. A pane carries
+    /// its own CLI directly (`AgentEntry.solo_cli`), since a group is shared
+    /// across panes that may be running different CLIs — a group-level lookup
+    /// can't answer this for them. Falls back to `"claude"` when the entry
+    /// carries none (should not happen for a live agent).
     pub(in crate::orchestration) fn cli_for_agent(&self, a: &AgentEntry) -> String {
         if let Some(cli) = &a.solo_cli {
             return cli.clone();
@@ -47,18 +39,14 @@ impl OrchRegistry {
     #[doc(hidden)] // pub for integration tests
     pub fn mark_dead(&self, agent_id: &str, exit_code: Option<u32>) -> Option<AgentEntry> {
         let snapshot = self.mark_dead_keeping_workspace(agent_id, exit_code)?;
-        // #3443: every ending of a pane funnels through here — a kill, a pane
-        // close, a crash, an idle reap, a driver release, a bind timeout — so
-        // this is the one place a reviewer's scratch worktree can be reclaimed
-        // without a list of call sites to keep in step. `end_group` is the one
-        // caller that goes around it, because the human's own
-        // "clean up worktrees" choice governs a teardown.
+        // Every ending of a pane funnels through here — a kill, a pane close,
+        // a crash — so a pane's death is recorded in one place, without a list
+        // of call sites to keep in step.
         Some(snapshot)
     }
 
-    /// [`mark_dead`](Self::mark_dead) without the reviewer-scratch reclaim
-    /// (#3443) — for `end_group`, whose own `cleanup_worktrees` flag is the
-    /// human's decision about every worktree in the group, reviewers' included.
+    /// The body of [`mark_dead`](Self::mark_dead): record the death, drop the
+    /// agent's bookkeeping and capture its final usage.
     pub(in crate::orchestration) fn mark_dead_keeping_workspace(&self, agent_id: &str, exit_code: Option<u32>) -> Option<AgentEntry> {
         let mut agents = self.agents.lock_safe();
         let a = agents.get_mut(agent_id)?;
@@ -78,19 +66,11 @@ impl OrchRegistry {
         self.attn_quiet.lock_safe().remove(agent_id);
         self.attn_waiting_ack.lock_safe().remove(agent_id);
         self.attn_emitted.lock_safe().remove(agent_id);
-        // Notification backend (#243): a dead agent's watches are garbage —
-        // the pane they'd fire into is gone — covering idle-kill, kill_agent,
-        // a crash, and planner auto-close identically (they all funnel here).
         // Cross-workspace channels (#271): a dead agent's channel membership
         // is garbage the same way — the pane a peer's `channel_send` would
         // land in is gone. Tears the channel down (and notifies the
         // stranded peer) if this drops it below 2 members.
         self.cleanup_agent_channel(agent_id, &snapshot.group);
-        // Named lock resources (#858): a dead agent's holds are garbage in the
-        // same way, and worse — a slot nobody will ever release. Reclaimed
-        // here rather than left to the 30s sweep so the next worker in line
-        // gets it immediately; the sweep stays as the backstop for a holder
-        // that dies without this path running at all.
         // #925: this is a `remove_file`, so the id reaching the file name is
         // validated like every other member of the family. Fail-closed into the
         // existing best-effort degrade — an id that could not name this file is
@@ -133,7 +113,7 @@ impl OrchRegistry {
 
     /// A pane's process ended: mark its agent dead and keep the last output tail.
     /// `expected` and `total_bytes` are kept in the signature for the pty exit
-    /// path; a standalone pane has no orchestrator to notify.
+    /// path; nobody is notified of the exit.
     pub fn on_pty_exit(
         &self,
         pty_id: u32,

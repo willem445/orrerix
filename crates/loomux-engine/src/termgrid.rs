@@ -1,13 +1,11 @@
-//! Composed-screen reconstruction for `get_output` (#520).
+//! Composed-screen reconstruction from a pane's raw output ring (#520).
 //!
 //! ## Why this exists
 //!
-//! `get_output` used to hand the orchestrator `strip_ansi(raw_ring)` — the raw
-//! write stream with escape sequences deleted — and then collapse *consecutive
-//! identical* lines (`orchestration::collapse_repeated_frames`). That works
-//! for a CLI whose animation redraws a whole line per tick. It does nothing at
-//! all for a modern TUI, and Claude Code v2.1.x is the worst case (#520,
-//! observed live):
+//! Reading the raw write stream with escape sequences deleted, then collapsing
+//! *consecutive identical* lines, works for a CLI whose animation redraws a
+//! whole line per tick. It does nothing at all for a modern TUI, and Claude
+//! Code v2.1.x is the worst case (#520, observed live):
 //!
 //! - it repaints **partial lines** by cursor address, so after stripping the
 //!   escapes the surviving text of two consecutive frames concatenates into
@@ -18,7 +16,7 @@
 //! - the input box holding the (long) delivered prompt is repainted every
 //!   frame, so the prompt text multiplies 5-10x across the capture.
 //!
-//! Two 30-line calls cost the orchestrator ~24k tokens.
+//! Two 30-line reads of such a stream cost ~24k tokens.
 //!
 //! ## What this does instead
 //!
@@ -53,13 +51,12 @@
 //!   against a blank grid with the cursor home. Absolute-addressed paints land
 //!   correctly; a relative move off the top edge clamps instead of reaching
 //!   content that scrolled out of the ring long ago.
-//! - **`get_output` reads [`render_screen`]; the question guard reads
-//!   [`render_visible`].** `orchestration::strip_ansi` is unchanged and still
-//!   serves every other caller (`box_holds_paste`, the compact/menu
-//!   detectors). #530 changed only what the orchestrator *reads*; #534 is the
-//!   first place a composed screen also informs what loomux *decides*, and it
-//!   does so through [`render_visible`] — see that function's doc for why the
-//!   two must not be confused.
+//! - **A reader who wants context uses [`render_screen`]; the question guard
+//!   reads [`render_visible`].** `orchestration::strip_ansi` still serves the
+//!   callers that need plain text (`box_holds_paste`, the compact/menu
+//!   detectors). The question guard is a place where a composed screen informs
+//!   what loomux *decides* (#534), and it does so through [`render_visible`] —
+//!   see that function's doc for why the two must not be confused.
 
 use std::collections::VecDeque;
 
@@ -71,7 +68,7 @@ pub const DEFAULT_ROWS: u16 = 24;
 
 /// Ceiling on retained scrolled-off rows. The input is a bounded ring
 /// (256 KB), so this can only bind on a pathological stream of very short
-/// lines — where the byte cap in `format_output_tail` is the real answer
+/// lines — where the byte cap in the output-tail formatter is the real answer
 /// anyway. Present so replay cost stays O(ring), not O(ring) memory *and* an
 /// unbounded Vec of empty strings.
 const MAX_HISTORY_ROWS: usize = 4096;
@@ -186,7 +183,7 @@ impl Screen {
             // is reached, and a pane spamming bare newlines scrolls once per
             // byte of the ring — 256 K scrolls x 4096 rows shifted is work an
             // adversarial (or merely chatty) pane should never be able to buy
-            // with a single `get_output` call (#530 review, finding 1).
+            // with a single read (#530).
             self.history.pop_front();
         }
     }
@@ -377,7 +374,7 @@ impl Screen {
     /// - `history` — rows that scrolled off the top. Never populated at all
     ///   under `keep_history: false`, so this is belt and braces.
     /// - `parked` — the primary screen sitting behind an active alternate
-    ///   screen. [`Screen::into_text`] shows it because a `get_output` reader
+    ///   screen. [`Screen::into_text`] shows it because a full-context reader
     ///   wants the context a pager is covering; it is by definition NOT
     ///   displayed, so a "is this still on screen" reading must not see it.
     /// - trailing blank rows, right-trimmed cells — cosmetic only, and

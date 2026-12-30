@@ -1,12 +1,9 @@
 //! Durable registry state: the registry's wiring and path accessors
-//! (`group_dir`, `next_group_id`, `ledger_path`, `attachments_dir`), the
-//! group's `state.json`, the session digest, the durable agent-id high-water
-//! mark, the durable roster and session-id learning (`persist_agent_record`,
-//! `group_records`, `associate_session`, `session_*`), loading
-//! `group.json` (`load_group_file`) and the on-disk group registry
-//! (`existing_group_ids`), as an `impl OrchRegistry` block (#3498). The
-//! designs are `docs/design/orchestration.md`,
-//! `docs/design/session-id-learning.md` and
+//! (`set_app`, `set_port`, `group_dir`, `opencode_db_path`,
+//! `pi_sessions_dir`), the durable agent-id high-water mark
+//! (`mint_agent_seq`), and the durable agent record (`persist_agent_record`),
+//! as an `impl OrchRegistry` block (#3498). The designs are
+//! `docs/design/orchestration.md`, `docs/design/session-id-learning.md` and
 //! `docs/design/groupid-and-path-roots.md`.
 
 use super::*;
@@ -116,17 +113,14 @@ impl OrchRegistry {
     ///
     /// At the orchestration ROOT, beside the group dirs rather than inside
     /// one, because [`seq`](Self::seq) is registry-global: the same counter
-    /// mints `w-3` in one group and `rev-4` in the next. A per-group file (the
-    /// issue's literal option (a)) would need a max-across-every-group read
-    /// before the first mint, and would still LOSE the mark whenever a group
-    /// dir is swept — while the artifacts keyed by the ids it handed out do
-    /// not go with it. A stale `agent/rev-8` branch in the human's repo,
-    /// colliding with a freshly re-minted `rev-8`, is the collision #227
-    /// actually hit.
+    /// mints `solo-3` in one group and `solo-4` in the next. A per-group file
+    /// would need a max-across-every-group read before the first mint, and
+    /// would still LOSE the mark whenever a group dir is swept — while the
+    /// artifacts keyed by the ids it handed out do not go with it. An id
+    /// re-minted over a surviving artifact is the collision #227 hit.
     ///
-    /// A plain file here is invisible to both root scans: `session_roles`
-    /// skips any entry without a `group.json`, and `existing_group_ids`
-    /// filters on `is_dir()`.
+    /// A plain file here is invisible to the group-directory scans: they skip
+    /// any entry without a `group.json`, and they filter on `is_dir()`.
     fn agent_seq_path(&self) -> PathBuf {
         self.root.join("agent-seq.json")
     }
@@ -134,21 +128,9 @@ impl OrchRegistry {
     /// Seed [`seq`](Self::seq) from durable state, exactly once. **Caller must
     /// hold `agent_seq_persist`.**
     ///
-    /// Two sources, in order of authority:
-    ///
-    /// 1. `agent-seq.json` — written by every mint since #524, so it is by
-    ///    construction at least as high as any id this install handed out.
-    /// 2. Failing that (a fresh install has no file; so does the first launch
-    ///    after upgrading to a build that has this), the **durable roster** —
-    ///    `agents.json` in every group dir. That file already exists and
-    ///    already records every id, so an install that predates the counter
-    ///    file does not have to re-mint its way through a collision before
-    ///    the protection starts working. This is the "derive it from state you
-    ///    already keep" alternative the issue asks to weigh, used where it is
-    ///    genuinely better (migration) rather than as the mechanism, because
-    ///    as the mechanism it fails in two directions the file does not: it
-    ///    misses an agent whose spawn crashed between the mint and the roster
-    ///    write, and it forgets everything when a group dir is swept.
+    /// The source is `agent-seq.json`, written by every mint since #524, so it
+    /// is by construction at least as high as any id this install handed out.
+    /// A fresh install has no file and starts from 0.
     fn seed_agent_seq_locked(&self) {
         if self.agent_seq_seeded.swap(true, Ordering::SeqCst) {
             return;
@@ -158,22 +140,10 @@ impl OrchRegistry {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v["high_water"].as_u64())
             .map(|n| n.min(u32::MAX as u64) as u32);
-        // **Both sources, always the higher** — not the file with the roster
-        // as a fallback (rev-13's blocking finding on #604). Consulting the
-        // roster only when the file is missing trusts a file that is known to
-        // be able to LIE: `mint_agent_seq` audits a failed write and does not
-        // propagate it, so the id it just returned goes on to be worktreed,
-        // rostered and audited while the mark that reserved it never reached
-        // disk. The file then parses to a value BELOW the roster, the old
-        // `match` took it at face value, and the next restart reissued a live
-        // id — #524's own bug, back through #524's own degraded path.
-        //
-        // The floor's two weaknesses (it misses a spawn that died before its
-        // roster write; it forgets a swept group dir) are arguments against
-        // the roster as the ONLY source, which is what they were written for.
-        // A max inherits each source's strength and neither's weakness, and
-        // costs one directory scan per process — which the migration path
-        // already paid for.
+        // The file can LIE: `mint_agent_seq` audits a failed write and does
+        // not propagate it, so an id it returned can outlive a mark that never
+        // reached disk (#604). That is the degraded path; the seed itself only
+        // reads the file.
         let mark = from_file.unwrap_or(0);
         // `fetch_max`, not `store`: a seed may never move the counter
         // BACKWARDS, which is the one direction that reintroduces the bug.
@@ -187,29 +157,28 @@ impl OrchRegistry {
     /// can never end up below an id already handed out (see
     /// `agent_seq_persist`'s doc). The write lands BEFORE the id is returned,
     /// which is what makes the guarantee survive a crash mid-spawn: the
-    /// caller has not yet cut a worktree, written a roster row, or emitted an
-    /// audit line, so there is no window where an artifact outlives the mark
-    /// that reserved its id.
+    /// caller has not yet written a roster row or emitted an audit line, so
+    /// there is no window where an artifact outlives the mark that reserved
+    /// its id.
     ///
     /// A failed write is audited to `group` and not propagated — the same
-    /// rule `persist_queues` follows, for the same reason: failing the spawn
+    /// rule `persist_queues` follows, for the same reason: failing the launch
     /// would turn a durability degradation into an outage of the thing being
     /// made durable.
     ///
-    /// A spawn that mints and then fails (a guardrail refusal, a worktree that
-    /// won't cut) leaves its id spent, which is unchanged from before this and
-    /// deliberately not "fixed": returning an id to the pool is exactly the
-    /// reuse this closes. The sequence has gaps; that is what a gap means.
+    /// A launch that mints and then fails leaves its id spent, deliberately
+    /// not "fixed": returning an id to the pool is exactly the reuse this
+    /// closes. The sequence has gaps; that is what a gap means.
     pub(in crate::orchestration) fn mint_agent_seq(&self, group: &GroupId) -> u32 {
         let _writer = self.agent_seq_persist.lock_safe();
         self.seed_agent_seq_locked();
-        // `saturating_add` under the lock, not `fetch_add` (rev-13 N1). A
+        // `saturating_add` under the lock, not `fetch_add`. A
         // stored `high_water` at `u32::MAX` — implausible, but the one input
         // where the parse-side clamp does NOT fail safe — made the atomic wrap
         // to 0 and the `+ 1` overflow, and `[profile.release]` sets no
         // `overflow-checks`, so the shipped binary would wrap silently where
         // `cargo test` panics. Wrapping is the worst possible failure here: it
-        // reissues from `w-1` and collides with EVERY live id at once.
+        // reissues from 1 and collides with EVERY live id at once.
         // Saturating instead pins the counter at the ceiling — still broken,
         // but broken in the direction that hands out no id twice until the
         // next mint, and it says so out loud rather than looking healthy.
@@ -237,7 +206,7 @@ impl OrchRegistry {
         seq
     }
 
-    // ---------- durable roster (session ↔ role mapping, resume) ----------
+    // ---------- durable roster (session ↔ agent mapping, resume) ----------
 
     /// Upsert an agent into the group's `agents.json`. Best-effort like the
     /// audit log; shares the file lock with the task board.
@@ -282,12 +251,6 @@ impl OrchRegistry {
         // Holds `tasks_lock` (taken above), so writes are serialized.
         let body = serde_json::to_string_pretty(&list).unwrap();
         let _ = atomic_write(&path, body.as_bytes());
-        // #2985: the same roster, projected into the flat form the `gh` shim
-        // can read from POSIX `sh` — written from THIS list, under THIS lock,
-        // in the same atomic-replace style, so the close gate can never be
-        // deciding from a roster that disagrees with `agents.json`. A failed
-        // write leaves the previous file intact and the gate then refuses a
-        // close it cannot attribute, which is the safe direction.
     }
 
     // ---------- groups & agents ----------

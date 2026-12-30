@@ -1,8 +1,7 @@
-//! The manager mailbox, sprints and grounding links, the board binding and whole-array write guards.
+//! Board sprints and grounding links: the derived current sprint, link patches, the etag guard and the compact list rows.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 

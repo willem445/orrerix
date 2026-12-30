@@ -7,7 +7,7 @@ mod editor;
 pub mod fileedit; // pub: the file-editor integration test links its pure fns (#174)
 pub mod filehash; // pub: the hashing integration test links its pure fns (#214)
 pub mod filemgr; // pub: the file-manager integration test links its pure fns (#214)
-pub mod gh; // pub: the #2663 integration test drives its label resolution against a real group
+pub mod gh; // pub: its label allow-list and argv helpers are `#[doc(hidden)] pub` for tests
 mod git;
 mod gitwatch;
 mod liveness; // the webview half of the #1601 liveness heartbeat
@@ -126,13 +126,11 @@ pub fn run() {
 
     // #1042 slice B. The declared-root registry is process-wide state with
     // exactly two populators: `admit_root` (the trusted webview) and the engine
-    // itself, as it creates or resumes a group and as it cuts a worktree. It is
-    // therefore CONSTRUCTED BY the orchestration registry — the engine-side
-    // populator — rather than here and handed over: there is no `set_roots` to
-    // forget, no `Option` to be `None` in a shipped build, and every
-    // `OrchRegistry` (including every integration test's) has a live one. The
-    // same `Arc` is `manage`d below so `#[tauri::command]`s reach it as
-    // `State<Arc<RootRegistry>>`.
+    // itself, as it cuts a worktree. The `OrchRegistry` CONSTRUCTS it rather than
+    // receiving it here: there is no setter to forget, no `Option` to be
+    // `None` in a shipped build, and every `OrchRegistry` (including every
+    // integration test's) has a live one. The same `Arc` is `manage`d below so
+    // `#[tauri::command]`s reach it as `State<Arc<RootRegistry>>`.
     let orch = Arc::new(orchestration::OrchRegistry::new(
         orchestration::OrchRegistry::default_root(),
     ));

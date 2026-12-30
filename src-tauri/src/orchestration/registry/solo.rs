@@ -1,8 +1,7 @@
-//! Standalone panes, lead panes and session forks: preparing, binding and
-//! adopting a standalone pane (#271), a lead pane's identity and children
-//! (#2519), and forking a delegate's session into a new pane (#3318), as an
-//! `impl OrchRegistry` block (#3498). The designs are
-//! `docs/design/lead-pane.md` and `docs/design/session-fork.md`.
+//! Standalone panes and session forks: preparing, binding and adopting a
+//! standalone pane (#271), recording its session id, and typing a session fork
+//! into a new pane (#3898), as an `impl OrchRegistry` block (#3498). The
+//! design is `docs/design/session-fork.md`.
 
 use super::*;
 
@@ -16,21 +15,18 @@ const SOLO_FORK_CONFIRM_POLL: std::time::Duration = std::time::Duration::from_mi
 impl OrchRegistry {
     // ---------- standalone panes (#271 W3 addendum, part A) ----------
     //
-    // A standalone (launcher) pane has no orchestration group and, before
-    // this, no MCP identity at all. To make one a first-class channel member
-    // it needs exactly what any channel member needs: an `AgentEntry` with a
-    // `pty_id` (delivery is hard-keyed to that), and — only if it's meant to
-    // `channel_send` — a token + MCP config. Everything below mints that
-    // identity directly, bypassing `spawn_agent_ex`/`build_agent_command`
-    // entirely (no block, no persona, no kickoff, no guardrail cap): these
+    // A standalone (launcher) pane has no MCP identity until one is minted.
+    // To make it a first-class channel member it needs exactly what any
+    // channel member needs: an `AgentEntry` with a `pty_id` (delivery is
+    // hard-keyed to that), and — only if it's meant to `channel_send` — a
+    // token + MCP config. Everything below mints that identity directly: these
     // are human-only Tauri commands (constraint 5), reached from the
     // launcher's pane-spawn path or the pane-menu Connect gesture, never
     // from MCP.
 
     /// Lazily register the reserved standalone pseudo-group the first time a
-    /// solo pane is created. Idempotent. Minimal `GroupInfo` — no workflow,
-    /// no merge gate, no per-role roster: solo panes never traverse the
-    /// block machinery, so there is nothing else to configure.
+    /// solo pane is created. Idempotent. Minimal `GroupInfo`: an id and a
+    /// placeholder repo, so there is nothing else to configure.
     fn ensure_solo_group(&self) {
         if self.groups.lock_safe().contains_key(SOLO_GROUP) {
             return;
@@ -53,8 +49,7 @@ impl OrchRegistry {
     ///
     /// **Nothing is written to disk but the `configs` directory.** No
     /// `group.json` and no `agents.json`: a directory that carries
-    /// `group.json` is listed as a restorable orchestration, and this is not
-    /// one. The board, the question file and the needs-you file the group
+    /// `group.json` is read as a restorable group, and this is not one. The board, the question file and the needs-you file the group
     /// holds are plain files that appear on first write, and they outlive the
     /// process — which is the point: the board is the repository's, not the
     /// pane's. `repo` is the MAIN repository root, so `todo_workspace` keys
@@ -74,8 +69,8 @@ impl OrchRegistry {
     /// (you cannot inject an MCP server into an already-running CLI). `cli`
     /// is the CLI the human picked. For a CLI whose [`CliCaps::mcp_argv_seam`]
     /// is true — claude, copilot and pi today — this writes the
-    /// same per-agent config `write_mcp_config` gives an orchestration-group
-    /// agent and mints a real token: the pane is a FULL member, able to
+    /// same per-agent config `write_mcp_config` gives any agent pane
+    /// and mints a real token: the pane is a FULL member, able to
     /// `channel_send`. For any other CLI (no seam: codex/gemini/opencode/
     /// custom — their own MCP mechanisms are repo/user config files, a
     /// separate per-CLI follow-up, not a spawn-time flag) this mints NO
@@ -137,11 +132,10 @@ impl OrchRegistry {
             // disagreement the `other =>` arm below exists to prevent. So a
             // solo profile carries the token itself; see `CodexMcpAuth`.
             //
-            // Everything else is a group pane's document with its group-only
-            // parts absent: `Role::Solo` is `Containment::None` and has no
-            // block, so there is no persona to compile and no effort knob to
-            // deliver, and the posture is `attended` because a solo pane HAS a
-            // human in it — the same reading `write_mcp_config`'s
+            // Everything else is the shared profile: `Role::Solo` is
+            // `Containment::None`, so there is nothing to deny, no effort knob
+            // is delivered, and the posture is `attended` because a solo pane
+            // HAS a human in it — the same reading `write_mcp_config`'s
             // `unattended: false` gives on every other CLI here.
             let token = new_token();
             let seg = PathSegment::parse(&agent_id)
@@ -154,7 +148,7 @@ impl OrchRegistry {
                 /*unattended*/ false,
                 /*effort*/ "",
                 /*developer_instructions*/ None,
-                // Nothing extra (#3456 is scoped to GROUP panes): a solo pane is
+                // Nothing extra (#3456's git access is not granted here): a solo pane is
                 // the human's own session, `on-request`, with the human in it to
                 // approve an escalation — and widening the sandbox of a session
                 // loomux does not own is not this line's call.
@@ -168,11 +162,10 @@ impl OrchRegistry {
         } else if has_seam {
             let token = new_token();
             // A solo pane is `Role::Solo` — `Containment::None`, nothing to
-            // deny, no block, and therefore no persona to compile. No
-            // argv-seam CLI reads `containment` or `persona`; `workdir` IS
+            // deny. No argv-seam CLI reads `containment`; `workdir` IS
             // read on pi, which is why the human's own cwd is passed rather
             // than a placeholder — a solo pi pane is exposed to the repo's own
-            // MCP files exactly as a group pane is, and the audit row saying
+            // MCP files exactly as any pi pane is, and the audit row saying
             // so is worth as much here.
             let cfg = self
                 .write_mcp_config(
@@ -209,15 +202,13 @@ impl OrchRegistry {
                     "--additional-mcp-config \"@{}\" --allow-tool {server}",
                     cfg.display(), server = MCP_SERVER
                 ),
-                // pi: the flag alone, and DELIBERATELY without the exclusivity
-                // a group pane gets. `PI_MCP_CONFIG_MODE=exclusive` is pane
-                // ENVIRONMENT (`cli_extra_env`), and a solo launch only ever
-                // appends a flag string to a command line the human owns — it
-                // sets no environment at all. So a solo pi pane's adapter
-                // merges this config with the human's own MCP sources, which
-                // is the right answer for their pane: the loomux server is an
-                // ADDITION to what they already had, not a replacement for it.
-                // A group pane is the opposite case and gets the env.
+                // pi: the flag alone. A solo launch only ever appends a flag
+                // string to a command line the human owns — it sets no
+                // environment at all (see `cli_extra_env`). So a solo pi pane's
+                // adapter merges this config with the human's own MCP sources,
+                // which is the right answer for their pane: the loomux server
+                // is an ADDITION to what they already had, not a replacement
+                // for it.
                 "pi" => format!("--mcp-config \"{}\"", cfg.display()),
                 // Not `unreachable!()` any more (constraint 10). `has_seam`
                 // comes from `CLI_CAPS`, so this arm is reached by DATA — a
@@ -228,8 +219,7 @@ impl OrchRegistry {
                 // a degrade. A row without an arm is a loomux bug, so it is
                 // reported as one, at the one cost a solo pane can actually
                 // pay: this pane launches delivery-only, exactly as a CLI with
-                // no seam does. `every_argv_seam_cli_has_a_solo_mcp_arm` is
-                // what keeps the pairing from drifting in the first place.
+                // no seam does.
                 other => {
                     self.audit(&group, brand::AUDIT_ACTOR, "error", json!({
                         "what": "solo MCP flag missing for an argv-seam CLI",
@@ -287,8 +277,7 @@ impl OrchRegistry {
     }
 
     /// Human-only: bind the pty a newly-spawned solo pane's launcher just
-    /// opened to the `AgentEntry` `solo_prepare` created. Unlike `bind` (the
-    /// channel-based rendezvous a `spawn_agent_ex` call blocks on),
+    /// opened to the `AgentEntry` `solo_prepare` created.
     /// `solo_prepare` already returned synchronously with no spawner thread
     /// waiting — this is direct bookkeeping, not a wakeup. Registers
     /// `by_pty[pty_id] = agent_id` so the EXISTING pty-exit path
@@ -298,9 +287,6 @@ impl OrchRegistry {
         {
             let mut agents = self.agents.lock_safe();
             let a = agents.get_mut(agent_id).ok_or("unknown agent")?;
-            if a.role != Role::Solo {
-                return Err("solo_bind is only for standalone panes".into());
-            }
             a.pty_id = Some(pty_id);
             a.status = AgentStatus::Running;
         }
@@ -405,11 +391,9 @@ impl OrchRegistry {
  // a solo pane has no board binding
             session_id: session_id.map(str::to_string),
             cwd: cwd.to_string(),
-            branch: None, // solo panes aren't part of the multi-agent worktree/branch model
+            branch: None, // a solo pane records no branch
             started_ms: now_ms(),
             last_mcp_activity_ms: 0,
- // solo panes are never idle-ticked (not Role::Orchestrator); inert
- // unused — see solo_prepare's identical field
             solo_cli: cli.map(str::to_string), // as the launcher knows it; `cli_for_agent` reads it first
             last_exit_tail: None,
             killed_by: None,
@@ -485,14 +469,12 @@ impl OrchRegistry {
         format!("session {session:?} is already held by live pane {holder}; one transcript belongs to one pane")
     }
 
-    /// Human-only (#3831): record the session id of a solo or lead pane whose
+    /// Human-only (#3831): record the session id of a solo pane whose
     /// CLI named it after the pane was registered — claude and pi name theirs
     /// at launch, so a pane bound after its spawn already has one, and codex,
     /// opencode and copilot learn theirs later.
     ///
-    /// Only a `Role::Solo` or `Role::Lead` entry takes one: a delegate learns
-    /// its session from its own CLI through the watcher, and this door must not
-    /// give it a second source. The same id again is a success that changes
+    /// The same id again is a success that changes
     /// nothing: a restored pane re-reports the session its entry already holds. A
     /// different id on record is refused and never overwritten. An id that is not
     /// one path component is refused, because the usage reader builds a transcript
@@ -500,8 +482,7 @@ impl OrchRegistry {
     ///
     /// A solo pane is NOT persisted. `__solo__` has no roster: `agents.json` in
     /// a group directory is read as that group's roster, and a solo pane is the
-    /// human's own pane, not a member of anything. A lead's row is already
-    /// persisted by `lead_prepare`, so its session is written back to that row.
+    /// human's own pane, not a member of anything.
     pub fn human_pane_session(&self, agent_id: &str, session_id: &str) -> Result<(), String> {
         PathSegment::parse(session_id).map_err(|e| format!("invalid session id {session_id:?}: {e}"))?;
         let entry = {
@@ -513,9 +494,6 @@ impl OrchRegistry {
                 return Err(Self::session_held_error(session_id, &holder));
             }
             let a = agents.get_mut(agent_id).ok_or("unknown agent")?;
-            if !matches!(a.role, Role::Solo | Role::Lead) {
-                return Err("human_pane_session is only for solo and lead panes".into());
-            }
             if let Some(existing) = a.session_id.as_deref() {
                 // The same id again is the session the entry already holds — a restored
                 // pane re-reporting it. Nothing changes, so nothing is audited or written.
@@ -528,25 +506,8 @@ impl OrchRegistry {
             a.clone()
         };
         self.audit(&entry.group, "human", "session-learned", json!({ "agent": agent_id, "session": session_id }));
-        if entry.role == Role::Lead {
-            self.persist_agent_record(&entry, "running");
-        }
         Ok(())
     }
-
-    // ---------- lead panes (#2519) ----------
-    //
-    // A lead is a human-launched pane like a solo one — orrerix never builds
-    // its command line, the launcher does, and `lead_prepare` runs BEFORE the
-    // CLI boots so its MCP flags can be appended to that line. What it is not
-    // is a solo pane: it is the ROOT of a real, freshly-minted orchestration
-    // group whose delegates report into it. So the two halves below are
-    // deliberately borrowed from different places — the group mint from
-    // `create_orchestration_group`, the identity/flag half from
-    // `solo_prepare` — rather than either being copied.
-    //
-    // See `docs/design/lead-pane.md` for the class, the surface and the
-    // consent argument.
 
     /// **Type a [`ForkSeam::Slash`] fork into a just-opened Solo fork pane**
     /// (#3898) — copilot's `/fork <marker>`, delivered into the NEW pane the
@@ -577,9 +538,6 @@ impl OrchRegistry {
         let (cli, pty, group) = {
             let agents = self.agents.lock_safe();
             let a = agents.get(agent_id).ok_or("unknown agent")?;
-            if a.role != Role::Solo {
-                return Err("a typed fork is only for a standalone pane".into());
-            }
             (a.solo_cli.clone().unwrap_or_default(), a.pty_id, a.group.clone())
         };
         let Some(pty) = pty else {

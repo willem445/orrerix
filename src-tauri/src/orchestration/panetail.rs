@@ -1,11 +1,6 @@
 //! A pane's output tail: ANSI stripping, spinner-frame collapsing and the
 //! capped tail text, and the attention tail signals.
 //! Design note: `docs/design/orchestration.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
 
 use super::*;
 /// How many RAW bytes of a pane's output ring one attention tick reads (#717).

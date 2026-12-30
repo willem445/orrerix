@@ -11,9 +11,9 @@
 //! `<data root>/todo.json` — a sibling of `tabs.json` / `boardprefs.json`
 //! (`crate::uistate`), NOT inside any group directory and NOT inside any repo:
 //!
-//!  * a **group** is a launch, not a workspace. One repo gets a new group id
-//!    every time the human starts an orchestration, so a group-scoped list
-//!    would reset on every launch;
+//!  * a **group** is a runtime grouping of panes, not a workspace: the shared
+//!    `__solo__` group holds every folder-less pane, so a group-scoped list
+//!    would not follow the human's folder;
 //!  * a **repo** is the issue's explicit non-location — a personal to-do list
 //!    must not become a file that can be committed.
 //!

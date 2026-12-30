@@ -1,7 +1,7 @@
 //! The human-question registry (#946 slice Q1) — the durable record behind
 //! `ask_human` / `list_questions` / `withdraw_question`.
 //!
-//! # Why the engine owns this, and not a liaison agent
+//! # Why the engine owns this, and not an agent
 //!
 //! A blocking question halts the pane: while a CLI's own interactive dialog is
 //! on screen that pane cannot take a delivery, so every message queues behind
@@ -9,12 +9,12 @@
 //! asking *asynchronous* — the pane registers a question, gets an id back
 //! immediately, and keeps working.
 //!
-//! The obvious shape is a dedicated liaison agent that holds the pending
-//! question and relays it. That re-creates the incident one level up: an agent
-//! pane is an LLM session, and it compacts, wedges and dies. So the
-//! pending question is **engine state** — a per-group file, `questions.json`,
-//! beside `tasks.json` — and any presenter (the webview inbox, a liaison pane,
-//! a chat bridge) is a client of that record, never the record itself.
+//! The obvious shape is a dedicated agent that holds the pending question and
+//! relays it. That re-creates the incident one level up: an agent pane is an
+//! LLM session, and it compacts, wedges and dies. So the pending question is
+//! **engine state** — a per-group file, `questions.json`, beside
+//! `tasks.json` — and any presenter (the webview inbox, a chat bridge) is a
+//! client of that record, never the record itself.
 //!
 //! # The trust boundary — the part to read before changing anything here
 //!
@@ -31,13 +31,9 @@
 //! 1. **No answer tool exists.** `mcp.rs`'s `call_tool` is a closed match on
 //!    tool names; none of its arms reaches [`super::OrchRegistry::answer_question`].
 //!    An agent cannot call what has no name.
-//!    `no_agent_token_can_answer_a_question_through_the_mcp_surface` dispatches
-//!    every tool the surface offers and asserts the question still carries no
-//!    answer afterwards — *no answer*, deliberately, rather than *still
-//!    pending*: [`withdraw_question`](super::OrchRegistry::withdraw_question) is
-//!    on that surface and legitimately settles a question as `withdrawn`, and
-//!    the whole point is that taking your own question back is not the same
-//!    power as deciding it. `the_mcp_surface_has_no_path_to_the_answer_entry_point`
+//!    [`withdraw_question`](super::OrchRegistry::withdraw_question) is on that
+//!    surface and legitimately settles a question as `withdrawn`: taking your
+//!    own question back is not the same power as deciding it. `the_mcp_surface_has_no_path_to_the_answer_entry_point`
 //!    scans `mcp.rs`'s source so a future slice cannot wire one in quietly.
 //! 2. **The source is a property of the entry point, never an argument.**
 //!    [`AnswerSource`] is a closed enum whose variants are trusted surfaces,
@@ -116,7 +112,7 @@ pub const ANSWER_TEXT_MAX: usize = 2000;
 /// Most questions that may be pending in one group at once.
 ///
 /// Not a rate limit — a backstop on the file. Reaching it means the
-/// orchestrator is asking faster than a human could ever answer, which is a
+/// agent is asking faster than a human could ever answer, which is a
 /// symptom worth refusing loudly rather than absorbing silently.
 pub const PENDING_MAX: usize = 32;
 
@@ -135,7 +131,7 @@ pub const LIST_SETTLED_CAP: usize = 10;
 /// A quarter of [`ANSWER_TEXT_MAX`] on purpose: a dismissal explains why the
 /// question stopped mattering, in a line. Anything needing 2000 characters of
 /// explanation is a DECISION, and a decision belongs in an answer — where the
-/// orchestrator will act on it — rather than in a note attached to a question
+/// asker will act on it — rather than in a note attached to a question
 /// it is being told nobody decided.
 pub const DISMISS_REASON_MAX: usize = 500;
 
@@ -158,10 +154,10 @@ pub const DISMISS_NOTICE_CAP: usize = 900;
 
 /// Total cap on the composed `[orrerix] answer to q-N …` notice.
 ///
-/// Wider than `notify::NOTICE_TOTAL_CAP` (400), deliberately: those notices
+/// Wider than a status notice's cap, deliberately: those notices
 /// are status lines whose payload is a check name, while this one carries a
 /// human's actual decision — truncating it to a status line's budget would
-/// throw away the sentence the orchestrator is waiting on.
+/// throw away the sentence the asker is waiting on.
 pub const ANSWER_NOTICE_CAP: usize = 2400;
 
 /// Where a question is in its life. Every terminal state is settled, and the
@@ -170,13 +166,13 @@ pub const ANSWER_NOTICE_CAP: usize = 2400;
 /// while [`needsyou::Status`](super::needsyou::Status) deliberately has two:
 ///
 /// - [`Answered`](Status::Answered) — the human decided. "Your call" is a
-///   decision; so is picking an option. The orchestrator acts on it.
+///   decision; so is picking an option. The asker acts on it.
 /// - [`Withdrawn`](Status::Withdrawn) — the ASKER took it back, because the
 ///   question was overtaken by events before the human reached it.
 /// - [`Dismissed`](Status::Dismissed) — the HUMAN says it no longer matters
 ///   (#2137). Nobody decided anything: the hold the question was placing on
 ///   the work is released, and the question is not re-asked unless the
-///   orchestrator still needs the decision.
+///   asker still needs the decision.
 ///
 /// Reading a dismissal as an answer is the one misreading that costs
 /// something, so it is kept impossible at every layer: the status is its own
@@ -255,7 +251,7 @@ impl Default for Urgency {
 
 impl Urgency {
     /// Parse a tool argument. Unrecognized is an ERROR, never a defaulted
-    /// `normal`: an orchestrator that wrote `"urgent"` meant to raise the
+    /// `normal`: an agent that wrote `"urgent"` meant to raise the
     /// priority, and silently filing it as routine is the failure this
     /// mechanism exists to prevent.
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -346,7 +342,7 @@ impl Default for Select {
 
 impl Select {
     /// Parse a tool argument, with [`Urgency::parse`]'s posture: unrecognized
-    /// is an ERROR, never a defaulted `single`. An orchestrator that wrote
+    /// is an ERROR, never a defaulted `single`. An agent that wrote
     /// `"multiple"` meant the human to be able to pick several, and silently
     /// filing that as a one-of-N choice loses part of the answer it wanted.
     pub fn parse(s: &str) -> Result<Self, String> {
@@ -381,8 +377,8 @@ pub struct Question {
     /// a chat message, and it is never a capability — holding it grants
     /// nothing, since the only surfaces that can act on it are trusted ones.
     pub id: String,
-    /// The agent that asked. Orchestrator-only today; recorded rather than
-    /// assumed so the audit answers "who asked" without inference.
+    /// The agent that asked. Recorded rather than assumed so the audit
+    /// answers "who asked" without inference.
     pub asker: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -406,7 +402,7 @@ pub struct Question {
     #[serde(default = "free_text_default")]
     pub allow_free_text: bool,
     /// The board task this question is holding up, if any — what lets the
-    /// orchestrator un-block exactly one task when the answer lands.
+    /// asker un-block exactly one task when the answer lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(default)]
@@ -523,7 +519,7 @@ impl DismissSource {
 /// but they are also what an ask can say explicitly, and [`validate_ask`]
 /// refuses either of them on a question with no options. Collapsing the
 /// request to the stored type would erase the difference between *said* and
-/// *defaulted*, and the refusal — the thing that tells an orchestrator its
+/// *defaulted*, and the refusal — the thing that tells an agent its
 /// `select: "multi"` did nothing — would have to be duplicated at the parse
 /// site, where it could then drift.
 #[derive(Clone, Debug)]
@@ -619,7 +615,7 @@ pub fn validate_ask(req: AskRequest) -> Result<AskRequest, String> {
         });
     }
     // `select` and `allow_free_text` describe a list of options. Given without
-    // one, they are not harmless no-ops to absorb: each says the orchestrator
+    // one, they are not harmless no-ops to absorb: each says the agent
     // believed it was shaping a choice the human would be offered, and storing
     // them silently would leave that belief uncorrected. Refuse, and name the
     // missing half.
@@ -694,11 +690,11 @@ pub fn validate_dismiss_reason(reason: Option<&str>) -> Result<Option<String>, S
     Ok(Some(reason.to_string()))
 }
 
-/// The notice delivered into the orchestrator's pane when the human dismisses
-/// a question (#2137).
+/// The notice delivered into the asker's pane when the human dismisses a
+/// question (#2137).
 ///
 /// **The fixed clause comes before the reason, and that ordering is the whole
-/// point of the shape.** The orchestrator's one dangerous misreading is to
+/// point of the shape.** The asker's one dangerous misreading is to
 /// treat this as an answer and act on a decision nobody made, so the words
 /// that rule that out — *not an answer*, *nothing was decided* — are
 /// loomux-built and sit ahead of the payload, so no cap on this line can reach
@@ -719,7 +715,7 @@ pub fn validate_dismiss_reason(reason: Option<&str>) -> Result<Option<String>, S
 ///
 /// With no reason the trailing clause is omitted entirely rather than emitted
 /// empty: `— reason:` with nothing after it reads like a truncation, and the
-/// orchestrator would have no way to tell it from one.
+/// asker would have no way to tell it from one.
 pub fn dismiss_notice(id: &str, source_tag: &str, reason: Option<&str>) -> String {
     let tail = match reason.map(str::trim).filter(|r| !r.is_empty()) {
         Some(r) => format!(" — reason: {}", sanitize_gh_text(r, DISMISS_REASON_MAX)),
@@ -747,8 +743,8 @@ pub fn next_id(existing: &[Question]) -> String {
     format!("q-{}", max + 1)
 }
 
-/// The notice delivered into the orchestrator's pane when a question is
-/// settled by an answer.
+/// The notice delivered into the asker's pane when a question is settled by
+/// an answer.
 ///
 /// **`answer` is untrusted text entering an `[orrerix]` line.** It was typed by
 /// a human rather than generated by an agent, but the pane cannot tell those

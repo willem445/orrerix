@@ -19,9 +19,9 @@
 //!    anything, because it already owns the disk — a rule stopping it from
 //!    declaring a root would buy nothing and would cost a folder chip that goes
 //!    dead after an agent `cd`s, and a session restore that will not restore.
-//! 2. **The engine's own derivations** — a group's checkout as orchestration
-//!    creates or resumes the group, and a worktree the engine itself cut. These
-//!    are values the engine computed, never a caller's string.
+//! 2. **The engine's own derivations** — a worktree the engine itself cut
+//!    (`git_worktree_add`). This is a value the engine computed, never a
+//!    caller's string.
 //!
 //! The teeth are in what is *absent*: there is no third source, and in
 //! particular no wire one. [`admit_root`] is classified **`disabled`** (§5.2 of
@@ -46,12 +46,11 @@
 //! working after every merge.
 //!
 //! One consequence of that ordering is worth naming rather than discovering in
-//! slice C. [`admit_derived`]'s caller in `create_group_ex` registers a group
-//! checkout that, on the create path, came from a caller argument. Until slice C
-//! makes `create_orchestration` (and the rest of the orchestration `repo`
-//! boundaries) resolve their `repo` against the registry first, that is a
-//! laundering path on paper — a wire `create_group("C:/Users/me/.ssh")` would
-//! mint a declared root.
+//! slice C. [`admit_derived`]'s caller in `git_worktree_add` registers a worktree
+//! cut beside a `repo` that is still a caller argument. Until slice C makes
+//! that command resolve its `repo` against the registry first, that is a
+//! laundering path on paper — a wire `git_worktree_add` naming
+//! `C:/Users/me/.ssh` would mint a declared root beside it.
 //! It is inert today because no wire exists and nothing enforces, and slice C
 //! closes it by the rule the design states in one line: **any command that would
 //! cause a root to become registered from a caller argument must itself take an
@@ -77,20 +76,15 @@ pub fn admit(roots: &RootRegistry, path: &str) -> Result<(), String> {
         .map_err(|e| crate::fileedit::err(e.code(), e.to_string()))
 }
 
-/// Declare a root the **engine itself** derived — a group's checkout, a worktree
-/// it cut. Best-effort and silent by design.
+/// Declare a root the **engine itself** derived — a worktree it cut.
+/// Best-effort and silent by design.
 ///
 /// Silent because every caller is a side effect of an operation whose success is
-/// already decided: a group has been created, a worktree exists on disk. Failing
-/// that operation because a path could not be canonicalized would be a new way
-/// for group creation to fail, invented by a registration step, and the
-/// registry's own contract already answers what happens when a root is missing —
-/// the command that later names it is refused, which is the correct and already
-/// designed outcome.
-///
-/// Not every caller passes a real path, either: the reserved solo pseudo-group
-/// records `repo: "(standalone)"`, which is a label rather than a directory and
-/// is refused here exactly as it should be.
+/// already decided: a worktree exists on disk. Failing that operation because a
+/// path could not be canonicalized would be a new way for it to fail, invented
+/// by a registration step, and the registry's own contract already answers what
+/// happens when a root is missing — the command that later names it is refused,
+/// which is the correct and already designed outcome.
 pub(crate) fn admit_derived(roots: &RootRegistry, path: &str) {
     let _ = admit(roots, path);
 }

@@ -19,13 +19,7 @@
 //! no timeout, no sender action required.
 //!
 //! Everything in this module is a plain function over plain data — no
-//! registry, no `gh`. Pre-#470, this module carried one deliberate
-//! exception (`queue_is_non_empty`, taking the live queue-map lock
-//! directly) because two SEPARATE checkpoints — the front door and
-//! `deliver_now`'s pre-paste recheck — both had to consult the identical
-//! live state or drift to different definitions of "this pane is already
-//! spoken for." #470 removes the exception by removing the SECOND
-//! checkpoint's reason to exist: every delivery is now admitted into the
+//! registry, no `gh`. Every delivery is admitted into the
 //! queue at arrival, in `registry/deliveryqueue.rs`'s `enqueue_text` (impure, as admission
 //! necessarily is — it mutates the live queue), and nothing downstream ever
 //! needs to re-ask "is someone else already ahead of me," because the
@@ -43,7 +37,8 @@
 //! fsync, rename — a disk-full or a crash mid-write leaves the previous
 //! good snapshot, never a truncated file), and a restart reads it back:
 //! `parse_snapshot` → `split_recovered` here, `OrchRegistry::
-//! recover_persisted_queue`/`readmit_recovered` in `registry/deliveryqueue.rs`. What that buys,
+//! recover_persisted_queue` in `registry/deliveryqueue.rs`. Recovered entries
+//! are staged, kept and archived; they are never re-admitted. What that buys,
 //! stated exactly, because the honest limits are the point (see this
 //! module's `PersistedEntry` doc and `docs/design/orchestration.md`'s
 //! "Durability (#468/#467)" subsection):
@@ -51,15 +46,14 @@
 //! - A queued `Text` payload survives the restart with its bytes intact.
 //! - It is **re-admitted automatically** — same queue, same order — when the
 //!   pane it was addressed to comes back with a durable identity loomux can
-//!   match: the group's single orchestrator, or an agent resumed onto the
-//!   same CLI session id. Neither `pty_id` nor `agent_id` is that identity:
+//!   match: an agent resumed onto the same CLI session id. Neither `pty_id` nor `agent_id` is that identity:
 //!   `pty_id` is re-minted at restore, and `agent_id` — durable since #524,
 //!   so it never names a *different* agent — still names no LIVE pane after
 //!   one, because a restore spawns a new agent with a new id.
-//! - Anything else (a worker pane simply gone after the restart) is
-//!   **surfaced, never silently dropped**: `queue_orphans` reports it with
-//!   its payload so the orchestrator's session-start re-sync can re-derive
-//!   and re-send it. `orphaned_queue_entries` below still derives the same
+//! - Anything else (a pane simply gone after the restart) is
+//!   **surfaced, never silently dropped**: it is staged as an orphan with
+//!   its payload so the delivery can be re-derived and re-sent.
+//!   `orphaned_queue_entries` below still derives the same
 //!   view from `audit.jsonl` alone, which is what covers entries queued by a
 //!   build older than this one (no snapshot on disk to read).
 //! - A `StrandedSubmit` marker is deliberately NOT replayable: it means
@@ -184,19 +178,18 @@ pub enum EnqueueReason {
     /// and a blocked pane are different facts, and the flush header at drain
     /// time has to say which one it was (see [`FlushCause`]).
     GroupPaused,
-    /// #569 rev-128: the resume-time notice naming what a pause LOST
-    /// (`announce_pause_suppression`). The ONE admission allowed past
+    /// #569 rev-128: the resume-time notice naming what a pause LOST.
+    /// The ONE admission allowed past
     /// `QUEUE_MAX_PER_PANE`, by `PAUSE_LOSS_NOTICE_HEADROOM`.
     ///
     /// **Why an exception, and why this one.** The notice exists because the
     /// cap destroyed a payload. Refusing the notice *to that same cap* means a
     /// full pane silently eats both the work and the report of the work — and
-    /// it is not a rare corner: when the overflow happened on the
-    /// ORCHESTRATOR's own pane (the case #569 is actually about, since that is
-    /// where a fleet's reports converge) the pane is still at capacity at
-    /// resume, so the notice is not merely at risk, it is CERTAIN to be
+    /// it is not a rare corner: when the overflow happened on a pane that
+    /// many senders write into (the case #569 is actually about) the pane is
+    /// still at capacity at resume, so the notice is not merely at risk, it is CERTAIN to be
     /// refused. Worse, the pane already carries `note_queue_capacity`'s
-    /// at-capacity badge by then, so `pause_badge_decision`'s
+    /// at-capacity badge by then, so the
     /// never-stomp-another-badge rule suppresses the fallback too, leaving the
     /// audit tally as the only trace.
     ///
@@ -245,22 +238,22 @@ pub enum EnqueueReason {
     /// an `Ok` nobody could check.
     PaneSendFailed,
     /// #658: the drain-time roster naming deliveries this pane REFUSED while
-    /// its queue was full (`announce_refusal_roster`).
+    /// its queue was full.
     ///
     /// **No headroom, deliberately — this is the opposite call to
     /// [`EnqueueReason::PauseLossNotice`] and the difference is the trigger.**
     /// The loss notice fires at a resume, which says nothing about depth, so on
-    /// the pane it is actually about (an orchestrator's, still at capacity) it
+    /// the pane it is actually about (still at capacity) it
     /// is CERTAIN to be refused without an exemption. The roster fires only on
     /// the edge where a pane's depth just came back DOWN below the cap, so
     /// there is room by construction and an exemption would buy nothing while
     /// weakening "the cap is 8". A roster that is nonetheless refused (its slot
     /// taken by a concurrent arrival) is recorded `delivered: false`, does not
     /// advance the roster watermark, and is simply re-derived at the next
-    /// drain — see `OrchRegistry::announce_refusal_roster`.
+    /// drain.
     ///
     /// Its own variant, rather than `Arrival`, for one load-bearing reason
-    /// beyond audit honesty: `refusal_roster` EXCLUDES refusals carrying this
+    /// beyond audit honesty: the refusal roster EXCLUDES refusals carrying this
     /// reason, which is half of what stops a refused roster from becoming a
     /// line in the next roster and then in the one after that (the other half
     /// covers the refusal shapes that record no reason at all — see that
@@ -370,8 +363,8 @@ impl QueuedPayload {
 /// **Every field here is persisted** (#468) — this struct IS the on-disk
 /// record, not a projection of one, so a field added without thought about
 /// what it means after a restart is a field a recovery will read back
-/// stale. The three that exist ONLY for that restart (`group`,
-/// `to_orchestrator`, `session_id`) carry their own reasoning below;
+/// stale. The two that exist ONLY for that restart (`group`,
+/// `session_id`) carry their own reasoning below;
 /// `#[serde(default)]` on them is what lets a `queue.json` written by an
 /// older build still parse (the fields simply come back empty, and such an
 /// entry is surfaced as an orphan rather than re-admitted — the safe
@@ -416,7 +409,7 @@ pub struct QueuedDelivery {
     /// A pre-#468 snapshot has no `group` key at all. `GroupId` has no `Default`
     /// (deliberately — the default would be the empty string the constructor
     /// exists to refuse), so making this a bare `GroupId` would have made such an
-    /// entry fail to deserialize, and `read_snapshot`'s per-entry
+    /// entry fail to deserialize, and `parse_snapshot`'s per-entry
     /// `Err(_) => skipped += 1` would have swallowed it into an anonymous count.
     /// That is a REGRESSION, not hardening:
     /// `an_entry_from_an_older_build_parses_but_has_no_durable_identity` exists
@@ -431,35 +424,19 @@ pub struct QueuedDelivery {
     /// `deserialize_with` (rev-440 N3): `Option<GroupId>` handles the *absent*
     /// key, but a plain derive would still hard-fail on a **present but
     /// unparseable** one — a leading-dash id from the old minter, say — and
-    /// `read_snapshot`'s `Err(_) => skipped += 1` would swallow the whole entry
+    /// `parse_snapshot`'s `Err(_) => skipped += 1` would swallow the whole entry
     /// into an anonymous number. That is verbatim the regression this field's
     /// doc argues is unacceptable, arriving through the other door. An id that
     /// does not parse maps to `None`, which is exactly what `None` already means
     /// here: no recorded identity, matches nothing, never joined onto a path.
     #[serde(default, deserialize_with = "lenient_group_id")]
     pub group: Option<crate::groupid::GroupId>,
-    /// #467: whether the target was this group's orchestrator — the one
-    /// delivery target with an identity that outlives a restart.
-    ///
-    /// Neither of the obvious keys does: `pty_id` is re-minted by the
-    /// terminal layer on every restore, and `agent_id` — while it no longer
-    /// RECYCLES (#524 made the counter durable, so an old id can never name
-    /// a *different* agent) — still names nothing LIVE after a restart,
-    /// because a restore spawns a fresh agent with a fresh id rather than
-    /// reviving the old one. So #468's own filing — "`agent_id` is kept so
-    /// a durable follow-up could rebind by agent (durable across a
-    /// restore)" — does not hold and is not what this implements. Its
-    /// failure mode is simply better now: an id-keyed rebind would find no
-    /// target rather than the WRONG target. A group has exactly one
-    /// orchestrator, so "was this addressed to the orchestrator" survives
-    /// the restart even though the name it was addressed by does not.
-    #[serde(default)]
-    pub to_orchestrator: bool,
     /// #467: the target agent's CLI conversation session id, when it had
-    /// one. This is the durable identity for a NON-orchestrator target:
-    /// `spawn_agent(resume_session, cwd)` reopens exactly this session, and
-    /// the resumed pane is the same worker in every sense that matters to a
-    /// delivery that was addressed to it before the restart. `None` for a
+    /// one. This is the durable identity of a delivery's target: a pane
+    /// that resumes exactly this session is the same agent in every sense
+    /// that matters to a delivery addressed to it before the restart.
+    /// Snapshots written by older builds also carry a `to_orchestrator` key;
+    /// serde ignores it. `None` for a
     /// copilot pane that had not yet minted its id, and for any target
     /// whose entry predates this field — both surface as orphans instead.
     #[serde(default)]
@@ -469,34 +446,18 @@ pub struct QueuedDelivery {
     /// drainer's first pass as `FreshFirstAttempt` (boot wait, copilot
     /// autopilot consent, #517's late-kickoff recovery).
     ///
-    /// **Why it has to live on the entry.** A pause holds a delivery for as
-    /// long as the human is away, and `deliver_prompt`'s pause branch returns
-    /// immediately — so by the time `flush_paused_queues` starts a drainer at
-    /// resume, the only thing that still knows this was a kickoff is the entry
-    /// itself. Without it the resume flushed every held delivery as a plain
-    /// prompt: a `FreshKickoff` for a copilot pane under `--autopilot` then
-    /// pasted its brief and pressed Enter with nobody watching for the consent
-    /// dialog that appears AFTER that Enter, wedging the agent at an
-    /// unanswered dialog with its brief already submitted and #517's recovery
-    /// unarmed (#620; the shape #569 surfaced by making the payload survive a
-    /// pause at all).
+    /// **Why it lives on the entry.** The entry is the only thing that
+    /// outlives the `deliver_prompt` call, so a later drain can still tell a
+    /// kickoff from a plain prompt.
     ///
     /// **After a RESTART it means nothing, on purpose.** The field persists
-    /// like every other one here, but `readmit_recovered` re-admits a
-    /// recovered payload through `enqueue_text` — i.e. as `MidSession` —
-    /// rather than reinstating whatever kind is on disk. That is deliberate,
-    /// not an oversight: the boot this kind describes belongs to a pane that
-    /// no longer exists (`pty_id` is re-minted at restore and `agent_id` names
-    /// nothing live — see `to_orchestrator` above), the pane it re-binds to
-    /// gets its OWN `ResumeKickoff` delivery for the boot it really did just
-    /// perform, and re-arming `confirm_autopilot` across a restart would fire
-    /// a stray Enter at a dialog nobody is waiting on — the same reasoning
-    /// `redelivery_treatment` gives for not copying those flags onto a
-    /// re-delivery. So a restart mid-pause resumes its held payloads as plain
-    /// prompts, which is exactly what a record written before this field
-    /// existed does via `#[serde(default)]` (`Delivery::MidSession`): old
-    /// snapshots and restarts land on one behavior, and it is the one that
-    /// takes no action against a live pane.
+    /// like every other one here, but a recovered entry is staged and never
+    /// replayed, so the kind is never acted on. The boot it describes belongs
+    /// to a pane that no longer exists (`pty_id` is re-minted at restore and
+    /// `agent_id` names nothing live — see `session_id` above). A record
+    /// written before this field existed reads as `Delivery::MidSession` via
+    /// `#[serde(default)]`: old snapshots and new ones land on one behavior,
+    /// and it is the one that takes no action against a live pane.
     #[serde(default)]
     pub delivery_kind: crate::model::Delivery,
 }
@@ -530,8 +491,7 @@ pub enum AdmitDecision {
     /// This is the one outcome that leaves NO queue entry and therefore no id
     /// (`enqueue_text` returns before it mints one), so nothing in this module
     /// can report it: `orphaned_queue_entries` and `merge_orphans` both key on
-    /// an id. #579 surfaces it from `audit.jsonl` instead, as
-    /// `queue_orphans`'s second list — see `registry/deliveryqueue.rs`'s `front_door_refusals`.
+    /// an id. The `delivery-dropped` audit line is its only record.
     RejectFull,
 }
 
@@ -563,7 +523,7 @@ pub fn queue_full_error(agent_id: &str, depth: usize, blocked_reason: &str) -> S
     )
 }
 
-/// The `[orrerix]` notice sent to the orchestrator the FIRST time a delivery
+/// The `[orrerix]` notice built the FIRST time a delivery
 /// genuinely becomes held: a fresh delivery's OWN pre-paste/pre-Enter hold
 /// (#111/#420) caps out (`BoxOccupied`/`Question` — `drainer.rs`'s
 /// `run_queue_drainer` gates this to that entry's very first attempt only,
@@ -586,9 +546,8 @@ pub fn queued_notice(agent_id: &str, reason: EnqueueReason) -> String {
         EnqueueReason::BehindQueue => "another delivery to this pane was already queued",
         EnqueueReason::Arrival => "just arrived",
         EnqueueReason::KickoffRecovery => "a lost kickoff is being re-delivered",
-        // Unreachable in real code (`readmit_recovered` announces through
-        // `recovered_notice`, which can say how old the backlog is — this
-        // wording cannot). Spelled out rather than folded into a `_` arm so
+        // Unreachable in real code (a recovered entry is staged, never
+        // re-admitted). Spelled out rather than folded into a `_` arm so
         // that a FUTURE reason added to this enum is a compile error here,
         // which is what has kept every notice string in this module honest.
         EnqueueReason::Recovered => "it was queued before a loomux restart",
@@ -598,7 +557,7 @@ pub fn queued_notice(agent_id: &str, reason: EnqueueReason) -> String {
         // queue behind the payload it describes. Spelled out for the same
         // compile-time reason as `Recovered` above.
         EnqueueReason::GroupPaused => "the group is paused",
-        // Also unreachable: the loss notice is loomux telling the orchestrator
+        // Also unreachable: the loss notice is loomux telling a pane
         // something, never a delivery whose sender is waiting to hear it was
         // queued.
         EnqueueReason::PauseLossNotice => "it reports what a pause lost",
@@ -678,8 +637,7 @@ fn flush_cause_clause(cause: FlushCause) -> &'static str {
 
 /// The one line a drain delivers FIRST, ahead of whatever it flushes — the
 /// "N deliveries queued ... re-sync" nudge the issue's own root-cause
-/// analysis asked for. For an orchestrator target this doubles as the
-/// re-sync prompt; it cannot loop, because it only ever fires on UNBLOCK,
+/// analysis asked for. It cannot loop, because it only ever fires on UNBLOCK,
 /// when delivery demonstrably works again.
 pub fn flush_header_text(count: usize, coalesced: usize, cause: FlushCause) -> String {
     // The verb agrees with the count (#533): this line shipped as "1
@@ -1012,7 +970,7 @@ pub fn still_queued_notice(agent_id: &str, depth: usize, minutes: u64) -> String
 /// `notify_when` notice, a channel note, a compact nudge, a kickoff brief.
 ///
 /// Not forgeable by an agent, which is the whole reason it is worth reading:
-/// an MCP-relayed `message_agent` carries the CALLING agent's id here, never
+/// a relayed agent-to-agent message carries the CALLING agent's id here, never
 /// this string, because `mcp.rs` passes `&caller.agent_id` and no tool lets a
 /// caller choose the field.
 ///
@@ -1038,7 +996,7 @@ pub const SENDER: &str = crate::brand::AUDIT_ACTOR;
 ///   [`crate::brand::NOTICE_MARKER`]'s own doc states the limit in these
 ///   words: a marker row is evidence that *someone wrote a notice-shaped
 ///   row*, never proof that loomux wrote this one. An agent that opens a
-///   `message_agent` with `[orrerix]` would otherwise be able to make loomux
+///   message with `[orrerix]` would otherwise be able to make loomux
 ///   report its own text as a stuck host notice.
 ///
 /// Requiring both means the answer rests on a field an agent cannot set AND a
@@ -1085,8 +1043,7 @@ pub const QUEUE_NEAR_FULL_AT: usize = 6;
 /// loomux only ever learned at the instant it was already losing a payload.
 /// There was no state between "fine" and "a delivery has just been thrown
 /// away", so nothing could be said in advance and nothing said it afterwards
-/// on the one pane (an orchestrator's) where the in-band notice channel is
-/// structurally suppressed.
+/// on a pane where the in-band notice channel is not available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CapacityState {
     /// Room to spare.
@@ -1154,8 +1111,7 @@ pub fn dropped_payload_preview(text: &str) -> String {
 /// Split out of [`dropped_payload_preview`] rather than re-spelled, because a
 /// second consumer arrived with a tighter budget: the #658 refusal roster is a
 /// SINGLE line carrying several previews at once, so it re-clamps each one
-/// (`refusals.rs`'s `ROSTER_PREVIEW_MAX`) instead of pasting four 160-char previews
-/// into one row. Two copies of "truncate on a char boundary and say so" is one
+/// instead of pasting four 160-char previews into one row. Two copies of "truncate on a char boundary and say so" is one
 /// copy too many — and the char-boundary half is not a style preference, it is
 /// what stops a UTF-8 payload from panicking a delivery path.
 ///
@@ -1178,8 +1134,8 @@ pub fn clamp_preview(one_line: &str, max: usize) -> String {
 /// "it is held and backing up" and told the reader to press Enter or answer
 /// what was on screen. `note_queue_capacity` decides on **depth alone** — it
 /// never reads `write_admission` or any hold state — so a pane whose drainer is
-/// perfectly healthy but whose senders simply outrun it (a fleet of workers
-/// reporting into one orchestrator pane) reaches this threshold with no hold of
+/// perfectly healthy but whose senders simply outrun it (many senders
+/// reporting into one pane) reaches this threshold with no hold of
 /// any kind, and the reader would go looking for a dialog that does not exist.
 /// A badge that sends someone hunting for nothing is the same "trains a human
 /// to ignore the real one" failure the drainer's `ChipGuard` exists to prevent,
@@ -1187,10 +1143,8 @@ pub fn clamp_preview(one_line: &str, max: usize) -> String {
 /// check, never as a fact — and the backlog itself, which depth does establish,
 /// is what the sentence asserts.
 ///
-/// Goes to the group's orchestrator via `notify_queue` — which means it is
-/// suppressed when the pane in question IS the orchestrator's. That is exactly
-/// why this notice is never the only channel: the caller also raises an
-/// attention badge, which no role suppresses. See `StrandedBlocker::QueueNearFull`.
+/// It reaches no pane today. That is exactly why this notice is never the
+/// only channel: the caller also raises an attention badge. See `StrandedBlocker::QueueNearFull`.
 pub fn pressure_notice(agent_id: &str, depth: usize, cap: usize) -> String {
     format!(
         "[orrerix] {agent_id}'s delivery queue is {depth}/{cap} and backing up — deliveries are \
@@ -1265,7 +1219,7 @@ pub fn should_fire_still_queued_notice(
 ///
 /// One minute, and the two neighbours it sits between are what size it. Below:
 /// `QUEUE_DRAIN_POLL` is 2 s, so a healthy pane clears an entry within a few
-/// polls and an ordinary burst of worker reports is gone long before this — a
+/// polls and an ordinary burst of reports is gone long before this — a
 /// threshold in the seconds would call normal traffic stalled and train the
 /// human to ignore the badge, which is the failure mode `ChipGuard` and
 /// `pressure_notice` both exist to avoid. Above: `QUEUE_STILL_QUEUED_NOTICE_AFTER`
@@ -1350,7 +1304,7 @@ pub fn oldest_enqueued_ms(entries: &VecDeque<QueuedDelivery>) -> Option<u64> {
 /// a minimum stamp ([`oldest_enqueued_ms`]) — plus the pane's open hold episode,
 /// so the badge's clock is the SAME clock the 30-minute still-queued notice is
 /// measured from ([`undelivered_since`]): a human reading "12m" on the badge and
-/// an orchestrator reading that notice are then talking about one number, not two
+/// an agent reading that notice are then talking about one number, not two
 /// that happen to be near each other.
 ///
 /// `hold_since_ms` is the pane's open hold episode (`hold_episode_since`), and it
@@ -1399,7 +1353,7 @@ pub const SNAPSHOT_VERSION: u32 = 1;
 /// terminal layer re-mints pty ids on every restore), and a recovery that
 /// trusted it would paste one pane's backlog into whatever unrelated pane
 /// inherited its number. Rebinding goes through `QueuedDelivery`'s
-/// `to_orchestrator`/`session_id` instead. It stays in the file because a
+/// `group`/`session_id` instead. It stays in the file because a
 /// human reading a post-crash snapshot alongside `audit.jsonl` (whose
 /// `agent-bind` lines carry the same number) needs to see which pane an
 /// entry was for.
@@ -1449,7 +1403,7 @@ pub fn serialize_snapshot(written_ms: u64, entries: Vec<PersistedEntry>) -> Stri
 ///
 /// A snapshot is written by a process that may have been killed mid-life,
 /// on a disk that may have been full, and it is read at startup where a
-/// panic or a hard error would take the whole orchestration down with it —
+/// panic or a hard error would take the whole delivery subsystem down with it —
 /// so a file that will not parse at all, or whose `version` this build does
 /// not know, yields nothing (the caller then falls back to the audit-derived
 /// orphan view, which needs no snapshot), and a single malformed entry costs
@@ -1522,14 +1476,13 @@ pub fn split_recovered(entries: Vec<PersistedEntry>) -> RecoverySplit {
 /// **Why an archive at all, and why this is not the age cutoff #468
 /// refused.** `persist_queues` rewrites and fsyncs the WHOLE `queue.json` on
 /// every admission, and since #523 that file carries the staged set as well
-/// as the live queues. Staged entries are deliberately never cleared (see
-/// `OrchRegistry::queue_orphans`), and worker panes do not survive a restart
+/// as the live queues. Staged entries are deliberately never cleared, and
+/// panes do not survive a restart
 /// — so every restart permanently adds that restart's unbindable backlog,
 /// and the per-delivery write cost grows without bound. Rolling the tail into
 /// `queue-orphans-archive.jsonl` moves those bytes off the write path
-/// *without moving them off the recovery path*: `queue_orphans` reads the
-/// archive, `readmit_archived` re-binds out of it, and every roll is audited
-/// per entry. Nothing is dropped, capped away, or inferred to have been
+/// *without moving them off the recovery path*: the archive file keeps every
+/// entry, and every roll is audited per entry. Nothing is dropped, capped away, or inferred to have been
 /// acknowledged — which is what #547 explicitly rules out and what #468's
 /// "no age cutoff" bullet is about. This is a change of *file*, not of
 /// disposition.
@@ -1551,7 +1504,7 @@ pub const STAGED_HOT_MAX_ENTRIES: usize = 64;
 /// Hard backstop on staged *payload bytes* kept hot (#547). The entry count
 /// alone does not bound the write, because a queued payload is a whole task
 /// brief and nothing clamps what is STORED — `ORPHAN_TEXT_CAP_BYTES` clamps
-/// only what `queue_orphans` hands back. 64 KiB is ~8 full briefs; past that
+/// only what an orphan report hands back. 64 KiB is ~8 full briefs; past that
 /// the per-admission fsync stops being the "few KB" the snapshot design
 /// assumed.
 pub const STAGED_HOT_MAX_BYTES: usize = 64 * 1024;
@@ -1818,17 +1771,11 @@ pub fn scan_archive(text: &str) -> Vec<ArchiveLine<'_>> {
 
 /// Whether a recovered entry has a durable identity to re-bind to when
 /// `agent` comes back (#467). Pure so the matching rule is stated in one
-/// place and tested directly, rather than being an `if` buried in a bind
-/// callback: an entry re-binds when it was addressed to this group's
-/// orchestrator and `agent` IS that orchestrator, or when both carry the
-/// SAME non-empty CLI session id. Everything else — including two entries
-/// that merely share an `agent_id`, which a restore never revives (#524
-/// stopped it naming a different agent; it still names no live one) and
-/// which therefore proves nothing — does not match.
-pub fn rebinds_to(entry: &QueuedDelivery, agent_is_orchestrator: bool, agent_session: Option<&str>) -> bool {
-    if entry.to_orchestrator && agent_is_orchestrator {
-        return true;
-    }
+/// place and tested directly: an entry re-binds when both it and the pane
+/// carry the SAME non-empty CLI session id. Everything else — including two
+/// entries that merely share an `agent_id`, which a restore never revives
+/// and which therefore proves nothing — does not match.
+pub fn rebinds_to(entry: &QueuedDelivery, agent_session: Option<&str>) -> bool {
     match (entry.session_id.as_deref(), agent_session) {
         (Some(a), Some(b)) => !a.is_empty() && a == b,
         _ => false,
@@ -1851,9 +1798,8 @@ pub fn recovered_notice(agent_id: &str, count: usize, oldest_minutes: u64) -> St
 }
 
 /// The notice for recovered entries that have NO pane to go back to (#467):
-/// the common case after a restart, since worker panes do not survive one.
-/// Not a drop — the payloads are intact and reported by `queue_orphans`,
-/// which is what the orchestrator's session-start re-sync reads — so the
+/// the common case after a restart, since panes do not survive one.
+/// Not a drop — the payloads are intact and staged as orphans — so the
 /// wording must not read like `dropped_notice`'s "not recoverable."
 pub fn orphaned_notice(count: usize) -> String {
     let n = if count == 1 { "1 delivery".to_string() } else { format!("{count} deliveries") };
@@ -1946,12 +1892,11 @@ pub struct OrphanedQueueEntry {
     pub source: OrphanSource,
 }
 
-/// How much of a recovered payload `queue_orphans` hands back verbatim
-/// (#467). Generous on purpose — the tool exists so the orchestrator can
-/// RE-SEND lost work, and a brief cut to a preview is not re-sendable — but
-/// still a cap, because a pane's queue can hold eight full task briefs and
-/// an orchestrator's context is this codebase's scarcest resource. A cut is
-/// always named in-band; see `OrchRegistry::queue_orphans_json`.
+/// How much of a recovered payload an orphan report hands back verbatim
+/// (#467). Generous on purpose — the point is to RE-SEND lost work, and a
+/// brief cut to a preview is not re-sendable — but still a cap, because a
+/// pane's queue can hold eight full task briefs and an agent's context is
+/// scarce. A cut is always named in-band.
 pub const ORPHAN_TEXT_CAP_BYTES: usize = 8192;
 
 /// Truncate `text` to at most `cap` bytes on a char boundary, appending a
@@ -1970,7 +1915,7 @@ pub fn clamp_payload(text: &str, cap: usize) -> String {
     format!("{}\n[… truncated at {cap} bytes of {} — the full payload is in this group's audit log, on the `prompt` line for this delivery]", &text[..end], text.len())
 }
 
-/// Merge the two orphan views into the one an orchestrator reads (#467).
+/// Merge the two orphan views into the one a reader sees (#467).
 ///
 /// Snapshot entries WIN on a shared id: both describe the same delivery, and
 /// only the snapshot has its payload. Sorted by id, which for a monotonic
@@ -1982,7 +1927,7 @@ pub fn clamp_payload(text: &str, cap: usize) -> String {
 /// rule — queued, never resolved — is satisfied by every entry sitting in
 /// the queue right now, because an entry that has not been delivered yet has
 /// not been audited as delivered yet either. So without this filter the tool
-/// would hand the orchestrator its own in-flight deliveries and tell it they
+/// would hand the reader its own in-flight deliveries and tell it they
 /// were lost, and the documented response to a non-empty result is to
 /// RE-SEND — turning the recovery feature into a duplicate-delivery
 /// generator. Anything currently in memory is excluded, including entries
@@ -2005,8 +1950,8 @@ pub fn merge_orphans(
 /// `delivery-coalesced`) for the same `id` — i.e. a restart happened while
 /// it was still waiting. Kept as the fallback view for groups with no
 /// `queue.json` to read (a snapshot written by an older build, or none at
-/// all): `OrchRegistry::queue_orphans` merges it under the snapshot
-/// derivation, which carries payloads this one cannot.
+/// all): the orphan report merges it under the snapshot derivation, which
+/// carries payloads this one cannot.
 
 /// One audit line's shape, as far as this function needs it — deliberately
 /// minimal (not the full `AuditEntry`) so this stays testable with hand-built
@@ -2019,7 +1964,7 @@ pub struct QueueAuditLine<'a> {
     pub ts_ms: u64,
 }
 
-/// Scan a group's audit lines (oldest first, as `parse_audit_lines` already
+/// Scan a group's audit lines (oldest first, as the audit reader already
 /// returns them) for `delivery-queued` ids with no later
 /// `delivery-dequeued`/`delivery-dropped`/`delivery-recovered` for that SAME
 /// id — a queue entry that a restart caught mid-wait. `delivery-coalesced`
@@ -2028,15 +1973,11 @@ pub struct QueueAuditLine<'a> {
 /// own id is what to check.
 ///
 /// `delivery-recovered` (#467) is terminal here, and **only ever written at
-/// the moment an entry actually leaves staging** — `readmit_recovered`, once
-/// a FRESH `delivery-queued` id is tracking the same payload. Closing it any
-/// earlier is a real defect, caught in review round 1: the first version
-/// wrote it when an entry was merely STAGED, which made this derivation —
-/// the one view that needs no snapshot to work — blind to exactly the
-/// entries that had not been re-bound. Paired with a snapshot that then held
-/// live queues only, a second restart lost them with no trace in either
-/// channel: strictly worse than never having persisted at all, since
-/// pre-#468 this scan would at least have kept reporting the ids forever.
+/// the moment an entry actually leaves staging**, once a FRESH
+/// `delivery-queued` id is tracking the same payload. Closing it any earlier
+/// would blind this derivation — the one view that needs no snapshot to work
+/// — to entries that were only STAGED, and a second restart would then lose
+/// them with no trace in either channel.
 ///
 /// So the rule this encodes: **an id is closed here only once its
 /// disposition is durable somewhere else.** Until then both views report it
@@ -2098,7 +2039,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         }
@@ -2147,7 +2087,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         });
@@ -2182,7 +2121,7 @@ mod tests {
     fn only_the_pause_loss_notice_may_exceed_the_cap_and_only_by_its_headroom() {
         // #569 rev-128. The notice reports payloads the cap destroyed, so
         // refusing it to that same cap loses both the work and the record of
-        // it — and on the orchestrator's own pane that refusal is certain, not
+        // it — and on a pane already at the cap that refusal is certain, not
         // unlucky. The exemption is one entry, so "the cap is 8" stays true for
         // every other purpose.
         let mut q = VecDeque::new();
@@ -2267,7 +2206,7 @@ mod tests {
     }
 
     /// The negative control the test above needs: dual-accept widens WHOSE
-    /// name counts, not WHAT counts. An agent's own `message_agent` text can
+    /// name counts, not WHAT counts. An agent's own message text can
     /// open with a marker — pane output is not sanitized — and the `from`
     /// field is what stops it being read as a host notice. That has to keep
     /// holding for the legacy marker too, or the rename reopens the forgery
@@ -2401,7 +2340,6 @@ mod tests {
             enqueued_ms: 1_000,
             coalesced: 0,
             group: Some("g-1".try_into().unwrap()),
-            to_orchestrator: false,
             session_id: None,
             delivery_kind: crate::model::Delivery::MidSession,
         }
@@ -2554,7 +2492,7 @@ mod tests {
         assert!(out.contains("45s ago"), "queue time must survive: {out}");
         // #3040 N3: the queue id and the raw `t=` epoch left the banner.
         // They were framing nobody acted on; the audit `delivery-dequeued`
-        // row (`id` + `queued_ms`, `OrchRegistry::pop_dequeued`) is the
+        // row (`id` + `queued_ms`, `OrchRegistry::pop_front_dequeued`) is the
         // joinable record, and it always was. Pinned ABSENT so the fat
         // form cannot come back silently.
         assert!(!out.contains("id 11") && !out.contains("t="), "trimmed banner: {out}");
@@ -2635,7 +2573,7 @@ mod tests {
         //
         // What LEFT: `queued ` before the age, and `(id 12, t=...)`. The id and
         // the enqueue epoch are recoverable from the audit `delivery-dequeued`
-        // row, which carries `id` and `queued_ms` (`OrchRegistry::pop_dequeued`).
+        // row, which carries `id` and `queued_ms` (`OrchRegistry::pop_front_dequeued`).
         let now = 600_000u64;
         let items = [FlushConstituent {
             id: 12,
@@ -2877,7 +2815,7 @@ mod tests {
     #[test]
     fn an_entry_from_an_older_build_parses_but_has_no_durable_identity() {
         // Forward compatibility in the safe direction: a snapshot written
-        // before `group`/`to_orchestrator`/`session_id` existed must still
+        // before `group`/`session_id` existed must still
         // read back (so its payload is surfaced as an orphan) while matching
         // nothing (so it is never replayed into a pane it wasn't for).
         let legacy = serde_json::json!({
@@ -2892,7 +2830,7 @@ mod tests {
         let (back, skipped) = parse_snapshot(&legacy.to_string());
         assert_eq!((back.len(), skipped), (1, 0));
         assert_eq!(back[0].delivery.payload.text(), Some("hello"));
-        assert!(!rebinds_to(&back[0].delivery, true, Some("some-session")),
+        assert!(!rebinds_to(&back[0].delivery, Some("some-session")),
             "an entry with no recorded identity must match nothing, not everything");
     }
 
@@ -2913,26 +2851,41 @@ mod tests {
     }
 
     #[test]
-    fn rebinding_matches_the_orchestrator_or_the_same_session_and_nothing_else() {
-        let to_orch = QueuedDelivery { to_orchestrator: true, ..text_entry(1, "x") };
-        let to_worker = QueuedDelivery { session_id: Some("sess-a".into()), ..text_entry(2, "x") };
+    fn rebinding_matches_the_same_session_and_nothing_else() {
+        let to_pane = QueuedDelivery { session_id: Some("sess-a".into()), ..text_entry(2, "x") };
 
-        assert!(rebinds_to(&to_orch, true, None), "the group's one orchestrator is a durable target");
-        assert!(!rebinds_to(&to_orch, false, Some("sess-a")),
-            "an orchestrator-targeted entry must not land in a worker pane");
-        assert!(rebinds_to(&to_worker, false, Some("sess-a")), "same resumed session = same worker");
-        assert!(!rebinds_to(&to_worker, false, Some("sess-b")), "a different session is a different pane");
-        assert!(!rebinds_to(&to_worker, false, None), "a pane with no session id matches nothing");
-        assert!(!rebinds_to(&to_worker, true, None),
-            "being the orchestrator does not entitle a pane to a worker's backlog");
+        assert!(rebinds_to(&to_pane, Some("sess-a")), "same resumed session = same agent");
+        assert!(!rebinds_to(&to_pane, Some("sess-b")), "a different session is a different pane");
+        assert!(!rebinds_to(&to_pane, None), "a pane with no session id matches nothing");
 
         // `agent_id` is deliberately NOT a key: a restore never revives one
         // (and since #524 never re-mints one either), so two entries sharing
         // one prove nothing about a live pane. Both entries here carry
         // agent_id "w-1" (from `text_entry`) and neither matches on it.
         let anonymous = QueuedDelivery { session_id: Some(String::new()), ..text_entry(3, "x") };
-        assert!(!rebinds_to(&anonymous, false, Some("")),
+        assert!(!rebinds_to(&anonymous, Some("")),
             "two empty session ids are not a match — they are two absences");
+    }
+
+    #[test]
+    fn a_snapshot_entry_that_still_carries_to_orchestrator_decodes_and_ignores_it() {
+        // Builds before the orchestrator was removed wrote `to_orchestrator`.
+        // The key is gone from the struct and serde ignores it, so the entry
+        // still reads back with its session id intact.
+        let old = serde_json::json!({
+            "version": SNAPSHOT_VERSION,
+            "written_ms": 1,
+            "entries": [{
+                "pty_id": 9, "id": 1, "agent_id": "w-1", "from": "orch-1",
+                "payload": { "kind": "text", "text": "hello" },
+                "reason": "arrival", "enqueued_ms": 5, "coalesced": 0,
+                "group": "g-1", "to_orchestrator": true, "session_id": "sess-a",
+            }],
+        });
+        let (back, skipped) = parse_snapshot(&old.to_string());
+        assert_eq!((back.len(), skipped), (1, 0), "an old entry must decode, not be skipped");
+        assert_eq!(back[0].delivery.payload.text(), Some("hello"));
+        assert!(rebinds_to(&back[0].delivery, Some("sess-a")), "the session id survives the ignored key");
     }
 
     #[test]
@@ -2998,7 +2951,7 @@ mod tests {
 /// queued could still paste directly once ITS OWN hold cleared — "now go"
 /// landing before "here's the context." The fix is the pre-paste recheck in
 /// `deliver_now` (`registry/delivery.rs`): immediately before pasting, re-consult
-/// `queue_is_non_empty` and defer to the queue if it now says yes.
+/// the queue and defer to it if it is now non-empty.
 ///
 /// `deliver_now`'s live pipeline cannot run in this test suite (no real
 /// pty/`AppHandle` — see the module doc's "Scope" section and every other
@@ -3051,7 +3004,7 @@ mod tests {
 ///
 /// **Mutation-verified** (rev-35's ask): `defer_check_upheld_for_two_
 /// contenders` runs the search with the actual fix's decision rule and must
-/// find zero violations; `defer_check_disabled_finds_a_real_inversion` runs
+/// find zero violations; `defer_check_disabled_finds_a_real_inversion_for_two_contenders` runs
 /// the IDENTICAL search with the recheck neutralized (always "paste, never
 /// defer" — base-branch behavior) and must find at least one. If the
 /// second test ever started passing (zero violations even with the recheck
@@ -3260,21 +3213,10 @@ mod b1_ordering_property {
 
     #[test]
     fn pre_470_algorithm_three_way_contention_inverted_arrival_order() {
-        // #470 review (rev-31), B3: renamed from
-        // `three_way_contention_can_still_invert_arrival_order_known_residual`.
-        // That name was accurate the day it was written but became a
-        // claim-vs-reality hazard the moment #470 shipped a REPLACEMENT
-        // algorithm (`unified_admission_property`, this file) that closes
-        // this exact gap: a passing test whose name says an inversion "can
-        // still" happen, read by `cargo test` output, CI logs, or a grep
-        // for "residual" with no other context, states the bug is LIVE in
-        // current code. It is not — it describes the algorithm THIS PR
-        // REPLACED. The assertion body is intentionally unchanged (the
-        // model, and the defect it demonstrates, are still exactly as real
-        // as they were the day this was written — see the module doc's new
-        // "Superseded by #470" note above); only the name and this comment
-        // are updated so the claim travels correctly wherever the name
-        // alone is read.
+        // The name says this models the pre-#470 algorithm, which
+        // `unified_admission_property` (this file) replaced. The defect it
+        // demonstrates is real for that algorithm, not for current code —
+        // see the module doc's "Superseded by #470" note above.
         //
         // What this still proves, past tense: with 3 simultaneous
         // contenders, this exhaustive search found an inversion even with
@@ -3720,7 +3662,7 @@ mod unified_admission_property {
                     } else {
                         // Round-1 pre-fix split: decided to stop, but the
                         // (still generation-checked) removal is a
-                        // SEPARATE, later event — `CommitDeregisters`,
+                        // SEPARATE, later event — the pending-commit event,
                         // below.
                         s.instances[idx].commit_pending = true;
                     }

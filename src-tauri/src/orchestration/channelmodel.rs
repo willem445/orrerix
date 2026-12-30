@@ -1,10 +1,5 @@
 //! A cross-workspace channel's members and the event and message text it emits.
 //! Design note: `docs/design/cross-workspace-channel.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888): no `tauri`,
-//! `PtyManager`, `OrchRegistry` or other `src-tauri` module. It calls no
-//! sibling file.
 
 use super::*;
 

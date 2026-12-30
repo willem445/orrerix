@@ -65,8 +65,8 @@ pub use loomux_engine::sessions::{
 };
 
 // Was `pub(crate)`: `opencodedb`'s `norm_path` comparison, `digest`'s
-// `yaml_field` read, and the four `orchestration/mod.rs` spawn-path calls all
-// stayed in this crate.
+// `yaml_field` read, and the `orchestration` spawn-path calls all stayed in
+// this crate.
 pub(crate) use loomux_engine::sessions::{
     claude_projects_root, claude_session_ids, codex_sessions_root, copilot_session_dir_at,
     copilot_session_ids, copilot_session_state_root, newest_new_copilot_session, norm_path,
@@ -134,9 +134,9 @@ pub struct SessionInfo {
     pub modified_ms: u64,
     /// Shell command line that resumes this session.
     pub resume_command: String,
-    /// Orchestration role detected from the transcript's loomux kickoff or
-    /// notice signatures ("orchestrator" | "worker" | "reviewer"). Content
-    /// fallback for sessions that predate the durable roster.
+    /// Role named by a loomux kickoff or notice signature in the transcript.
+    /// Transcripts that older versions wrote may carry "orchestrator", "worker"
+    /// or "reviewer". The frontend reads it as text; nothing filters on it.
     pub orch_role: Option<String>,
 }
 
@@ -259,13 +259,11 @@ fn collect_copilot_candidates(out: &mut Vec<Candidate>) {
 /// Every pi session file in the human's OWN store, as metadata-only candidates
 /// (#2126 P2).
 ///
-/// **Which store is the whole question, exactly as it is for opencode.** loomux
-/// points a GROUP's pi panes at `<group dir>/pi/sessions` with `--session-dir`,
-/// and a solo pane — the only kind this tab can offer to reopen — is launched
-/// with no such flag, so it writes where an unadorned `pi` writes. That is the
-/// one enumerated here; a group's sessions are reopened THROUGH the group, with
-/// its roster, board and MCP identity (`resumeOrchSession`), never as a bare
-/// `--session` pane.
+/// **Which store is the whole question, exactly as it is for opencode.** A solo
+/// pane is launched with no `--session-dir` flag, so it writes where an
+/// unadorned `pi` writes. That is the one enumerated here. A store that an
+/// older launch put under a group directory (`<group dir>/pi/sessions`) is not
+/// scanned.
 ///
 /// Routes through the engine's testable `pi_sessions_root()` rather than a
 /// second `dirs::home_dir()` inline — the #457 gap, not reopened.
@@ -314,11 +312,8 @@ fn collect_pi_candidates(out: &mut Vec<Candidate>) {
 /// (#2515 C2).
 ///
 /// **Which store is the whole question, exactly as it is for opencode and pi.**
-/// A solo pane — the only kind this tab can offer to reopen — is launched with
-/// no `CODEX_HOME` of loomux's own, so it writes where an unadorned `codex`
-/// writes. That is the one enumerated here; a group's sessions are reopened
-/// THROUGH the group, with its roster, board and MCP identity
-/// (`resumeOrchSession`), never as a bare `resume` pane.
+/// A solo pane is launched with no `CODEX_HOME` of loomux's own, so it writes
+/// where an unadorned `codex` writes. That is the one enumerated here.
 ///
 /// Routes through the engine's testable `codex_sessions_root()` rather than a
 /// second `dirs::home_dir()` inline — the #457 gap, not reopened — and through
@@ -376,14 +371,11 @@ fn codex_id_from_rollout_name(path: &Path) -> Option<String> {
 
 // ---------- opencode: the human's OWN store (#722 slice C2) ----------
 //
-// Which database is the whole question here. loomux points a GROUP's panes at
-// a per-group file through `OPENCODE_DB` (`orchestration::OPENCODE_DB_ENV`),
-// but a solo pane — the only kind this tab can offer to reopen at all — is
-// launched with no such variable, so it writes where an unadorned `opencode`
-// writes: the human's own global store. That is the one this scanner reads,
-// and the group stores are deliberately NOT scanned: a group's sessions are
-// reopened through the group, with its roster, board and MCP identity
-// (`resumeOrchSession`), never as a bare `--session` pane.
+// Which database is the whole question here. A solo pane is launched with no
+// `OPENCODE_DB` variable, so it writes where an unadorned `opencode` writes:
+// the human's own global store. That is the one this scanner reads. A per-group
+// file that an older launch pointed `OPENCODE_DB` at is deliberately NOT
+// scanned.
 
 thread_local! {
     /// Test seam for `opencode_store_path()`, with the same thread-scoping
@@ -499,11 +491,9 @@ fn opencode_store_path() -> Option<PathBuf> {
 //     claude case only — the eviction-ambiguity residual #460 documented as
 //     a follow-up for this issue.
 //   - `IntentKey::Cwd` — copilot solo panes never get an id at launch (it
-//     mints its own, invisibly, and `spawn_session_watcher` in
-//     orchestration/registry/persist.rs learns one after the fact only for GROUP
-//     agents), so this reuses #460's original cwd-keyed, conflict-tracked
-//     machinery verbatim, just moved under this wider key type. Precise
-//     per-session keying for copilot solo is still tracked as further
+//     mints its own, invisibly), so this reuses #460's original cwd-keyed,
+//     conflict-tracked machinery verbatim, just moved under this wider key
+//     type. Precise per-session keying for copilot solo is still tracked as further
 //     follow-up, not attempted here — it needs the same class of watcher
 //     machinery #460 already deferred.
 //
@@ -786,7 +776,7 @@ fn cap_and_evict(store: &mut LaunchIntentStore) {
 ///
 /// `windows` is a parameter (not `cfg!(windows)` inlined) so both branches
 /// are directly unit-testable from any host, per review B2's ask for a
-/// mutation-verified pin — see `copilot_posture_tests`.
+/// mutation-verified pin — see the posture-key tests below.
 fn posture_key_for(s: &str, windows: bool) -> String {
     if windows {
         s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
@@ -851,7 +841,7 @@ fn record_copilot_launch_posture_impl(cwd: &str, autopilot: bool) -> Result<(), 
 /// intent record, keyed exactly (no ambiguity, ever) instead of by cwd.
 /// Same best-effort contract as the copilot command above. A blank id is a
 /// no-op: nothing reliable to key on (mirrors the copilot command's cwd
-/// guard, `posture_in`'s empty-string check).
+/// guard, `copilot_posture_in`'s empty-string check).
 ///
 /// Off-thread and serialized exactly as the copilot command above (#746) —
 /// same file, same [`LAUNCH_INTENT_LOCK`], same reason.
@@ -949,19 +939,14 @@ fn copilot_launch_posture(cwd: &str) -> Option<bool> {
 /// (`single_pane_autopilot_flags`/`COPILOT_GROUP_AUTOPILOT_FLAGS`) — one
 /// seam, never a second copy that could drift.
 ///
-/// **THIS COMMAND IS FOR A PLAIN SESSION ONLY, and the frontend is what keeps
-/// it that way (#781).** Nothing here carries orchestration wiring — no
-/// `--additional-mcp-config`, no `--add-dir`, no `--model`, no persona, no
-/// group binding — because a session that HAS a recorded orchestration
-/// membership never reaches this string: `sessionroute.ts` routes it to
-/// `resume_recorded_session`, which rebuilds the full spawn command. This
-/// string is what a session with no such record honestly is. It was also, for
-/// every copilot orchestration session, what one silently GOT until #781, and
-/// on copilot that failure is near-invisible: per the CLI's changelog (1.0.76,
-/// 2026-07-29 — "Resuming a session now restores its autopilot or plan mode
-/// instead of reverting to interactive"), a bare `copilot --resume` comes back
-/// IN autopilot mode, so a pane with none of the wiring still reads as a
-/// healthy autopilot agent.
+/// **THIS COMMAND IS FOR A PLAIN SESSION ONLY (#781).** Nothing here carries
+/// Orrerix-tools wiring — no `--additional-mcp-config`, no `--add-dir`, no
+/// `--model`, no persona. This string is what a session with no recorded launch
+/// intent honestly is. On copilot a missing wiring is near-invisible: per the
+/// CLI's changelog (1.0.76, 2026-07-29 — "Resuming a session now restores its
+/// autopilot or plan mode instead of reverting to interactive"), a bare
+/// `copilot --resume` comes back IN autopilot mode, so a pane with none of the
+/// wiring still reads as a healthy autopilot agent.
 fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIntentStore) -> String {
     match cli {
         "copilot" => {
@@ -972,10 +957,9 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
                 base
             }
         }
-        // #722 slice C2. `--session <id>` CONTINUES an existing session — the
-        // same flag, in the same space form, `build_agent_command`'s opencode
-        // arm already emits on a resume (opencode has no `--session-id` to
-        // pre-assign an id with, so there is nothing else it could be).
+        // #722 slice C2. `--session <id>` CONTINUES an existing session. It is
+        // the flag opencode documents for that (opencode has no `--session-id`
+        // to pre-assign an id with, so there is nothing else it could be).
         //
         // No posture arm, and that is #460's rule rather than an omission:
         // nothing records a launch intent for an opencode pane
@@ -996,10 +980,7 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
         // already has: `--session` fails honestly on a file they have deleted,
         // where `--session-id` would silently mint an empty conversation
         // wearing the id of the one they asked for — a pane that looks resumed
-        // and has lost their history. (The group path is the other case and
-        // takes the other flag: `build_agent_command`'s pi arm emits
-        // `--session-id` precisely because it may be resuming a pane that was
-        // never prompted, so the file may legitimately not exist yet.)
+        // and has lost their history.
         //
         // No `--session-dir`: this row came out of the human's OWN store, which
         // is where an unadorned `pi` looks. No posture arm either, and that is
@@ -1024,9 +1005,8 @@ fn build_resume_command(cli: &str, session_id: &str, cwd: &str, store: &LaunchIn
         // No `-C <cwd>`: this row came out of the human's OWN store and the
         // pane is opened in the session's own recorded directory by the
         // caller, so codex is already launched where the session ran and has
-        // no cwd question to prompt about. No `-p`/profile either — that is
-        // loomux's group wiring, and a session with a recorded orchestration
-        // membership never reaches this string (see the module doc above).
+        // no cwd question to prompt about. No `-p`/profile either — that is the
+        // tools wiring a launch adds, which this plain string never carries.
         //
         // No posture arm, and that is #460's rule rather than an omission:
         // nothing records a launch intent for a codex pane, so there is no
@@ -1066,9 +1046,9 @@ struct Parsed {
     id: String,
     title: String,
     cwd: String,
-    /// Orchestration role detected in the transcript, and the group id the
-    /// transcript itself named (a kickoff). `orch_role: Some`/`orch_gid: None`
-    /// is the notice-only detection — role known, group not stated.
+    /// Role detected in the transcript, and the group id the transcript itself
+    /// named (a kickoff). `orch_role: Some`/`orch_gid: None` is the notice-only
+    /// detection — role known, group not stated.
     orch_role: Option<String>,
     orch_gid: Option<String>,
 }
@@ -1077,11 +1057,10 @@ struct Parsed {
 /// path; validated by `(modified_ms, len)`, so an appended-to or replaced
 /// transcript is re-parsed and only a byte-for-byte-unchanged file is trusted.
 ///
-/// What is deliberately NOT in here: `resume_command` and the on-disk group
-/// check. Both are derived from state that changes independently of the
-/// transcript (loomux's launch-intent record, a group directory that can be
-/// deleted), so caching them would let this file answer with something that was
-/// true once. They're re-derived on every scan instead — see `to_session_info`.
+/// What is deliberately NOT in here: `resume_command`. It is derived from state
+/// that changes independently of the transcript (loomux's launch-intent
+/// record), so caching it would let this file answer with something that was
+/// true once. It is re-derived on every scan instead — see `to_session_info`.
 #[derive(Serialize, Deserialize, Clone)]
 struct IndexEntry {
     /// Lossy-stringified for JSON. A path that doesn't survive that round trip
@@ -1271,7 +1250,7 @@ fn parse_candidate(c: &Candidate) -> Option<Parsed> {
 /// wrong-session attach) plus a stray positional.
 fn to_session_info(source: &str, e: &IndexEntry, intent: &LaunchIntentStore) -> SessionInfo {
     // The role a transcript's kickoff or notice signature names, if any. It is read
-    // from the session index as text; nothing here resolves it to a group.
+    // from the session index as text.
     let orch_role = e.orch_role.clone();
     SessionInfo {
         resume_command: build_resume_command(source, &e.id, &e.cwd, intent),
@@ -1324,11 +1303,9 @@ fn scan_opencode(limit: usize, intent: &LaunchIntentStore) -> Vec<SessionInfo> {
                 cwd: r.directory,
                 modified_ms: r.updated_ms,
                 // A session in the GLOBAL store was written by a pane that had
-                // no `OPENCODE_DB` — which is to say never by a loomux group
-                // agent, since every one of those is pointed at its group's own
-                // file. So there is no orchestration identity to be found here.
-                // Unlike copilot's `None` (a transcript this scanner simply
-                // doesn't parse), that is structural, not a gap.
+                // no `OPENCODE_DB`, so there is no kickoff signature to be
+                // found here. Unlike copilot's `None` (a transcript this
+                // scanner simply doesn't parse), that is structural, not a gap.
                 orch_role: None,
             }
         })
@@ -1387,7 +1364,7 @@ pub struct ScanStats {
 /// the file half bounded two ways (#493).
 ///
 /// The cost this replaces (issue #342, measured in #493): a machine with a long
-/// orchestration history accumulates thousands of `.claude/projects/**/*.jsonl`
+/// session history accumulates thousands of `.claude/projects/**/*.jsonl`
 /// files across every past project, and the pre-#493 scan opened and head-read
 /// EVERY one of them on EVERY scan — 826 files in 13–17s on the machine #493
 /// was reported from, for a list that has always shown at most 300 rows.
@@ -1664,7 +1641,7 @@ mod launch_intent_tests {
         // The property is an equality on the whole key set — every id written
         // must be readable afterwards — so a partial loss is as red as a total
         // one. The seams are thread-local (see `set_launch_intent_path_for_test`),
-        // so each worker binds them to the SAME file inside this test's tempdir.
+        // so each thread binds them to the SAME file inside this test's tempdir.
         let d = tempfile::tempdir().unwrap();
         let store = d.path().join("launch-intent.json");
         let legacy = d.path().join("copilot-posture.json");
@@ -1730,8 +1707,7 @@ mod launch_intent_tests {
         clear_seam();
     }
 
-    /// THE property the orchestrator asked to see pinned explicitly (design
-    /// intake, #457): a `Session`-keyed entry can NEVER become `Conflicted`,
+    /// THE property to pin explicitly (#457): a `Session`-keyed entry can NEVER become `Conflicted`,
     /// because a session id is unique by construction — two writes for the
     /// SAME id can only be a repeat of the same launch's own record, never a
     /// genuine disagreement between two different sessions the way two
@@ -2151,8 +2127,8 @@ mod launch_intent_tests {
     /// must resolve to nothing, exactly like `no_record_is_none` above, but
     /// pinned specifically against `build_resume_command`/`scan_claude`
     /// end-to-end rather than just the lookup helper, since that's the
-    /// surface a reviewer actually cares about: this PR must never WIDEN
-    /// what a restore grants beyond what loomux itself recorded.
+    /// surface that matters: a restore must never WIDEN what it grants beyond
+    /// what loomux itself recorded.
     #[test]
     fn scan_claude_grants_nothing_to_a_session_with_no_recorded_intent() {
         let root = tempfile::tempdir().unwrap();

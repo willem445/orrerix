@@ -3,11 +3,6 @@
 //! enums they carry (`AgentStatus`, `NameSource`, `Launch`), agent-name
 //! sanitising, and the group-record scan counter.
 //! Design note: `docs/design/orchestration.md`.
-//!
-//! Moved out of `orchestration/mod.rs` verbatim by #3498 P4
-//! (`docs/design/module-layout.md`). Outbound edges (#888):
-//! `crate::modelstate`. Sibling files it calls: `compactnudge.rs`, `exits.rs`,
-//! `guardrails.rs`, `persona.rs`.
 
 use super::*;
 
@@ -22,15 +17,16 @@ pub enum AgentStatus {
 /// Who last set an agent's display name — the precedence ladder for the pane
 /// title / roster name (#95r). A rename applies only when its source ranks at
 /// least as high as whoever set the current name: `Human` > `Orchestrator` >
-/// `Default`. So the human's manual rename is never clobbered by the
-/// orchestrator's `rename_agent` or the id-derived default, while the
-/// orchestrator can still relabel an id-default (or its own earlier name).
+/// `Default`. So the human's manual rename is never clobbered by an agent's
+/// rename or the id-derived default. `Orchestrator` stays as the middle tier
+/// so that rosters written by earlier builds still decode.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NameSource {
-    /// Minted from the agent id at spawn ("worker 2" for `w-2`).
+    /// Minted from the agent id at spawn ("solo 2" for `solo-2`).
     Default,
-    /// Chosen by the orchestrator (a `spawn_agent` name, or `rename_agent`).
+    /// Chosen by an agent rather than the human. Kept as a compatibility
+    /// name: older rosters carry it.
     Orchestrator,
     /// Typed by the human into the pane title (F2 / double-click).
     Human,
@@ -38,10 +34,10 @@ pub enum NameSource {
 
 impl Default for NameSource {
     /// Legacy roster rows (written before the tier was persisted, #95r) carry a
-    /// name but no source. Treat them as orchestrator-chosen: their non-empty
-    /// name was picked deliberately, so a later `rename_agent` may still relabel
-    /// it, and it never sits *below* an id-default. (Pre-95r human renames were
-    /// frontend-only and never reached the roster, so none are being demoted.)
+    /// name but no source. Treat them as agent-chosen: their non-empty name was
+    /// picked deliberately, so it never sits *below* an id-default. (Earlier
+    /// human renames were frontend-only and never reached the roster, so none
+    /// are being demoted.)
     fn default() -> Self {
         NameSource::Orchestrator
     }
@@ -63,45 +59,15 @@ impl NameSource {
         }
     }
 }
-/// Which kind of start a `create_group` call is (#222).
-///
-/// It exists for exactly one decision — **does the repo's `.loomux/workflow.yml`
-/// get read?** — and the answer is "on a fresh launch, yes; on a resume, no".
-///
-/// The reason is consent, not caching. The roster the advanced orchestrator runs
-/// is repo-authored, and the moment the human agrees to it is the launcher preview
-/// they saw before hitting Create. A resume is not that moment: nobody is being
-/// shown anything. So a `git pull` (or checking out a contributor's branch) between
-/// launch and resume must not be able to hand a resumed group a reviewer, or a
-/// persona, that its human never approved. The roster that comes back is the one in
-/// `group.json` — the one they approved. Drift against the file on disk is audited
-/// (`workflow-changed-since-launch`), never applied.
-///
-/// Note this is *not* the same question as "does `group.json` already exist" — a
-/// human relaunching a group on a repo they have orchestrated before is a fresh
-/// launch, preview and all, and must pick up a workflow file they have just edited.
+/// Which kind of start a group creation is (#222). No production code branches
+/// on it today; the integration tests still construct it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Launch {
-    /// The human is at the launcher and has seen the roster preview.
+    /// The human is at the launcher.
     Fresh,
-    /// A recorded orchestrator session is being reopened (the session browser).
+    /// A recorded session is being reopened (the session browser).
     Resume,
-    /// A standalone pane is being promoted to orchestrator (#407).
-    ///
-    /// A third value rather than either of the two above, because the consent
-    /// moment splits by case and only this function knows which case it is
-    /// (whether the group dir it resolved already holds a `group.json`):
-    ///
-    /// - **no group dir yet** — the promote modal IS the preview moment: the
-    ///   human is told the repo declares a workflow and ticks the advanced box,
-    ///   so the file is read exactly as at the launcher. Fresh semantics.
-    /// - **reattaching a dormant group** — that group's roster was approved by
-    ///   its own launcher preview, and its board, audit trail and backlog
-    ///   outlived the session that consented to them. Re-reading the file here
-    ///   would swap the approved roster under all of it on nothing but a
-    ///   right-click. Resume semantics: pinned roster, drift audited.
-    ///
-    /// See the `reads_workflow_file` decision in [`OrchRegistry::create_group_ex`].
+    /// A standalone pane is being promoted into a group (#407).
     Promote,
 }
 
@@ -123,11 +89,11 @@ pub struct AgentEntry {
     pub group: GroupId,
     pub name: String,
     /// Who set `name` — the precedence tier for renames (#95r). See
-    /// [`NameSource`] and [`OrchRegistry::rename_agent`].
+    /// [`NameSource`].
     pub name_source: NameSource,
-    /// The agent's **capability class**, derived from its block's `kind`. Every
-    /// structural guarantee (deny-flags, cwd rule, MCP tool scope) keys off
-    /// this, and it can only ever be one of four values — see [`Role`].
+    /// The agent's **capability class**. Every structural guarantee (deny-flags,
+    /// cwd rule, MCP tool scope) keys off this, and it is always
+    /// [`Role::Solo`] today — see [`Role`].
     pub role: Role,
     pub token: String,
     pub status: AgentStatus,
@@ -153,7 +119,7 @@ pub struct AgentEntry {
     /// being written there.
     pub pane_kind: Option<String>,
     /// The PARENT session this agent's session was forked from (#3318 F2),
-    /// or `None` for every agent that was not born by `fork_session`.
+    /// or `None` for every agent that was not born by a fork.
     ///
     /// A session id, not an agent id, and deliberately: the parent AGENT may
     /// be long dead by the time anyone reads this, and a session is what the
@@ -163,73 +129,47 @@ pub struct AgentEntry {
     pub forked_from: Option<String>,
     pub task: String,
     /// The agent CLI's conversation session id. For Claude, loomux assigns
-    /// it at spawn (`--session-id`), so a finished worker's session can be
-    /// resumed later for follow-ups on its task without a cold start.
+    /// it at spawn (`--session-id`), so a finished agent's session can be
+    /// resumed later without a cold start.
     pub session_id: Option<String>,
     /// Working directory the pane runs in; resume must reuse it so the
     /// resumed session's file operations land where the work happened.
     pub cwd: String,
-    /// The git branch this agent's work is actually associated with (#1):
-    /// `Some` for a dedicated worktree spawn and for a shared-repo Worker
-    /// told to create it, `None` for the orchestrator/reviewer(no worktree)/
-    /// planner, none of which have a "their own branch" the way a Worker
-    /// does. Persisted so the session browser can show it without guessing.
+    /// The git branch this agent's work is associated with, when it has one
+    /// (#1). Persisted so the session browser can show it without guessing.
     pub branch: Option<String>,
     /// Unix-ms this agent was registered (spawn time). Drives the per-agent
-    /// and group uptime shown in the lifecycle summary; unaffected by idle.
+    /// and group uptime shown in the lifecycle summary.
     pub started_ms: u64,
     /// #535: Unix-ms this agent last called ANY loomux MCP tool, stamped once
     /// at the `tools/call` dispatch funnel (`mcp::dispatch`) — so it means
-    /// exactly "this agent's own process reached loomux", for every tool and
-    /// every role. `0` = never called; monotone, never rewound.
+    /// exactly "this agent's own process reached loomux". `0` = never
+    /// called; monotone, never rewound.
     ///
-    /// This is an **acknowledgment** clock, and deliberately not any of the
-    /// three clocks that already exist:
-    /// - `last_progress_ms` above is the two signals folded together and is
-    ///   rewritten to `now` by pty *output growth* in three separate ticks
-    ///   (`watchdog_tick`, `idle_tick_tick`, `compact_nudge_tick`). Repaint
-    ///   noise above the activity floor advances it, so it cannot answer
-    ///   "did the agent act", only "did the pane emit".
-    /// - `note_agent_activity` (which writes `last_progress_ms`) is stamped
-    ///   from exactly ONE tool, `message_orchestrator`, and is an explicit
-    ///   no-op for `Role::Orchestrator` — but an orchestrator compacts and
-    ///   gets re-grounded like anything else, so a watchdog-scoped signal
-    ///   cannot serve this.
-    /// - `DeliveryConfirmation` is loomux observing its own paste, which is
-    ///   the unreliable signal #535 exists to stop relying on.
-    ///
-    /// Read by `reinject_acked`/`reinject_disposition`. In-memory only, seeded
+    /// This is an **acknowledgment** clock. Loomux observing its own paste
+    /// is an unreliable signal; an MCP call is the agent's own act. The unconfirmed-delivery
+    /// detector reads it through `agent_acted_since`. In-memory only, seeded
     /// `0` on every construction: a restart spawns fresh agents rather than
-    /// reviving old ones (the rev-4 B1 lesson in `compact_nudge_tick`), and a
-    /// `0` seed cannot be mistaken for a fresh ack the way a `now_ms()` seed
-    /// or a persisted value could. #524 made the *id* durable, not the
-    /// agent — nothing here becomes carry-over-able because of it.
+    /// reviving old ones, and a `0` seed cannot be mistaken for a fresh ack
+    /// the way a `now_ms()` seed or a persisted value could.
     pub last_mcp_activity_ms: u64,
     /// The actual agent CLI a **solo** pane (`role == Role::Solo`) is
-    /// running, e.g. `"codex"`/`"gemini"` — the group-guardrails CLI
-    /// resolution (`Guardrails::cli_for_block`) that every orchestration-group
-    /// agent's delivery/usage code paths use cannot answer this for a solo
-    /// pane, since `__solo__` is one shared group across panes running
-    /// arbitrary, possibly-different CLIs. `None` for every non-solo agent —
-    /// and that is the same statement as the sentence below, now that the
-    /// resolver named above is the per-BLOCK one: a non-solo agent's CLI always
-    /// comes from its block (#2167 made those two halves agree; this doc used
-    /// to name `cli_for`, the per-CLASS resolver, and contradict itself). See
-    /// `OrchRegistry::cli_for_agent`, the single read site.
+    /// running, e.g. `"codex"`/`"gemini"`. A group-level lookup cannot answer
+    /// this, since `__solo__` is one shared group across panes running
+    /// arbitrary, possibly-different CLIs. See `OrchRegistry::cli_for_agent`,
+    /// the single read site.
     pub solo_cli: Option<String>,
     /// Rolling output tail captured at exit (#281), stripped of ANSI. The live
     /// pty's own ring is gone the instant it's reaped, which turned "why did a
     /// resumed session die silently" into a bare exit code with no way to ask
-    /// for more — `agent_output_tail` falls back to this once the pty itself is
-    /// gone. `None` until the agent exits (or for one still running).
+    /// for more. Readers fall back to this once the pty itself is gone. `None` until the agent exits (or for one still running).
     pub last_exit_tail: Option<String>,
     /// #533-B: who INITIATED this agent's termination, recorded at the
     /// moment the kill is issued and before the pty is touched — never
     /// derived afterwards from an exit code, an empty tail, or `expected`.
     /// `None` for a live agent and for every exit loomux did not initiate
-    /// (a crash, a watchdog-driven death, an agent quitting on its own),
-    /// which is exactly the set whose exit notice still PROMPTS the
-    /// orchestrator. See [`ExitInitiator`] and [`exit_notice_route`].
+    /// (a crash, a watchdog-driven death, an agent quitting on its own).
+    /// See [`ExitInitiator`] and [`exit_notice_route`].
     pub killed_by: Option<ExitInitiator>,
 }
 
@@ -237,21 +177,14 @@ pub struct AgentEntry {
 /// event (the full current set each scan; the frontend badges panes by
 /// `pty_id`). `reason`, most- to least-urgent:
 /// - `held-dialog` — #946 Q4 / #1091 slice H: a blocking interactive dialog
-///   is holding the ORCHESTRATOR's own delivery pipe, stranding every
-///   delegate report queued behind it
-/// - `blocked` — a worker reported it is blocked
-/// - `provider-limit` — #2811 S5a: the account behind this pane's model is out
-///   of budget and its CLI is sitting on the provider's refusal. Raised ONCE
-///   per (group, provider) however many panes it stopped, and the only URGENT
-///   reason here that no gesture inside the terminal can clear — the remedy is
-///   billing, or a different `model:`. (`gate` is not terminal-clearable
-///   either, but it is an amber decision on the human's own pace rather than a
-///   wedged pane, which is the distinction this sentence is drawing.)
+///   is holding this pane's own delivery pipe, stranding every prompt queued
+///   behind it
+/// - `dialog` — a structured pane (#2850) is parked on a dialog that only the
+///   human can answer
 /// - `stranded` — a delivered prompt was never submitted (#496 PR-C): either
 ///   loomux is self-healing it, or it needs the human's Enter
 /// - `waiting` — the pane is parked on a prompt (idle-with-prompt)
-/// - `report`  — a worker reported done (awaiting the human's review/merge)
-/// - `question` — this agent (orchestrator-only today) has a pending
+/// - `question` — this agent has a pending
 ///   `ask_human` row nobody has answered yet (#1091 slice D); DERIVED from
 ///   the `questions.json` registry each scan, never latched, so it clears
 ///   the instant the row is settled — answered, withdrawn or dismissed — but
@@ -259,10 +192,10 @@ pub struct AgentEntry {
 ///   PROJECTION of that registry (the asker's pane must still be running),
 ///   not the registry itself; a pending row against a stopped pane raises
 ///   no item here even though the registry still durably holds it
-/// - `gate`    — this agent's task sits at a human merge gate on the board
+/// - `gate`    — this agent's task sits at a human gate on the board
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct AttentionItem {
-    /// Empty for a plain (non-orchestration) pane, which is keyed only by
+    /// Empty for a plain (no Orrerix tools) pane, which is keyed only by
     /// `pty_id` — the human's hand-opened shells have no agent identity (#40).
     pub agent_id: String,
     /// Deliberately a `String` and **not** a [`GroupId`] (#904): the doc above
@@ -273,7 +206,7 @@ pub struct AttentionItem {
     /// the badge and the toast, nothing else.
     pub group: String,
     pub name: String,
-    /// `None` for a plain pane (no orchestration role).
+    /// `None` for a plain pane (no agent identity).
     pub role: Option<Role>,
     pub pty_id: Option<u32>,
     pub reason: &'static str,
@@ -282,15 +215,16 @@ pub struct AttentionItem {
 }
 
 /// Durable roster entry (`agents.json` per group): which sessions belonged
-/// to which role. This is what lets the session browser mark orchestrator/
-/// worker sessions and restore a whole orchestration after loomux restarts.
+/// to which role. This is what lets the session browser mark sessions and
+/// restore them after loomux restarts. `role` is a plain string so that rows
+/// written for removed roles still decode.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AgentRecord {
     pub id: String,
     pub role: String,
     pub name: String,
     /// Precedence tier of `name` (#95r). Persisted so a session rejoin restores
-    /// the human's rename AND its "human beats orchestrator" tier, not just the
+    /// the human's rename AND its "human beats agent" tier, not just the
     /// text. Additive: legacy rows without it deserialize to `Default::default`.
     #[serde(default)]
     pub name_source: NameSource,
@@ -355,41 +289,24 @@ pub struct UsageSnapshot {
     /// `statusline` (last-resort parse of the CLI's own dollar figure), or
     /// `none` (nothing available yet).
     ///
-    /// **Seven values, on SIX surfaces that must move together**: this doc,
-    /// `AgentUsage.source`'s union in `src/orchestration.ts`, the enumeration
-    /// in `docs/design/group-cost-tracking.md`, the `source`→`cli` table in
-    /// `docs/design/orchestration-evals.md`, and TWO in
-    /// `scripts/orch-scorecard.cjs`: `SOURCE_TO_CLI` (whose test pins it) and
-    /// the H10 hazard entry, which states the same mapping in prose.
+    /// **Seven values.** The enumeration in
+    /// `docs/design/group-cost-tracking.md` and the `source`→`cli` table in
+    /// `docs/design/orchestration-evals.md` list them too. Adding an eighth
+    /// means one entity grep (`grep -rn session-db --include=*.ts
+    /// --include=*.rs --include=*.md`), not guesses.
     ///
-    /// This paragraph said THREE until #2850 added the seventh value, and the
-    /// count was wrong TWICE on the way to six. The first sweep found five —
-    /// the scorecard pair was never in the list. The second, re-run after a
-    /// rebase and with `--include=*.cjs` actually in the pattern, found H10 as
-    /// well. Both misses are the same shape: a surface nobody knows about is a
-    /// surface nobody updates, and a sweep is only as wide as the globs it was
-    /// run with and only valid for the base it was run on.
-    ///
-    /// The frontend's is a declared TYPE for a value that crosses the IPC seam
-    /// untyped, so `tsc` cannot catch a value outside it and a narrowing
-    /// written against a stale union is silently wrong. The scorecard's is a
-    /// LOOKUP, and a missing key there degrades to `unknown` rather than
-    /// failing — quiet in a different way. Adding an eighth means one entity
-    /// grep (`grep -rn session-db --include=*.ts --include=*.rs --include=*.md
-    /// --include=*.cjs`), not five guesses.
-    ///
-    /// **`stream` is deliberately absent from `SOURCE_TO_CLI`.** It names a
+    /// **`stream` is deliberately not mapped to a CLI.** It names a
     /// transport, not a CLI: it is pi alone today only because pi is the only
     /// CLI with a structured driver, so mapping it would read a per-CLI
     /// identity off the wrong axis and go false when claude gains one.
     pub source: String,
-    /// The CLI that block runs (`claude`, `opencode`, `pi`, `codex`, …), as
-    /// `Guardrails::cli_for_block` resolves it at the moment of the snapshot.
+    /// The CLI this pane runs (`claude`, `opencode`, `pi`, `codex`, …) at the
+    /// moment of the snapshot.
     ///
     /// Deliberately NOT derivable from `source` and never derived from it: the
     /// two answer different questions, and `source` takes `statusline` and
-    /// `none` values off which no CLI can be read at all. Additive on the same
-    /// terms as `block`.
+    /// `none` values off which no CLI can be read at all. Additive: a row
+    /// written before this field reads as an empty string.
     #[serde(default)]
     pub cli: String,
     pub input_tokens: u64,
@@ -410,8 +327,7 @@ pub struct UsageSnapshot {
     /// what a usage-series sample records, so the token chart's model split
     /// and switch marks follow the pane rather than the pricing pick (#3415).
     /// Additive: a `usage.json` row written before this field deserializes to
-    /// `None`, and the sampler falls back to `model` for such a row (see
-    /// `series_sample`).
+    /// `None`, and the sampler falls back to `model` for such a row.
     #[serde(default)]
     pub current_model: Option<String>,
     /// When this row was last refreshed. In memory that is the last tick that
@@ -437,8 +353,7 @@ pub struct UsageSnapshot {
     /// from every row written before the field and from every row with nothing
     /// to say, so an older build reading a newer file meets at most one key it
     /// does not know and ignores it, and a newer build reading an older file
-    /// reads `None`. `a_usage_file_from_before_the_prompt_cost_fields_loads_unchanged`
-    /// pins both.
+    /// reads `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_context_tokens: Option<u64>,
     /// The prompt-cache lifetime (minutes) the session's own records show its
@@ -496,13 +411,13 @@ pub(in crate::orchestration) fn sanitize_agent_name(name: &str) -> String {
     name.trim().chars().filter(|c| !c.is_control()).take(40).collect()
 }
 
-/// The counter value a minted agent id carries: `w-3` → 3, `rev-12` → 12,
-/// `solo-7` → 7. `None` for anything that is not `<prefix>-<number>`.
+/// The counter value a minted agent id carries: `solo-7` → 7, and `w-3` → 3 for
+/// an id from a roster written before the removed roles went. `None` for
+/// anything that is not `<prefix>-<number>`.
 ///
-/// Splits on the LAST `-` because a block prefix is not guaranteed to be one
-/// token — `Role::prefix()` returns `rev` today, but the id format is
-/// `{prefix}-{seq}` for whatever the prefix is, and only the tail is the
-/// counter. Used to derive the #524 high-water floor from rosters written
+/// Splits on the LAST `-` because the id format is `{prefix}-{seq}` for
+/// whatever the prefix is, and only the tail is the counter. Used to derive
+/// the #524 high-water floor from rosters written
 /// before the counter file existed; deliberately total and lossless-in-doubt
 /// (an unparseable tail contributes nothing rather than a guess).
 pub(in crate::orchestration) fn agent_id_suffix(id: &str) -> Option<u32> {
@@ -511,10 +426,8 @@ pub(in crate::orchestration) fn agent_id_suffix(id: &str) -> Option<u32> {
 
 thread_local! {
     /// How many groups have had their records read and parsed on THIS thread
-    /// (#514). Bumped once per `merged_records` call — the one funnel through
-    /// which a group's roster + full audit log is actually read, and so the
-    /// unit of work the #479 group-hint fast path exists to avoid paying for
-    /// every OTHER group.
+    /// (#514). Bumped once per group scan: the unit of work is one read of a
+    /// group's roster plus its full audit log.
     ///
     /// Monotonic and never reset: a reader takes a snapshot before the call
     /// it's measuring and subtracts, so there is no shared mutable state to
@@ -525,9 +438,7 @@ thread_local! {
     /// process-global counter would be polluted by whatever other tests
     /// happen to be scanning groups concurrently — which is exactly the
     /// nondeterminism a structural pin is meant to replace. Every lookup this
-    /// measures (`session_roles`, `session_role_in_group`, and
-    /// `resume_recorded_session`'s own record re-read) runs synchronously on
-    /// its caller's thread.
+    /// measures runs synchronously on its caller's thread.
     pub(in crate::orchestration) static GROUP_RECORD_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

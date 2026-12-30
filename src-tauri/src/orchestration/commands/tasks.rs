@@ -1,13 +1,11 @@
-//! The task board from the human side: list, upsert, delete, reorder,
-//! attachments, audit and usage reads. Moved from `orchestration/mod.rs` by
-//! #3498 P2; see `commands/mod.rs`.
+//! The task board from the human side: list, upsert, delete, clear, restore
+//! and reorder.
 
 use super::*;
 
 // ---------- task board (human side) ----------
-// The pane overlay edits the same tasks.json the orchestrator manages via
-// MCP. Human edits are audited as actor "human" and (except reorders, which
-// are too chatty) surface in the orchestrator pane as a typed notice.
+// The pane overlay edits the same tasks.json a solo agent manages via MCP.
+// Human edits are audited as actor "human".
 
 /// The group's task board. Off-thread (#743 S4c): a `tasks.json` read and parse
 /// per call with no cache, re-fired by every `orch-tasks-changed` event — so an
@@ -61,7 +59,7 @@ pub async fn orch_tasks(
 
 /// The human board's task write. `deps` (#582) is the whole new link array —
 /// omitted leaves the task's deps untouched, `[]` clears them — and it is
-/// validated exactly like the orchestrator's own edit (live ids, no self-link,
+/// validated exactly like an agent's own edit (live ids, no self-link,
 /// no cycle), so a rejection surfaces to the board's existing error path
 /// rather than landing a broken graph. The human's edits stay
 /// last-writer-wins: `claim` is deliberately not exposed here, since the
@@ -77,7 +75,7 @@ pub async fn orch_tasks(
 /// can interleave, and the reason is written on the lock: `tasks_lock` exists
 /// because "MCP threads and the human UI mutate the same tasks.json". Every
 /// board write below has therefore always run concurrently with an agent's
-/// `upsert_task`/`claim_task` from an MCP thread, and every one of them is a
+/// `upsert_task` from an MCP thread, and every one of them is a
 /// read-modify-write held whole under that guard, ending in an `atomic_write`
 /// — so a reader sees one complete board or the other, never a merge of two.
 /// What the webview thread added was ordering *between two human edits*, and
@@ -87,10 +85,10 @@ pub async fn orch_tasks(
 /// process-global lock) is **#747**, untouched here: this slice moves the wait
 /// off the thread that paints, it does not shorten it.
 ///
-/// **Reentrancy.** Specific to this one: the board notice is emitted after the
-/// guard is released, so two upserts can announce out of order — a cosmetic
-/// ordering on a notice whose content names the task and its new status, not a
-/// delta, so neither reading is wrong.
+/// **Reentrancy.** Specific to this one: `write_tasks` emits the
+/// `orch-tasks-changed` event, and every open board re-reads the whole file on
+/// it. So two upserts that announce out of order leave no stale state: neither
+/// reading is wrong.
 #[tauri::command]
 pub async fn orch_upsert_task(
     app: AppHandle,
@@ -105,8 +103,8 @@ pub async fn orch_upsert_task(
     parent: Option<String>,
     kind: Option<String>,
     // #1091 slice B: same additive contract, for the human board's own
-    // demo_path edits (the orchestrator sets it through the MCP `upsert_task`
-    // tool's own arm — see `mcp.rs`).
+    // demo_path edits (an agent sets it through the MCP `upsert_task` tool's
+    // own arm — see `mcp.rs`).
     demo_path: Option<String>,
     // #3261: same additive contract, for the human's own in-place description
     // editor on the board row. The cap and the one-line rule are checked in
@@ -153,7 +151,6 @@ pub async fn orch_upsert_task(
                 ..Default::default()
             },
         )?;
-        reg.notify_board_edit(&group_id, &format!("{} \"{}\" is now {}", task.id, task.title, task.status));
         Ok(task)
     })
     .await
@@ -177,17 +174,14 @@ pub async fn orch_delete_task(app: AppHandle, group_id: String, id: String) -> R
     let reg = reg_of(&app);
     let group_id = command_group(&group_id)?;
     run_blocking(move || {
-        reg.delete_task(&group_id, "human", &id)?;
-        reg.notify_board_edit(&group_id, &format!("deleted task {id}"));
-        Ok(())
+        reg.delete_task(&group_id, "human", &id)
     })
     .await
 }
 
-/// Delete all `done` tasks in one action. The single board-change notice is
-/// emitted inside `delete_done_tasks` (coalesced for the batch, #120), so —
-/// unlike the single-delete command — none is fanned out here. Returns the ids
-/// removed so the frontend can confirm what it cleared.
+/// Delete all `done` tasks in one action. `delete_done_tasks` makes the batch
+/// ONE board write (#120), so the board gets one change event, not one per
+/// task. Returns the ids removed so the frontend can confirm what it cleared.
 ///
 /// Off-thread (#762): one full-board rewrite under `tasks_lock` plus audits.
 ///
@@ -255,9 +249,8 @@ pub async fn orch_restore_cleared_tasks(
 }
 
 /// Delete a specific set of tasks by id — the board's multi-select "delete
-/// selected" action. Mirrors `orch_delete_done_tasks`: the single coalesced
-/// board-change notice is emitted inside `delete_tasks` (#120), so — unlike the
-/// single-delete command — none is fanned out here. Unknown ids are skipped
+/// selected" action. Mirrors `orch_delete_done_tasks`: `delete_tasks` makes
+/// the batch ONE board write (#120). Unknown ids are skipped
 /// (the board may have changed under the selection), not errored. Returns the
 /// ids actually removed so the frontend can confirm what it cleared.
 ///
@@ -281,7 +274,7 @@ pub async fn orch_delete_tasks(
     run_blocking(move || reg.delete_tasks(&group_id, "human", &ids)).await
 }
 
-/// Reorder the board — the priority order the orchestrator follows.
+/// Reorder the board — the priority order the board shows.
 ///
 /// Off-thread (#762): a full-board atomic rewrite under `tasks_lock` per call,
 /// and reorders arrive in bursts, so this is the board row whose rate is set by
@@ -306,7 +299,7 @@ pub async fn orch_reorder_tasks(
 ) -> Result<(), String> {
     let reg = reg_of(&app);
     let group_id = command_group(&group_id)?;
-    // No typed notice: reorders come in bursts; board order is read via
-    // list_tasks whenever the orchestrator plans.
+    // No agent is told: reorders come in bursts; board order is read via
+    // list_tasks whenever an agent plans.
     run_blocking(move || reg.reorder_tasks(&group_id, "human", &ids)).await
 }

@@ -31,8 +31,7 @@
 //!
 //! [`TrackedMutex`] is `parking_lot::Mutex` plus a small block of atomics,
 //! and its [`lock_safe`](TrackedMutex::lock_safe) has the SAME signature as
-//! [`crate::obs::LockExt::lock_safe`] — so the call sites in
-//! `orchestration/mod.rs` are untouched and the migration was a type swap on
+//! [`crate::obs::LockExt::lock_safe`] — so the migration was a type swap on
 //! the registry's fields. (Phase 0 shipped it over std's `Mutex`; #1609
 //! swapped the inner primitive for the one that has a timed acquire. The
 //! one observable difference is poisoning, which parking_lot does not have
@@ -76,12 +75,11 @@
 //! are threads that are leaving rather than continuing; see
 //! [`TrackedMutex::refuse_reentrant`], which states the cost.
 //!
-//! It was not always so, and the reasoning that got it wrong is worth keeping.
-//! The release path used to write its own report, excused by "a hold that has
-//! already lasted seconds is not a hot path". That is true of the HOLDER and
-//! false of everyone else: a hold long enough to report is precisely the one
-//! with waiters queued behind it, so the file write landed on every waiter's
-//! latency path — the path this whole plan is about (#1605 review B1).
+//! The release path must never write its own report. "A hold that has already
+//! lasted seconds is not a hot path" is true of the HOLDER and false of
+//! everyone else: a hold long enough to report is precisely the one with
+//! waiters queued behind it, so the file write would land on every waiter's
+//! latency path (#1605).
 //!
 //! # Reading a hold coherently
 //!
@@ -523,11 +521,11 @@ thread_local! {
     ///
     /// The first version of this closed that race by RETIRING permits rather
     /// than removing them, exempting a thread for the rest of its life. That
-    /// was wrong (#1722 review B1): `e2ehold`'s permitting thread is the
-    /// long-lived `watch` loop, not a dedicated one-shot, so one injection
-    /// would have exempted the E2E lane's busiest thread for the whole
-    /// process — the enforcement staying green over exactly the holds that
-    /// lane most wants watched.
+    /// was wrong (#1722 review B1): a permitting thread can be a long-lived
+    /// polling loop, not a dedicated one-shot, so one injection would have
+    /// exempted that busy thread for the whole process — the enforcement
+    /// staying green over exactly the holds an end-to-end lane most wants
+    /// watched.
     ///
     /// So the permit is stamped onto the HOLD instead, at release, from this
     /// counter. `TrackedGuard::drop` may not take a global lock (see its doc)
@@ -564,11 +562,11 @@ fn permitted_now() -> bool {
 ///
 /// **The exemption is as wide as the GUARD, not as the thread**, and that
 /// distinction is load-bearing rather than pedantic (#1722 review B1). A
-/// permitting thread is not necessarily dedicated: `e2ehold`'s is the
-/// long-lived `watch` loop, which keeps polling and writing state files after
-/// its injection is over. So a permit that outlived its guard — by exempting
-/// the thread rather than the hold — would have left that loop's every later
-/// hold invisible, on the one thread the E2E lane most wants watched, and the
+/// permitting thread is not necessarily dedicated: it can be a long-lived
+/// polling loop that keeps writing state files after its injection is over.
+/// So a permit that outlived its guard — by exempting the thread rather than
+/// the hold — would have left that loop's every later hold invisible, on the
+/// thread an end-to-end lane most wants watched, and the
 /// site scan could not have seen it because a scan bounds construction sites
 /// and not thread lifetimes.
 ///
@@ -599,7 +597,7 @@ impl LongHoldPermit {
     /// through the drain that reports it, via the stamp `TrackedGuard::drop`
     /// takes; a hold this thread takes AFTER the drop is not exempt at all.
     ///
-    /// Deliberately NOT `#[doc(hidden)]` or `cfg(test)`-gated: `e2ehold`'s
+    /// Deliberately NOT `#[doc(hidden)]` or `cfg(test)`-gated: a hold
     /// injector is a `#[cfg(debug_assertions)]` production path rather than a
     /// test, and gating this on `cfg(test)` would put the one caller that most
     /// needs it outside the mechanism.
@@ -702,9 +700,7 @@ pub fn hold_violations_seen() -> u64 {
 /// exact instrument #1702 was diagnosed from.
 ///
 /// So the failure is armed where a failure is what the caller wants: a
-/// `cargo test` binary arms it through [`assert_no_disallowed_hold_over`], and
-/// the E2E lane's own gated module (`orchestration::e2ehold`, #1702 P5) is the
-/// second arming point. A shipped build and a `tauri dev` build are unchanged:
+/// `cargo test` binary arms it through [`assert_no_disallowed_hold_over`]. A shipped build and a `tauri dev` build are unchanged:
 /// the watchdog keeps writing the Phase 0 `lock-slow`/`lock-freed` breadcrumb
 /// and nothing here runs at all.
 static HOLD_PANICS: AtomicBool = AtomicBool::new(false);
@@ -817,7 +813,7 @@ pub fn assert_no_disallowed_hold_over(fail_ms: u64) {
 /// belonging to a neighbouring row, taken by a thread that was itself parked
 /// on the `agents` wedge that row had deliberately installed.
 ///
-/// The neighbour's HOLDER is exempt — `hold_lock_for_test` takes a permit —
+/// The neighbour's HOLDER is exempt — a test hold takes a permit —
 /// but its VICTIM is not, and a victim that parks while holding a lock of its
 /// own is a real long hold by every measure this module has. So a row that
 /// wants to say "no tick of MINE held a lock too long" scopes to the threads it
@@ -1050,12 +1046,8 @@ fn secs(d: Duration) -> String {
 // Lock ranks (#1610, plan §3 Phase 3a)
 // ---------------------------------------------------------------------------
 //
-// The epic's §3 opens on the thing this closes: 17 mutexes on one struct with
-// **no declared lock order**, and `resolve_token`'s own comment saying why —
-// "locking them together would pin a lock order no other call site promises to
-// respect". Thirteen doc comments in `orchestration/mod.rs` DO state an order.
-// A comment cannot fail a build, which is §2.2's whole finding about this
-// repo's guard culture, so those thirteen claims are moved here as ranks and
+// The registry holds many mutexes. A doc comment can state their order, but a
+// comment cannot fail a build, so the order is declared here as ranks and
 // checked at run time.
 //
 // The check is per-THREAD and needs no second thread to fire: a cycle between
@@ -1440,11 +1432,10 @@ impl OrderReport {
 /// the same rules [`TrackedGuard::drop`] does: four relaxed stores and one
 /// release store, no allocation, no formatting, no global lock, no syscall.
 ///
-/// That is the whole reason this is not a `breadcrumb!` call. #1605 review B1
-/// found the release path writing its own report and established why it may
-/// not: a report is composed precisely when there are waiters queued behind the
-/// hold, so the file write lands on every one of THEIR latency paths, which is
-/// the path this epic is about. A violation report is the same shape — worse,
+/// That is the whole reason this is not a `breadcrumb!` call. A report is
+/// composed precisely when there are waiters queued behind the hold, so a file
+/// write there would land on every one of THEIR latency paths. A violation
+/// report is the same shape — worse,
 /// because a real inversion on a hot path recurs every time that path runs.
 ///
 /// **Its bound, stated because it is a real one.** One slot per lock, so a
@@ -1622,7 +1613,7 @@ impl<T> TrackedMutex<T> {
     ///
     /// The name is what a human reads in the breadcrumb, so it is the FIELD's
     /// name rather than a type or a call site: the plan's worked example of a
-    /// useful report is `mq_state_lock held 340 s by queue_merge_with`, and the
+    /// useful report is `<field> held 340 s by <call site>`, and the
     /// first half of that is only available if someone writes it down here.
     /// Names need not be unique — the per-pane delivery locks all share one —
     /// because the call site and the lock id distinguish them.
@@ -2442,8 +2433,7 @@ mod bounded_tests {
     /// deadline on the holder, the same neuter returns late with the wrong
     /// answer and the assertion says so (the #744 idiom).
     ///
-    /// Four seconds is the same value `hold_lock_for_test` uses in
-    /// `tests/liveness.rs`, and a 40-80x margin over the budgets below.
+    /// Four seconds is a 40-80x margin over the budgets below.
     const HOLD_MAX: Duration = Duration::from_secs(4);
     /// Hold `lock` on its own thread until the returned sender is dropped —
     /// or until [`HOLD_MAX`], whichever comes first — returning only once the
@@ -3301,8 +3291,8 @@ mod rank_tests {
         // The other half, and the reason the stamp is per-HOLD rather than
         // per-thread (#1722 review B1): the SAME thread, with no permit, is NOT
         // exempt. The retired-permit design this replaced would have exempted
-        // it — which is what would have made `e2ehold`'s long-lived `watch`
-        // thread permanently invisible after one injection.
+        // it — which is what would have made a long-lived polling thread
+        // permanently invisible after one injection.
         {
             let _held = lock.lock_safe();
             std::thread::sleep(Duration::from_millis(3));

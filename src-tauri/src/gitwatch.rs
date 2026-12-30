@@ -58,7 +58,7 @@ pub struct GitWatcher {
     ///
     /// **Lock order: `intents` before `watches`, never the reverse.**
     /// `watch_claimed` takes `intents` and acquires `watches` inside it to make
-    /// its compare-and-insert one unit; `poll_changed` and `unwatch_claimed`'s
+    /// its compare-and-insert one unit; `poll_changed` and `unwatch`'s
     /// removal take `watches` alone. Nothing takes `intents` while holding
     /// `watches`, so there is no cycle to find.
     ///

@@ -1,8 +1,7 @@
-//! Holds and notices: queue-full, the orchestrator notice relay, hold episodes, undeliverable notices, pause and resume.
+//! Holds and notices: queue-full, hold episodes, undeliverable notices, pause and resume.
 //!
-//! One module of the `orchestration` integration-test target (`main.rs`),
-//! split out of the former single-file `tests/orchestration.rs` by #3498 P1
-//! as a pure move. Layout rules: docs/design/module-layout.md.
+//! One module of the `orchestration` integration-test target (`main.rs`).
+//! Layout rules: docs/design/module-layout.md.
 
 use super::*;
 
@@ -382,11 +381,8 @@ fn a_dialog_on_screen_outranks_the_absence_of_keystrokes() {
 
 #[test]
 fn the_undeliverable_notice_is_one_marker_led_line_that_names_the_pane_and_the_cause() {
-    // Maskability first (#621/#624): this text can be parked in the
-    // orchestrator inbox, and `OrchNoticeInbox::park`'s own debug_assert
-    // enforces the same invariant at the door. A second row here would ride an
-    // orchestrator's pane unmasked and could re-arm the question gate the
-    // notice is about.
+    // Maskability first (#621/#624): a second row here would ride a pane
+    // unmasked and could re-arm the question gate the notice is about.
     // Asserted through #632's `unmaskable_framing_rows` rather than through a
     // bare `mask_loomux_notices(..).is_empty()`, so this notice sits under the
     // SAME expression of the rule as the multi-row producers #638 brought under
@@ -624,7 +620,6 @@ fn queued_at(id: u64, enqueued_ms: u64) -> queue::QueuedDelivery {
         enqueued_ms,
         coalesced: 0,
         group: Some(parse_gid("g1")),
-        to_orchestrator: false,
         session_id: None,
         delivery_kind: Delivery::MidSession,
     }

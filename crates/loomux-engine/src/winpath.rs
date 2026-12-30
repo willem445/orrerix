@@ -201,7 +201,7 @@ pub fn resolve_sh(git_exe: &Path, path_env: &str, pathext: &str) -> Option<PathB
 /// The layout probe looks for `tr.exe` unconditionally — it is describing the
 /// Git for Windows install shape, exactly as `resolve_sh` above probes
 /// `sh.exe`, and it is not a platform bug that it finds nothing off Windows:
-/// there the caller (`resolve_shim_toolchain`) does not use this at all, and
+/// there the caller does not use this at all, and
 /// the PATH fallback below is the honest answer. A `cfg!(windows)`-switched
 /// probe name was worse than merely redundant — the ancestor walk climbs three
 /// levels, which from a temp directory on Linux reaches `/` and "resolves"
@@ -294,7 +294,7 @@ pub fn is_native_executable(path: &Path) -> bool {
 ///
 /// **The quoting risk is real and is closed by a test, not by this comment.**
 /// `cmd.exe` re-parses the command line `CreateProcessW` hands it, and
-/// `gh_shim_git_plumbing`'s own prose in `src-tauri` warns that no batch
+/// the shim code in `src-tauri` warns that no batch
 /// quoting fixes argument mangling in general. What makes THIS shape safe is
 /// narrow: the shim path is one `/c`-following token, so Rust's own argument
 /// quoting produces `cmd.exe /c "C:dir with spacepi.cmd" --mode rpc ...`,

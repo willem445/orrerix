@@ -15,7 +15,7 @@
 //! its decision inbox and needs-you list, and the to-do tools.
 
 use super::brand;
-use super::{Caller, GroupId, OrchRegistry, Role, SOLO_GROUP};
+use super::{Caller, GroupId, OrchRegistry, SOLO_GROUP};
 
 // A standalone pane with Orrerix tools: its listing, its dispatch gate and the
 // solo wording of the tool descriptions (#3968).
@@ -71,8 +71,7 @@ fn rpc_error(id: &Value, code: i64, message: &str) -> String {
     // `tools/list`'s bound answers a `Busy` as an ordinary
     // `Err((code, message))` out of `dispatch`, which rendered a busy error
     // with no `data` at all — a second shape for one code, while
-    // `docs/design/lock-liveness.md` §3 and `e2e/liveness.ts`'s
-    // `jsonRpcErrorData` both specify exactly one. A client that follows the
+    // `docs/design/lock-liveness.md` §3 specifies exactly one. A client that follows the
     // documented contract (branch on `data.retryable`, back off by
     // `data.retry_after_ms`) got `null` and had to string-match the message.
     //
@@ -228,7 +227,7 @@ fn slowest_hold() -> Option<String> {
 /// mutated, so it is left running on its own thread and runs AT MOST ONCE. The
 /// alternative — a deadline around the body with the late result discarded —
 /// produces DOUBLE execution the moment the agent retries a non-idempotent
-/// tool, which for `spawn_agent` is the worst outcome available.
+/// tool, which for a tool that creates a row is the worst outcome available.
 ///
 /// **At most once, not exactly once** (#1702). The two halves of that
 /// guarantee have different strengths and this doc used to state the weaker
@@ -331,9 +330,8 @@ fn handle(reg: Arc<OrchRegistry>, mut req: tiny_http::Request) {
 /// Every other method goes straight through, because its bound is already
 /// inside `dispatch`: a read tool's `MCP_READ_BUDGET` frame, and — since
 /// review B4 — `tools/list`'s own. `initialize` and `ping` take no lock at
-/// all; that claim used to cover `tools/list` too and was wrong, because
-/// `lock_menu` and `manager_block` both reach `groups` (and `lock_menu` can
-/// reach `locks`).
+/// all; `tools/list` is not in that set, because building the listing can
+/// reach the registry's locks.
 ///
 /// **Why the deadline is here rather than in `dispatch`.** `dispatch` is the
 /// HTTP-free seam the integration suite drives directly, by `&OrchRegistry`
@@ -527,7 +525,7 @@ fn respond_to(reg: &Arc<OrchRegistry>, msg: &Value, token: Option<&str>) -> Opti
 /// Protocol dispatch, separated from HTTP so tests can drive it directly.
 /// Is `name` one of the agent-token header spellings this server accepts?
 ///
-/// Case-insensitive because HTTP field names are, and because the `equiv` this
+/// Case-insensitive because HTTP field names are, and because the comparison this
 /// replaced was — a caller's CLI writes the header from a generated config and
 /// nothing guarantees its casing round-trips through every proxy in between.
 ///
@@ -568,13 +566,7 @@ pub fn dispatch(
         // the busy answer is the protocol-level one: the caller has no tool result to
         // attach it to.
         "tools/list" => budget::read_budget(budget::MCP_READ_BUDGET, || {
-            // Only a standalone pane is minted a token, so any other role here is a
-            // forged or stale caller: it is listed nothing.
-            let listing = if caller.role == Role::Solo {
-                solotools::scope(solotools::tool_defs(), caller.group.as_str() != SOLO_GROUP)
-            } else {
-                Vec::new()
-            };
+            let listing = solotools::scope(solotools::tool_defs(), caller.group.as_str() != SOLO_GROUP);
             json!({ "tools": listing })
         })
         .map_err(|busy| (MCP_BUSY_CODE, format!("loomux busy: {busy}; retry"))),
@@ -652,9 +644,9 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value
     })
 }
 
-/// `channel_send`/`channel_status` tool defs, shared by the standard tier
-/// (below) and `Role::Solo`'s standalone two-tool surface — one definition,
-/// so the two listings can never drift apart.
+/// `channel_send`/`channel_status` tool defs, shared by the full solo listing
+/// (`solotools::tool_defs`) and the two-tool surface of a pane with no board —
+/// one definition, so the two listings can never drift apart.
 fn channel_tool_defs() -> [Value; 2] {
     [
         tool("channel_send",
@@ -694,16 +686,15 @@ fn arg_str_array(args: &Value, key: &str) -> Result<Option<Vec<String>>, String>
 }
 
 /// A string argument that must actually BE a string when present (#324,
-/// applying #582's rule above to `session_digest`'s three identifiers).
+/// applying #582's rule above to an identifier argument).
 /// Absent or null is `None`; a present-but-wrong-typed value is an error, not
 /// a silent `None`.
 ///
 /// `arg_str` cannot make that distinction — it returns `None` for both — and
-/// for an identifier argument the two mean opposite things. `session_digest`'s
-/// own description invites `"PR number, #n, or URL"`, so `{"pr": 646}` is the
-/// natural thing for a caller to send; through `arg_str` that reads as *no
-/// identifier at all* and comes back "exactly one of task, agent, or pr is
-/// required" — a message that contradicts what the caller plainly did, and
+/// for an identifier argument the two mean opposite things. A description that
+/// invites `"PR number, #n, or URL"` makes `{"pr": 646}` the natural thing for
+/// a caller to send; through `arg_str` that reads as *no identifier at all* and
+/// comes back as a missing-argument error — a message that contradicts what the caller plainly did, and
 /// sends it looking for a bug in its own call shape rather than its arg type.
 fn arg_str_strict<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
@@ -739,7 +730,7 @@ fn arg_bool_opt(args: &Value, key: &str) -> Result<Option<bool>, String> {
 ///
 /// Hand-parsed rather than handed to serde's untagged deserializer because an
 /// untagged enum that matches nothing reports only "data did not match any
-/// variant", which tells an orchestrator neither which item was wrong nor what
+/// variant", which tells the caller neither which item was wrong nor what
 /// the shapes are. Every refusal below names the shape it wanted; bounds and
 /// emptiness are `validate_ask`'s, not repeated here.
 fn arg_option_specs(args: &Value, key: &str) -> Result<Option<Vec<super::humanq::OptionSpec>>, String> {
@@ -783,7 +774,7 @@ fn arg_option_specs(args: &Value, key: &str) -> Result<Option<Vec<super::humanq:
 ///
 /// Strictness is the same call `parent`/`kind` made: this argument is new and
 /// has no live callers, so refusing a malformed value costs nothing and breaks
-/// nothing — while a silently-dropped sprint would tell the orchestrator its
+/// nothing — while a silently-dropped sprint would tell the caller its
 /// batching landed when the board never recorded it.
 ///
 /// ZERO is deliberately accepted here and means CLEAR; the registry applies
@@ -805,7 +796,7 @@ fn arg_sprint(args: &Value, key: &str) -> Result<Option<u32>, String> {
 ///
 /// Hand-parsed for the same reason `arg_option_specs` is: serde's untagged
 /// deserializer reports only "data did not match any variant", which tells an
-/// orchestrator neither which entry was wrong nor what the shape should have
+/// caller neither which entry was wrong nor what the shape should have
 /// been. Every refusal below names the shape it wanted.
 ///
 /// Absent or null is `None` (untouched); an empty array is `Some(vec![])`, the
@@ -1060,7 +1051,7 @@ fn todo_scope(
 /// and an id outside it is refused with the SAME wording an id that never
 /// existed gets. That sameness is the point: a distinct "not yours" would let
 /// a caller probe another project's list for which ids exist, which is
-/// `require_in_group`'s "unknown agent" posture applied to items. A group with
+/// the "unknown agent" posture applied to items. A group with
 /// no repo simply sees the global list and nothing else — the missing
 /// workspace narrows what is visible, it never widens it.
 ///
@@ -1203,15 +1194,12 @@ fn todo_matches(item: &todo::TodoItem, query: &str) -> bool {
 }
 
 /// Run one tool for `caller`. Every caller is a standalone pane
-/// (`Role::Solo`), so the gate below is the one place that decides what a token
-/// may call: `solotools::gate` spells the surface a second time, and
-/// `tools/list` is built from `solotools::tool_defs`. A tool added to an arm
-/// below without a name in the gate is unreachable by design.
+/// (`Role::Solo`, the only class a token can carry), so the gate below is the
+/// one place that decides what a token may call: `solotools::gate` spells the
+/// surface a second time, and `tools/list` is built from
+/// `solotools::tool_defs`. A tool added to an arm below without a name in the
+/// gate is unreachable by design.
 fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> Result<String, String> {
-    if caller.role != Role::Solo {
-        return Err("permission denied: these tools are for a standalone pane with Orrerix tools, and this token is not one"
-            .into());
-    }
     solotools::gate(name, caller.group.as_str() != SOLO_GROUP)?;
     match name {
         "list_tasks" => {
@@ -1231,7 +1219,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
             let (rows, omitted_done) = reg.task_summaries_for_list_tasks(&caller.group, include_all, hot_only);
             // `wip` (#1175) rides the board read rather than getting a tool of
             // its own: a cap is only ever actionable next to the rows it is
-            // about, and an orchestrator that had to make a second call to
+            // about, and an agent that had to make a second call to
             // learn it would learn it after deciding. An **empty array** for
             // every group that declares none, which is the whole of what a
             // reader has to check — the key is always present, so its absence
@@ -1271,9 +1259,8 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // surface can answer a question: `OrchRegistry::answer_question` is
         // reachable only from the trusted `orch_question_answer` command, and
         // an agent that could settle a question the human was asked would be
-        // answering its own gate. `no_agent_token_can_answer_a_question_through_the_mcp_surface`
-        // and `the_mcp_surface_has_no_path_to_the_answer_entry_point` are what
-        // keep that true as this file grows.
+        // answering its own gate. `the_mcp_surface_has_no_path_to_the_answer_entry_point`
+        // is what keeps that true as this file grows.
         "list_questions" => {
             let (rows, omitted_settled) = reg.question_list(&caller.group)?;
             Ok(json!({ "questions": rows, "omitted_settled": omitted_settled }).to_string())
@@ -1312,7 +1299,7 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
 
         // ---- the needs-you item registry (#1151 slice B) ----
         //
-        // Three tools, and — exactly as with the question tier above — there is
+        // Three tools, and — exactly as with the question tools above — there is
         // deliberately NO FOURTH. Nothing on this surface can RESOLVE an item:
         // the registry's resolve method is reachable only from the trusted
         // `orch_needs_you_resolve` command, and the provenance it records comes
@@ -1327,9 +1314,8 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // a text scan can check, and the row would still be sitting there on the
         // day the comment became code. `needsyou.rs`'s module doc sets this
         // precedent for the question registry's equivalent type, for this reason.
-        // `no_agent_token_can_resolve_a_needs_you_item_through_the_mcp_surface`
-        // and `the_mcp_surface_has_no_path_to_the_item_resolve_entry_point` are
-        // what keep that true as this file grows.
+        // `the_mcp_surface_has_no_path_to_the_item_resolve_entry_point` is what
+        // keeps that true as this file grows.
         //
         // Withdrawing is NOT that fourth tool: it settles a row as
         // `withdrawn:<agent>`, which is visibly not an acknowledgement — the
@@ -1514,10 +1500,9 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
         // engine has no notion of a caller.
         //
         // There is no role check in any of them, deliberately and in line with
-        // the arms above that also have none: the tools are on the shared
-        // tier, and the three classes with a positive surface — solo, manager,
-        // lead — are gated once at the top of this function, where a tool
-        // added later cannot forget to be.
+        // the arms above that also have none: the pane's surface is gated once
+        // at the top of this function, where a tool added later cannot forget
+        // to be.
         "todo_list" => todo_arm(reg, caller, "todo-list", || {
             let (scope, _) = todo_scope(reg, caller, args)?;
             let include_done = arg_bool(args, "include_done")?;
@@ -1532,14 +1517,6 @@ fn call_tool(reg: &OrchRegistry, caller: &Caller, name: &str, args: &Value) -> R
                 // row for this tool says the listing excludes them, so it does
                 // — the human's Completed view is the pane's surface for
                 // those, not this.
-                //
-                // The residual stated here at S2 (review round 1, finding 6) —
-                // that nothing in the tree could build an archived item, so
-                // deleting this filter reddened nothing — is DISCHARGED by the
-                // slice that gave the field a writer:
-                // `mcp_todo_list_omits_an_archived_row_while_todo_get_still_returns_it`
-                // in `tests/todo.rs` is the case that paragraph asked for, with
-                // the pre-archive listing as its control.
                 .filter(|i| i.archived_ms.is_none())
                 .filter(|i| todo_matches(i, query))
                 .collect();

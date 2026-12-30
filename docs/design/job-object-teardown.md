@@ -75,12 +75,11 @@ job is never allowed to fail a spawn.
   inherit the job. We assign synchronously right after spawn, before the child
   has had time to fork, so its subtree is captured — but a grandchild born in
   the microscopic window between spawn and assignment would escape. This is
-  best-effort by construction and no worse than today. Phase **W2** (direct-CLI
-  spawn, see the "Pane process model" section of
-  [orchestration.md](orchestration.md)) removed the intermediate wrapper shell
-  for panes that `spawn_agent` opens, so for those the enrolled child is the
-  agent itself. It does not apply to every agent pane: see *Which panes still
-  use the shell wrapper* below.
+  best-effort by construction and no worse than today. A direct-CLI spawn
+  (`argv`, see `try_direct_command` in `pty.rs`) has no intermediate wrapper
+  shell, so for those panes the enrolled child is the agent itself. It does not
+  apply to every agent pane: see *Which panes still use the shell wrapper*
+  below.
 - **loomux inside a job (Windows Terminal, CI).** Windows 8+ allows a process to
   belong to multiple (nested) jobs, so creating a per-pane job for a child of a
   loomux that is itself in a job just nests — no breakaway needed. The Win10
@@ -197,8 +196,7 @@ not a direct spawn. Two paths cause this:
 
 - **The launcher sends no `argv`.** An agent pane opened from the welcome form
   (`AgentLaunchSpec` in `src/launcher.ts`) carries only a `command` string,
-  so `spawn_pty` always wraps it in the shell. Only `spawn_agent`
-  (orchestration) sends an `argv`.
+  so `spawn_pty` always wraps it in the shell.
 - **A restore prefers `command`.** `agentResumeCommand` and
   `agentFreshCommand` (`src/panerestore.ts`) return only a `command` when one
   was recorded, so an agent pane restored from a saved layout is wrapped even

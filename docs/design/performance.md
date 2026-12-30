@@ -41,11 +41,10 @@ saturated GUI thread is felt as app-wide sluggishness while total CPU sits at
 ### 1.1 The other scarce resources
 
 For a long time the paragraph above was the whole model, and every invariant in
-§3 is written about that one thread. `docs/plans/responsiveness-root-cause.md`
-§2.1 is the account of what that cost: the remedy the invariants prescribe is
-always *"move it off the webview thread"*, the **destination** was ungoverned,
-and three releases in a row moved a stall from one scarce resource to another
-while each move looked like a fix.
+§3 is written about that one thread. That cost three releases: the remedy the
+invariants prescribe is always *"move it off the webview thread"*, the
+**destination** was ungoverned, and each release moved a stall from one scarce
+resource to another while each move looked like a fix.
 
 There are four, and the model names all four:
 
@@ -71,9 +70,9 @@ There are four, and the model names all four:
    Phase 0.3) and the depth is breadcrumbed at 64/128/256.
 3. **The MCP request threads.** `orchestration/mcp.rs` is `tiny_http` with
    `std::thread::spawn` per request; every tool call resolves its token and
-   then takes registry locks on that thread. This is the orchestrator's only
+   then takes registry locks on that thread. This is every agent's tool
    channel, and no invariant here governs it — a hold that parks these threads
-   takes the whole fleet down before a human notices anything at all, which is
+   takes every agent's tools down before a human notices anything at all, which is
    why the MCP is the FIRST thing to die in the incident chain and the last
    thing anyone thinks to look at.
 4. **Lock acquisition time, as distinct from hold time.** INV-5 bounds what a
@@ -139,13 +138,11 @@ Each is shipped, tested, and citable — prefer copying one to inventing a shape
   `orchestration/panetail.rs` `ATTENTION_SCAN_BYTES` = 4096 (#725), with
   `statusline.rs`'s `STATUSLINE_SCAN_BYTES` = 64 KiB the same shape on the app's
   hottest poll (#743 S7). Also `loomux-engine/src/queuestate.rs` `QueueMap::mutate` (~L163),
-  `orchestration/registry/watches.rs` `OrchRegistry::poll_watches` and
-  `registry/compact.rs` `OrchRegistry::compact_signals_from`, which snapshot then release.
-  The last of those is pinned by a test rather than by review —
-  `tests/perf_leaflocks.rs` holds a pane's output-ring mutex so the read parks
-  inside it, then asks whether the registry still answers. That technique is
-  the read-side of `PtyWriteGate` (`tests/ptywrite.rs`, #719) and is the way
-  to enforce INV-5 on any *new* lock that matters.
+  which snapshots then releases. The statusline bound is pinned by a test rather
+  than by review: `tests/perf_leaflocks.rs` drives the shipped function against a
+  fake pane ring and reddens if the read goes back to the whole ring. The
+  read-side of `PtyWriteGate` (`tests/ptywrite.rs`, #719) is the technique to
+  copy for enforcing INV-5 on any *new* lock that matters.
 - **P4 — Bounded throttle and bounded ladder, with an independent-evidence
   release.** A degraded mode is entered on a signal and left on evidence that
   does not depend on that signal still being right. Precedent:
@@ -229,7 +226,7 @@ Each is shipped, tested, and citable — prefer copying one to inventing a shape
   single-flighted poll does when its call never settles (#1604 review N3).
   Reach for this when a read is CADENCED and its source is contended; an
   on-demand read is outside it, and pays a snapshot's staleness for nothing.
-  Precedent: `orchestration/views.rs` + `orch_group_view`/`orch_strip_view`
+  Precedent: `orchestration/views.rs` + `orch_strip_view`
   (#1608), design note `docs/design/polled-views.md`. The shape a later
   push-on-change mode would copy is `queue_depth_push`'s compare-before-emit.
 - **P8-writer — a dedicated owner thread with a completion reply.** When a
@@ -339,8 +336,7 @@ scan pins the shape.
   E2's timer manifest with `{cadence, visibility policy: gated |
   component-scoped | argued(reason)}`; a frontend timer that drives IPC or
   rendering is visibility-aware or argued. A backend tick is bounded per tick
-  (#656/#695) and never holds a cross-group lock across subprocess IO — the
-  merge-queue driver is the argued exception (§4 X4).
+  (#656/#695) and never holds a cross-group lock across subprocess IO.
   A poll body's calls are additionally never allowed to overlap themselves
   (#1602): a tick firing while its own previous call is still outstanding is
   coalesced rather than issuing a second concurrent call, so a stuck backend
@@ -359,8 +355,8 @@ scan pins the shape.
   a timer, an event stream, a poll, any sync command body. It is not "every
   read in the codebase": an on-demand path that runs when an agent asks and
   that nothing waits on is outside this invariant, and a whole-ring read there
-  can be the *right* answer (`orchestration/registry/agents.rs`
-  `OrchRegistry::agent_output_tail` is the
+  can be the *right* answer (`pty.rs`
+  `PtyManager::output_tail` is the
   worked case — #520's grid replay reports blank cells if the escape stream
   starts mid-way, so bounding it would change what the caller sees, not just
   what it costs). Scope is the thing to establish first; a bound that costs
@@ -441,8 +437,7 @@ scan pins the shape.
   grow. **Where such a read folds a population away it stays legible** — it
   keeps that population's totals, names its size, and RENAMES the key it
   narrowed, so a reader written against the old shape fails loudly instead of
-  quietly rendering a subset (`mcp::summarize_group_usage`'s `rest` count,
-  #866, is the precedent). See docs/design/polled-payload-shapes.md for the four
+  quietly rendering a subset. See docs/design/polled-payload-shapes.md for the four
   worked cases, including the one this deliberately does not close (#1472,
   §5) — a bound that would cost the reader data it structurally needs is a
   retention question, not a payload one.
@@ -460,9 +455,7 @@ These are deliberate and stay. Each is argued **in code** at the cite; an E1/E2
 | **X1** | `resize_pty` stays sync | `pty.rs` `resize_pty` + its doc (~L1624) | A sync command inherits arrival ordering from main-thread dispatch, and resizes need it: `shouldResizePty` suppresses only an *identically sized* in-flight call, so two sizes can be outstanding and off-thread could land them in either order, leaving ConPTY at the older geometry with no event to correct it. The bounded-resize claim is marked ASSUMED in-code with its named falsifier. | INV-1 |
 | **X2** | `fm_delete_start` uses a dedicated OS thread, not `spawn_blocking` | `filemgr.rs` `fm_delete_start` + its doc (~L887) | `SHFileOperationW` is a Shell/COM API whose STA requirement the main thread was satisfying implicitly (wry `OleInitialize`s it). A generic async pool has no defined apartment state, so the thread enters its own STA for the duration. | INV-1 |
 | **X3** | The `thread::spawn`-and-stream family: `ft_search_start`, `ft_files_start`, `fm_hash_start` | `fileedit.rs` `ft_search_start` (~L1134), `ft_files_start` (~L1211); `filehash.rs` `fm_hash_start` (~L221) | Sync commands that start a cancellable streaming walk and return immediately. The work is off the webview thread and the results arrive as bounded batch events (P5 gates the handler side); the shared cancel registry is why they are threads with a flag rather than opaque pool tasks. | INV-1 |
-| **X4** | `mq_state_lock` held across git/gh subprocess runs, on the fleet's single gh-poll thread | `orchestration/registry/mod.rs` `OrchRegistry::mq_state_lock` + its doc; the holding sites `queue_merge_with` and `mq_drive_group_with` (`orchestration/registry/merge.rs`); `crates/loomux-engine/src/mqdriver.rs` `MQ_CMD_TIMEOUT` (#888 batch 12a moved it out of `orchestration/`) | One registry-wide lock is deliberate — the driver services one group per tick, so per-group locks buy no usable concurrency at the cost of a lock-ordering question. Every call is bounded by `MQ_CMD_TIMEOUT` (60 s), and the coupling is self-documented. **Scope of the exception: it costs fleet latency, not GUI latency** — nothing here runs on the webview thread. Decoupling is #748, not a licence to widen this. | INV-4, INV-5 |
-| **X5** | The compact-nudge cadence reads every agent's full pty tail (outside the `agents` lock since #743 S7 — the whole-ring *read* is the exception, not the lock scope) | `orchestration/registry/compact.rs` `OrchRegistry::any_compact_pending` + its doc | The elevated cadence is registry-wide and its cost is bounded and stated: ≤256 KiB × 6 wakes/min per agent (sub-1 MiB/s for a large fleet), and the elevated cadence itself cannot run beyond ~20 min by the state machine's own timeouts. Two cheap tightenings are named in-code, neither built speculatively. | INV-5 |
-| **X6** | `AUDIT_LOCK` and `creation` are process-global | `orchestration/auditlog.rs` `AUDIT_LOCK`, `append_audit`, `rotate_audit_if_needed`; `OrchRegistry::creation` (~L9102) | Both serialize by design. `AUDIT_LOCK` makes append and rotation one unit and is held only for the open+write, never across orchestration work; the JSON is formatted before the lock is taken. `creation` serializes group id choice against orchestrator registration, which is a correctness requirement, and fires once per group launch. Named so each stays a decision rather than an accident. | INV-5 |
+| **X6** | `AUDIT_LOCK` is process-global | `orchestration/auditlog.rs` `AUDIT_LOCK`, `append_audit` | It serializes by design. `AUDIT_LOCK` makes append and rotation one unit and is held only for the open+write, never across other work; the JSON is formatted before the lock is taken. Named so it stays a decision rather than an accident. | INV-5 |
 | **X7** | `liveness_stamp` stays sync | `liveness.rs` `liveness_stamp` + its doc; `src/liveness.ts` `startLiveness`; `crates/loomux-engine/src/selfwatch.rs` `liveness` | The blocking pool is one of the two things this command MEASURES (§1.1 resource 2). Delegated, it would stop running at exactly the moment the pool is exhausted, and the heartbeat would then report the webview thread stuck on the one occasion it is the only healthy half left — the opposite of the truth, on the reading a diagnosis would rest on. The body is six relaxed atomic stores and a monotonic clock read: no allocation, no IO, and **no `Mutex` at all**, so there is no acquisition to park on either (the half of `cheap` #1595 added). Filed here rather than as `cheap` because the synchrony is a *requirement*, and a future sweep that mechanically converts the `cheap` rows must not take it. Its 1 Hz timer is also the one in E2's manifest that must NOT be visibility-gated — a hidden window is a state the app can be frozen in — which is argued at that row and at `src/liveness.ts`. | INV-1, INV-4 |
 
 
@@ -481,7 +474,7 @@ should not be duplicated anywhere: a second copy goes stale silently.
 E1's `debt` tier is seeded verbatim from that census, so the register is
 executable — deleting a row is the roadmap, adding one is a review-visible diff
 that must argue itself. **That tier is empty as of #1592**, which converted the
-last row (`orch_session_roles`). An empty tier is not an empty register: the
+last row. An empty tier is not an empty register: the
 table below still owns work, and E1's forwards half still refuses the next
 unargued sync command.
 
@@ -495,5 +488,3 @@ Owning issues:
 | the human board's ROW COUNT on a poll — a retention decision, not a payload one (INV-9; #1317 lifted the payloads and argued this half out of scope) | #1472 |
 | embed views left OPEN in a background tab or a minimized pane still refetch and re-render (#1318 closed the closed-panel half only) | #1465 |
 | `tasks_lock` architecture — file IO out from under the board family's lock | #747 |
-| `mq_state_lock` / single gh-poll-thread decoupling (fleet latency; §4 X4) | #748 |
-| `orch_session_roles` fan-out still scales with groups EVER created — #1592 took it off the webview thread and stopped it slurping both audit generations per group, so what remains is the index or live-groups filter #749's scope actually named | #749 |

@@ -1,8 +1,7 @@
 //! Tick gating and attention: the pause check, the gate for cadenced ticks,
 //! the agent acknowledgment clock, and attention routing (which pane needs the
 //! human: `attention_*`, `ack_attention_pty`) with its `run_attention`
-//! background loop, as an `impl OrchRegistry` block (#3498). The design is
-//! `docs/design/orchestration.md`; the loops' liveness is
+//! background loop, as an `impl OrchRegistry` block (#3498). The loops' liveness is
 //! `docs/design/lock-liveness.md`.
 
 use super::*;

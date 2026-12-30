@@ -60,8 +60,7 @@
 //! ## What this does not do
 //!
 //! The host arguments come from the trusted webview and reach `ssh`, as for the connection
-//! test: `-o ProxyCommand=...` runs a local command. The commands are **disabled on the
-//! remote-engine roster** (`docs/design/remote-engine-protocol.md` §5.4). Nothing is logged but
+//! test: `-o ProxyCommand=...` runs a local command. Nothing is logged but
 //! a variant name: not a path, not a name, not a reply. Rename, delete and permission changes
 //! are out of scope, and so is a Windows remote.
 

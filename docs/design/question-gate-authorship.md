@@ -7,9 +7,10 @@ the shape of a row.** A menu's highlighted choice and a line of ordinary prose t
 happens to lead with `❯` are the same row. The only thing that separates them is who
 wrote it, and authorship is not something a reading of the screen can recover.
 
-`docs/design/orchestration.md` carries the guard itself: the detector, the composed-screen
-reading (#534), the idle-composer release and the bounded override (#903). This note
-carries the part that is about **provenance** — what loomux is allowed to remember having
+The guard itself — the detector, the composed-screen reading (#534), the idle-composer
+release and the bounded override (#903) — is `questionhold.rs` and `screen.rs`, and
+`docs/design/human-questions.md` carries the hold's lifecycle. This note carries the part
+that is about **provenance** — what loomux is allowed to remember having
 written into a pane, what that memory may be used for, and what an adversary can do with
 it.
 
@@ -41,7 +42,7 @@ of this note is what may safely go into it.
 | | what it holds | keyed by | how a line gets in |
 | --- | --- | --- | --- |
 | `DeliveredNotices` (#576/#661) | marker-led notice rows | **pane** | a producer opts in (`mark_notice_maskable`), then a write delivers it |
-| `DeliveredPrompts` (#903) | prompt bodies — kickoff briefs, `send_prompt` bodies | **session** | provenance alone: `delivered_prompt_lines` admits it, a write records it |
+| `DeliveredPrompts` (#903) | prompt bodies — kickoff briefs and mid-session prompts | **session** | provenance alone: `delivered_prompt_lines` admits it, a write records it |
 
 Both are written on the delivery side, from the bytes loomux pasted, after the write
 returns `Ok`. A pane cannot add to either: what a pane *prints* never reaches a record, so
@@ -64,54 +65,39 @@ a filter on what may enter at all — and that filter is the subject of the next
 
 `OrchRegistry::mark_notice_maskable` documents why the notice record is default-closed, and
 it is worth restating because it is the reason #903 was **not** fixed by simply widening
-that record:
-
-> `notify_when(kind, pr, note)` takes an agent-supplied `note` (up to `NOTICE_FIELD_CAP`),
-> and `notify_tick` delivers the fired notice **to the registering agent's own pane**.
-> `sanitize_gh_text` maps `[`/`]`
-> to parens and strips control characters — it does not touch ordinary words, `?`, `(`,
-> `)` or `❯`, which is everything a dialog row is made of.
-
-So one agent, with one tool call it makes itself, could put a line of its own choosing into
-its own pane's record; print that line's head into its own pane; and let its CLI paint a
-permission dialog whose rows are exactly that line's remainder. The run reconstructs, the
-dialog rows are masked away, the gate reads clear, and loomux presses Enter into a live
-question. **One party, no coincidences, deterministic.**
+that record. A notice can carry text an agent supplied: if one agent could get a line of its
+own choosing into its own pane's record, print that line's head into its own pane, and let
+its CLI paint a permission dialog whose rows are exactly that line's remainder, the run
+would reconstruct, the dialog rows would be masked away, the gate would read clear, and
+loomux would press Enter into a live question. **One party, no coincidences, deterministic.**
 
 `delivered_prompt_lines` closes that route by construction: it drops every marker-led line,
 so notice text never enters the prompt record.
 
 **What makes that sufficient, checkably.** The claim the record rests on is that no agent can
-address an admitted delivery to its own pane, and it is enforced in three independent places
+address an admitted delivery to its own pane, and it is enforced in independent places
 rather than observed:
 
 | admitted delivery | why an agent cannot aim it at itself |
 | --- | --- |
-| `send_prompt` body (`MidSession`) | the dispatch refuses `a.id == caller.agent_id` — *"cannot send a prompt to yourself"* |
-| kickoff brief (`FreshKickoff`/`ResumeKickoff`) | its target is an agent `spawn_agent` has just created; the caller cannot be it |
+| channel message (`MidSession`) | `channel_send` delivers to the channel's other members and skips the caller |
+| kickoff brief (`FreshKickoff`/`ResumeKickoff`) | its text is the human's or the app's, and its target is a pane the app has just opened |
 | everything else | refused by `prompt_record_admits_kind`, which has no wildcard arm |
 
-The two routes that really did reach an agent's own pane — the post-compact re-grounding notice
-and `resume_kickoff_notice`, both of which paste that agent's own directive ledger verbatim, and
-both reachable on demand through the self-callable `request_compact` — are refused by the
-delivery-kind term and by the first-line term respectively. `note_directive(text, replace: true)`
-writes the ledger **raw**: no sanitize, no cap, not even the `[ts]` prefix its append branch adds.
-That is what made this a one-party capability rather than a two-party coincidence, and it is the
-reason the rule is about the authorship of the DELIVERY rather than of each line — a notice is one
-marker-led line above a body that is not, so a per-line filter admitted every continuation
-row. `j6` pins it, with a positive control so the assertion cannot pass by the record simply
-always being empty.
+The record is keyed by session, so the delivery-authorship rule is about the DELIVERY rather
+than each line: a notice is one marker-led line above a body that is not, so a per-line
+filter would admit every continuation row. `j6` pins it, with a positive control so the
+assertion cannot pass by the record simply always being empty.
 
 ## The attack shape that is bounded, not closed
 
-What the prompt record does admit is a kickoff brief and an orchestrator's `send_prompt`
-body. That is a real widening and it deserves a plain statement of what it buys an
-adversary.
+What the prompt record does admit is a kickoff brief and a channel peer's message body.
+That is a real widening and it deserves a plain statement of what it buys an adversary.
 
-**The shape.** An orchestrator chooses the text of a `send_prompt` into a worker's pane. If
-it sends a line that is byte-identical to a row a real permission dialog will later paint
-there, and the worker's CLI then paints that dialog, the mask can claim the dialog's row as
-loomux's own and the gate can read clear.
+**The shape.** A peer agent on a channel chooses the text of a message into another
+connected pane. If it sends a line that is byte-identical to a row a real permission dialog
+will later paint there, and the receiving CLI then paints that dialog, the mask can claim the
+dialog's row as loomux's own and the gate can read clear.
 
 **What bounds it.**
 
@@ -132,37 +118,13 @@ loomux's own and the gate can read clear.
   now runs first, so a header vetoes whether or not its own row was claimed, which is a term
   the record cannot buy at any number of claims. `j14` pins it with the two-line chain, and
   `j3`'s single-line record is exactly why that gap survived the first round.
-- **The trust asymmetry, and the one route it does not cover.** `send_prompt` is the
-  orchestrator's tool. For a delivery into somebody ELSE's pane the argument is
-  straightforward: the party this residual is available to already holds spawn and prompt
-  powers over that pane — it can start the agent, replace it, and dictate what it is told to
-  do — so influencing one masking decision there is not a new tier of authority for it.
-
-  That argument does **not** stretch to the orchestrator's OWN pane, and an earlier version of
-  this section implied it did. Neither direct route reaches there — `send_prompt` refuses a
-  caller naming its own id, `spawn_agent` refuses its own block — but the record is keyed by
-  SESSION, so an orchestrator that spawns a worker with `resume_session` set to its own
-  session id has the task text it chose recorded against the session its own pane is running.
-  Reachable only by an adversarial orchestrator, which is the party already granted this
-  residual, so it changes no conclusion; it is written down because the justification as
-  phrased was narrower than the behaviour, and a residual argued from the wrong reason is the
-  kind of thing that gets widened later on the strength of the reason.
-
-  What is NOT reachable this way is the one-party route proper — which is
-  precisely what the `notify_when` route WOULD have been, since it is available to any
-  agent about itself.
-
-  **One more admitted route, and it is not one-party either — stated because it is the kind of
-  thing a residual section is for.** `review_verdict`'s multi-line `summary` reaches the
-  ORCHESTRATOR's pane through the relay, and its continuation lines are `Lines::Keep`, so a
-  reviewer's own words can enter the orchestrator's session record. It is two-party in the same
-  sense as the row above: the reviewer chooses the text, but it lands in somebody else's pane,
-  and the harm needs that pane's CLI to paint a dialog whose rows the reviewer also chose. What
-  it is NOT is symmetrical with `notify_when` — a reviewer cannot aim it at its own pane, which
-  is the property the whole record now rests on.
-
-  That asymmetry, not a probability argument, is why one was taken and
-  the other refused.
+- **The trust asymmetry.** The human builds a channel, so the party this residual is
+  available to is one the human has already connected to that pane: it can already put
+  text in front of that agent. Influencing one masking decision there is not a new tier of
+  authority for it. What is NOT reachable this way is the one-party route proper: a peer
+  cannot aim a message at its own pane, which is the property the whole record rests on.
+  That asymmetry, not a probability argument, is why a route that any agent could aim at
+  itself was refused.
 
 **What it does NOT bound, honestly.** Two gaps, both real:
 
@@ -171,7 +133,7 @@ loomux's own and the gate can read clear.
   kept a question today by its confirm footer, not by a header — so a claim against one of
   its option rows would not be refused by this term.
 - **A header the same party controls.** The scan vetoes on the first question row above the
-  anchor. Where the text above the option block is *also* something the orchestrator put
+  anchor. Where the text above the option block is *also* something the same sender put
   there, there is nothing independent for the scan to find.
 
 Neither is closed here, and neither is closed by a probability estimate. They are the price
@@ -240,7 +202,7 @@ is recorded here as a trade and not as an absence.
   pane's width. Dropping costs a hold.
 - **A coalesced flush contributes its constituents, never its framed whole.** The framing —
   header and per-item banners — is marker-led and stays on the notice rule; the constituent
-  payloads are orchestrator-authored prompt bodies and enter the record on their own merits.
+  payloads are prompt bodies and enter the record on their own merits.
   The split is not inferred from the flush text: #632 already owns it
   (`unmaskable_framing_rows`), the drainer still has the parts separately, and it hands them
   down as `record_contributions` rather than asking this record to parse a flush apart.
@@ -250,12 +212,12 @@ is recorded here as a trade and not as an absence.
   marker-led — which a flush's is — so the constituent payloads went out of the record with
   the header. Fail-closed, and invisible: nothing built a flush-framed delivery, so no test
   saw it. `j15` now builds one through the real `coalesced_flush_text`, and it asserts the
-  half that keeps B1 closed as well: a re-grounding notice riding in the same batch is still
+  half that keeps B1 closed as well: a notice riding in the same batch is still
   refused, because constituents are admitted INDIVIDUALLY and each one still owes both terms.
 - **One authorship the screen CAN show: the CLI's own placeholder (#3426).** Claude Code writes a
   suggested next prompt into its empty composer, and as text it is a `❯` leading content, like the
   rows above. It is painted faint, and typed input is not, so the composition the guard reads
-  drops it by cell attribute (`question_visible`; argued in `orchestration.md`'s #3426 section).
+  drops it by cell attribute (`question_visible`).
   That is a fact about the CLI's rendering, not a record, so nothing in this note's two records
   changes. It adds one way into the override residual above. If a glyph-less dialog is up, the
   lowest row led by a prompt glyph is cleared when its content is all faint, whatever that row is:

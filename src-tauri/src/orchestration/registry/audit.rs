@@ -1,7 +1,7 @@
 //! The audit log: appending (`audit`), reading a window of it back
 //! (`audit_log_windowed`), and the poll-read limit and failure latch
 //! (`poll_read_limit`, `note_poll_read`), as an `impl OrchRegistry` block
-//! (#3498). The designs are `docs/design/orchestration.md` and
+//! (#3498). The design is
 //! `docs/design/crash-observability.md`.
 
 use super::*;

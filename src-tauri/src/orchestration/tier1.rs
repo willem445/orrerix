@@ -1,6 +1,6 @@
 //! The Tier-1 box scan: whether the input box still holds a paste, and the
 //! scan census.
-//! Design note: `docs/design/delivery-triage.md`.
+//! Design note: `docs/design/delivery-confirmation-and-paste-guards.md`.
 
 use super::*;
 

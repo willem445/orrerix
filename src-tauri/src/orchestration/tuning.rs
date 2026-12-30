@@ -1,7 +1,6 @@
 //! Tuning constants shared across concerns or used only by registry methods
 //! (timeouts, poll intervals, byte caps). A constant with one free-code user
 //! sits beside that user instead (#3498 P4).
-//! Design note: `docs/design/orchestration.md`.
 
 use super::*;
 /// One hour, in milliseconds. A sliding window for a per-hour rate count. No

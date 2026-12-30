@@ -84,9 +84,7 @@ test("'gate' outranks 'report' on the tab chip (#157) — pinned so a future reo
 test("'question' slots strictly between the pre-existing 'gate' and 'report' (#1091 slice D)", () => {
   // Inserted at 1.5 — between gate (2) and report (1) — without renumbering
   // either of them, or `blocked`/`stranded`/`waiting` above. See the
-  // REASON_PRIORITY comment in tabroute.ts for why the non-renumbering is
-  // deliberate (it's what let #1114's own `held-dialog` insertion into this
-  // same literal, on a different branch, land at 6 with no value collision).
+  // REASON_PRIORITY comment in tabroute.ts.
   const underGate = tabAttention(
     [
       { pty_id: 1, reason: "gate" },
@@ -116,9 +114,9 @@ test("'question' slots strictly between the pre-existing 'gate' and 'report' (#1
   );
 });
 
-test("every attention class badges the tab, urgent for held-dialog/blocked/provider-limit/dialog/stranded", () => {
-  const urgent = new Set(["held-dialog", "blocked", "provider-limit", "dialog", "stranded"]);
-  const all = ["held-dialog", "blocked", "provider-limit", "dialog", "stranded", "waiting", "report", "question", "gate"];
+test("every attention class badges the tab, urgent for blocked/provider-limit/dialog/stranded", () => {
+  const urgent = new Set(["blocked", "provider-limit", "dialog", "stranded"]);
+  const all = ["blocked", "provider-limit", "dialog", "stranded", "waiting", "report", "question", "gate"];
   for (const reason of all) {
     const out = tabAttention([{ pty_id: 1, reason }], ptyMap([[1, "ws-a"]]));
     assert.deepEqual(
@@ -131,26 +129,8 @@ test("every attention class badges the tab, urgent for held-dialog/blocked/provi
   // hand-maintained mirror of `attention.ts`'s `LABELS`, and a reason added
   // there but not here is simply never exercised. `attention.ts` cannot be
   // imported from a tested module (see `tabroute.ts`'s own note), so the
-  // population is pinned by COUNT instead — 9 as of #3190 adding `dialog`
-  // (#2850 S3b's reason, missing from every frontend table until then).
-  assert.equal(all.length, 9, "the mirrored reason list has drifted from attention.ts's LABELS");
-});
-
-test("a held-dialog pane outranks even blocked on the tab chip (#946 Q4 / #1091 slice H)", () => {
-  // Mirrors the backend's own ranking in `attention_tick`: a live dialog
-  // holding an agent's delivery pipe strands every other agent's
-  // report behind it, so it must win the tab chip over a plain `blocked`.
-  const out = tabAttention(
-    [
-      { pty_id: 1, reason: "blocked" },
-      { pty_id: 2, reason: "held-dialog" },
-    ],
-    ptyMap([
-      [1, "ws-a"],
-      [2, "ws-a"],
-    ])
-  );
-  assert.deepEqual(out.get("ws-a"), { urgent: true, reason: "held-dialog" });
+  // population is pinned by COUNT instead — 8, the reasons in `attention.ts`'s LABELS.
+  assert.equal(all.length, 8, "the mirrored reason list has drifted from attention.ts's LABELS");
 });
 
 test("a stranded pane outranks waiting on the tab chip but not blocked", () => {

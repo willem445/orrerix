@@ -7,10 +7,9 @@
 //! # Why this exists
 //!
 //! Three betas in a row shipped a responsiveness fix derived from *reading*
-//! code, and each relocated the symptom instead of removing it
-//! (`docs/plans/responsiveness-root-cause.md` §1). The reason a reading was the
-//! best evidence available is that plan's §2.3: a hang produces no artifact at
-//! all. `obs` writes a crash log when the process dies, and a process wedged on
+//! code, and each relocated the symptom instead of removing it (#1601). A
+//! reading was the best evidence available because a hang produces no artifact
+//! at all. `obs` writes a crash log when the process dies, and a process wedged on
 //! a mutex does not die — so the total evidence for the last three incidents
 //! was a human saying "it froze".
 //!

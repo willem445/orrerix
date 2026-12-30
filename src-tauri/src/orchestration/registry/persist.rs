@@ -3,7 +3,7 @@
 //! `pi_sessions_dir`), the durable agent-id high-water mark
 //! (`mint_agent_seq`), and the durable agent record (`persist_agent_record`),
 //! as an `impl OrchRegistry` block (#3498). The designs are
-//! `docs/design/orchestration.md`, `docs/design/session-id-learning.md` and
+//! `docs/design/session-id-learning.md` and
 //! `docs/design/groupid-and-path-roots.md`.
 
 use super::*;

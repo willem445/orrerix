@@ -1871,8 +1871,6 @@ fn stranded_detail_names_the_blocker_the_human_must_clear() {
         Some(StrandedBlocker::QueueNearFull),
         Some(StrandedBlocker::QueueAtCapacity),
         Some(StrandedBlocker::QuestionStale),
-        // #569: appended for the same reason — see the note above.
-        Some(StrandedBlocker::PauseSuppressed),
     ]
     .into_iter()
     .map(|b| stranded_detail("w-1", b))

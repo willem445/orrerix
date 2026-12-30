@@ -13,9 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# The Tauri-free orchestration core (#888 slice A2). THE ARROW ONLY POINTS THIS
-# WAY: src-tauri depends on the engine, never the reverse — see
-# docs/design/engine-extraction.md. A workspace path dependency, not a version:
+# The Tauri-free engine crate (#888). THE ARROW ONLY POINTS THIS WAY: src-tauri
+# depends on the engine, never the reverse — see docs/design/architecture.md. A workspace path dependency, not a version:
 # the crate is `publish = false` and both its consumers are in this repo.
 #
 # NO GETRANDOM AUDIT ENTRY IS NEEDED FOR IT HERE, and that is a property to
@@ -310,5 +309,4 @@ windows = { version = "0.57", features = ["Wdk_System_Threading", "Win32_System_
 # Cargo.toml (#888 slice A1). Cargo reads profiles from the root manifest only
 # and merely WARNS about a profile in a member, so leaving it here would have
 # silently dropped lto/codegen-units and the symbolicated-backtrace settings
-# (#53) from every release build. Don't move it back; see the root Cargo.toml
-# and docs/design/engine-extraction.md.
+# (#53) from every release build. Don't move it back; see the root Cargo.toml.

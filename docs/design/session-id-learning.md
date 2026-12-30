@@ -29,7 +29,7 @@ mechanism cost:
 **A — read it off the command line, when it's already there.** A custom line
 carrying `--session-id <id>` or `--resume <id>` *names its own session* — and,
 since #1563 A1, so does `--session <id>` on an **opencode** line, which is the
-only spelling opencode has (see *An id the backend learns* below). Per
+only spelling opencode has (see *A resumed opencode pane's command line* below). Per
 the [CLI reference](https://code.claude.com/docs/en/cli-reference):
 
 > `--session-id` — "Use a specific session ID for the conversation (must be a
@@ -45,8 +45,8 @@ appears, in which case the id on the line is *not* the id the process ends up
 with, and adopting it would record a wrong id (worse than none: a wrong id
 silently resumes into the wrong transcript next boot instead of honestly
 staying dormant). `panerestore.ts` already had an unguarded version of this
-extractor (`sessionIdFromCommand`, used for orchestration capture, whose
-backend-built command lines never carry `--fork-session`); this issue adds a
+extractor (`sessionIdFromCommand`, which reads command lines the app built, so
+they never carry `--fork-session`); this issue adds a
 guarded sibling (`adoptableSessionId`) for the human-owned-command-line case,
 refusing exactly the one input the CLI reference says would lie.
 
@@ -384,61 +384,10 @@ the point of an optimistic restore. Nothing in this issue's fix reopens that:
 - The D2 lookup is resolved asynchronously per dormant card, strictly after
   `openActionPane` has already returned the live pane object to the grid.
 
-## An id the backend learns: the `orch-session-learned` event (#1563)
+## A resumed opencode pane's command line (#1563)
 
-Everything above is the frontend learning an id for itself. There is a fourth
-way an id comes into existence, and it belongs to the backend: **copilot and
-opencode accept no pre-minted session id at all.** Neither has a
-`--session-id` flag, so `build_agent_command` cannot put one on the line, and
-the session does not exist until the CLI has booted and written it to its own
-store. `OrchRegistry::spawn_session_watcher` polls that store for the session
-the pane created and binds it with `associate_session`, which writes it to the
-roster (`agents.json`), mirrors it onto the task board, and audits
-`session-learned`.
-
-**Until #1563 that was the whole list of consumers, and the pane was not on
-it.** `Pane.capture()` reads `Pane.sessionId`, which for such a pane is still
-`null` — nothing had ever told it otherwise — so `tabs.json` recorded
-`sessionId: null` for the orchestrator leaf, and next boot the dormant-group
-card said *"No captured orchestrator session for this group"* about a session
-the roster had been holding all along. Options A and B above cannot reach it:
-A reads the command line, which names no id, and B matches against
-`listSessions()`, which for an opencode group session reads the human's global
-store and never the group's own `opencode.db`.
-
-So the backend emits the fact it already knows, on the same `AppHandle` seam
-`orch-focus` and `orch-spawn-request` use:
-
-| Field | Type | Notes |
-| --- | --- | --- |
-| `group_id` | `string` | The group the binding belongs to. |
-| `agent_id` | `string` | The pane's agent id — how the frontend finds the pane. |
-| `session_id` | `string` | The id the watcher observed the CLI create. |
-
-Emitted **last** in `associate_session`, after `persist_agent_record` and the
-audit line, so that neither refusal above it — a session another pane in the
-group already claims, and a pane that is gone or already bound — reaches it.
-At most one event per pane, ever.
-
-`src/orchestration.ts` listens, sweeps every tab's grid for the pane with that
-agent id, and adopts through **`Pane.adoptSessionId`** — the same #440
-primitive as option B, refusing null→id twice — then persists through the same
-`persistTabs` the reconciler calls. Two independent reasons a repeat event
-changes nothing, and neither is relied on alone.
-
-**Why the fork exclusion does not apply here.** B3 above bars ever attaching a
-learned id to a `--fork-session` line, and this listener deliberately does not
-check. The exclusion exists because A and B *infer* an id — from the line, or
-from a transcript match — and `--fork-session` makes the inferred id wrong.
-This id was **observed**: the backend watched the process create that session
-in the CLI's own store, so it is the id the process actually has, fork or no.
-It is unreachable for claude besides: `capture_session_baseline` answers
-`None` for every CLI but copilot and opencode, and `--fork-session` is
-claude's flag.
-
-**The command-line half, for a *resumed* opencode pane.** opencode names a
-session with `--session <id>` (#722) — it has no `--resume` and no
-`--session-id` — so a pane the backend relaunched with
+opencode names a session with `--session <id>` (#722) — it has no `--resume` and no
+`--session-id` — so a pane the app relaunched with
 `opencode --session <id>` carried its id in plain sight and
 `sessionIdFromCommand` still returned `null`, because that extractor knew only
 claude's and copilot's two spellings. It now asks which program the line names

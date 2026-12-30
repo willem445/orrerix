@@ -11,7 +11,7 @@ derivation — how far each harness can be trusted when the answer is
 `turn-done`.
 
 Slice A shipped the foundation: `src/paneactivity.ts`, `src/agentrows.ts`,
-`Pane.key` / `Pane.facts()` / `Pane.noteRosterIdle()`, and the tests. There was
+`Pane.key` / `Pane.facts()`, and the tests. There was
 no UI in it. Slice B — the tab host, the view that renders these rows, the
 spinner and the badge — is the last section of this note.
 
@@ -50,7 +50,6 @@ a signal the pane already receives.
 | `noteOutput(bytes, nowMs)` | `PaneLifecycle.acceptOutput`, per chunk | this pane produced output |
 | `noteHumanInput(nowMs)` | `Pane.markFirstInput` and `Pane.markHumanInput` | the human typed or pasted |
 | `noteAttention(reason)` | `Pane.setAttention` | the backend's current attention reason |
-| `noteRosterIdle(idle)` | the tab-strip poll, via `Pane.noteRosterIdle` (slice B) | the roster's own idleness reading |
 
 The design decision is the `atPrompt` latch. The backend's `waiting` attention
 reason already means "parked at a prompt": `attention_tick` /
@@ -76,14 +75,13 @@ Both clears are bounded and signal-independent, which is what
 neither depends on the attention scan noticing anything, so the latch can never
 be held on by the scan going quiet.
 
-`ACTIVITY_FLOOR_BYTES` is **2048**, duplicated from the backend's
-`DEFAULT_IDLE_ACTIVITY_FLOOR_BYTES`, where the number was measured (a full idle
+`ACTIVITY_FLOOR_BYTES` is **2048**, a measured number (a full idle
 Claude Code input-box repaint is ~164 bytes —
 `src-tauri/tests/fixtures/attention/idle-input-box.txt`). `ACTIVITY_WINDOW_MS`
 is **4000**, the backend's own `ATTENTION_QUIET_MS` — so the gap the latch is
-cleared over is the gap it was set over. Both are duplicated rather than
-plumbed for the reason `DOCK_TERM_RESERVE_PX` is, and both are pinned against
-the Rust literals by `test/paneactivity.test.ts`, which reads the sources off
+cleared over is the gap it was set over. The window is duplicated rather than
+plumbed for the reason `DOCK_TERM_RESERVE_PX` is, and is pinned against
+the Rust literal by `test/paneactivity.test.ts`, which reads the source off
 disk so the copies cannot drift silently.
 
 **`ACTIVITY_WINDOW_MS` is a gap bound, not a fixed window**, and the difference
@@ -92,10 +90,7 @@ topping up one count for as long as they keep coming, so a pane repainting
 steadily at, say, 3.9 s intervals *does* cross the floor after enough repaints
 and clears the latch. That is the intended reading — a terminal painting without
 pause for a minute is not a parked one — and it fails toward `working`, never
-toward a turn-done claim that is not true. It is also **not** the backend's own
-floor rule, which is a different instrument for a different job:
-`idle_output_is_activity` compares total growth between two scan ticks. The two
-are named together here so a reader does not take them for one mechanism.
+toward a turn-done claim that is not true.
 
 **The clock can go backwards, and the burst rule handles it explicitly.** `Pane`
 feeds the reducer `Date.now()` — wall-clock, so an NTP correction or a laptop
@@ -108,17 +103,6 @@ jump and eventually clear a latch that should have held. So a non-monotonic
 reading is treated as a burst **boundary** instead, which fails toward holding
 the latch: the pane keeps reading `turn-done`, the state the human is being
 asked about, rather than silently declaring work that never happened.
-
-**Residual on the floor, because the Rust side is not a bare const.** The
-backend's floor is a live-tunable guardrail knob
-(`Guardrails.idle_activity_floor_bytes` / `set_idle_activity_floor`), so a group
-that raises its own floor runs a value this copy does not read, and the pin
-above keeps the two *defaults* in step rather than the two live values. Nothing
-plumbs it: that would be a wire read per pane per second for a number nobody has
-yet moved. The divergence is bounded and fails in the safe direction — a
-frontend floor below the backend's clears the latch earlier, so the pane reads
-`working`, which is the ladder's honest "no evidence of a prompt", never a
-turn-done claim that is not true.
 
 Two consequences worth stating outright:
 
@@ -143,13 +127,12 @@ wins, and each rung is a strictly more urgent claim than the one below it.
 | --- | --- | --- |
 | 1 | `dead` | not alive, not dormant, not welcome |
 | 2 | `dormant` | a restore placeholder |
-| 3 | `held` | `held !== null` — loomux is withholding a delivery (#246) |
-| 4 | `attention` | the reason is urgent per `attention.ts` (`held-dialog`, `blocked`, `provider-limit`, `dialog`, `stranded`) |
-| 5 | `question` | the reason is in `attention.ts`'s `DECISION_REASONS` (`question`, `gate`) |
-| 6 | `reported` | the reason is in `attention.ts`'s `REPORT_REASONS` (`report`) — waiting on the ORCHESTRATOR, not on a human decision (#2367) |
-| 7 | `turn-done` | the reason is `waiting` **or** the latch is set |
-| 8 | `idle` | output under the floor, AND — orch pane: the roster says idle; other panes: never prompted, ever |
-| 9 | `working` | everything else |
+| 3 | `attention` | the reason is urgent per `attention.ts` (`blocked`, `provider-limit`, `dialog`, `stranded`) |
+| 4 | `question` | the reason is in `attention.ts`'s `DECISION_REASONS` (`question`, `gate`) |
+| 5 | `reported` | the reason is in `attention.ts`'s `REPORT_REASONS` (`report`) — the agent called in, and no human decision is owed (#2367) |
+| 6 | `turn-done` | the reason is `waiting` **or** the latch is set |
+| 7 | `idle` | output under the floor, AND never prompted, ever |
+| 8 | `working` | everything else |
 
 It takes **no clock**. Everything time-dependent — whether the output window has
 lapsed, how many bytes are in it — is already resolved by
@@ -165,7 +148,7 @@ has since exited is not news.
 
 The trap under that rung is that **"no PTY" is four different things**, and only
 one of them is a failure: a welcome form and a dormant placeholder have not
-started one yet, a **content pane** (files, editor, git, workflow) needs none at
+started one yet, a **content pane** (files, editor, git, to-do) needs none at
 all and is live the moment it exists, and a dead pane had one and lost it.
 `facts().alive` is therefore `tabPaneInfo().live` — the repo's single existing
 answer to "is this pane live", which already draws that distinction — and not a
@@ -174,27 +157,13 @@ pane and calls every content pane dead. `facts()` reads `kind` and `alive` from
 one `tabPaneInfo()` call for that reason: two rules asking one question is how
 the two drift apart.
 
-**`idle` is one shared condition plus one that differs by pane kind.** The
-shared half is the floor: **a pane painting above `ACTIVITY_FLOOR_BYTES` is not
-idle, whatever else is true of it.** It is hoisted out of both branches rather
-than written into one, because a guard that reads a signal on one arm and not
-its sibling is a bypass exactly the width of that asymmetry — the first draft of
-this rung read the floor on the orchestration arm alone, and an unattended
-non-orchestration agent pane (`main.ts`'s resume-agent, fresh-agent and
-plain-session-restore all open one with a command and no `orchGroup`) therefore
-read `idle` for its entire working run. That was #2195 review finding B1.
-
-The half that differs does so because the available evidence differs. An
-orchestration pane has the roster's `idle_since_ms`, which means "the reaper
-would call this idle / it holds no assignment" — explicitly *not* "parked at a
-prompt" (#2089), which is why it feeds this rung and never `turn-done`. A pane
-the roster does not cover has one fact left once the floor has been applied:
-nobody has ever prompted it. That is a **pane-lifetime** fact, not a per-process
-one — `PaneActivity` is constructed once per `Pane` and `respawnFresh` resets
-`firstInputMs` while deliberately leaving `lastHumanInputMs` alone — so the rule
-is "never prompted, ever", not "never prompted this process". Applying that
-basic rule to an orchestration pane would report every unattended worker as
-idle, which is the normal case.
+**`idle` is two conditions.** The first is the floor: **a pane painting above
+`ACTIVITY_FLOOR_BYTES` is not idle, whatever else is true of it.** Once the floor
+has been applied, one fact is left: nobody has ever prompted the pane. That is a
+**pane-lifetime** fact, not a per-process one — `PaneActivity` is constructed
+once per `Pane` and `respawnFresh` resets `firstInputMs` while deliberately
+leaving `lastHumanInputMs` alone — so the rule is "never prompted, ever", not
+"never prompted this process".
 
 **`working` is the default, and its honest reading is "no evidence of a
 prompt"** — not "measured to be busy". Anything the ladder cannot place lands
@@ -212,26 +181,24 @@ column below is what is known beyond that.
 | copilot | trusted after the first turn | boot OSC/DA replies are excluded backend-side (`classify_human_input`, #496) and by the latch's input rule; its permission TUI is covered by the `question` rung |
 | opencode | trusted, with one unmeasured edge | same generic scan. Whether its footer repaints exceed the 2048 floor is **unmeasured** — the floor is the guard, and if they do exceed it the pane reads `working` rather than something false |
 | gemini / codex / custom | generic only | no per-CLI marker; `working` is the default reading |
-| (any) | never | the roster's `idle_since_ms` feeds `idle` only — it is not an at-prompt signal (#2089) |
 
-**Upgrade path, recorded and not built.** An exact `Stop`-hook signal exists for
-orchestration panes, because loomux writes their hook settings; a basic pane's
-command line may not be rewritten (`session-id-learning.md` option C). A backend
-`at_prompt` field would be exact too, but it widens `AttentionItem` or adds a
+**Upgrade path, recorded and not built.** An exact `Stop`-hook signal would be exact,
+but a pane's command line may not be rewritten (`session-id-learning.md`
+option C). A backend `at_prompt` field would be exact too, but it widens `AttentionItem` or adds a
 push — a wire change for a fact the frontend can latch from signals it already
 has. Either is the answer if the latch proves noisy in practice.
 
 ## What the rows carry
 
 `toAgentRow(facts, notes)` projects one pane into the row both views render:
-`key`, `name`, `harness`, `group`, `agentId`, `role`, `state`, `notes`. `notes`
+`key`, `name`, `harness`, `state`, `notes`, and the tab, mark, watch and cache
+readings. `notes`
 is the count slot #2116 fills, and `null` there means "not loaded", which is a
 different claim from `0`. `sortRows` orders by state urgency then by name, so
 the order inside one state is stable as states change around it;
 `matchesFilter` backs the filter chips; `needsYouCount` counts the two states a
-person must act on (`attention`, `question`) and is the badge number — `held` is
-loomux's own doing and clears itself, a `reported` pane waits on its
-orchestrator rather than on the human (#2367), and a finished turn is not
+person must act on (`attention`, `question`) and is the badge number — a
+`reported` pane owes the human no decision (#2367), and a finished turn is not
 something anyone is blocked on.
 
 `tab` (#2371) is the tab the reading was taken from, and it is the one field on
@@ -251,27 +218,23 @@ nothing had asked the prior one.
 So membership is its own function, `isAgentPane(facts)`, and `agentRows(facts)`
 is the rule and the projection in one call.
 
-### Three arms, and the second and third differ in *who is claiming*
+### Two arms, and they differ in *who is claiming*
 
 ```ts
 export function isAgentPane(facts: PaneFacts): boolean {
-  if (facts.orch !== null) return true;
   if (declaresAnAgent(facts.harness)) return true;
   return namesLaunchableCli(markProgram(facts.mark));
 }
 ```
 
-1. **`orch`** — an orchestration pane is an agent whatever it was launched
-   with, and a manager pane (which arrives through the repo's workflow file)
-   can carry no harness at all.
-2. **`harness`, on a remote pane, is a far-end CLI a HUMAN DECLARED**, and it
+1. **`harness`, on a remote pane, is a far-end CLI a HUMAN DECLARED**, and it
    is held to the *badge's* answer — see *Who is claiming* below.
-3. **the launch line is loomux's own INFERENCE**, and it is held to the
+2. **the launch line is loomux's own INFERENCE**, and it is held to the
    launcher's own catalog.
 
-### Arm 3 is the one the issue did not ask for, and it is load-bearing
+### The launch-line arm is the one the issue did not ask for, and it is load-bearing
 
-#2514 proposed `harness !== null || orch !== null` and nothing else. That
+#2514 proposed `harness !== null` and nothing else. That
 predicate is wrong in a way that is strictly worse than the bug it fixes.
 
 `harness` is `sessionCliFromCommand` — a **closed four-name** membership test
@@ -286,7 +249,7 @@ round 2's W1 one layer down, and `PaneFacts.harness` says so in its own doc:
 its `null` is narrower than "no agent", and it must not be used to decide what
 a pane IS.
 
-The third arm therefore reads `mark` — the pane header's own `AgentMarkInput`,
+The launch-line arm therefore reads `mark` — the pane header's own `AgentMarkInput`,
 carried on the facts since #2371 so the two surfaces cannot disagree — through
 `markProgram`, which is `agentMark`'s resolution order with the rendering taken
 off (extracted here rather than re-derived: knownCli beats the launch line, and
@@ -345,7 +308,7 @@ future divergence reddens rather than going quiet.
 
 ### The catalog, not the resolver
 
-Arm 3 tests catalog membership, **not** "does this resolve to a program at
+The launch-line arm tests catalog membership, **not** "does this resolve to a program at
 all". `agentMarkFor` is total on purpose — a hand-typed `make` pane gets a
 lettered badge — because a badge is a fallback and being in this list is a
 claim. So a custom-command pane naming a program loomux does not recognise is
@@ -651,8 +614,8 @@ someone keeps it that way:
    the mark only when its cached reading changed, and that guard was still keyed
    on `harness` after the source of truth moved. `Pane.key` is `readonly` and
    survives `respawnFresh` — which rewrites `spawnCommand`/`spawnArgv` in place
-   and repaints the *header* — so promoting a `codex` pane to a `gemini`
-   orchestrator (#407's door) left `harness` null→null, the header showing the
+   and repaints the *header* — so respawning a `codex` pane as a `gemini`
+   one left `harness` null→null, the header showing the
    new badge and the row showing the old one indefinitely. The divergence
    reappearing in a cache rather than in a derivation.
 
@@ -675,7 +638,7 @@ survives all of its rows being replaced.
 
 Slice B ships the UI: `src/leftpanel.ts` + `src/leftpanelmodel.ts` (the tab
 host), `src/agentsview.ts` + `src/agentsviewmodel.ts` (the rows),
-`src/spinner.ts` (the working glyph), `src/rosteridle.ts` (the strip reading),
+`src/spinner.ts` (the working glyph),
 and a `TabBar.onStrip` hook. Nothing in the state model above changed; this is
 what reads it.
 
@@ -714,7 +677,7 @@ each have needed a copy.
 | `tabs.onChange` | a pane opened, closed, moved or was renamed anywhere in the window |
 | `PaneEvents.onRecordChanged` | a rename, which does **not** reach `tabs.onChange` (#214) |
 | `applyAttention` (inside its gate) | four of the eight rungs are decided by the reason that pass just wrote |
-| `TabBar.onStrip` | the roster reading landed |
+| `TabBar.onStrip` | the strip reading landed (the cache-age cell) |
 | the 1 s ticker | the two inputs that move with no event behind them |
 
 The dock's own `tabs.onChange` subscription is deliberately *filtered* to real
@@ -725,10 +688,9 @@ pane closing and an attention flip are all things this view should redraw for,
 and a redraw here is a walk over open panes and a keyed diff, with no live read
 of anything.
 
-The ticker exists because two inputs change with no event: the output burst
+The ticker exists because one input changes with no event: the output burst
 `PaneActivity` accumulates (a pane that *stops* painting has to be noticed to
-stop reading as `working`), and the roster's reading, which lands on the strip
-poll's 4 s cadence. It is armed by `LeftPanel`'s `onShow` for this tab and
+stop reading as `working`). It is armed by `LeftPanel`'s `onShow` for this tab and
 cleared by its `onHide` — so it is off whenever the panel is closed *or* the
 Sessions tab is the selected one — and it is gated on window visibility within
 that scope through `pollgate.ts`, because component scope and visibility are
@@ -741,39 +703,27 @@ count and returns before rendering when the tab is closed, so an attention flip
 moves the number on a closed panel without paying for a render — which is what
 makes the count useful unopened.
 
-### The roster reading rides the strip poll that already exists
+### The strip reading rides the poll that already exists
 
-The `idle` rung needs `idle_since_ms`, which arrives on
-`StripViewPayload.groups[g].summary.agents[]` — the payload of the tab strip's
-own 4 s poll, and the app's single `orch_strip_view` read
-(`docs/design/polled-views.md`: one read per strip). So `TabBar` gained an
-`onStrip(cb)` subscription rather than this feature gaining a poll: the number
-is on the wire either way, and a second poll would double the app's standing IPC
-for it.
+The cache-age cell ([cache-age.md](cache-age.md)) needs the usage rows that
+arrive on `StripViewPayload` — the payload of the tab strip's own 4 s poll, and
+the app's single `orch_strip_view` read (`docs/design/polled-views.md`: one read
+per strip). So `TabBar` gained an `onStrip(cb)` subscription rather than this
+feature gaining a poll: the number is on the wire either way, and a second poll
+would double the app's standing IPC for it.
 
 Two details of that hook are decisions, not incidentals.
 
 - **It fires only on a read that RESOLVED.** The strip's failure path returns
   early, so a tick the backend refused leaves every pane's previous reading in
   place — the same stale-but-true rule the badges themselves follow, rather than
-  handing out a fabricated empty roster.
+  handing out a fabricated empty reading.
 - **It fires LAST**, after `recordSweepSuccess` and the render, so a subscriber
   that throws cannot cost the sweep its witness or leave the badges unpainted.
 
-`rosterIdleFor` (`src/rosteridle.ts`) is the lookup, and it is a module rather
-than four inline branches because three separate absences all have to answer
-`null` rather than `false`: the group may not be in the payload, its summary may
-be a refusal, and the agent may not be in the roster. `null` means *the roster
-does not cover this pane*, which the ladder reads as no evidence; `false` would
-be a positive claim that the agent holds work, derived from a lookup that found
-nothing. Both land on `working` today, so honouring the distinction costs
-nothing and is the difference between an honest reading and a lucky one. The
-reading is also `idle_since_ms !== null`, never a truthiness test: it is a
-unix-ms timestamp and `0` is a legal one.
-
-Every pane is told, including panes with no orchestration identity —
-`rosterIdleFor` answers `null` for those. Telling only *some* panes would leave
-one that lost its group binding wearing its last reading forever.
+Every pane is told, including panes with no channel identity — the lookup
+answers a gap for those. Telling only *some* panes would leave one that lost its
+identity wearing its last reading forever.
 
 ### The spinner is a sprite
 
@@ -810,7 +760,7 @@ beside the glyph rather than being replaced by it.
 
 A row's left edge and its state cell are **state** positions, so they take
 `--state-*` tokens — that is what channel 1 is for (`styles.css`'s own note).
-`held` and `idle` are achromatic there by design: a stopped agent carries no
+`idle` is achromatic there by design: a stopped agent carries no
 dye, and is separated by its word and its edge rather than by a hue. The
 selected filter chip and the selected tab are **interaction** positions, so they
 take `--accent`: "the one you picked" is not an agent state. The needs-you badge
@@ -823,66 +773,11 @@ there as an on-state, the same class as the task board's own filter chip.
 
 ### Residuals, stated
 
-- **A hold masks a needs-you count until the next attention change.** `held`
-  outranks `attention` and `question` on the ladder, so a pane that is both held
-  and blocked reads `held` and is not counted. When the hold clears, the count
-  should rise — and the delivery-held events do not drive a refresh, so with the
-  panel closed the badge can lag until the next attention *change* (the 3 s scan
-  re-emits an unchanged set, which `AttentionGate` correctly drops). Opening the
-  panel repaints immediately, and the ticker covers it while open. Not wired,
-  because widening `OrchWiring` for a badge that is already correct within one
-  attention change is a wire change for a lag nobody has measured.
 - **The list is this window's open panes.** An agent with no pane open, or a
   pane in another orrerix window, is not here; the session browser is.
-- **An agent-initiated reveal of a hidden pane is deliberately partial.**
-  `focus_agent` on a pane that is docked or behind a fullscreen sibling makes
-  it the active pane and focuses it, but leaves it hidden — constraint 1 will
-  not let an agent resize a PTY to uncover it. The human's own Agents row
-  reveals it fully, and the pane's attention badge is what points them at it.
-  Swapping the fullscreen to the target instead was considered and rejected on
-  the same ground as the human case: it is a layout change nobody asked for,
-  and here nobody human asked for anything at all.
 - **No keyboard chord.** Out of scope for this slice — a new chord needs the
   `agent-cli-reference` sweep `docs/design/side-dock.md` describes, and the two
   buttons plus the tablist cover the gesture.
-
-## Nesting a lead's helpers (#2519)
-
-A pane launched with the *orrerix subagents* toggle is a **lead**: it owns a
-lightweight orchestration group and opens `worker` panes into it. Those helpers
-are rendered **indented under it**, with a `↳`.
-
-**The relationship is (same group, same tab), and both halves are load-bearing.**
-Group alone would cross tabs — the list is already scoped to one tab block, so an
-indent matched across tabs would point at a parent that is not on screen. Tab
-alone would hand a worker of an ordinary *orchestration* group to an unrelated
-lead that happens to share its tab. `parentKey` (`agentrows.ts`) reads exactly
-the fields `PaneFacts` already projects, so no caller-side filtering of leads is
-needed and none should be added.
-
-**The index is built once per render, over the WHOLE reading.** `parentKey`'s
-per-row form is a linear scan; `agentRows` calls `leadIndex` once and then
-`parentKeyIn` per row, which is the same rule in two shapes rather than two
-rules — every fixture in the corpus is asserted through both, so they cannot
-drift. The index is built from the facts the caller handed in, *before*
-`isAgentPane` filters which panes get a row: membership is a question about rows,
-not about which panes may be a parent. Today the two agree (an orchestration
-identity is `isAgentPane`'s widest arm, so a lead is always a row) and the code
-does not lean on it — that agreement is pinned as its own test, so narrowing the
-membership rule reddens something instead of silently orphaning every helper.
-
-Two leads sharing a group *and* a tab is forbidden by the backend's
-one-root-per-group invariant and cannot arise; `leadIndex` still answers for it,
-keeping the FIRST, because a projection must be total and "total" here means
-answering what the scan it replaced would have.
-
-**The indent is only an indent.** It does not change the order — helpers sort
-with everything else, most-wants-you first — and it does not group or collapse
-them, so a helper that needs attention still rises to the top of its tab's block.
-It is one CSS class toggled on the row, written after the state block rather than
-inside it: that block rewrites `className` wholesale and only runs when the state
-changed, so a child-ness that arrived on a tick where the state did not would be
-painted and then wiped.
 
 ## Reveal, not focus (#2365)
 
@@ -904,9 +799,8 @@ outright (`if (!this.leaves.has(pane)) return`), which means a pane the blind
 into view.
 
 Every surface that says "go to this pane" was one of these three-step copies:
-the Agents row (`deps.focus`), `orch-focus` → `OrchWiring.focusPty`, and the
-Sessions tab's live-group copy, which said "focus its orchestrator pane instead
-of resuming it" and offered nothing to click at all. They are now one function,
+the Agents row (`deps.focus`) and the Sessions tab's focus affordance. They are
+now one function,
 `revealPane` in `main.ts`, over one rule, `revealPlan` in `panefocus.ts`.
 
 ### Where each half lives, and why
@@ -941,46 +835,27 @@ constraint 1 a redundant relayout is a redundant PTY fit.
 
 ### Constraint 1: who asked decides whether a PTY may be resized
 
-**This section said something false in round 0 and round 1, and the correction
-is the interesting part.** It read: *"`exitMaximize` and `restore` are the same
-discrete-human-click class … No new fit is added, no passive or continuous
-trigger reaches one."* The first half is true of the two surfaces that clause
-was written about — the Agents row and the Sessions Focus button. It was false
-of the third surface this same section lists three paragraphs above:
-`orch-focus` → `OrchWiring.focusPty`.
-
-`orch-focus` has no human on its path at all. It is emitted from exactly one
-place, `Registry::focus_agent`, reached from exactly one place, the
-`focus_agent` MCP tool — advertised to every orchestrator in its own template
-and gated only by `require_orchestrator`. So rewiring `focusPty` to a reveal
-handed an unprompted agent tool call the ability to drop the human out of a
-fullscreen they chose, or pull a pane they had docked back into the split tree.
-Both genuinely resize a PTY — `toggleMaximize`'s own doc says the maximized
-pane *"alone issues one debounced fit"*, `restore`'s says re-attaching
-*"triggers a single genuine fit"*, and a restore re-seats the pane beside the
-active one so its new siblings fit too. That is precisely the trigger class
-constraint 1 bars.
-
-**The repo had already adjudicated this exact case, seventy lines away.**
-`shouldPreserveMaximize` (#155, `src/panefocus.ts`) exists because an
-orchestrator-driven *spawn* used to collapse the human's fullscreen: *"the
-human is watching one pane full-screen and an agent spawning in the background
-must not yank them back to the grid."* `Grid.placeLeaf` honours it. The reveal
-path re-opened the same question and had no equivalent answer.
+`exitMaximize` and `restore` genuinely resize a PTY — `toggleMaximize`'s own doc
+says the maximized pane *"alone issues one debounced fit"*, `restore`'s says
+re-attaching *"triggers a single genuine fit"*, and a restore re-seats the pane
+beside the active one so its new siblings fit too. That is the trigger class
+constraint 1 bars unless a human's discrete click is behind it. The repo had
+already adjudicated the same question for spawns: `shouldPreserveMaximize`
+(#155, `src/panefocus.ts`) exists because a background spawn must not yank the
+human out of a fullscreen they chose.
 
 So `revealPlan` takes a `humanInitiated` bit, and the two structural steps —
 `restore-from-dock` and `exit-maximize`, the only two that resize anything —
 are gated on it:
 
-- **A human gesture** (Agents row click, Sessions **Focus** button, the
-  Mine-row click's reveal) may exit a fullscreen and un-dock a pane. This is
-  the discrete-human-click class constraint 1 sanctions, through the existing
-  `resizeburst` coalescing, so no *new* fit is added there.
-- **An agent-initiated reveal** (`orch-focus`) gets `switch-tab` /
-  `set-active` / `focus` and nothing structural. The agent can still say which
-  pane it wants attention on — the tab comes forward, the pane becomes the one
-  receiving keystrokes — and it cannot resize a thing. `switch-tab` is not
-  gated because it moves no PTY.
+- **A human gesture** (Agents row click, Sessions **Focus** button) may exit a
+  fullscreen and un-dock a pane. This is the discrete-human-click class
+  constraint 1 sanctions, through the existing `resizeburst` coalescing, so no
+  *new* fit is added there.
+- **A reveal nobody asked for** gets `switch-tab` / `set-active` / `focus` and
+  nothing structural. It can still say which pane wants attention — the tab
+  comes forward, the pane becomes the one receiving keystrokes — and it cannot
+  resize a thing. `switch-tab` is not gated because it moves no PTY.
 - **The plain case** — a visible pane in the tab already showing — touches no
   layout at all whoever asked: its plan is exactly `["set-active", "focus"]`,
   which is what the app did before.
@@ -990,14 +865,13 @@ The bit is a **required** parameter on `revealPlan`, `Grid.reveal` and
 compile instead of silently inheriting the permissive answer.
 
 Pinned by three tests, and the negative control is the load-bearing half: for
-each of the twelve states, the agent plan must contain neither structural step
-**and** the identical state asked for by a human must still contain the one it
-is owed. Asserting only the agent half would pass equally well against a
+each of the twelve states, the non-human plan must contain neither structural
+step **and** the identical state asked for by a human must still contain the one
+it is owed. Asserting only the first half would pass equally well against a
 `revealPlan` that had stopped emitting structural steps for anybody, which is
 the regression the pair exists to tell apart; a population control asserts that
 8 of the 12 human crossings really are owed one, so the control cannot go
-vacuous. Deleting the gate reddens exactly the three agent tests; inverting it
-reddens those three plus the two human ones.
+vacuous.
 
 ### The maximize trigger is INFERRED, not observed
 
@@ -1015,29 +889,6 @@ path handle *both* hiding states, so whichever one was in play, the pane comes
 back. Deciding the next occurrence by log rather than by reading would need a
 `ui_breadcrumb` command recording maximize/minimize/close-without-kill; that is
 a new public command and was deliberately left out of this slice.
-
-### Deviation from the plan: `liveSessionAction` is role-gated
-
-The plan for this slice specified `liveSessionAction({ groupLive, paneInWindow })`
-and wired it into the Sessions **Mine**-row click for every orchestration-routed
-row. Implemented literally, that regresses a live worker rejoin: the backend
-refusal it stands in for is role-gated —
-`if record.role == "orchestrator" { if record.group_live { return Err(…) } }`
-in `src-tauri/src/orchestration/commands/panes.rs` — so a worker or reviewer row in a live
-group is **rejoined**, not refused. With a 2-input rule, clicking a live
-worker's row would have revealed the group's *orchestrator* pane instead of
-rejoining that worker.
-
-So the rule takes a third input, `isOrchestratorRow`, and
-`groupLive && !isOrchestratorRow → "resume"`. The crossings go 4 → 8 and the
-live-worker case is pinned as a negative control over both pane placements. The
-rule stays in the pure module rather than becoming a condition at the `main.ts`
-call site, which is this slice's own boundary argument: a rule the backend
-enforces should not live in untested DOM glue.
-
-`explain` (a live group whose orchestrator pane is in no window here) exists so
-the app never calls into a refusal it can already predict — the round-trip could
-only come back with advice the human has no way to act on.
 
 ### Review round 1: two corrections, and one precondition that stays a comment
 

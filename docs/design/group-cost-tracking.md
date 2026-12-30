@@ -1,11 +1,11 @@
-# Design: group cost tracking
+# Design: usage and cost tracking
 
 Status: implemented (issue #42).
 
 ## Problem
 
-The group lifecycle page (GroupView) showed inaccurate cost numbers, and
-`group_usage` returned `$0.00` while workers were actively burning tokens. Three
+The cost numbers were inaccurate, and `group_usage` returned `$0.00` while
+agents were actively burning tokens. Three
 root causes, all stemming from the original best-effort statusline scrape
 (issue #8 / PR #21):
 
@@ -32,32 +32,13 @@ root causes, all stemming from the original best-effort statusline scrape
 4. **Live vs lifetime split.** The panel shows current burn (live agents) and
    total spend (everything ever in the group, including killed agents).
 
-## Which CLI's reader runs — the agent's BLOCK decides (#2167)
+## Which CLI's reader runs
 
-Every section below is an arm of `compute_usage_snapshot`, and which arm runs is
-decided by ONE string: the agent's CLI. That string is a property of the
-**block** the agent was spawned from (#222 — the block *is* the agent's
-identity, and it carries its own `cli`), never of the agent's capability class.
-
-`Guardrails::cli_for(role)` answers a different question — "what CLI does this
-class's DEFAULT block run", the first block of that kind in roster order — and
-the two agree only while every class declares exactly one block. A roster
-declaring two workers, a cheap one first and `worker-adv` on Claude second,
-makes them disagree for every pane in the second block.
-`cli_for_block(block_id, role)` is the resolver every caller holding an agent
-must use; it falls back to the class default for a block id the roster no longer
-declares (a renamed block, or an `AgentRecord` persisted before #222 with an
-empty `block`).
-
-Getting this wrong is silent and total: the Claude arm never runs, the OpenCode
-arm looks for a Claude session id in a store that has none, and the row falls
-through to the statusline with four zero counters — while the transcript sits on
-disk under the session id the SPAWN path had resolved per-block correctly the
-whole time. That is #2167, and it cost every Claude delegate's tokens from
-2026-08-30 until it was fixed. The pin is
-`a_claude_pane_reads_its_transcript_when_the_class_default_block_runs_another_cli`
-(`src-tauri/tests/orchestration/`), whose fixture is a roster whose ORDERING
-makes the two questions differ.
+Every section below is an arm of `compute_usage_snapshot`, and which arm runs
+is decided by ONE string: the agent's CLI. Getting it wrong is silent and total:
+the Claude arm never runs, the OpenCode arm looks for a Claude session id in a
+store that has none, and the row falls through to the statusline with four zero
+counters while the transcript sits on disk.
 
 ## Source of truth per CLI (and its limits)
 
@@ -77,7 +58,7 @@ always our own estimate (see the price table). Tokens are exact regardless of
 plan. Locating the file is a scan of the project folders for `<session>.jsonl`
 (the cwd→folder encoding is not re-derived). The projects root is
 `~/.claude/projects` by default; the registry exposes a per-instance override
-(`set_claude_projects_dir`) so tests point at a fixture tree without touching
+so tests point at a fixture tree without touching
 global state (safe under parallel execution).
 
 ### pi — transcript token records, priced by pi (#2126)
@@ -169,7 +150,7 @@ no public pre-mint flag), so this arm is idle until the store watcher binds one.
 Copilot keeps only `session-state/<id>/workspace.yaml`, which records no token
 counts we can read. Copilot sessions therefore have no transcript usage source
 and fall through to the statusline parse. If a future Copilot build writes a
-usage record, add a `copilot_session_usage` reader in `usage.rs`; it slots in
+usage record, add a Copilot session reader in `usage.rs`; it slots in
 ahead of the fallback with no other change.
 
 ### Statusline parse — last resort
@@ -237,10 +218,7 @@ section is what the rows mean.
   account prints a real figure, which still wins — on any tick where the
   transcript read misses. And it matters MORE after this fix, not less: the
   transcript row it can destroy now carries the tokens the collector was
-  previously failing to capture at all. Pinned as a counterfactual by
-  `the_disclosed_residual_holds_a_priced_statusline_row_still_replaces_tokens`,
-  so the disclosure cannot go stale in either direction with nothing red to say
-  so.
+  previously failing to capture at all.
 - **Each row also carries its `activity`** (#3407): when its counters last moved
   and what its last wake cost, folded by `cacheage::fold_activity` inside the same
   merge, off the reading the tick already made. It is what the pane's cache-age
@@ -272,30 +250,18 @@ under one label. Each agent row carries its token breakdown, `source`
 `model`,
 `cost_usd`, and an `estimated` flag.
 
-Each row also carries `block` and `cli` (#2011 slice B, `#[serde(default)]` and
-additive — empty on a row an older build wrote). `role` above is the capability
-CLASS, so it cannot tell `worker-std` from `worker-adv`; `cli` is resolved by
-`cli_for_block` and is never derived from `source`, which has `statusline`/`none`
-values off which no CLI can be read at all.
+Each row also carries `cli` (#2011, `#[serde(default)]` and additive — empty on a
+row an older build wrote). It is never derived from `source`, which has
+`statusline`/`none` values off which no CLI can be read at all.
 
-**This store still has no history**, and that is what
-[token-charts.md](token-charts.md) exists for: the same tick that refreshes these
-snapshots samples them into `<group>/usage-series.jsonl`, an append-only,
-never-rotated, never-rebuilt series of cumulative rows the token time-plot reads
-through `orch_usage_series`. Both the file and that command are contracts, and
-that note carries them — along with the bucket and mark rules, the cursor-reset
-clamp, and why history starts when the build that writes it first ran.
-
-`transcript-backfill` is a FOURTH `source` value, and loomux never writes it:
-it exists only in `scripts/orch-scorecard.cjs`'s in-memory copy of a row it
-reconstructed from the transcript on disk (below).
+**This store has no history.** It holds the cumulative figures as of the last write.
 
 ## Reading the transcript incrementally — the cursor contract (#1239)
 
 The usage poll is the app's hottest path. `orch_group_usage` was asked for by
-the group view, the tab bar and `orch_autonomy` inside the same tick, with
-`USAGE_POLL_MAX_AGE` (1 s) as the floor on how often the three of them shared
-one computation. Since #1608 the snapshot publisher is the caller — one pass per
+the group view and the tab bar inside the same tick, with
+`USAGE_POLL_MAX_AGE` (1 s) as the floor on how often they shared one
+computation. Since #1608 the snapshot publisher is the caller — one pass per
 second, the same window — and the two UI surfaces read the result out of a
 published snapshot instead (`docs/design/polled-views.md`). That computation reads *every live agent's* transcript.
 
@@ -508,70 +474,12 @@ whichever project folder matches first — directory order, already arbitrary
 when it ran every tick — so pinning it makes that choice stable rather than
 stable-by-luck.
 
-## UI (GroupView)
-
-The panel leads with tokens (`… tok`) and shows the dollar estimate with a `~`
-and an `est`/`reported` marker, so a `$0.00` Max-plan figure is never mistaken
-for "no usage". A lifetime line (survives kills) sits above a dimmer live line
-(current burn). Per-agent rows show tokens plus the labelled cost, with a
-tooltip giving the source, model, and full token breakdown.
-
-## Reading a store that was written wrong — the scorecard's backfill (#2167)
-
-A row already on disk stays wrong after the collector is fixed: `usage.json` is
-cumulative-to-now with no history, so there is nothing to recompute it from
-inside the app. `scripts/orch-scorecard.cjs` therefore repairs it at READ time.
-A row whose four token counters are all zero, and whose session has a transcript
-at `<claude-projects>/*/<session>.jsonl`, is summed from that transcript before
-the usage index is built, so every counter downstream sees one kind of row.
-
-The rule is narrow on purpose, so a correct row can never be rewritten: the four
-counters decide (never the `source` label — the same rule the merge above now
-follows), the file must exist, and the sum must exceed zero. The presence of
-that file is also what identifies the row as a Claude one at all; an OpenCode
-row has none. The fold is `dedupeTranscriptTurns` — the same message-id dedup
-the orchestrator's own transcript goes through, so a backfilled delegate row and
-the orchestrator row it is compared against cannot be computed two different
-ways.
-
-`coverage.usage_rows_backfilled_from_transcript` reports how many rows were
-considered, how many were backfilled and from which files, and which zero rows
-were left alone — in THREE buckets, because the reasons are different facts and
-only one of them means anything was lost: no transcript on disk (the store lost
-it), a transcript that folds to nothing (nothing was lost), and a row not keyed
-by a CLI session at all — `UsageSnapshot::key` is `agent:<id>` for a pane that
-never got one, so no transcript could ever match and there was never a file to
-lose. That third case was 86% of the skips on this group's own store, every one
-of them a phantom loss until it got its own bucket. All four outcomes reconcile
-against the count of rows considered, and `reconcileBackfill` throws rather than
-publish a figure that does not (a coverage figure counted at the MATCH site
-rather than the VERIFIED one certifies coverage it never delivered).
-
-That guard is **structurally unfireable through the pipeline today** — the four
-outcomes are exhaustive by construction — so it is pinned directly, against a
-record no branch here can produce, rather than left as a guard the suite cannot
-redden. It is a tripwire for a future branch that forgets to record its skip. `--claude-projects` names the root
-(default `~/.claude/projects`), `--no-backfill` turns it off — and the projects
-tree is walked only when at least one zero row exists, so a run over a healthy
-store never touches it.
-
-Two limits are declared as heuristic **H9** rather than left to be discovered: a
-backfilled row is UNPRICED (it keeps whatever `cost_usd` the collector recorded
-— its tokens are right and its dollars are not), and it does not honour
-`--cut`, because `--cut` cannot rewind an ordinary `usage.json` row either and
-cutting one kind and not the other would make the table's two kinds of row
-disagree about which instant they describe.
-
 ## Testing
 
 - `usage.rs` unit tests parse synthetic transcripts: token summing + per-model
   pricing, message-id dedup, skipping non-assistant/synthetic/malformed lines,
   unknown-model → token-only, empty transcript.
-- Integration tests (`tests/orchestration/`): an agent's CLI comes from its
-  own block rather than its class's default block, against a roster whose
-  ORDERING makes the two answers differ (#2167 — the resolver directly, and the
-  whole collector through both the live `group_usage` path and the `mark_dead`
-  one); a zero-dollar statusline row never overwrites captured transcript
+- Integration tests (`tests/orchestration/`): a zero-dollar statusline row never overwrites captured transcript
   tokens, with a richer row that still does as the negative control; a killed
   agent stays in the lifetime total but drops out of live (with the no-downgrade
   merge);
@@ -593,17 +501,6 @@ disagree about which instant they describe.
   `CursorWork::bytes_read`, which the reader increments at the single place
   bytes leave the disk, because the bound is invisible in the totals: the old
   whole-file re-parse produced identical numbers.
-- `test/orchscorecard.test.ts` pins the read-time backfill (#2167) against
-  `test/fixtures/orchscorecard/backfill/`: a zero row is summed from a
-  transcript under a WORKTREE-cwd project folder and reaches the PR card,
-  reproducing the shared corpus's own figures field for field; a non-zero row
-  whose transcript is also on disk is never rewritten; a zero row with no
-  transcript is named rather than dropped, in a DIFFERENT bucket from a zero row
-  whose transcript exists and folds to nothing, and from one keyed `agent:<id>`
-  rather than by a session; an unreadable root names every zero row, because "I
-  could not look" is not "there was nothing there"; `reconcileBackfill` refuses a
-  record that does not add up, pinned directly because no pipeline branch can
-  produce one; and `--no-backfill` still reports the count.
 - `tests/usage_memory.rs` (#1218) still pins peak live heap against a ~16 MiB
   transcript. The polled path is now the cursor, but both go through the one
   streaming reader (`fold_appended`), so the property is shared by

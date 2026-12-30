@@ -39,8 +39,7 @@ cargo package leaves one name and no rename step whose scope has to be
 remembered.
 
 **What stays `loomux`, and why.** The `[lib] name = "loomux_lib"`, the
-`loomux-engine` and `loomux-server` crates, `loomux_shim_sh`/`loomux_shim_cmd`
-and every Rust/TS identifier. These are internal Rust identity: no user-visible
+`loomux-engine` crate and every Rust/TS identifier. These are internal Rust identity: no user-visible
 artefact carries them, ~20 `loomux_lib::` sites in tests and comments would
 churn for nothing, and the binary rename does not touch them. That is a
 deliberate scope line, not an unfinished sweep.
@@ -376,8 +375,8 @@ OS process tree, and nothing in the unit suite substitutes for reading it.
 
 | | Why |
 | --- | --- |
-| `[lib] name = "loomux_lib"`, `loomux-engine`, `loomux-server` | Internal Rust identity; no user-visible artefact carries them. A separate issue if anyone ever wants the internal axis renamed. |
-| `loomux_shim_sh` / `loomux_shim_cmd` and every Rust/TS identifier | Same axis. The shim writes the script under **both** command names for a different reason — a stale global `loomux-desktop` install on PATH — which `rebrand-external.md` covers. |
+| `[lib] name = "loomux_lib"`, `loomux-engine` | Internal Rust identity; no user-visible artefact carries them. A separate issue if anyone ever wants the internal axis renamed. |
+| Every Rust/TS identifier | Same axis. |
 | `LOOMUX_*` env vars in CI and tests | Documented as no-contract in `rebrand-filesystem.md`. |
 | The `loomux-mq` git namespaces | Argued in `rebrand-protocol.md`. |
 | Every `LEGACY_*` read path, and `.loomux/` discovery | Accept-every-spelling by design (`rebrand-protocol.md`): dropping an accepted spelling is a silent regression, never a compile error. |

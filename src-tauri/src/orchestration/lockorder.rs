@@ -10,18 +10,6 @@ use loomux_engine::lockwatch::LockRank;
 /// and `AUDIT_LOCK` are taken under it, never the reverse."
 pub const MARKER_IO: LockRank = LockRank::new(100);
 
-/// `group_file_io` — the `group.json` read-modify-write, outermost.
-///
-/// Its own claim: "taken FIRST and outermost — the `groups` lock and
-/// `AUDIT_LOCK` may be taken under it, never the reverse."
-///
-/// Ranked BELOW `marker_io` rather than beside it. Nothing takes both
-/// today; the two are different durable stores with different callers, and
-/// giving them one rank each (rather than one shared rank) is what keeps
-/// "same rank" meaning "the same field from two registries" — see
-/// [`loomux_engine::lockwatch::LockRank`].
-pub const GROUP_FILE_IO: LockRank = LockRank::new(200);
-
 /// `queue_persist` — serializes writers of a group's `queue.json`.
 ///
 /// Its own claim: "this BEFORE `queues`, never the reverse", and it is
@@ -61,8 +49,7 @@ pub const AGENTS: LockRank = LockRank::new(510);
 
 /// `groups` — the group table.
 ///
-/// Innermost of the core three, and the one `group_file_io` names as
-/// takeable under itself. #1611 (Phase 3b) collapses `groups`/`agents`/
+/// Innermost of the core three. #1611 (Phase 3b) collapses `groups`/`agents`/
 /// `by_token`/`by_pty` into one `Core` lock, at which point these three
 /// ranks become one; they are separate here because 3a lands first and
 /// alone.
@@ -115,53 +102,40 @@ pub const NEEDS_YOU: LockRank = LockRank::new(810);
 /// report on any pair of them would be a genuinely new fact.
 pub const QUESTIONS: LockRank = LockRank::new(820);
 
-/// `mailbox_lock` — the mailbox's read-modify-write. No registry field
-/// carries this rank today.
-///
-/// The lock was taken alone, so `groups` was never taken under it. That is
-/// what this rank enforces: `groups` is 520 and this is 830.
-pub const MAILBOX: LockRank = LockRank::new(830);
-
 /// `usage_lock` — the usage store's read-modify-write.
 ///
 /// "Takes no other registry lock while held" except `AUDIT_LOCK`.
 pub const USAGE: LockRank = LockRank::new(840);
 
-/// `triage_defer_lock` — delivery triage's read-modify-write of one
-/// group's `deferred.json` (#3304 S1). No registry field carries this rank
-/// today.
-///
-/// Inner of every registry map, because the load-decide-store it spans is
-/// pure file I/O and takes none of them. Outer of `AUDIT` alone, which every
-/// write under it reaches.
-///
-/// **Never held across a delivery**, the #467/#468 rule every state lock
-/// here follows: the caller delivers after the lock is released.
-pub const TRIAGE_DEFER: LockRank = LockRank::new(850);
-
-/// `qd_state_lock` — a drive's read-modify-write of one group's state file
-/// (#3679). No registry field carries this rank today.
-///
-/// Inner of every registry map, because the load-modify-store it spans is
-/// pure file I/O and takes none of them. Outer of `AUDIT` alone.
-///
-/// **Never held across a spawn or a delivery.**
-pub const QUICK_DRIVE: LockRank = LockRank::new(860);
-
-/// `qd_mem` — a drive's in-memory maps (#3679). No registry field carries
-/// this rank today.
-///
-/// A leaf: every access is a lookup or an insert, released before anything
-/// else is taken. Ranked beside `QUICK_DRIVE` rather than sharing its rank
-/// because the two are different fields, and a shared rank means "the same
-/// field from two registries".
-pub const QUICK_MEM: LockRank = LockRank::new(870);
-
 /// `AUDIT_LOCK` — the audit append. The innermost leaf.
 ///
-/// Four of the file leaves above name it explicitly as the one lock they
-/// take while held, and `marker_io`/`group_file_io` name it as takeable
-/// under themselves. Nothing anywhere takes a registry lock while holding
+/// Several of the file leaves above name it explicitly as the one lock they
+/// take while held, and `marker_io` names it as takeable under itself. Nothing anywhere takes a registry lock while holding
 /// it, which is what "innermost" means and what this rank enforces.
 pub const AUDIT: LockRank = LockRank::new(900);
 
+/// Every const above, with the registry field it ranks.
+///
+/// Not decoration: `src-tauri/tests/liveness.rs` reads this to assert that
+/// the ranks are DISTINCT (the property that lets re-entrancy be decided by
+/// lock identity rather than by rank equality) and that every name here is
+/// still a live lock in a fresh registry — so a field renamed out from
+/// under a const fails a test instead of silently ranking nothing.
+pub const ALL: &[(&str, LockRank)] = &[
+    ("marker_io", MARKER_IO),
+    ("queue_persist", QUEUE_PERSIST),
+    ("queues", QUEUES),
+    ("recovered_queue", RECOVERED_QUEUE),
+    ("recovered_markers", RECOVERED_MARKERS),
+    ("by_pty", BY_PTY),
+    ("agents", AGENTS),
+    ("groups", GROUPS),
+    ("delivered_prompts", DELIVERED_PROMPTS),
+    ("delivered_notices", DELIVERED_NOTICES),
+    ("agent_seq_persist", AGENT_SEQ_PERSIST),
+    ("tasks_lock", TASKS),
+    ("needs_you_lock", NEEDS_YOU),
+    ("questions_lock", QUESTIONS),
+    ("usage_lock", USAGE),
+    ("audit", AUDIT),
+];

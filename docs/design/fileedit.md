@@ -9,7 +9,7 @@ working in a pane, jumping to an external editor for a quick look or a one-line
 fix is heavyweight, and the external-editor launcher (`Alt+E`, `editor.rs`) opens
 a *whole other app*. #174 asks for a lightweight, in-app file tree + code editor
 + project-wide search-and-replace, available in **every** pane type — agent
-panes, the orchestrator, and plain terminals alike.
+panes and plain terminals alike.
 
 This is a distinct feature from the external-editor launcher. To avoid confusion
 everything new is namespaced `fileedit*` / `FileEditView`; `editor.ts` /
@@ -22,11 +22,10 @@ is `Alt+F`.
    the top of the terminal exactly like the git/audit views (`.git-overlay`), and
    the terminal is shifted *visually* (CSS transform) — the ConPTY grid is never
    resized, so no repaint floods scrollback. Only one overlay is open at a time.
-2. **Available everywhere.** Unlike the audit/task/group overlays (gated on an
-   orchestration role), the file overlay is ungated: its header button and `Alt+F`
+2. **Available everywhere.** The file overlay is ungated: its header button and `Alt+F`
    work in plain terminal panes too. The tree roots at the pane's live `cwdRaw`
-   (shell-integration cwd for a terminal, the agent worktree for a worker/reviewer,
-   repo root for the orchestrator).
+   (shell-integration cwd for a terminal, the agent's working folder for an agent
+   pane).
 3. **All path safety is server-side** (CLAUDE.md constraint #6). The webview is
    trusted, but paths still cross the IPC boundary, so the backend is the single
    authority: it rejects absolute `rel`, folds `.`/`..` lexically, checks the

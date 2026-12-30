@@ -38,7 +38,6 @@ import {
   type ViewMode,
 } from "./issuesmodel";
 import { RefreshGate } from "./refreshgate";
-import { scopeChanged, shouldReresolve, resolvedHold } from "./labelvocab.ts";
 
 // gh.rs surfaces its bare "gh-not-found" sentinel from every command, not just
 // auth status (a gh removed mid-session) — map it to the install hint wherever
@@ -52,13 +51,6 @@ function ghErrText(err: unknown): string {
 export interface IssuesViewHost {
   /** The pane's live working directory (from shell integration). */
   getCwd(): string | null;
-  /** The board group this pane belongs to, or null for a plain pane
-   *  (#2663). The veto spelling is a property of the GROUP once one is in
-   *  hand — `guardrails.intake.hold` is what its poller watches, and a group
-   *  that applied a named workflow can be running a different spelling from
-   *  the one its repo's default workflow file declares. Null is the repo
-   *  resolution, which is what every pane got before #2663. */
-  getGroupId(): string | null;
   /** Close the issues view and return to the terminal. */
   onClose(): void;
   /** The view's own header embed button was clicked (#361) — `anchor` (the
@@ -136,26 +128,13 @@ export class IssuesView {
   readonly el: HTMLElement;
 
   private repoRoot: string | null = null;
-  /** The veto spelling (#778) for this pane's repo AND group, resolved by the
-   *  backend — never guessed from a label the list happened to contain.
-   *
-   *  **Not cached per repo.** An earlier version of this comment said the group
-   *  half needed no re-resolution "because a pane's group is fixed for the life"
-   *  of the pane; the code says otherwise twice over. A pane GAINS a group
-   *  mid-life on #407's in-place promotion (`applyOrchIdentity` runs from
-   *  `respawnFresh`), and this view survives that — it is disposed only with
-   *  the pane. And a fixed group's own vocabulary moves under an open view when
-   *  `apply_workflow` rewrites its `guardrails.intake` (#1689 B). `labelvocab.ts`
-   *  owns when to re-ask and what a failed ask leaves behind; see there for why
-   *  a group re-resolves every refresh while a plain pane still does not. */
+  /** The veto spelling (#778), resolved by the backend — never guessed from a
+   *  label the list happened to contain. A failed resolve falls back to
+   *  `DEFAULT_HOLD`, the spelling the backend's own allow-list uses. */
   private holdLabel: string = DEFAULT_HOLD;
-  /** What `holdLabel` was last resolved FOR — the pair `labelvocab` compares.
-   *  `repo` trails `repoRoot` by design: it moves only once a resolve for that
-   *  repo has actually been attempted. */
-  private vocabScope: { repo: string | null; group: string | null } = {
-    repo: null,
-    group: null,
-  };
+  /** The repo `holdLabel` was last resolved for. It trails `repoRoot` by
+   *  design: it moves only once a resolve for that repo has been attempted. */
+  private vocabRepo: string | null = null;
   private issues: GhIssue[] = [];
   private prs: GhPr[] = [];
   /** Which list is showing — issues or pull requests. */
@@ -370,29 +349,20 @@ export class IssuesView {
         this.prs = [];
       }
 
-      // Re-resolve the veto spelling when `labelvocab` says the cached one could
-      // be about something else — a different repo, a group this pane did not
-      // have before (#407 promotion), or the same group after an
-      // `apply_workflow` moved its vocabulary out from under an open view.
-      // Resolved BEFORE the gh auth gate below, deliberately: it reads a file or
-      // a registry entry rather than calling `gh`, so a repo with no gh auth
+      // Resolve the veto spelling once per repo. Resolved BEFORE the gh auth
+      // gate below, deliberately: it spawns no `gh`, so a repo with no gh auth
       // still renders the right button — and a failure here never blanks the
       // view.
-      const nextScope = { repo: root, group: this.host.getGroupId() };
-      if (shouldReresolve(this.vocabScope, nextScope)) {
-        // A scope change discards the previous answer; within one scope it is
-        // what a blipped call falls back to, rather than silently retracting a
-        // rename. `labelvocab.resolvedHold` owns that rule.
-        const previous = scopeChanged(this.vocabScope, nextScope) ? null : this.holdLabel;
+      if (this.vocabRepo !== root) {
         let fetched: string | null = null;
         try {
-          fetched = (await ghLabelVocabulary(root, nextScope.group)).hold;
+          fetched = (await ghLabelVocabulary(root)).hold;
         } catch {
           fetched = null;
         }
         if (this.disposed) return;
-        this.holdLabel = resolvedHold(fetched, previous, DEFAULT_HOLD);
-        this.vocabScope = nextScope;
+        this.holdLabel = (fetched ?? "").trim() || DEFAULT_HOLD;
+        this.vocabRepo = root;
       }
 
       // gh presence/auth gates everything — one cheap check up front so a
@@ -638,26 +608,7 @@ export class IssuesView {
     this.busy.add(issue.number);
     this.renderList();
     try {
-      // The group the vocabulary was RESOLVED with — `vocabScope.group`, not a
-      // fresh `host.getGroupId()` (rev round 2). The two can differ: this pane
-      // can gain a group between the refresh that resolved `holdLabel` and this
-      // click (#407's in-place promotion), and asking again here would send the
-      // NEW group's scope with the OLD group's spelling — the backend would
-      // resolve an allow-list this button was never checked against, which is
-      // exactly the disagreement #2663 exists to remove. Reading the captured
-      // pair keeps the button and the allow-list one resolution by construction
-      // rather than by timing.
-      //
-      // `vocabScope.repo` is `this.repoRoot` whenever a refresh completed: a repo
-      // change always makes `scopeChanged` true, so the pair moves together or
-      // not at all. The next refresh re-resolves and the button follows.
-      await ghIssueSetLabels(
-        this.repoRoot,
-        this.vocabScope.group,
-        issue.number,
-        delta.add,
-        delta.remove
-      );
+      await ghIssueSetLabels(this.repoRoot, issue.number, delta.add, delta.remove);
       // Reflect the change locally so the row updates without a full refetch;
       // the next refresh reconciles with GitHub's truth.
       issue.labels = issue.labels

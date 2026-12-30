@@ -305,8 +305,8 @@ would fail tests that have nothing wrong with them.
 So the rule is split:
 
 - every ranked FIELD gets a **distinct** rank. Three rows keep that true, and
-  they are separate tests because two properties in one test means whichever
-  assertion runs first masks the other: `l5_every_lockorder_rank_is_distinct`
+  they are separate tests in `src-tauri/tests/liveness.rs` because two properties in
+  one test means whichever assertion runs first masks the other: `l5_every_lockorder_rank_is_distinct`
   (no two consts share a value), `l5_every_lockorder_const_names_a_lock_that_still_exists`
   (a const still names a real lock), and `l5_every_lockorder_const_is_applied_to_its_field`
   — the one that makes "this field carries this rank" a claim a build can fail.
@@ -339,29 +339,25 @@ a diff in which every line changed is one nobody can review for order.
 | rank | lock | where the claim comes from |
 | --- | --- | --- |
 | 100 | `marker_io` | "taken FIRST and outermost — the set locks and `AUDIT_LOCK` are taken under it" |
-| 200 | `group_file_io` | "taken FIRST and outermost — the `groups` lock and `AUDIT_LOCK` may be taken under it" |
 | 300 | `queue_persist` | "this BEFORE `queues`, never the reverse" |
 | 400 | `queues` | "`queues` -> `recovered_queue` -> `recovered_markers`" |
 | 410 | `recovered_queue` | same claim, plus `archive_staged_overflow` |
 | 420 | `recovered_markers` | same claim |
 | 500 | `by_pty` | `session_for_pty` takes it, then `agents`, releasing this one first (stated from the code, not from that doc — see lock-liveness §6) |
 | 510 | `agents` | same claim; and `delivered_prompts` below |
-| 520 | `groups` | `group_file_io`'s claim puts it under that one |
+| 520 | `groups` | the core three's innermost |
 | 600 | `delivered_prompts` | a caller resolving pty -> session takes `by_pty` then `agents` and releases both before this map; one holding a snapshot takes neither (stated from the code — see lock-liveness §6) |
 | 610 | `delivered_notices` | "takes no other registry lock while held" |
 | 700 | `agent_seq_persist` | "takes no other registry lock while held" |
 | 800 | `tasks_lock` | `needs_you_lock`'s claim puts that one under it |
 | 810 | `needs_you_lock` | "`tasks_lock` -> `needs_you_lock`, never the reverse" |
 | 820 | `questions_lock` | "a leaf of its own" |
-| 830 | `mailbox_lock` | "Lock order: nothing. It is taken alone" |
 | 840 | `usage_lock` | "takes no other registry lock while held" except `AUDIT_LOCK` |
-| 860 | `qd_state_lock` | "the load-modify-store it spans is pure file I/O" — the quick drive's `quick_drive.json` (#3679); never held across a spawn or a delivery, which is what `qdtick::QdClaim` is for instead |
-| 870 | `qd_mem` | "every access is a lookup or an insert, released before anything else is taken" — the quick drive's in-memory maps (#3679) |
-| 900 | `audit` (`AUDIT_LOCK`) | the innermost leaf; four of the file locks above name it as the one thing they take while held |
+| 900 | `audit` (`AUDIT_LOCK`) | the innermost leaf; the file locks above name it as the one thing they take while held |
 
 Two things the table does **not** claim.
 
-**The order among the four file leaves (820/830/840 against 800) is arbitrary.**
+**The order among the file leaves (820/840 against 800) is arbitrary.**
 Each of them is documented as taking nothing but `AUDIT_LOCK` and the app
 handle, so nothing today nests any pair of them; the numbers had to be *some*
 order, and an inversion report on one of those pairs would be a genuinely new
@@ -373,7 +369,7 @@ holds one when it calls in" is not a rank question, and nothing here checks it.
 
 ### What is deliberately unranked
 
-About sixty-five registry fields, including `app`, `mq_state_lock`, the
+About sixty-five registry fields, including `app`, the
 attention cluster, the consent-flag sets, the intake maps and the per-pane
 delivery locks. That is the plan's design rather than an unfinished edge: an
 unranked lock may nest under anything, and it breadcrumbs `lock-rank-unranked`
@@ -400,13 +396,13 @@ claim belongs to the final round, which is green on all three platforms plus
 E2E and therefore ran every target on each: in a debug build, where an inversion
 or a re-entrant acquisition panics, it reported neither. (The run ids are in
 #1698, which is the dated surface for them; a design note that cites one is a
-note that goes stale on the next push.) So the eighteen ranks are not a guess
-that happened to survive: they are the thirteen documented claims, and every
+note that goes stale on the next push.) So the sixteen ranks are not a guess
+that happened to survive: they are the documented claims, and every
 acquisition order the suite exercises agrees with them. That green suite *is*
 the plan's L5c row.
 
 That is a stronger result than the method expected, and it is worth saying why
-it is plausible rather than suspicious. Most of the thirteen claims are *leaf*
+it is plausible rather than suspicious. Most of the claims are *leaf*
 claims — "takes no other registry lock while held" — and a leaf claim is
 satisfied by a lock that nests under things and takes nothing, which is what the
 ranks at 600-900 encode. The two claims with real nesting in them
@@ -424,10 +420,10 @@ there for the site that stops doing that.
 
 **What the derivation did find was a blind GUARD, not a wrong rank.**
 `every_registry_lock_is_constructed_with_a_name` (`src-tauri/tests/selfwatch.rs`)
-matched the literal `TrackedMutex::new(`. Seventeen of the eighteen ranked
-fields are constructed in the scanned file (the eighteenth, `queues`, is built
+matched the literal `TrackedMutex::new(`. Fifteen of the sixteen ranked
+fields are constructed in the scanned file (the sixteenth, `queues`, is built
 in `crates/loomux-engine/src/queuestate.rs` through `QueueMap::new_ranked`), and
-moving those seventeen to `new_ranked` dropped its count from 85 to 68 while
+moving those fifteen to `new_ranked` dropped its count while
 every one of them still passed a literal name — a guard blind to a fifth of the struct, which only its own vacuity floor
 could say. It now classifies what FOLLOWS every `TrackedMutex::new` occurrence
 and default-denies a constructor it has not been taught, with the vacuity

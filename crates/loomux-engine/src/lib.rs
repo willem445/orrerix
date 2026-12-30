@@ -2,7 +2,7 @@
 //!
 //! `src-tauri` depends on this crate. The arrow never points back. No `tauri`
 //! crate may enter this crate's dependency tree, directly or through another
-//! crate. A headless daemon (`crates/loomux-server`) must build this core
+//! crate. This core must build
 //! without webkit2gtk. Anything the engine needs from the host arrives as a
 //! trait or a plain value, never as an `AppHandle`.
 //!
@@ -20,7 +20,7 @@
 //! - `src-tauri/src/orchestration/mod.rs` re-exports these modules under their
 //!   original paths. The name `orchestration` is a kept compatibility name.
 //!
-//! See `docs/design/engine-extraction.md` for the boundary argument.
+//! See `docs/design/architecture.md` for the workspace map.
 //!
 //! # Modules
 //!

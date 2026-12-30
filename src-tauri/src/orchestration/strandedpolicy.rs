@@ -1,7 +1,7 @@
 //! Stranded deliveries' pure decisions: what blocks one, self-heal and kickoff
 //! recovery, badge release and admission, the stranded marker, and flushing
 //! stranded text before a paste.
-//! Design note: `docs/design/delivery-triage.md`.
+//! Design notes: `docs/design/delivery-queue.md` and `docs/design/delivery-confirmation-and-paste-guards.md`.
 
 use super::*;
 
@@ -151,32 +151,8 @@ pub enum StrandedBlocker {
     /// real reading. Note it is NOT a drop-in — `termgrid::render_screen`
     /// returns scrolled-off history rows *followed by* the on-screen rows, so
     /// pointing the detector at it unchanged would reproduce this same bug.
-    /// See `docs/design/orchestration.md`'s #532 section for what the follow-up
-    /// actually needs.
+    /// The follow-up (#532) needs more than that; see `docs/design/delivery-queue.md`.
     QuestionStale,
-    /// #569: deliveries aimed at this pane were DISCARDED while the group was
-    /// paused, and the resume-time notice that would have said so leaves only
-    /// an audit line.
-    ///
-    /// A pane already at `queue::QUEUE_MAX_PER_PANE` has admissions refused for
-    /// as long as a pause lasts, and that loses a payload.
-    ///
-    /// **Why this is a badge and not only the notice.** The notice
-    /// has no recipient pane and leaves only an audit line, so nobody reads it
-    /// unless they look. A notice that goes
-    /// missing precisely in the worst case is the same silent-loss shape #569
-    /// exists to close, one level up. `mark_stranded` raises a badge the human
-    /// sees, so it is the channel that survives (the #563 argument, applied to
-    /// a different hold).
-    ///
-    /// **It claims only what the audit record establishes**: that something
-    /// addressed to this pane was thrown away, and that nothing is queued to
-    /// arrive. It does NOT say the pane is held, that text is sitting
-    /// unsubmitted in its box, or that loomux is re-sending anything — none of
-    /// which a suppression record shows, and each of which is some other
-    /// variant's sentence (`HumanInput`, `Exhausted`, the `None` heal wording).
-    /// Cleared like any other badge, by `clear_stranded`.
-    PauseSuppressed,
 }
 
 impl StrandedBlocker {
@@ -197,7 +173,6 @@ impl StrandedBlocker {
             StrandedBlocker::QueueNearFull => "queue-near-full",
             StrandedBlocker::QueueAtCapacity => "queue-at-capacity",
             StrandedBlocker::QuestionStale => "question-hold-stale",
-            StrandedBlocker::PauseSuppressed => "pause-suppressed",
         }
     }
 }
@@ -691,10 +666,7 @@ pub fn stranded_badge_release(
         // The three classes #825 leaves with no release: each one's badge is a
         // claim about where our text is, so each one is answerable by a later
         // reading of the same box. (`QueueFull` is a retry, not a clear — M3.
-        // `PauseSuppressed` describes a loss that already happened and can
-        // never become untrue, so no pane reading may release it; the human's
-        // explicit dismiss is its release, M1. Every hold class already has
-        // one.)
+        // Every hold class already has a release of its own.)
         Some(StrandedBlocker::NotHolding)
         | Some(StrandedBlocker::Unverifiable)
         | Some(StrandedBlocker::Exhausted) => {
@@ -956,17 +928,6 @@ pub fn stranded_detail(name: &str, blocker: Option<StrandedBlocker>) -> String {
                  character and delete it to release the hold"
             )
         }
-        // #569: past tense, and no action for the PANE — there is nothing to
-        // release here. What was addressed to this pane is gone, and the only
-        // repair is upstream: whoever sent it has to send it again. Says so,
-        // and claims nothing about the pane's own state (see the variant's doc).
-        Some(StrandedBlocker::PauseSuppressed) => {
-            format!(
-                "{name} was sent deliveries that were DISCARDED while this group was paused, and \
-                 loomux could not reach the orchestrator to say so — nothing is queued for that \
-                 pane. Whatever it is waiting on has to be sent again"
-            )
-        }
     }
 }
 
@@ -1043,7 +1004,7 @@ pub enum StrandedMarkerAction {
 }
 
 /// **A marker is a repair, not a payload** — and that is the whole argument for
-/// #813 (see `docs/design/orchestration.md`).
+/// #813 (see `docs/design/delivery-queue.md`).
 ///
 /// Before this, a marker that could not fire stayed at the FRONT of the pane's
 /// queue and was retried "next tick, no cap, exactly like every other queued

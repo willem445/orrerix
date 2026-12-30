@@ -22,7 +22,6 @@ export type PreviewNode =
 
 /** Whether an attention reason is urgent, mirroring attention.ts. */
 const isUrgentReason = (reason: string): boolean =>
-  reason === "held-dialog" ||
   reason === "blocked" ||
   reason === "provider-limit" ||
   reason === "dialog" ||
@@ -35,11 +34,8 @@ const isUrgentReason = (reason: string): boolean =>
 // different agents' different reasons against each other on one tab) — it
 // already diverged from the chain before this slice: `gate` (2) has long
 // outranked `report` (1) here even though the backend chain checks `report`
-// first (#157). `held-dialog` (#946 Q4 / #1091 slice H) slots in at the top
-// regardless, since it is more urgent than every other reason on both
-// rankings.
+// first (#157).
 const REASON_PRIORITY: Record<string, number> = {
-  "held-dialog": 6,
   blocked: 5,
   // #2811 S5a: 4.5, not a renumber, for the reason `question: 1.5` below gives
   // — every pre-existing value stays exactly where it was, so no open branch's
@@ -59,20 +55,9 @@ const REASON_PRIORITY: Record<string, number> = {
   gate: 2,
   // #1091 slice D: deliberately 1.5, not a renumber. Every pre-existing
   // value above is UNCHANGED (`gate` still outranks `report`, #157's own
-  // ordering, untouched) — `question` just slots between them. That keeps
-  // `blocked`'s value at 5, which matters beyond just staying vertically
-  // minimal: #1114 (issue #946 Q4 / plan-783 slice H, on `main`) inserts its
-  // own `held-dialog` reason into this SAME literal at the very top, above
-  // `blocked`. Had this slice renumbered `blocked` upward (an earlier
-  // revision did, to 6), the two PRs' values for `blocked` and `held-dialog`
-  // land on the same integer — a merge-tool-plausible resolution of the
-  // #1018 catch-up produces a silent tie, broken by emission order rather
-  // than intent. Leaving `blocked` untouched removes that hazard regardless
-  // of which PR's hunk the catch-up resolves toward. Target merged ladder
-  // once #1114 lands: `held-dialog` (6) > `blocked` (5) > `stranded` (4) >
-  // `waiting` (3) > `gate` (2) > `question` (1.5) > `report` (1). #2811 S5a
-  // then slotted `provider-limit` (4.5) between `blocked` and `stranded` on
-  // the same no-renumber rule; the ladder above is the pre-S5a one.
+  // ordering, untouched) — `question` just slots between them. The ladder is
+  // `blocked` (5) > `provider-limit` (4.5) > `dialog` (4.25) > `stranded` (4) >
+  // `waiting` (3) > `gate` (2) > `question` (1.5) > `report` (1).
   question: 1.5,
   report: 1,
 };

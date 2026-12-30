@@ -143,8 +143,8 @@ checked rather than a reassurance:
    owns. A filter over `extraArgs` would be theatre against an attacker who has
    the easier route open, while breaking legitimate flags.
 3. **No agent can reach them.** Agents get MCP tools and a pane to type into;
-   neither exposes SSH profiles, the group spawn surfaces never offer one, and
-   `sshOrchestrationRefusal` (below) refuses the combination outright. The values
+   neither exposes SSH profiles, and the launcher never offers an SSH pane the
+   Orrerix tools. The values
    are never attacker-controlled *through loomux* — which is the property that
    would change the answer, and the one to re-check before wiring any new caller
    into this store.
@@ -611,64 +611,19 @@ reach cmd.exe as that literal text rather than an expansion (cmd.exe's own
 variable syntax is `%VAR%`). A test pins that path byte-for-byte against its
 pre-#2395 shape, so "unchanged" is checked rather than asserted.
 
-## The launch seam, and the two rules it taught
+## The launch seam, and the rules it taught
 
-S3's review (#921) produced two findings whose lesson generalizes past this
-feature. Both are recorded here rather than as repo lore, because both are
+S3's review (#921) produced findings whose lessons generalize past this
+feature. They are recorded here rather than as repo lore, because they are
 arguments about *this* code that a future edit could quietly undo.
 
-### Symmetric input read: a guardrail must read every input by one rule
+### The restore path carries no identity
 
-`sshOrchestrationRefusal(opts, pane)` is the #887/#888 boundary in code. Its first
-shipped form read **ssh-ness from both** the spawn options and the pane's existing
-state, but the **orchestration identity from `opts` only**. That asymmetry is
-exactly the width of a bypass: `respawnFresh({ ssh: {...} })` on a pane that is
-*already* an orchestration member carries its group on the pane and nothing in the
-options — so an opts-only read of the identity waves it through and produces the
-combination the guard exists to refuse, with the merge gate unenforced for its
-children.
-
-It was not reachable at the time, and that is the point worth keeping: a guard
-whose stated job is to survive future edits cannot be justified by today's call
-sites, and S4 was about to add a reconnect path that calls `respawnFresh` with
-`opts.ssh`.
-
-What shipped: **two same-shaped inputs, unioned field by field**.
-
-```ts
-const ssh = !!opts.ssh || !!pane.ssh;
-if (!ssh) return null;
-const identity =
-  opts.orchGroup || pane.orchGroup ||
-  opts.orchRole  || pane.orchRole  ||
-  opts.orchAgent || pane.orchAgent;
-```
-
-Three properties, each deliberate:
-
-- **Neither side is authoritative alone**, so neither is trusted alone. It refuses
-  on *any* ssh signal crossed with *any* orchestration marker, from either side —
-  fail-closed, including a spawn carrying only half an identity on only one side.
-- **The union happens in the pure module**, not at the two DOM call sites in
-  `panelifecycle.ts`. A rule spelled at two call sites is a rule that drifts at one of them;
-  here it lives in the unit-tested function, and the call sites just hand it what
-  they know.
-- **It cannot over-refuse.** With no ssh signal it returns null before reading the
-  identity at all, so no existing orchestration flow changes behaviour.
-
-Coverage sits in two tests, not one: *the guardrail reads BOTH sides by the same
-rule* enumerates all four crossings of {which side says ssh} × {which side says
-orchestrated} and adds `orchRole`/`orchAgent` on the pane side, while *…and the
-guardrail refuses ONLY that combination* holds the negative controls (an ordinary
-orchestration pane; an ordinary ssh pane; orchestration on both sides with no ssh
-→ null) so "refuse everything" would not pass.
-
-The same rule is what makes the restore path safe by construction rather than by
-vigilance: the `dormant-ssh` action has **no field** that could carry `role`,
-`groupId` or an agent id, even though the persisted leaf it is built from has room
-for all three. An `ssh` leaf hand-edited into `tabs.json` claiming `role: "worker"`
-restores as an ordinary dormant SSH card, because there is nothing to carry the
-claim through.
+The restore path is safe by construction rather than by vigilance: the
+`dormant-ssh` action has **no field** that could carry a group or an agent id,
+and decode reads only the keys it knows. An `ssh` leaf hand-edited into
+`tabs.json` with identity keys restores as an ordinary dormant SSH card, because
+there is nothing to carry the claim through.
 
 ### No silent data loss: refuse it or honour it, using the mechanism that already exists
 
@@ -882,25 +837,21 @@ be a remote agent session is neither.
 such problem: an unknown-version file still decodes field by field, and an entry
 an older build cannot make sense of is dropped alone.
 
-## The #888 boundary, and how to tell whether a follow-up crosses it
+## The remote-host boundary, and how to tell whether a follow-up crosses it
 
 **SSH panes are display-only in v1: a remote solo pane the human drives.** They
-are not orchestration members, and the refusal is enforced rather than documented
-(above).
+never get the Orrerix tools, and the refusal is enforced rather than documented
+(see the Orrerix tools boundary).
 
 The concrete failures behind that line, none of which degrade gracefully:
 
 - **worktrees** are local directories made by local `git` against a repo that is
   on the other machine;
 - **the MCP server** is loopback-only and its per-agent config reaches only
-  children loomux spawns itself, so a remote agent cannot `report` at all;
-- **the `gh` shim** — the thing that *enforces* the merge gate — likewise reaches
-  only locally-spawned children, so a remote `gh` would run with **no gate**. That
-  is a security regression, and it is why this is a refusal and not a best-effort
-  degradation;
+  children loomux spawns itself, so a remote agent cannot call the Orrerix tools
+  at all;
 - **`gh` auth** on the far host is unknown to loomux;
-- **session identification, transcripts and usage** are local-store scans;
-- **briefs** written by a local orchestrator name local paths.
+- **session identification, transcripts and usage** are local-store scans.
 
 There is also a timing argument that would bite even if all of the above were
 solved. Prompt delivery is byte-stream machinery — bracketed paste, the submit
@@ -910,15 +861,14 @@ a 200–400 ms-RTT link the submit-confirm window misses submits that actually
 landed, the retry then presses Enter into a pane whose first Enter already went
 through, and **a prompt gets submitted twice**. Kickoff delivery-id dedup catches a
 duplicated kickoff; an arbitrary prompt has no such guard. v1's answer is
-structural — that machinery never targets an SSH pane, because an SSH pane is never
-a group member — and a human typing into the pane is their own confirmation loop.
+structural — that machinery never targets an SSH pane — and a human typing into the pane is their own confirmation loop.
 
 **The test for a follow-up:** does it need a loomux process, or loomux-owned state,
 on the remote host? Remote sessions in the browser, remote usage readback, remote
-transcripts, remote group members, a tunnelled MCP server, RTT-scaled delivery
-timing for a remote worker — every one of them does. They are **#888** (the remote
-engine), not this issue. The docs page states the boundary in one sentence, the
-guardrail and its test hold the line in code, and this paragraph is the reason both
+transcripts, remote agent-pane members, a tunnelled MCP server, RTT-scaled delivery
+timing for a remote agent — every one of them does. They are a separate,
+larger piece of work, not this feature. The docs page states the boundary in one sentence, the
+launcher's refusals hold the line in code, and this paragraph is the reason both
 exist: "make *X* work remotely" is the shape of scope creep this feature attracts.
 
 ## Test strategy: the ssh side is faked, and the live half is the human's
@@ -927,7 +877,7 @@ Everything SSH-specific is **pure and unit-tested**: the profile schema and its
 guards, the argv builder and its two quoting schemes (with adversarial cases — a
 hostile quote, a trailing backslash, the `cmd /C` leading-quote strip), the
 fresh-vs-resume rewrite, the launch seam's refusals and warnings, the restore
-policy, and the orchestration guardrail. `buildSshArgv`'s `program` parameter is
+policy. `buildSshArgv`'s `program` parameter is
 the **fake-ssh seam**: a test (or a hand validation) substitutes a local stub for
 `ssh.exe`, the same way `src-tauri/tests/` fakes agent CLIs. No sshd, no network,
 no credits.

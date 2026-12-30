@@ -38,7 +38,7 @@ read that *fails* declines the write rather than defaulting to an empty store.
 | candidate | verdict |
 |---|---|
 | `<data root>/todo.json` (**chosen**) | one file, outliving every group and every repo checkout; the same root all durable singletons already use |
-| inside a group directory | rejected: a group is a *launch*. One repo gets a new group id each time the human starts an orchestration, so the list would reset |
+| inside a group directory | rejected: a group directory belongs to one repository, so the list would split by repo and the global list would have no home |
 | inside the repo (`.orrerix/todo.json`) | rejected: the issue's explicit non-location, and a personal list must not become a committable file |
 | one file per workspace (`<data>/todo/<hash>.json`) | rejected for v1: a second path-assembly point (constraint 6), more atomic-write surfaces, and the global/workspace switch reads both anyway. Revisit if one file ever exceeds ~10 MB |
 
@@ -103,8 +103,7 @@ without the lock, so the unserialised call cannot be written (CLAUDE.md's
 preference for the type system over a source-scanning guard).
 
 **Within one process, and that qualifier is a residual rather than a caveat.**
-`TODO_WRITE_LOCK` is a process-local `Mutex`, so two app instances — or the
-`loomux-server` daemon (`docs/design/remote-engine-daemon.md`) — against one
+`TODO_WRITE_LOCK` is a process-local `Mutex`, so two app instances against one
 data root interleave exactly as the paragraph above describes, and no test in
 this repo can see it. Pre-existing rather than introduced, and written down
 because a note claiming the race is closed *full stop* would be the next false
@@ -545,52 +544,17 @@ one the pane computes from the CURRENT list, and `inverseOp` omits it.
 
 ## The tools (#3263 S2)
 
-Six MCP tools, on the **shared** tier of `tool_defs`: `todo_list`, `todo_get`,
-`todo_add`, `todo_update`, `todo_complete`, `todo_delete`.
+Seven MCP tools: `todo_list`, `todo_get`, `todo_add`, `todo_update`,
+`todo_complete`, `todo_delete` (S2) and `todo_restore` (S5, below). A standalone
+pane with Orrerix tools lists all seven (`docs/design/solo-tools.md`).
 
-Shared rather than orchestrator-gated because the list is the human's, not the
-fleet's. A worker that spots a follow-up with the code in front of it is
-exactly who should be able to write it down, and routing every such note
-through the orchestrator would make the feature cost a turn nobody has. The
-same argument reaches the two classes with a *positive* surface — a manager and
-a lead are the panes the human actually talks to, so "put that on my list" is
-typed into them more often than into anything else — and it does **not** reach
-`Role::Solo`, whose contract is that a standalone token confers zero
-group-scoped power. That rule is flat and this feature does not bend it. (Superseded for a pane with
-a repository board by #3968: it holds the seven to-do tools there;
-`docs/design/solo-tools.md`.)
-
-Three gates, and each is enumerated separately on purpose:
-
-| class | listing | dispatch |
-|---|---|---|
-| orchestrator, worker, reviewer, planner | the shared tier | the shared arms, no role check |
-| manager | `MANAGER_SHARED` names all seven | the manager gate names all seven |
-| lead | `LEAD_SHARED` names all seven | the lead gate names all seven |
-| solo | the channel pair, before the shared tier is built | refused above the match |
-
-`MANAGER_SHARED`/`LEAD_SHARED` and their dispatch gates are **default-deny**, so
-a tool added to the shared tier by a later slice reaches neither class until
-someone names it and argues for it — the direction a capability list should
-fail in. The two halves of each pair are spelled twice rather than shared, and
-`manager_tool_surface_is_exactly_the_enumerated_set` /
-`lead_tool_surface_is_exactly_the_enumerated_set` assert the produced list by
-name: a single shared constant would make one edit move both halves, which is
-precisely what a double gate exists to catch.
-
-### Why a lead gets them, when it gets no board, gate or queue
-
-The withheld surface is withheld because there is nothing behind it: a lead
-group has no orchestrator, so `get_state` would answer `"{}"` forever, and
-listing a board tool would advertise a route with nothing at the end of it. The
-to-do store is the opposite case. It is one file at the data root — not
-group-scoped state — so a lead's `todo_list` returns the human's real list, and
-a lead group carries a repo, so `workspace` scope resolves exactly as it does
-anywhere else. Nothing in the seven is orchestration authority: a to-do reaches
-no agent, no board, no branch and no gate.
-(`mcp_a_lead_sees_and_may_dispatch_all_seven_todo_tools` drives the *workspace*
-scope specifically, because "a lead group has a repo" is the half of this
-argument that could stop being true.)
+The pane may write the list because the list is the human's, not the fleet's.
+An agent that spots a follow-up with the code in front of it is exactly who
+should be able to write it down, and routing every such note through the human
+would make the feature cost a turn nobody has. Nothing in the seven is authority
+over anything else: a to-do reaches no agent, no board, no branch and no gate.
+The dispatch gate and the listing in `solotools.rs` are spelled twice, and a
+test asserts both are one set.
 
 ### The workspace is derived, never passed
 
@@ -614,17 +578,16 @@ The set an id may name is {the global list} ∪ {the caller's own workspace
 list}. Anything else is refused with `unknown todo: <id>` — **byte for byte
 what an id that never existed gets**. A distinct "not yours" would let a caller
 probe another project's list for which ids are real, so the two are
-deliberately indistinguishable; this is `require_in_group`'s "unknown agent"
-posture applied to items, and the engine already gives a tombstoned id the same
-treatment for the same reason.
+deliberately indistinguishable; the engine already gives a tombstoned id
+the same treatment for the same reason.
 
 That check (`todo_visible`) runs in the MCP layer and BEFORE every mutating
 arm, because the engine has no notion of who is asking: `apply` refuses an id
 that is absent or deleted, and this is what refuses an id that is present but
-not the caller's. Its positive control is
-`mcp_the_global_list_is_the_same_list_from_every_group` — without it, the
-refusal test would pass equally against a build where a group could see nothing
-it had not written, which would be a different and wrong feature.
+not the caller's. A positive
+control belongs beside it: without one, the refusal test would pass equally
+against a build where a group could see nothing it had not written, which would
+be a different and wrong feature.
 
 ### Audit, including the refusals this layer makes
 
@@ -637,42 +600,14 @@ group try and get told no for" regardless of which layer said no. A caller
 repeatedly probing ids it may not see is exactly the event that must not be the
 one refusal in the feature leaving no trace.
 
-### Where the role prose lives, and the one deviation
-
-Each of `worker.md`, `reviewer.md`, `planner.md`, `manager.md` and `lead.md`
-carries one bullet naming the seven and the rule (groom, never sweep; `if_rev` on
-anything you did not create; delete one at a time and only when asked).
-`orchestrator.md` does **not**: it measures 44,955 B at blob `816a9c22` against
-`RESIDENT_CORE_BUDGET`'s 45,000, so a paragraph there would redden
-`the_resident_core_is_under_the_byte_budget`. The orchestrator-facing half is
-a paragraph folded into `orchestrator-playbook.md`'s EXISTING
-`## Planning and scheduling` section, which is on-demand and unbudgeted.
-
-**A NEW playbook section would not have worked, and that is the part worth
-recording.** `every_playbook_section_has_a_resident_stub_naming_it` is default-deny over the
-playbook's own headings with no allowlist: every section must be named by a
-`read_playbook("<id>")` stub in the resident core, because the failure mode of an
-on-demand playbook is not an unreadable section but an orchestrator that never
-knows to ask. A stub costs more than the 45 bytes available, so a standalone
-section is structurally unavailable here — and folding into a section whose stub
-already exists is what #2815 actually did, rather than what its log entry reads
-like at a glance. The rule lands where an orchestrator already reads about what
-belongs on the board, which is the right place for "the to-do list is not your
-queue" anyway.
-
 ### One residual, stated so it is falsifiable
 
-`todo_list` filters out items carrying `archived_ms`, and **that line is covered
-by a test as of S5**, which is the slice that gave `archived_ms` a writer.
-Until then no fixture in the tree could build an archived item, so deleting the
-filter reddened nothing — recorded here as a residual rather than left as an
-unremarked green line (review round 1, finding 6), with the test named in
-advance. That test is
-`mcp_todo_list_omits_an_archived_row_while_todo_get_still_returns_it`, and it
-is the case this paragraph asked for: the listing loses the row, `todo_get`
-keeps answering for it, and the item it answers with carries the `archived_ms`
-that explains the absence. The control is the same listing before anything is
-archived.
+`todo_list` filters out items carrying `archived_ms`, while `todo_get` keeps
+answering for the row, and the item it answers with carries the `archived_ms`
+that explains the absence. S5 is the slice that gave `archived_ms` a writer; until
+then no fixture could build an archived item, so deleting the filter reddened
+nothing. A test of the listing needs the same listing before anything is
+archived as its control.
 
 ### The seventh tool, and the ones there still are not
 
@@ -686,9 +621,9 @@ step. That is still the rule, and it is why there is no `todo_split`, no
 It is not a second way to do anything: it is the only way to reach an op
 nothing else reaches, and without it an agent cannot undo its own
 `todo_delete` — precisely what a soft tombstone was for. #3285 left it
-unbuilt because a new shared-tier tool must be named in `MANAGER_SHARED`,
-`LEAD_SHARED` and both dispatch gates, which is a capability argument a
-store-hardening slice should not make on its own. S5 made it, and it is this:
+unbuilt because a new tool must be named in both halves of the solo tool
+surface, which is a capability argument a store-hardening slice should not make
+on its own. S5 made it, and it is this:
 
 * **It widens no reach.** The tool takes one id and reaches exactly the scopes
   its caller could already see. Everything a restored row contains, its own
@@ -699,22 +634,19 @@ store-hardening slice should not make on its own. S5 made it, and it is this:
   "that id exists, you just cannot have it". It is a SIBLING function rather
   than a flag on the old one (`todo_visible_including_deleted`), it applies the
   same scope rule to the same field, and it answers `unknown todo: <id>` —
-  the words an id that never existed answers. Pinned, with a positive control,
-  by `mcp_a_tombstone_in_another_workspace_reads_exactly_as_an_id_that_never_existed`.
+  the words an id that never existed answers.
 * **Whether an agent may revive a row a HUMAN deleted** — the question #3285
-  handed on — is answered in the tool's DESCRIPTION and in every role
-  template, not in Rust. The engine records who deleted a row; "they meant it"
+  handed on — is answered in the tool's DESCRIPTION, not in Rust. The engine records who deleted a row; "they meant it"
   is not derivable from that, and a Rust check would also refuse the
   legitimate case where the human asks for it back. So it is instruction,
   which is this repo's line between a guardrail and a judgement
   (`CLAUDE.md`: "caps, pinned models, and isolation are enforced in Rust;
-  agent judgment stays in the instruction templates").
+  agent judgment stays in the instruction text").
 
 ## The pane (S4)
 
-The sixth `ContentPaneKind`. A grid cell whose content is the list, hosted on
-the same machinery the file explorer, the editor, the git view, the workflow
-builder and the structured transcript use.
+A `ContentPaneKind`. A grid cell whose content is the list, hosted on
+the same machinery the file explorer, the editor and the git view use.
 
 **Why a pane and not an overlay.** `docs/design/content-panes.md`'s "Why a pane
 and not a bigger overlay" is the general argument, and a to-do list is its
@@ -947,21 +879,16 @@ than left to discipline:
   pane's two 2px left edges are the **accent** — visibly not a state dye — and
   the test refuses a state dye in that position.
 
-**The attribution dot takes its hue from the app's ONE role table.** DESIGN.md
-§3 asks for a hue "assigned once, in one place", and this repo already has that:
-`theme.ts`'s identity channel mapped per role, with `test/theme.test.ts`'s "one
-role table" guard holding every surface to it. A hue hashed from the agent id
-here would have been a second answer to a settled question, which is the drift
-that guard exists to catch — so the dot is classed `role-<role>` and the pane
-became that guard's **fifth surface**, scanned `complete: true` for the reason
-the roster and the workflow node are.
+**The attribution dot takes its hue from the stylesheet's role classes.** The dot
+is classed `role-<role>` and the stylesheet names the identity token for each
+role it knows. A hue hashed from the agent id would have been a second answer to
+"which hue means which role".
 
 That leaves a third state, and it is deliberate: a **dot** means an agent, **no
 dot** means the human (absence is the human — colouring the majority case would
 make the marks mean "someone" rather than "which agent"), and a **colourless
 dot** means an agent whose role this build does not know, which is what a newer
-orrerix writing a new role looks like from here. It is not the uncoloured-badge
-bug the `complete: true` scan exists for, which is a role this build *does* know
+orrerix writing a new role looks like from here. It is not an uncoloured badge, which would be a role this build *does* know
 and forgot to paint.
 
 ### Where this pane departs from the mock
@@ -972,8 +899,8 @@ Two places, both because the app around it had already answered the question:
   `focus-up`/`focus-down` in `shortcuts.ts`, matched on `document` in the
   capture phase and withheld from every pane — so a handler in this view would
   never see them and "reorder" would silently be "move focus to the pane above";
-* **the attribution hue is the role table's**, per the section above, rather
-  than a local hash of the agent id;
+* **the attribution hue is the stylesheet's role class**, per the section above,
+  rather than a local hash of the agent id;
 * **tags are coloured** (#3335), where the mock drew them in ink. That one is
   the human's ask rather than the app's prior answer — "tags like was shown in
   the demo, as well as color coding" — and §v2 carries how it stays inside the

@@ -209,9 +209,13 @@ export function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
       // block is what keeps loomux from taking it.
       case "KeyQ": return "toggle-decisions";
       // Alt+S (voice / "speak"). NOT Alt+V: that's Claude Code's paste-image
-      // binding, and loomux intercepting it stole it inside agent panes. NOT
-      // Alt+M either (that's minimize-pane). Alt+S is free in loomux, unused by
-      // Claude Code, and not a readline word-motion binding.
+      // binding, and loomux intercepting it stole it inside agent panes. Alt+V
+      // is no app shortcut and passes to the pane's program, with one
+      // exception that is not here: a REMOTE agent pane takes it for image
+      // paste (#3979, panecompose.ts), because the CLI there can read only the
+      // far machine's clipboard. NOT Alt+M either (that's minimize-pane). Alt+S
+      // is free in loomux, unused by Claude Code, and not a readline
+      // word-motion binding.
       case "KeyS": return "voice-ptt";
     }
   }

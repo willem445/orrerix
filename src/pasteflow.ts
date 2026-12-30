@@ -26,6 +26,14 @@
 // same call `Alt+V` made from the other direction (#155, shortcuts.ts) —
 // loomux stopped intercepting it once it was shown to steal a key an agent
 // pane needed; Ctrl+V gets the option instead of the same unconditional grab.
+//
+// ONE EXCEPTION TO "ALT+V IS NEVER TAKEN" (#3979). In a REMOTE agent pane the
+// CLI's own Alt+V can read only the far machine's clipboard, which is not the
+// human's, so Orrerix takes the key there and pastes the local image itself
+// (`isImagePasteKey` below, docs/design/remote-image-paste.md). Every other
+// pane still passes Alt+V to the program in it, and `keyDisposition` still
+// answers "pass" for it: the remote decision lives beside it in panecompose.ts,
+// because it reads pane facts this module deliberately has no input for.
 
 /** The subset of a KeyboardEvent the gesture matchers need — kept minimal so
  *  tests build one as a plain object instead of a real DOM event. */
@@ -55,6 +63,15 @@ export interface PasteKeyEvent {
 export function isPasteKey(e: PasteKeyEvent, plainCtrlVPastes: boolean): boolean {
   if (e.altKey || !e.ctrlKey || e.code !== "KeyV") return false;
   return e.shiftKey || plainCtrlVPastes;
+}
+
+/** Is this keydown the IMAGE paste key, Alt+V (#3979)? Alt alone: Ctrl+Alt+V is
+ *  AltGr+V on many layouts (a typed character), and Alt+Shift+V is a different
+ *  key that no vendor documents, so neither matches. This only names the key;
+ *  whether Orrerix takes it is `remoteImagePasteApplies` (remotepastemodel.ts),
+ *  which answers yes only in a remote agent pane. */
+export function isImagePasteKey(e: PasteKeyEvent): boolean {
+  return e.altKey && !e.ctrlKey && !e.shiftKey && e.code === "KeyV";
 }
 
 /** Is this keydown the terminal's EXPLICIT copy gesture? Ctrl+Shift+C —
@@ -111,9 +128,12 @@ export function isConditionalCopyKey(e: PasteKeyEvent): boolean {
  *  `plainCtrlVPastes` reading `settings.ts`'s live value. This function is
  *  identical for every pane kind (plain terminal, agent) —
  *  there is no pane-kind branch anywhere in this module or in panecompose.ts's
- *  keydown wiring, deliberately: see the pane-kind/selection matrix in
- *  pasteflow.test.ts, which pins that a terminal pane and an agent pane
- *  produce the SAME disposition for the same (event, selection) input. */
+ *  copy and text-paste wiring, deliberately: see the pane-kind/selection matrix
+ *  in pasteflow.test.ts, which pins that a terminal pane and an agent pane
+ *  produce the SAME disposition for the same (event, selection) input. The one
+ *  pane-kind decision in that handler is the remote Alt+V image paste (#3979),
+ *  which runs before this function, and which this function still answers
+ *  "pass" for. */
 export type TermKeyDisposition = "copy" | "paste" | "pass";
 
 export function keyDisposition(
